@@ -307,6 +307,13 @@ const (
 	RelationshipRoleDirectReport = "direct_report"
 )
 
+// Space↔space relationship roles - connect two spaces (e.g. 2 family spaces).
+// These are symmetric relationships: each role is its own opposite.
+const (
+	RelationshipRoleFriend    = "friend"
+	RelationshipRoleNeighbour = "neighbour"
+)
+
 // Should provide a way for modules to register opposite roles?
 var oppositeRoles = map[RelationshipRoleID]RelationshipRoleID{
 	RelationshipRoleSpouse:       RelationshipRoleSpouse,
@@ -314,6 +321,8 @@ var oppositeRoles = map[RelationshipRoleID]RelationshipRoleID{
 	RelationshipRoleChild:        RelationshipRoleParent,
 	RelationshipRoleManager:      RelationshipRoleDirectReport,
 	RelationshipRoleDirectReport: RelationshipRoleManager,
+	RelationshipRoleFriend:       RelationshipRoleFriend,
+	RelationshipRoleNeighbour:    RelationshipRoleNeighbour,
 }
 
 // GetOppositeRole returns relationship ContactID for the opposite direction

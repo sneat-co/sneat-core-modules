@@ -38,6 +38,13 @@ func (v InviteBase) Validate() error {
 			return validation.NewErrBadRecordFieldValue("to", "mass invite can not have 'to' value for now")
 		}
 		// known
+	case InviteTypeSpaceFriendship:
+		// A link-style invite between 2 spaces: 'to' is optional.
+		if v.To != nil {
+			if err := v.To.Validate(); err != nil {
+				return err
+			}
+		}
 	default:
 		return validation.NewErrBadRecordFieldValue("type", "unknown invite type: "+string(v.Type))
 	}
