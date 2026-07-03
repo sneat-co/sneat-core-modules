@@ -10,6 +10,13 @@ type InviteSpace struct {
 	//ID    coretypes.SpaceID   `json:"id,omitempty" firestore:"id,omitempty"`
 	Type  coretypes.SpaceType `json:"type" firestore:"type"`
 	Title string              `json:"title,omitempty" firestore:"title,omitempty"`
+	// Locale is the space's preferred locale code5 (e.g. "en-UK", "ru-RU"),
+	// captured from the space at invite-creation time. It is the REAL recipient
+	// locale used to localise the invite message (email subject/body, SMS text),
+	// replacing the previous en-UK hardcoded default. Optional/additive: empty
+	// when the space has no preferred locale set, in which case the renderer falls
+	// back to en-UK (preserving prior English-only behaviour).
+	Locale string `json:"locale,omitempty" firestore:"locale,omitempty"`
 }
 
 // Validate returns error if not valid

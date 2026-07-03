@@ -46,8 +46,11 @@ func (v InviteContactRequest) Validate() error {
 	if len(v.Message) > maxMessageSize {
 		return validation.NewErrBadRequestFieldValue("message", fmt.Sprintf("message length limit is %d characters max", maxMessageSize))
 	}
-	if v.To.Channel != "email" && v.Send {
-		return fmt.Errorf("%w: at the moment invites can be sent only by email, channel='%s'", facade.ErrBadRequest, v.To.Channel)
+	// Fable refactoring (invitus SMS adoption): invites can now be SENT over email
+	// OR sms (was email-only). Other channels (link/telegram) still cannot be
+	// auto-sent here. Additive — the email path is unchanged.
+	if v.Send && v.To.Channel != "email" && v.To.Channel != "sms" {
+		return fmt.Errorf("%w: invites can be sent only by email or sms, channel='%s'", facade.ErrBadRequest, v.To.Channel)
 	}
 	return nil
 }
@@ -137,7 +140,15 @@ func CreateOrReuseInviteToContact(
 	// previous inline-in-transaction synchronous send.
 	if request.Send && created {
 		var messageID string
-		if messageID, err = sendInviteEmail(ctx, response.Invite); err != nil {
+		// Route by the invite's channel: SMS invites go through the injectable
+		// SendInviteSms port (converged notificator SMS ChannelSender in prod);
+		// everything else keeps the existing email path. Additive.
+		if response.Invite.Data.Channel == "sms" {
+			messageID, err = sendInviteSms(ctx, response.Invite)
+		} else {
+			messageID, err = sendInviteEmail(ctx, response.Invite)
+		}
+		if err != nil {
 			err = fmt.Errorf("%s: %w", FailedToSendEmail, err)
 			return
 		}
@@ -226,6 +237,11 @@ func createPersonalInvite(
 	inviteSpace := &dbo4invitus.InviteSpace{
 		Type:  session.Space().Data.Type,
 		Title: session.Space().Data.Title,
+		// Capture the space's REAL preferred locale so the invite message is
+		// localised to it rather than the previous en-UK hardcoded default. Empty
+		// when the space has no preferred locale, in which case the renderer falls
+		// back to en-UK (unchanged behaviour).
+		Locale: session.Space().Data.GetPreferredLocale(),
 	}
 	remoteClientInfo := getRemoteClientInfo()
 	invite, err = createInviteToContactTx(

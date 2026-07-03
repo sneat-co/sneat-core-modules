@@ -31,8 +31,12 @@ type InviteToSend struct {
 	// FromAddress is the inviter's email address, if any; when set the body
 	// renders the inviter as a mailto link.
 	FromAddress string
-	// ToAddress is the recipient email address (the delivery target).
+	// ToAddress is the recipient email address (the email delivery target).
 	ToAddress string
+	// ToPhone is the recipient phone number in E.164 form (the SMS delivery
+	// target). Set for a channel="sms" invite; empty otherwise. When empty the
+	// SMS adopter performs a graceful no-op (nothing to send).
+	ToPhone string
 	// ToTitle is the recipient's display name, if known.
 	ToTitle string
 	// SpaceTitle is the title of the space the recipient is invited to join.
@@ -160,11 +164,16 @@ func inviteToSendFromEntry(invite InviteEntry) InviteToSend {
 	}
 	if invite.Data.To != nil {
 		toSend.ToAddress = invite.Data.To.Address
+		toSend.ToPhone = invite.Data.To.Phone
 		toSend.ToTitle = invite.Data.To.Title
 	}
 	if invite.Data.Space != nil {
 		toSend.SpaceTitle = invite.Data.Space.Title
 		toSend.SpaceType = string(invite.Data.Space.Type)
+		// Thread the space's REAL preferred locale (captured at invite creation)
+		// so the invite is localised to it instead of the en-UK hardcoded default.
+		// When empty the renderer falls back to en-UK (unchanged behaviour).
+		toSend.Locale = invite.Data.Space.Locale
 	}
 	return toSend
 }

@@ -10,11 +10,17 @@ import (
 
 // InviteContact holds invitation contact data
 type InviteContact struct {
-	Channel   InviteChannel `json:"channel,omitempty" firestore:"channel,omitempty"`
-	Address   string        `json:"address,omitempty" firestore:"address,omitempty"`
-	Title     string        `json:"title,omitempty" firestore:"title,omitempty"`
-	UserID    string        `json:"userID,omitempty" firestore:"userID,omitempty"`
-	ContactID string        `json:"contactID,omitempty" firestore:"contactID,omitempty"`
+	Channel InviteChannel `json:"channel,omitempty" firestore:"channel,omitempty"`
+	Address string        `json:"address,omitempty" firestore:"address,omitempty"`
+	// Phone is the contact's phone number in E.164 form (e.g. "+15551234567").
+	// It is the delivery target for the SMS invite channel (notifications-
+	// convergence SMS adoption). Optional/additive: it is only required for a
+	// channel="sms" recipient (see InviteTo.Validate) and ignored otherwise, so
+	// existing email/link/telegram invites are unaffected.
+	Phone     string `json:"phone,omitempty" firestore:"phone,omitempty"`
+	Title     string `json:"title,omitempty" firestore:"title,omitempty"`
+	UserID    string `json:"userID,omitempty" firestore:"userID,omitempty"`
+	ContactID string `json:"contactID,omitempty" firestore:"contactID,omitempty"`
 }
 
 // Validate returns error if not valid
@@ -68,6 +74,14 @@ func (v *InviteTo) Validate() error {
 		}
 		if _, err := mail.ParseAddress(v.Address); err != nil {
 			return validation.NewErrBadRecordFieldValue("address", "not a valid email")
+		}
+	}
+	// SMS invite recipients are addressed by phone (E.164), not an email address
+	// (notifications-convergence SMS adoption). A phone is therefore required for
+	// a channel="sms" recipient — additive: no other channel requires it.
+	if v.Channel == "sms" {
+		if strings.TrimSpace(v.Phone) == "" {
+			return validation.NewErrRecordIsMissingRequiredField("phone")
 		}
 	}
 	const maxTitleLen = 100
