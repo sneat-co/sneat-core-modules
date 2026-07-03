@@ -171,7 +171,13 @@ func (v InviteDbo) Validate() error {
 		}
 	}
 	if !v.ComposeOnly && v.Type == InviteTypePersonal && v.Address == "" {
-		return validation.NewErrRecordIsMissingRequiredField("address")
+		// SMS invites are addressed by phone (E.164), not an email-derived Address,
+		// so an sms recipient satisfies the "has a delivery target" requirement via
+		// To.Phone instead (notifications-convergence SMS adoption). Additive: every
+		// other channel still requires Address exactly as before.
+		if !(v.Channel == "sms" && v.To != nil && strings.TrimSpace(v.To.Phone) != "") {
+			return validation.NewErrRecordIsMissingRequiredField("address")
+		}
 	}
 	if v.Pin == "" {
 		return validation.NewErrRecordIsMissingRequiredField("pin")
