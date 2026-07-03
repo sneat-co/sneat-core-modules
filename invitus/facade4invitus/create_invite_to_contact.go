@@ -74,6 +74,14 @@ func CreateOrReuseInviteToContact(
 
 	userID := ctx.User().GetUserID()
 
+	// created tracks whether a NEW personal invite was created in the transaction
+	// below (vs. an existing active invite being reused). The invite email is sent
+	// AFTER the transaction commits (see below) only for a newly created invite —
+	// the send was moved out of the transaction because the converged notificator
+	// EmailSender queues via its own Firestore transaction, which cannot be nested
+	// inside this contactus transaction (notifications-convergence Phase 4).
+	var created bool
+
 	err = contactusAccess.RunContactTx(ctx, request.ContactRequest,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session ContactSession) (err error) {
 			response.Space = session.Space()
@@ -109,12 +117,51 @@ func CreateOrReuseInviteToContact(
 				if invite, err = createPersonalInvite(ctx, tx, userID, request, session, getRemoteClientInfo); err != nil {
 					return fmt.Errorf("failed to create personal invite: %w", err)
 				}
+				created = true
 			}
 			response.Invite = invite
 			return
 		},
 	)
+	if err != nil {
+		return
+	}
+
+	// Send the invite email AFTER the transaction commits (only for a newly
+	// created invite that requested sending). Routed through the injectable
+	// SendInviteEmail port so production (sneat-go) delivers via the converged,
+	// queued notificator EmailSender (queue + retry) instead of a bare synchronous
+	// send. The invite record is already persisted at this point, so a send/enqueue
+	// failure surfaces as an error to the caller but does not roll back the invite
+	// (the queued pipeline retries delivery) — a deliberate improvement over the
+	// previous inline-in-transaction synchronous send.
+	if request.Send && created {
+		var messageID string
+		if messageID, err = sendInviteEmail(ctx, response.Invite); err != nil {
+			err = fmt.Errorf("%s: %w", FailedToSendEmail, err)
+			return
+		}
+		response.Invite.Data.MessageID = messageID
+		if err = setInviteMessageID(ctx, response.Invite, messageID); err != nil {
+			err = fmt.Errorf("failed to persist invite messageID: %w", err)
+			return
+		}
+	}
 	return
+}
+
+// setInviteMessageID persists the delivery message id onto the invite record in
+// its own transaction. Used by the post-transaction invite-send path (the send
+// no longer runs inside the invite-creation transaction, see
+// CreateOrReuseInviteToContact).
+func setInviteMessageID(ctx context.Context, invite InviteEntry, messageID string) error {
+	db, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		return err
+	}
+	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, invite.Key, []update.Update{update.ByFieldName("messageID", messageID)})
+	})
 }
 
 func createPersonalInvite(
@@ -198,17 +245,24 @@ func createPersonalInvite(
 		err = fmt.Errorf("failed to create an invite record for a member: %w", err)
 		return
 	}
-	if request.Send {
-		if invite.Data.MessageID, err = sendInviteEmail(ctx, invite); err != nil {
-			err = fmt.Errorf("%s: %w", FailedToSendEmail, err)
-			return invite, err
-		}
-		if err = tx.Update(ctx, invite.Key,
-			[]update.Update{update.ByFieldName("messageId", invite.Data.MessageID)}); err != nil {
-			err = fmt.Errorf("failed to update invite record with message ContactID: %w", err)
-			return
-		}
-	}
+	// Fable refactoring (notifications-convergence Phase 4): the invite email is no
+	// longer sent HERE, inside the invite-creation transaction. It is sent by
+	// CreateOrReuseInviteToContact AFTER this transaction commits, so delivery can
+	// route through the converged, queued notificator EmailSender (which uses its
+	// own transaction and cannot be nested inside this one). Preserved (commented,
+	// not deleted) to document the previous in-transaction synchronous behaviour:
+	//
+	// if request.Send {
+	// 	if invite.Data.MessageID, err = sendInviteEmail(ctx, invite); err != nil {
+	// 		err = fmt.Errorf("%s: %w", FailedToSendEmail, err)
+	// 		return invite, err
+	// 	}
+	// 	if err = tx.Update(ctx, invite.Key,
+	// 		[]update.Update{update.ByFieldName("messageId", invite.Data.MessageID)}); err != nil {
+	// 		err = fmt.Errorf("failed to update invite record with message ContactID: %w", err)
+	// 		return
+	// 	}
+	// }
 
 	session.AppendContactAddInviteBrief(invite.ID, userID, request.To.Channel, invite.Data.CreatedAt)
 	return

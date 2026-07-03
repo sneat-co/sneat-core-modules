@@ -1,69 +1,50 @@
 package facade4invitus
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"html/template"
 	"mime"
 
-	core "github.com/sneat-co/sneat-go-core"
 	"github.com/sneat-co/sneat-go-core/capturer"
 	"github.com/sneat-co/sneat-go-core/emails"
 )
 
-const inviteEmailTemplateText = `
-<p>
-	InviteDbo from: <i>{{.fromHTML}}</i>
-</p>
-
-<p>
-	To join <b>{{.space.Title}}</b> please follow the link:
-</p>
-
-<p>
-	https://{{.hostPath}}/join/{{.space.Type}}?id={{.id}}#pin={{.pinCode}}
-</p>
-
-<p>You personal PIN code to join the space is: <b><code>{{.pinCode}}</code></b></p>
-
-<p>https://sneat.app/ - A family app that saves you time & money.</p>
-
-<p>P.S. If any issues feel free to get <a href="mailto:help@sneat.app">help@sneat.app</a></p>
-`
-
-var inviteEmailTemplate = template.Must(template.New("inviteEmail").Parse(inviteEmailTemplateText))
-
+// sendInviteEmail projects the invite onto the channel-agnostic InviteToSend
+// payload and routes delivery through the injectable SendInviteEmail port
+// (notifications-convergence Phase 4). By default the port is
+// defaultSendInviteEmail (the legacy inline synchronous send); the sneat-go host
+// overrides it to deliver through the converged queued EmailSender.
 func sendInviteEmail(ctx context.Context, invite InviteEntry) (messageID string, err error) {
-	if invite.Data.To.Address == "" {
+	return SendInviteEmail(ctx, inviteToSendFromEntry(invite))
+}
+
+// defaultSendInviteEmail is the LEGACY invite-email delivery path: it renders the
+// invite (via the shared RenderInviteEmail/InviteEmailSubject) and sends it
+// synchronously through sneat-go-core/emails.Send. It is retained as the default
+// SendInviteEmail port implementation so invitus keeps working unchanged when the
+// host does not override the port (no functionality lost).
+//
+// Fable refactoring (notifications-convergence Phase 4): the old inline
+// html/template + emails.Send code that previously lived in sendInviteEmail is
+// preserved here verbatim (content unchanged) but is now the injectable FALLBACK
+// — production (sneat-go) overrides SendInviteEmail to queue via the converged
+// notificator EmailSender (queue + retry). Kept, not deleted, per the never-lose-
+// functionality rule.
+func defaultSendInviteEmail(ctx context.Context, invite InviteToSend) (messageID string, err error) {
+	if invite.ToAddress == "" {
 		return "", errors.New("missing required field: invite.To.Address")
 	}
-	templateData := make(map[string]any)
-	if core.IsInProd() {
-		templateData["hostPath"] = "sneat.app/pwa"
-	} else {
-		templateData["hostPath"] = "localhost:4200"
-	}
-	templateData["id"] = invite.ID
-	if invite.Data.From.Address == "" {
-		templateData["fromHTML"] = invite.Data.From.Title
-	} else {
-		templateData["fromHTML"] = fmt.Sprintf(`<a href="mailto:%s">%s</a>`, invite.Data.From.Address, invite.Data.From.Title)
-	}
-	templateData["invite"] = invite
-	templateData["space"] = invite.Data.Space
-	templateData["pinCode"] = invite.Data.Pin
-	buf := new(bytes.Buffer)
-	if err := inviteEmailTemplate.Execute(buf, templateData); err != nil {
-		return "", fmt.Errorf("failed to create email message body: %w", err)
+	htmlBody, err := RenderInviteEmail(invite)
+	if err != nil {
+		return "", err
 	}
 
 	msg := emails.Email{
-		From:    fmt.Sprintf(`"%s" <inviter@sneat.app>`, mime.QEncoding.Encode("utf-8", invite.Data.From.Title)),
-		To:      []string{invite.Data.To.Address},
-		Subject: fmt.Sprintf("You are invited by %s to join %s", invite.Data.From.Title, invite.Data.Space.Title),
-		HTML:    buf.String(),
+		From:    fmt.Sprintf(`"%s" <inviter@sneat.app>`, mime.QEncoding.Encode("utf-8", invite.FromTitle)),
+		To:      []string{invite.ToAddress},
+		Subject: InviteEmailSubject(invite),
+		HTML:    htmlBody,
 		//ReplyTo: nil,
 	}
 	var response emails.Sent
