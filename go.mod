@@ -2,7 +2,7 @@ module github.com/sneat-co/sneat-core-modules
 
 // https://github.com/sneat-co/sneat-core-modules/actions
 
-go 1.25.0
+go 1.26
 
 //replace github.com/sneat-co/sneat-go-core => ../sneat-go-core
 
@@ -17,6 +17,7 @@ require (
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
 	github.com/sneat-co/contactus-ext/backend v0.1.0
 	github.com/sneat-co/sneat-go-core v0.58.3
+	github.com/sneat-co/sneat-translations v0.9.0
 	github.com/stretchr/testify v1.11.1
 	github.com/strongo/delaying v0.2.2
 	github.com/strongo/facebook v1.8.1

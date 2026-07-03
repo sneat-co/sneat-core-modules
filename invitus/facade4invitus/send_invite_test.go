@@ -73,8 +73,9 @@ func TestSendInviteEmail_RoutesThroughPort(t *testing.T) {
 // legacy default sender and the converged sneat-go adopter) produces the invite
 // join link, PIN and space title, so content never diverges between paths.
 func TestRenderInviteEmail_Content(t *testing.T) {
+	ctx := context.Background()
 	invite := inviteToSendFromEntry(newTestInviteToSend())
-	html, err := RenderInviteEmail(invite)
+	html, err := RenderInviteEmail(ctx, invite)
 	if err != nil {
 		t.Fatalf("RenderInviteEmail error: %v", err)
 	}
@@ -88,8 +89,71 @@ func TestRenderInviteEmail_Content(t *testing.T) {
 		}
 	}
 
-	subject := InviteEmailSubject(invite)
+	// Empty Locale falls back to en-UK, preserving the prior English copy.
+	subject := InviteEmailSubject(ctx, invite)
 	if subject != "You are invited by Alice to join Acme" {
 		t.Errorf("subject = %q", subject)
+	}
+}
+
+// TestRenderInviteEmail_Localized asserts the shared renderer localises the invite
+// subject + body per the recipient's locale while carrying EVERY dynamic value
+// (inviter, space title, PIN, and the /join/{type} link with id + pin) intact.
+func TestRenderInviteEmail_Localized(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		locale        string
+		wantSubject   string
+		wantBodyParts []string
+	}{
+		{
+			locale:      "en-UK",
+			wantSubject: "You are invited by Alice to join Acme",
+			wantBodyParts: []string{
+				"To join <b>Acme</b>",
+				"/join/team?id=inv123#pin=4242",
+				"<b><code>4242</code></b>",
+			},
+		},
+		{
+			locale:      "ru-RU",
+			wantSubject: "Alice приглашает вас присоединиться к Acme",
+			wantBodyParts: []string{
+				"присоединиться к <b>Acme</b>",
+				"/join/team?id=inv123#pin=4242",
+				"<b><code>4242</code></b>",
+			},
+		},
+		{
+			locale:      "fr-FR",
+			wantSubject: "Alice vous invite à rejoindre Acme",
+			wantBodyParts: []string{
+				"rejoindre <b>Acme</b>",
+				"/join/team?id=inv123#pin=4242",
+				"<b><code>4242</code></b>",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.locale, func(t *testing.T) {
+			invite := inviteToSendFromEntry(newTestInviteToSend())
+			invite.Locale = tc.locale
+
+			if subject := InviteEmailSubject(ctx, invite); subject != tc.wantSubject {
+				t.Errorf("subject = %q, want %q", subject, tc.wantSubject)
+			}
+
+			html, err := RenderInviteEmail(ctx, invite)
+			if err != nil {
+				t.Fatalf("RenderInviteEmail error: %v", err)
+			}
+			for _, want := range tc.wantBodyParts {
+				if !strings.Contains(html, want) {
+					t.Errorf("[%s] rendered HTML missing %q; got:\n%s", tc.locale, want, html)
+				}
+			}
+		})
 	}
 }

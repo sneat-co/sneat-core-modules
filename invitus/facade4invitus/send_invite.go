@@ -1,12 +1,18 @@
 package facade4invitus
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"html/template"
 
 	core "github.com/sneat-co/sneat-go-core"
+	"github.com/sneat-co/sneat-translations/trans"
+	"github.com/strongo/i18n"
+	// Fable refactoring (space-join invite email localisation): the legacy
+	// hardcoded-English html/template renderer below is commented out in favour of
+	// locale-driven rendering via sneat-translations keys, so its "bytes" and
+	// "html/template" imports are no longer referenced:
+	//   "bytes"
+	//   "html/template"
 )
 
 // InviteToSend is the channel-agnostic payload for delivering an invite,
@@ -37,6 +43,13 @@ type InviteToSend struct {
 	Pin string
 	// Message is an optional inviter-supplied message (currently informational).
 	Message string
+	// Locale is the recipient's preferred locale code5 (e.g. "en-UK", "ru-RU")
+	// used to localise the invite subject + body via sneat-translations. When
+	// empty or unrecognised the renderer falls back to en-UK (preserving the
+	// previous English-only behaviour). A space-join invite recipient is a raw
+	// email address (often not yet a platform user), so a stored recipient locale
+	// is frequently unavailable — the host sets this when it can resolve one.
+	Locale string
 }
 
 // SendInviteEmailFunc delivers a rendered invite email to InviteToSend.ToAddress
@@ -53,43 +66,65 @@ type SendInviteEmailFunc func(ctx context.Context, invite InviteToSend) (message
 // because both call RenderInviteEmail below.
 var SendInviteEmail SendInviteEmailFunc = defaultSendInviteEmail
 
-const inviteEmailTemplateText = `
-<p>
-	InviteDbo from: <i>{{.FromHTML}}</i>
-</p>
+// Fable refactoring (space-join invite email localisation): the invite subject +
+// body copy was hardcoded English because invitus had no matching
+// sneat-translations keys (the existing EMAIL_INVITE_* keys are DebtsTracker-
+// specific and would render the wrong content). They now exist
+// (trans.InvitusSpaceInviteEmailSubject / trans.InvitusSpaceInviteEmailHtml, 18
+// locales), so rendering is locale-driven via a SingleLocaleTranslator (mirroring
+// the notificator render site). The old hardcoded English is preserved below,
+// commented out, per the never-lose-functionality rule.
+//
+// const inviteEmailTemplateText = `
+// <p>
+// 	InviteDbo from: <i>{{.FromHTML}}</i>
+// </p>
+//
+// <p>
+// 	To join <b>{{.SpaceTitle}}</b> please follow the link:
+// </p>
+//
+// <p>
+// 	https://{{.HostPath}}/join/{{.SpaceType}}?id={{.ID}}#pin={{.PinCode}}
+// </p>
+//
+// <p>You personal PIN code to join the space is: <b><code>{{.PinCode}}</code></b></p>
+//
+// <p>https://sneat.app/ - A family app that saves you time & money.</p>
+//
+// <p>P.S. If any issues feel free to get <a href="mailto:help@sneat.app">help@sneat.app</a></p>
+// `
+//
+// var inviteEmailTemplate = template.Must(template.New("inviteEmail").Parse(inviteEmailTemplateText))
 
-<p>
-	To join <b>{{.SpaceTitle}}</b> please follow the link:
-</p>
-
-<p>
-	https://{{.HostPath}}/join/{{.SpaceType}}?id={{.ID}}#pin={{.PinCode}}
-</p>
-
-<p>You personal PIN code to join the space is: <b><code>{{.PinCode}}</code></b></p>
-
-<p>https://sneat.app/ - A family app that saves you time & money.</p>
-
-<p>P.S. If any issues feel free to get <a href="mailto:help@sneat.app">help@sneat.app</a></p>
-`
-
-var inviteEmailTemplate = template.Must(template.New("inviteEmail").Parse(inviteEmailTemplateText))
-
-// InviteEmailSubject builds the invite email subject. It is the single source of
-// the invite subject copy, shared by the legacy default sender and the converged
-// sneat-go adopter so content never diverges between them.
-func InviteEmailSubject(invite InviteToSend) string {
-	return fmt.Sprintf("You are invited by %s to join %s", invite.FromTitle, invite.SpaceTitle)
+// inviteTranslator builds a SingleLocaleTranslator for the recipient's locale,
+// falling back to en-UK when the locale is empty or unrecognised (GetLocaleByCode5
+// would otherwise return a zero Locale). Mirrors the notificator render site.
+func inviteTranslator(ctx context.Context, localeCode string) i18n.SingleLocaleTranslator {
+	if _, ok := i18n.LocalesByCode5[localeCode]; !ok {
+		localeCode = i18n.LocaleCodeEnUK
+	}
+	return i18n.NewSingleMapTranslator(
+		i18n.GetLocaleByCode5(localeCode),
+		i18n.NewMapTranslator(ctx, i18n.LocaleCodeEnUK, trans.TRANS),
+	)
 }
 
-// RenderInviteEmail renders the invite email HTML body. It is the single source
-// of the invite body copy (shared by the legacy default sender and the converged
-// sneat-go adopter). NOTE: this copy is still hardcoded English — invitus's
-// space-join invite has no matching sneat-translations keys (the existing
-// EMAIL_INVITE_* keys are DebtsTracker-specific and would render the wrong
-// content), so localisation is a deferred follow-up (a dedicated
-// sneat-translations change adding space-join invite keys).
-func RenderInviteEmail(invite InviteToSend) (htmlBody string, err error) {
+// InviteEmailSubject builds the invite email subject in the recipient's locale.
+// It is the single source of the invite subject copy, shared by the legacy default
+// sender and the converged sneat-go adopter so content never diverges between them.
+func InviteEmailSubject(ctx context.Context, invite InviteToSend) string {
+	// Fable refactoring: was `fmt.Sprintf("You are invited by %s to join %s", invite.FromTitle, invite.SpaceTitle)`.
+	translator := inviteTranslator(ctx, invite.Locale)
+	return translator.Translate(trans.InvitusSpaceInviteEmailSubject, invite.FromTitle, invite.SpaceTitle)
+}
+
+// RenderInviteEmail renders the invite email HTML body in the recipient's locale.
+// It is the single source of the invite body copy (shared by the legacy default
+// sender and the converged sneat-go adopter). The map translator renders the
+// {{.Field}} template via html/template when given a single map arg, so interpolated
+// values are HTML-escaped exactly as the legacy inline template did.
+func RenderInviteEmail(ctx context.Context, invite InviteToSend) (htmlBody string, err error) {
 	fromHTML := invite.FromTitle
 	if invite.FromAddress != "" {
 		fromHTML = fmt.Sprintf(`<a href="mailto:%s">%s</a>`, invite.FromAddress, invite.FromTitle)
@@ -100,7 +135,7 @@ func RenderInviteEmail(invite InviteToSend) (htmlBody string, err error) {
 	}
 	templateData := map[string]any{
 		// Passed as a plain string (NOT template.HTML) so html/template escapes it
-		// exactly as the legacy inline template did — preserving byte-identical output.
+		// exactly as the legacy inline template did — preserving prior escaping.
 		"FromHTML":   fromHTML,
 		"SpaceTitle": invite.SpaceTitle,
 		"SpaceType":  invite.SpaceType,
@@ -108,11 +143,9 @@ func RenderInviteEmail(invite InviteToSend) (htmlBody string, err error) {
 		"ID":         invite.InviteID,
 		"PinCode":    invite.Pin,
 	}
-	buf := new(bytes.Buffer)
-	if err = inviteEmailTemplate.Execute(buf, templateData); err != nil {
-		return "", fmt.Errorf("failed to create email message body: %w", err)
-	}
-	return buf.String(), nil
+	translator := inviteTranslator(ctx, invite.Locale)
+	htmlBody = translator.Translate(trans.InvitusSpaceInviteEmailHtml, templateData)
+	return htmlBody, nil
 }
 
 // inviteToSendFromEntry projects an InviteEntry onto the channel-agnostic
