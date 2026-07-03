@@ -175,7 +175,8 @@ func (v InviteDbo) Validate() error {
 		// so an sms recipient satisfies the "has a delivery target" requirement via
 		// To.Phone instead (notifications-convergence SMS adoption). Additive: every
 		// other channel still requires Address exactly as before.
-		if !(v.Channel == "sms" && v.To != nil && strings.TrimSpace(v.To.Phone) != "") {
+		isSmsWithPhone := v.Channel == "sms" && v.To != nil && strings.TrimSpace(v.To.Phone) != ""
+		if !isSmsWithPhone {
 			return validation.NewErrRecordIsMissingRequiredField("address")
 		}
 	}
