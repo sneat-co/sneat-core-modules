@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sneat-co/contactus-ext/backend/contactusmodels/briefs4contactus"
-	"github.com/sneat-co/contactus-ext/backend/contactusmodels/const4contactus"
+	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"

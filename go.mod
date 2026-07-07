@@ -15,7 +15,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
-	github.com/sneat-co/contactus-ext/backend v0.1.0
+	github.com/sneat-co/ext-contactus/backend v0.1.2
 	github.com/sneat-co/sneat-go-core v0.58.6
 	github.com/sneat-co/sneat-translations v0.9.0
 	github.com/stretchr/testify v1.11.1
