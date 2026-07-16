@@ -2,6 +2,7 @@ package dbo4spaceus
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -25,7 +26,14 @@ func NewSpaceKey(spaceID coretypes.SpaceID) *dal.Key {
 		panic(fmt.Sprintf("space ContactID is %v characters long exceded what is %d more then maxLen %d", l, maxLen-l, maxLen))
 	}
 	if !core.IsAlphanumericOrUnderscore(string(spaceID)) {
-		panic(fmt.Sprintf("space ContactID has non alphanumeric characters or letters in upper case: [%s]", spaceID))
+		// Reserved entity-scoped space IDs carry a '~' separator by design:
+		// coretypes.SpotSpaceID builds "spot~{spotID}" (SpaceTypeSpot venue
+		// spaces). Accept the documented prefix with an alphanumeric suffix;
+		// everything else stays rejected.
+		suffix, ok := strings.CutPrefix(string(spaceID), coretypes.SpotSpaceIDPrefix)
+		if !ok || suffix == "" || !core.IsAlphanumericOrUnderscore(suffix) {
+			panic(fmt.Sprintf("space ContactID has non alphanumeric characters or letters in upper case: [%s]", spaceID))
+		}
 	}
 	return dal.NewKeyWithID(SpacesCollection, string(spaceID))
 }

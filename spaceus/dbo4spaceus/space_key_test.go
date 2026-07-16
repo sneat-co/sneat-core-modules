@@ -28,6 +28,22 @@ func TestNewSpaceKey(t *testing.T) {
 		}()
 		NewSpaceKey("0123456789012345678901234567891")
 	})
+	t.Run("should_panic_on_bare_spot_prefix", func(t *testing.T) {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("no expected panic")
+			}
+		}()
+		NewSpaceKey(coretypes.SpaceID(coretypes.SpotSpaceIDPrefix))
+	})
+	t.Run("should_panic_on_unknown_tilde_prefix", func(t *testing.T) {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("no expected panic")
+			}
+		}()
+		NewSpaceKey("foo~bar")
+	})
 	tests := []struct {
 		name string
 		args args
@@ -37,6 +53,11 @@ func TestNewSpaceKey(t *testing.T) {
 			name: "should_pass",
 			args: args{id: "TestSpace"},
 			want: dal.NewKeyWithID(SpacesCollection, "TestSpace"),
+		},
+		{
+			name: "should_pass_spot_space_id",
+			args: args{id: coretypes.SpotSpaceID("abc123")},
+			want: dal.NewKeyWithID(SpacesCollection, "spot~abc123"),
 		},
 	}
 	for _, tt := range tests {

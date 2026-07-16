@@ -11,12 +11,12 @@ go 1.26
 require (
 	github.com/bots-go-framework/bots-fw-store v0.10.5
 	github.com/crediterra/money v0.3.1
-	github.com/dal-go/dalgo v0.62.9
+	github.com/dal-go/dalgo v0.62.12
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
 	github.com/sneat-co/ext-contactus/backend v0.1.2
-	github.com/sneat-co/sneat-go-core v0.58.6
+	github.com/sneat-co/sneat-go-core v0.59.0
 	github.com/sneat-co/sneat-translations v0.9.0
 	github.com/stretchr/testify v1.11.1
 	github.com/strongo/delaying v0.2.2
@@ -25,7 +25,7 @@ require (
 	github.com/strongo/logus v0.4.1
 	github.com/strongo/random v0.0.1
 	github.com/strongo/slice v0.3.5
-	github.com/strongo/strongoapp v0.31.41
+	github.com/strongo/strongoapp v0.31.44
 	github.com/strongo/validation v0.0.9
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.53.0
