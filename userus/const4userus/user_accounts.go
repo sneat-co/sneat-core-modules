@@ -11,6 +11,8 @@ const (
 	ViberAuthProvider             AuthProviderCode = "viber"
 	LineAuthProvider              AuthProviderCode = "line"
 	WeChatAuthProvider            AuthProviderCode = "wechat"
+	// WhatsAppAuthProvider is the WhatsApp auth provider. The wa_id used as the account ID is a verified phone number.
+	WhatsAppAuthProvider AuthProviderCode = "whatsapp"
 )
 
 func IsKnownUserAccountProvider(p string) bool {
@@ -23,6 +25,7 @@ func IsKnownUserAccountProvider(p string) bool {
 	case ViberAuthProvider:
 	case LineAuthProvider:
 	case WeChatAuthProvider:
+	case WhatsAppAuthProvider:
 	default:
 		return false
 	}
