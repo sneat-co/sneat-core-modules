@@ -53,6 +53,13 @@ type UserDbo struct {
 
 	InvitedByUserID string `firestore:"invitedByUserID,omitempty" ` // TODO: Prevent circular references! see users 6032980589936640 & 5998019824582656
 
+	// MergedIntoUserID is a forward pointer set when this user record is
+	// tombstoned by an account merge (SYS-ID-030): the losing AppUser keeps
+	// this reference to the surviving AppUser so late-arriving webhooks and
+	// stale channel identities resolve through it. A non-empty value means
+	// the record is a tombstone and must not be treated as an active user.
+	MergedIntoUserID string `json:"mergedIntoUserID,omitempty" firestore:"mergedIntoUserID,omitempty"`
+
 	IsAnonymous bool `json:"isAnonymous" firestore:"isAnonymous"` // Intentionally do not omitempty
 	//Title string
 

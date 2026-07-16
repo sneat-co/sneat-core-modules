@@ -160,9 +160,10 @@ func AbortMerge(
 // is documented on the MergeRekeyer interface. The merge receipt (MergeAuditDbo)
 // records a summary line per extension for the user to review.
 //
-// External blocker: moving the accounts between AppUser records is fully
+// External dependencies: moving the accounts between AppUser records is fully
 // possible with the current appuser.AccountsOfUser API (AddAccount +
-// RemoveAccount per account key). No change to strongo/strongoapp is needed.
+// RemoveAccount per account key) — no change to strongo/strongoapp is needed.
+// The tombstone forward pointer lives on dbo4userus.UserDbo.MergedIntoUserID.
 //
 // The survivor is determined by the proposal's UserA/UserB order after
 // choosing the older account with more data; callers pass survivorID and
@@ -214,16 +215,9 @@ func ExecuteMerge(
 		mergedEntry.Data.Accounts = nil
 
 		// Step 4: tombstone the losing user with a forward pointer.
-		// We store the survivorID in a dedicated field so late-arriving webhooks
-		// can resolve through it.
-		//
-		// EXTERNAL BLOCKER: UserDbo lacks a dedicated MergedIntoUserID field.
-		// Add `MergedIntoUserID string` to UserDbo (or to appuser.AccountsOfUser)
-		// and a corresponding Firestore tag "mergedIntoUserID" so that the field
-		// persists and late webhook resolvers can query it.
-		// Until that field exists, we encode the forward pointer as
-		// InvitedByUserID = "merged:" + survivorID, which is readable but fragile.
-		mergedEntry.Data.InvitedByUserID = "merged:" + survivorID
+		// MergedIntoUserID stores the survivorID so late-arriving webhooks and
+		// stale channel identities resolve through the tombstone (SYS-ID-030).
+		mergedEntry.Data.MergedIntoUserID = survivorID
 
 		// Step 5: persist both users.
 		if err := tx.Set(ctx, survivorEntry.Record); err != nil {
