@@ -11,7 +11,7 @@ func TestUserDbo_GetPersonalSpaceID(t *testing.T) {
 	u := &UserDbo{
 		Spaces: map[string]*UserSpaceBrief{
 			"famID":  {SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeFamily}},
-			"persID": {SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypePrivate}},
+			"persID": {SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypePersonal}},
 		},
 	}
 	if got := u.GetPersonalSpaceID(); got != "persID" {

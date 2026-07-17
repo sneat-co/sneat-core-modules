@@ -25,6 +25,7 @@ func (request *CreateSpaceRequest) Validate() error {
 		return validation.NewErrBadRequestFieldValue("type", "system spaces are provisioned by the platform only")
 	}
 	if request.Type != coretypes.SpaceTypeFamily &&
+		request.Type != coretypes.SpaceTypePersonal &&
 		request.Type != coretypes.SpaceTypePrivate &&
 		strings.TrimSpace(request.Title) == "" {
 		return validation.NewErrRecordIsMissingRequiredField("title")
