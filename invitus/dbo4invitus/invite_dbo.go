@@ -96,7 +96,7 @@ func (v InviteDbo) Validate() error {
 		return validation.NewErrRecordIsMissingRequiredField("targetIDs")
 	}
 	switch v.TargetType {
-	case "", "tracker", "user": // known values
+	case "", "tracker", "user", "commitment": // known values
 	default:
 		return validation.NewErrBadRecordFieldValue("targetType", "unknown value: "+v.TargetType)
 	}
