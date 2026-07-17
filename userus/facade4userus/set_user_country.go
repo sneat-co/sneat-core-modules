@@ -51,7 +51,7 @@ func txSetUserCountry(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, r
 
 	userID := ctx.User().GetUserID()
 	for spaceID, spaceBrief := range params.User.Data.Spaces {
-		if IsUnknownCountryID(spaceBrief.CountryID) && spaceBrief.Type == coretypes.SpaceTypeFamily || spaceBrief.Type == coretypes.SpaceTypePersonal {
+		if IsUnknownCountryID(spaceBrief.CountryID) && (spaceBrief.Type == coretypes.SpaceTypeFamily || spaceBrief.Type == coretypes.SpaceTypePersonal) {
 			spaceBrief.CountryID = request.CountryID
 			params.UserUpdates = append(params.UserUpdates, update.ByFieldName(fmt.Sprintf("spaces.%s.countryID", spaceID), request.CountryID))
 		}
