@@ -114,15 +114,14 @@ func topupUserWalletTxWorker(
 		ProviderPaymentChargeID: request.PaymentProviderChargeID,
 	}
 	userID := ctx.User().GetUserID()
-	transactionRecord := dal4wallet.NewTransactionRecordWithTimestampID(userID, &walletTransactionDbo)
-	walletTransactionDbo.CreatedAt = time.UnixMicro(transactionRecord.Key().ID.(int64))
+	now := time.Now()
+	transactionID = dal4wallet.NewTransactionID(now)
+	walletTransactionDbo.CreatedAt = now
+	transactionEntry := dal4wallet.NewTransactionEntry(userID, transactionID, &walletTransactionDbo)
 
-	//transactionRecord := dal4wallet.NewTransactionRecordWithIncompleteKey(userID, &walletTransactionDbo)
-
-	if err = tx.Insert(ctx, transactionRecord); err != nil {
+	if err = tx.Insert(ctx, transactionEntry.Record); err != nil {
 		return
 	}
-	transactionID = transactionRecord.Key().ID.(string)
 
 	if request.BotCode != "" {
 		if err = botcharges.SaveCharge(ctx, tx, request.BotPlatform, request.BotCode, &botcharges.ChargeDbo{

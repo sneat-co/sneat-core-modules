@@ -72,19 +72,22 @@ func recordDirectPaymentTx(
 	resp DirectPaymentResponse, err error,
 ) {
 	walletItem := userWorkerParams.User.Data.Wallet[request.Currency]
+	userID := userWorkerParams.User.ID
+	now := time.Now()
 
-	topupTransactionDbo, topupTransactionRecord := createTransactionForDirectPayment(dbo4wallet.TransactionTypeCredit, userWorkerParams.User.ID, request, request.Amount, walletItem.Balance+request.Amount)
+	// Distinct string ids (random suffix) — no sleep needed to avoid collision.
+	topupID := dal4wallet.NewTransactionID(now)
+	withdrawID := dal4wallet.NewTransactionID(now)
 
-	time.Sleep(time.Microsecond) // Guarantees IDs will be different
+	topupTransactionDbo, topupTransactionEntry := newDirectPaymentEntry(dbo4wallet.TransactionTypeCredit, userID, topupID, now, request, request.Amount, walletItem.Balance+request.Amount)
+	withdrawTransactionDbo, withdrawTransactionEntry := newDirectPaymentEntry(dbo4wallet.TransactionTypeDebit, userID, withdrawID, now, request, -request.Amount, walletItem.Balance)
 
-	withdrawTransactionDbo, withdrawTransactionRecord := createTransactionForDirectPayment(dbo4wallet.TransactionTypeDebit, userWorkerParams.User.ID, request, -request.Amount, walletItem.Balance)
-
-	topupTransactionDbo.RelatedTransactionID = withdrawTransactionRecord.Key().ID.(int64)
-	withdrawTransactionDbo.RelatedTransactionID = topupTransactionRecord.Key().ID.(int64)
+	topupTransactionDbo.RelatedTransactionID = withdrawID
+	withdrawTransactionDbo.RelatedTransactionID = topupID
 
 	transactions := []dal.Record{
-		topupTransactionRecord,
-		withdrawTransactionRecord,
+		topupTransactionEntry.Record,
+		withdrawTransactionEntry.Record,
 	}
 	if err = tx.InsertMulti(ctx, transactions); err != nil {
 		return
@@ -92,12 +95,13 @@ func recordDirectPaymentTx(
 	return
 }
 
-func createTransactionForDirectPayment(
+func newDirectPaymentEntry(
 	transactionType dbo4wallet.TransactionType,
-	userID string,
+	userID, id string,
+	now time.Time,
 	request DirectPaymentRequest,
 	amount, balance int,
-) (dbo *dbo4wallet.WalletTransactionDbo, r dal.Record) {
+) (dbo *dbo4wallet.WalletTransactionDbo, entry dal4wallet.TransactionEntry) {
 	dbo = &dbo4wallet.WalletTransactionDbo{
 		Type:                    transactionType,
 		Operation:               request.Operation,
@@ -109,7 +113,7 @@ func createTransactionForDirectPayment(
 		MessengerChargeID:       request.MessengerChargeID,
 		ProviderPaymentChargeID: request.PaymentProviderChargeID,
 	}
-	r = dal4wallet.NewTransactionRecordWithTimestampID(userID, dbo)
-	dbo.CreatedAt = time.UnixMicro(r.Key().ID.(int64))
+	dbo.CreatedAt = now
+	entry = dal4wallet.NewTransactionEntry(userID, id, dbo)
 	return
 }

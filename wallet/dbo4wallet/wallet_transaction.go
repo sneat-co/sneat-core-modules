@@ -26,7 +26,7 @@ const TopupOperation = "topup"
 
 type WalletTransactionDbo struct {
 	with.CreatedAtField
-	RelatedTransactionID int64           `json:"relatedTransactionID,omitempty" firestore:"relatedTransactionID,omitempty"`
+	RelatedTransactionID string          `json:"relatedTransactionID,omitempty" firestore:"relatedTransactionID,omitempty"`
 	Type                 TransactionType `json:"type" firestore:"type"`
 	Operation            string          `json:"operation" firestore:"operation"`
 	Currency             string          `json:"currency" firestore:"currency"`
