@@ -71,7 +71,7 @@ func CreateSpaceTxWorker(
 ) (
 	err error,
 ) {
-	if request.Title == "" && (request.Type == coretypes.SpaceTypeFamily || request.Type == coretypes.SpaceTypePersonal || request.Type == coretypes.SpaceTypePrivate) {
+	if request.Title == "" && (request.Type == coretypes.SpaceTypeFamily || request.Type == coretypes.SpaceTypePersonal) {
 		params.Space.ID, _ = params.User.Data.GetFirstSpaceBriefBySpaceType(request.Type)
 		if params.Space.ID != "" {
 			params.Space = dbo4spaceus.NewSpaceEntry(params.Space.ID)

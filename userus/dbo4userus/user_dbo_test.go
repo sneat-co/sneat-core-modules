@@ -210,8 +210,8 @@ func TestUserDbo_validateSpaces(t *testing.T) {
 				},
 				"space2": {
 					SpaceBrief: dbo4spaceus.SpaceBrief{
-						Type:   "private",
-						Title:  "Private Space",
+						Type:   "personal",
+						Title:  "Personal Space",
 						Status: "active",
 					},
 					UserContactID: "contact2",

@@ -26,7 +26,6 @@ func (request *CreateSpaceRequest) Validate() error {
 	}
 	if request.Type != coretypes.SpaceTypeFamily &&
 		request.Type != coretypes.SpaceTypePersonal &&
-		request.Type != coretypes.SpaceTypePrivate &&
 		strings.TrimSpace(request.Title) == "" {
 		return validation.NewErrRecordIsMissingRequiredField("title")
 	}

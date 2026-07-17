@@ -64,7 +64,7 @@ func createInviteToContactTx(
 		err = validation.NewErrRecordIsMissingRequiredField("space.InviteID")
 		return
 	}
-	if space != nil && space.Title != "" && (space.Type == coretypes.SpaceTypeFamily || space.Type == coretypes.SpaceTypePersonal || space.Type == coretypes.SpaceTypePrivate) {
+	if space != nil && space.Title != "" && (space.Type == coretypes.SpaceTypeFamily || space.Type == coretypes.SpaceTypePersonal) {
 		space.Title = ""
 	}
 

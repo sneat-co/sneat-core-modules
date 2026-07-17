@@ -72,7 +72,7 @@ func TestSpaceWorkerParams_GetRecords(t *testing.T) {
 						records[i].SetError(nil)
 					}
 					if tt.params.Space.Data != nil {
-						tt.params.Space.Data.Type = coretypes.SpaceTypePrivate
+						tt.params.Space.Data.Type = coretypes.SpaceTypeGroup
 						tt.params.Space.Data.Status = dbmodels.StatusActive
 						tt.params.Space.Data.UserIDs = []string{userID}
 						tt.params.Space.Data.CreatedBy = userID

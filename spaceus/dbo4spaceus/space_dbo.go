@@ -127,7 +127,6 @@ func (v SpaceBrief) Validate() error {
 	if v.Title == "" &&
 		v.Type != coretypes.SpaceTypeFamily &&
 		v.Type != coretypes.SpaceTypePersonal &&
-		v.Type != coretypes.SpaceTypePrivate &&
 		v.Type != coretypes.SpaceTypeGroup {
 		return fmt.Errorf("space with type %s is required to have a title", v.Type)
 	}

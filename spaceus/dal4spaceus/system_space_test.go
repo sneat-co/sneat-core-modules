@@ -42,7 +42,7 @@ func TestSpaceWorkerParams_GetRecords_SystemSpaceSkipsMembership(t *testing.T) {
 		wantErr   bool
 	}{
 		{name: "system_non_member_allowed", spaceType: coretypes.SpaceTypeSystem, wantErr: false},
-		{name: "private_non_member_rejected", spaceType: coretypes.SpaceTypePrivate, wantErr: true},
+		{name: "group_non_member_rejected", spaceType: coretypes.SpaceTypeGroup, wantErr: true},
 	}
 	ctx := context.Background()
 	for _, tt := range tests {
