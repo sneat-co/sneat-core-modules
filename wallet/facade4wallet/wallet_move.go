@@ -15,9 +15,24 @@ import (
 	"github.com/strongo/validation"
 )
 
-// ErrInsufficientFunds is returned by SpendFromUserWallet when the wallet balance
-// for the currency is below the requested amount.
+// ErrInsufficientFunds is returned by SpendFromUserWallet / WithdrawFromUserWallet
+// when the wallet balance for the currency is below the requested amount.
 var ErrInsufficientFunds = errors.New("insufficient wallet balance")
+
+// ErrWithdrawalExceedsPaidIn is returned by WithdrawFromUserWallet when the
+// withdrawal would push cumulative cash-out above cumulative cash-in for the
+// currency — i.e. the user would withdraw more than they actually paid in
+// (float-integrity / AML). Fail-closed.
+var ErrWithdrawalExceedsPaidIn = errors.New("withdrawal exceeds paid-in cash for this currency")
+
+// moveKind is the direction/semantics of a wallet move.
+type moveKind int
+
+const (
+	moveCredit   moveKind = iota // add to balance (internal credit; e.g. stake refund)
+	moveSpend                    // subtract from balance (internal spend; e.g. stake hold)
+	moveWithdraw                 // subtract from balance AND cash-out, capped at cash-in
+)
 
 // IdempotencyKeysCollection is the durable per-user dedup index for internal
 // wallet moves (spend/credit). The move's IdempotencyKey is the record ID, and
@@ -80,22 +95,37 @@ func newWalletIdempotencyKey(userID, idemKey string) *dal.Key {
 // balance is below the amount, or ErrAlreadyProcessed when the key was already
 // applied (the money already moved). On success it returns the new balance.
 func SpendFromUserWallet(ctx facade.ContextWithUser, req WalletMoveRequest) (balance int, err error) {
-	return applyWalletMove(ctx, req, true)
+	return applyWalletMove(ctx, req, moveSpend)
 }
 
 // CreditUserWallet credits req.Amount of req.Currency to the user's wallet,
 // idempotently by req.IdempotencyKey (e.g. a stake refund). It returns
-// ErrAlreadyProcessed on a replay, else the new balance.
+// ErrAlreadyProcessed on a replay, else the new balance. It deliberately does
+// NOT touch CashIn — internal credits are not paid-in cash and are not withdrawable.
 func CreditUserWallet(ctx facade.ContextWithUser, req WalletMoveRequest) (balance int, err error) {
-	return applyWalletMove(ctx, req, false)
+	return applyWalletMove(ctx, req, moveCredit)
 }
 
-func applyWalletMove(ctx facade.ContextWithUser, req WalletMoveRequest, isDebit bool) (balance int, err error) {
+// WithdrawFromUserWallet records the wallet side of money leaving to an external
+// destination — in practice a REFUND of a prior top-up (full or partial: req.Amount
+// is the concrete refunded amount the rail actually reversed). It debits the
+// spendable balance AND increments cumulative cash-out, enforcing the
+// float-integrity invariant — a user can only get back money they actually paid in.
+// It returns ErrInsufficientFunds when the balance is too low (credits already
+// spent/held), ErrWithdrawalExceedsPaidIn when cash-out would exceed cash-in, or
+// ErrAlreadyProcessed on a replay. Idempotent by req.IdempotencyKey. The rail-side
+// refund (refundStarPayment / Stripe refund; "0 = full" is a rail convention
+// resolved before this call) is the host's concern.
+func WithdrawFromUserWallet(ctx facade.ContextWithUser, req WalletMoveRequest) (balance int, err error) {
+	return applyWalletMove(ctx, req, moveWithdraw)
+}
+
+func applyWalletMove(ctx facade.ContextWithUser, req WalletMoveRequest, kind moveKind) (balance int, err error) {
 	if err = req.validate(); err != nil {
 		return 0, err
 	}
 	err = dal4userus.RunUserWorker(ctx, true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
-		balance, err = walletMoveTxWorker(ctx, tx, params, req, isDebit)
+		balance, err = walletMoveTxWorker(ctx, tx, params, req, kind)
 		return err
 	})
 	return balance, err
@@ -106,7 +136,7 @@ func walletMoveTxWorker(
 	tx dal.ReadwriteTransaction,
 	params *dal4userus.UserWorkerParams,
 	req WalletMoveRequest,
-	isDebit bool,
+	kind moveKind,
 ) (balance int, err error) {
 	userID := params.User.ID
 	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
@@ -126,17 +156,30 @@ func walletMoveTxWorker(
 
 	txnType := dbo4wallet.TransactionTypeCredit
 	txnAmount := req.Amount
-	kind := "credit"
-	if isDebit {
+	idemKind := "credit"
+	switch kind {
+	case moveCredit:
+		walletItem.Balance += req.Amount
+	case moveSpend:
 		if walletItem.Balance < req.Amount {
 			return 0, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
 		}
 		walletItem.Balance -= req.Amount
 		txnType = dbo4wallet.TransactionTypeDebit
 		txnAmount = -req.Amount
-		kind = "debit"
-	} else {
-		walletItem.Balance += req.Amount
+		idemKind = "debit"
+	case moveWithdraw:
+		if walletItem.Balance < req.Amount {
+			return 0, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
+		}
+		if walletItem.CashOut+req.Amount > walletItem.CashIn {
+			return 0, fmt.Errorf("%w: cashIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.CashOut, req.Amount, req.Currency)
+		}
+		walletItem.Balance -= req.Amount
+		walletItem.CashOut += req.Amount
+		txnType = dbo4wallet.TransactionTypeDebit
+		txnAmount = -req.Amount
+		idemKind = "withdraw"
 	}
 
 	params.User.Data.Wallet[req.Currency] = walletItem
@@ -156,7 +199,7 @@ func walletMoveTxWorker(
 		return 0, fmt.Errorf("failed to insert wallet transaction: %w", err)
 	}
 
-	idemDbo := &walletMoveIdempotencyDbo{Kind: kind, Operation: req.Operation, Currency: req.Currency, Amount: req.Amount}
+	idemDbo := &walletMoveIdempotencyDbo{Kind: idemKind, Operation: req.Operation, Currency: req.Currency, Amount: req.Amount}
 	idemDbo.CreatedAt = params.Started
 	if err = tx.Insert(ctx, dal.NewRecordWithData(idemKey, idemDbo)); err != nil {
 		return 0, fmt.Errorf("failed to record wallet idempotency key: %w", err)

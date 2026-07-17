@@ -12,9 +12,25 @@ func TestWalletItem_Validate(t *testing.T) {
 	if err := (&WalletItem{Balance: 10, CashIn: -1}).Validate(); err == nil {
 		t.Fatal("want error for negative cashIn")
 	}
+	if err := (&WalletItem{Balance: 10, CashOut: -1}).Validate(); err == nil {
+		t.Fatal("want error for negative cashOut")
+	}
 	// A WalletItem with a bad LastTransaction fails via delegation.
 	if err := (&WalletItem{Balance: 1, LastTransaction: LastTransaction{MessengerChargeID: " x "}}).Validate(); err == nil {
 		t.Fatal("want error from LastTransaction")
+	}
+}
+
+func TestWalletItem_WithdrawableCents(t *testing.T) {
+	if got := (WalletItem{CashIn: 1000, CashOut: 300}).WithdrawableCents(); got != 700 {
+		t.Fatalf("withdrawable = %d, want 700", got)
+	}
+	// Never negative (winnings can't create withdrawable cash).
+	if got := (WalletItem{CashIn: 100, CashOut: 100}).WithdrawableCents(); got != 0 {
+		t.Fatalf("withdrawable = %d, want 0", got)
+	}
+	if got := (WalletItem{CashIn: 0, CashOut: 0}).WithdrawableCents(); got != 0 {
+		t.Fatalf("withdrawable = %d, want 0", got)
 	}
 }
 

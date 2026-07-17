@@ -35,11 +35,25 @@ type WalletItem struct {
 	// CashIn is the monotonic gross total of REAL payment-provider top-ups for this
 	// currency. It is credited ONLY by TopupUserWallet (external money paid in) —
 	// never by internal credits (stake refunds, winnings, bonuses) — and is never
-	// decremented. It is the ceiling for future withdrawals: cumulative withdrawn
+	// decremented. It is the ceiling for withdrawals: cumulative withdrawn (CashOut)
 	// may never exceed CashIn (withdrawal float-integrity / AML, per user+currency).
 	// Kept separate from Balance, which also reflects internal spend/credit.
-	CashIn          int             `json:"cashIn,omitempty" firestore:"cashIn,omitempty"`
+	CashIn int `json:"cashIn,omitempty" firestore:"cashIn,omitempty"`
+	// CashOut is the monotonic gross total withdrawn to an external destination for
+	// this currency. Incremented ONLY by WithdrawFromUserWallet, never decremented.
+	// The withdrawal invariant is CashOut ≤ CashIn (enforced fail-closed at withdraw).
+	CashOut         int             `json:"cashOut,omitempty" firestore:"cashOut,omitempty"`
 	LastTransaction LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
+}
+
+// WithdrawableCents is the amount still withdrawable for this currency: paid-in
+// cash not yet withdrawn (CashIn − CashOut), floored at zero. The actual withdraw
+// is further capped by the spendable Balance.
+func (v WalletItem) WithdrawableCents() int {
+	if w := v.CashIn - v.CashOut; w > 0 {
+		return w
+	}
+	return 0
 }
 
 func (v *WalletItem) Validate() error {
@@ -48,6 +62,9 @@ func (v *WalletItem) Validate() error {
 	}
 	if v.CashIn < 0 {
 		return validation.NewErrBadRequestFieldValue("cashIn", "must be positive or zero")
+	}
+	if v.CashOut < 0 {
+		return validation.NewErrBadRequestFieldValue("cashOut", "must be positive or zero")
 	}
 	return v.LastTransaction.Validate()
 }
