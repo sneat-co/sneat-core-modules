@@ -31,13 +31,23 @@ func (v LastTransaction) Validate() error {
 }
 
 type WalletItem struct {
-	Balance         int             `json:"balance" firestore:"balance"`
+	Balance int `json:"balance" firestore:"balance"`
+	// CashIn is the monotonic gross total of REAL payment-provider top-ups for this
+	// currency. It is credited ONLY by TopupUserWallet (external money paid in) —
+	// never by internal credits (stake refunds, winnings, bonuses) — and is never
+	// decremented. It is the ceiling for future withdrawals: cumulative withdrawn
+	// may never exceed CashIn (withdrawal float-integrity / AML, per user+currency).
+	// Kept separate from Balance, which also reflects internal spend/credit.
+	CashIn          int             `json:"cashIn,omitempty" firestore:"cashIn,omitempty"`
 	LastTransaction LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
 }
 
 func (v *WalletItem) Validate() error {
 	if v.Balance < 0 {
 		return validation.NewErrBadRequestFieldValue("balance", "must be positive or zero")
+	}
+	if v.CashIn < 0 {
+		return validation.NewErrBadRequestFieldValue("cashIn", "must be positive or zero")
 	}
 	return v.LastTransaction.Validate()
 }

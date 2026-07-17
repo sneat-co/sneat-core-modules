@@ -117,6 +117,27 @@ func TestWalletMove_CreditSuccess_NilWalletMap(t *testing.T) {
 	}
 }
 
+func TestWalletMove_DoesNotTouchCashIn(t *testing.T) {
+	// The withdrawal ceiling (CashIn) must reflect only real top-ups — never
+	// internal spend/credit. Seed a wallet with CashIn and confirm Spend/Credit
+	// leave it untouched.
+	db := dalgo2memory.NewDB()
+	params := seedParams("u1", "EUR", 1000)
+	item := params.User.Data.Wallet["EUR"]
+	item.CashIn = 1000
+	params.User.Data.Wallet["EUR"] = item
+
+	if _, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1"}, true, nil); err != nil {
+		t.Fatalf("debit: %v", err)
+	}
+	if _, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 900, IdempotencyKey: "settle:c1"}, false, nil); err != nil {
+		t.Fatalf("credit: %v", err)
+	}
+	if got := params.User.Data.Wallet["EUR"].CashIn; got != 1000 {
+		t.Fatalf("CashIn changed by internal move: got %d, want 1000", got)
+	}
+}
+
 func TestWalletMove_InsufficientFunds(t *testing.T) {
 	db := dalgo2memory.NewDB()
 	params := seedParams("u1", "EUR", 100)

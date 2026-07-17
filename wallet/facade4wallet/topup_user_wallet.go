@@ -96,6 +96,9 @@ func topupUserWalletTxWorker(
 	}
 
 	walletItem.Balance = walletItem.Balance + request.Amount
+	// CashIn accumulates gross paid-in cash (the withdrawal ceiling). Only real
+	// top-ups touch it; internal credits (CreditUserWallet) deliberately do not.
+	walletItem.CashIn = walletItem.CashIn + request.Amount
 	walletItem.LastTransaction.MessengerChargeID = request.MessengerChargeID
 	walletItem.LastTransaction.ProviderPaymentChargeID = request.PaymentProviderChargeID
 	userWorkerParams.User.Data.Wallet[request.Currency] = walletItem

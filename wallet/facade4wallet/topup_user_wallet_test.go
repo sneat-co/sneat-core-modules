@@ -65,6 +65,21 @@ func TestTopupWorker_CreditsAndDedups(t *testing.T) {
 	}
 }
 
+func TestTopupWorker_AccumulatesCashIn(t *testing.T) {
+	db := dalgo2memory.NewDB()
+	params := seedParams("u1", "", 0)
+	if _, _, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 250, PaymentProviderChargeID: "pp1"}); err != nil {
+		t.Fatalf("first topup: %v", err)
+	}
+	if _, _, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 150, PaymentProviderChargeID: "pp2"}); err != nil {
+		t.Fatalf("second topup: %v", err)
+	}
+	item := params.User.Data.Wallet["EUR"]
+	if item.Balance != 400 || item.CashIn != 400 {
+		t.Fatalf("after two topups: balance=%d cashIn=%d, want 400/400", item.Balance, item.CashIn)
+	}
+}
+
 func TestTopupWorker_BotPlatform(t *testing.T) {
 	db := dalgo2memory.NewDB()
 	// BotPlatform set without BotCode → error.
