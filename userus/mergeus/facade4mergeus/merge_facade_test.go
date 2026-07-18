@@ -1,6 +1,7 @@
 package facade4mergeus
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -210,7 +211,7 @@ func TestMergeAuditDbo_Validate(t *testing.T) {
 // TestProposeMerge_SelfMergeRejection verifies that proposing a merge of a
 // user with themselves fails at the validation layer (before any DB call).
 func TestProposeMerge_SelfMergeRejection(t *testing.T) {
-	_, err := ProposeMerge(nil, nil, "u1", "u1", dbo4mergeus.EvidenceVerifiedPhoneMatch, "")
+	_, err := ProposeMerge(context.TODO(), nil, "u1", "u1", dbo4mergeus.EvidenceVerifiedPhoneMatch, "")
 	if err == nil {
 		t.Error("ProposeMerge(\"u1\",\"u1\",...) expected error, got nil")
 	}
@@ -222,14 +223,14 @@ func TestProposeMerge_SelfMergeRejection(t *testing.T) {
 // TestProposeMerge_EmptyUserID verifies that missing userID1 fails early.
 func TestProposeMerge_EmptyUserID(t *testing.T) {
 	t.Run("empty_userID1", func(t *testing.T) {
-		_, err := ProposeMerge(nil, nil, "", "u2", dbo4mergeus.EvidenceVerifiedPhoneMatch, "")
+		_, err := ProposeMerge(context.TODO(), nil, "", "u2", dbo4mergeus.EvidenceVerifiedPhoneMatch, "")
 		if err == nil {
 			t.Error("ProposeMerge(\"\",\"u2\",...) expected error, got nil")
 		}
 	})
 
 	t.Run("empty_userID2", func(t *testing.T) {
-		_, err := ProposeMerge(nil, nil, "u1", "", dbo4mergeus.EvidenceVerifiedPhoneMatch, "")
+		_, err := ProposeMerge(context.TODO(), nil, "u1", "", dbo4mergeus.EvidenceVerifiedPhoneMatch, "")
 		if err == nil {
 			t.Error("ProposeMerge(\"u1\",\"\",...) expected error, got nil")
 		}
