@@ -34,7 +34,7 @@ func NewLinker(environment string, userID string, locale, issuer string) Linker 
 
 func host(environment string) string {
 	switch environment {
-	case "prod":
+	case "prod", "production":
 		return "debtus.app"
 	case strongoapp.LocalHostEnv:
 		return "local.debtus.app"
