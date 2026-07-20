@@ -206,18 +206,6 @@ func (s *Service) createOrReuseInviteToContact(
 	return
 }
 
-// setInviteMessageID persists the delivery message id onto the invite record in
-// its own transaction. Used by the post-transaction invite-send path (the send
-// no longer runs inside the invite-creation transaction, see
-// CreateOrReuseInviteToContact).
-func setInviteMessageID(ctx context.Context, invite InviteEntry, messageID string) error {
-	service, err := serviceFromContext(ctx)
-	if err != nil {
-		return err
-	}
-	return service.setInviteMessageID(ctx, invite, messageID)
-}
-
 func (s *Service) setInviteMessageID(ctx context.Context, invite InviteEntry, messageID string) error {
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Update(ctx, invite.Key, []update.Update{update.ByFieldName("messageID", messageID)})
