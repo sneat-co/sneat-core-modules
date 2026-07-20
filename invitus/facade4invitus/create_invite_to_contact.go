@@ -64,18 +64,63 @@ func CreateOrReuseInviteToContact(
 	response CreateInviteResponse,
 	err error,
 ) {
+	if err = validateCreateOrReuseInviteToContactArgs(ctx, request, getRemoteClientInfo); err != nil {
+		return
+	}
+	service, err := serviceFromContext(ctx)
+	if err != nil {
+		return response, err
+	}
+	return service.createOrReuseInviteToContact(ctx, request, getRemoteClientInfo)
+}
+
+// CreateOrReuseInviteToContact creates or reuses an invitation using the
+// service's explicit DB and delivery dependencies.
+func (s *Service) CreateOrReuseInviteToContact(
+	ctx facade.ContextWithUser,
+	request InviteContactRequest,
+	getRemoteClientInfo func() dbmodels.RemoteClientInfo,
+) (
+	response CreateInviteResponse,
+	err error,
+) {
+	if err = validateCreateOrReuseInviteToContactArgs(ctx, request, getRemoteClientInfo); err != nil {
+		return
+	}
+	return s.createOrReuseInviteToContact(ctx, request, getRemoteClientInfo)
+}
+
+func validateCreateOrReuseInviteToContactArgs(
+	ctx facade.ContextWithUser,
+	request InviteContactRequest,
+	getRemoteClientInfo func() dbmodels.RemoteClientInfo,
+) error {
 	if ctx == nil {
 		panic("argument 'ctx' cannot be nil")
 	}
 	if getRemoteClientInfo == nil {
 		panic("argument 'getRemoteClientInfo' cannot be nil")
 	}
-	if err = request.Validate(); err != nil {
-		err = validation.NewErrBadRequestFieldValue("request", fmt.Sprintf("invalid InviteContactRequest: %v", err))
-		return
+	if err := request.Validate(); err != nil {
+		return validation.NewErrBadRequestFieldValue("request", fmt.Sprintf("invalid InviteContactRequest: %v", err))
+	}
+	return nil
+}
+
+func (s *Service) createOrReuseInviteToContact(
+	ctx facade.ContextWithUser,
+	request InviteContactRequest,
+	getRemoteClientInfo func() dbmodels.RemoteClientInfo,
+) (
+	response CreateInviteResponse,
+	err error,
+) {
+	if s.contactusAccess == nil {
+		return response, errors.New("facade4invitus: contactus access is not registered")
 	}
 
 	userID := ctx.User().GetUserID()
+	ctx = s.context(ctx)
 
 	// created tracks whether a NEW personal invite was created in the transaction
 	// below (vs. an existing active invite being reused). The invite email is sent
@@ -85,7 +130,7 @@ func CreateOrReuseInviteToContact(
 	// inside this contactus transaction (notifications-convergence Phase 4).
 	var created bool
 
-	err = contactusAccess.RunContactTx(ctx, request.ContactRequest,
+	err = s.contactusAccess.RunContactTx(ctx, request.ContactRequest,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session ContactSession) (err error) {
 			response.Space = session.Space()
 			if err = session.GetRecords(ctx, tx); err != nil {
@@ -144,16 +189,16 @@ func CreateOrReuseInviteToContact(
 		// SendInviteSms port (converged notificator SMS ChannelSender in prod);
 		// everything else keeps the existing email path. Additive.
 		if response.Invite.Data.Channel == "sms" {
-			messageID, err = sendInviteSms(ctx, response.Invite)
+			messageID, err = s.sendInviteSMS(ctx, inviteToSendFromEntry(response.Invite))
 		} else {
-			messageID, err = sendInviteEmail(ctx, response.Invite)
+			messageID, err = s.sendInviteEmail(ctx, inviteToSendFromEntry(response.Invite))
 		}
 		if err != nil {
 			err = fmt.Errorf("%s: %w", FailedToSendEmail, err)
 			return
 		}
 		response.Invite.Data.MessageID = messageID
-		if err = setInviteMessageID(ctx, response.Invite, messageID); err != nil {
+		if err = s.setInviteMessageID(ctx, response.Invite, messageID); err != nil {
 			err = fmt.Errorf("failed to persist invite messageID: %w", err)
 			return
 		}
@@ -161,16 +206,8 @@ func CreateOrReuseInviteToContact(
 	return
 }
 
-// setInviteMessageID persists the delivery message id onto the invite record in
-// its own transaction. Used by the post-transaction invite-send path (the send
-// no longer runs inside the invite-creation transaction, see
-// CreateOrReuseInviteToContact).
-func setInviteMessageID(ctx context.Context, invite InviteEntry, messageID string) error {
-	db, err := facade.GetSneatDB(ctx)
-	if err != nil {
-		return err
-	}
-	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+func (s *Service) setInviteMessageID(ctx context.Context, invite InviteEntry, messageID string) error {
+	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Update(ctx, invite.Key, []update.Update{update.ByFieldName("messageID", messageID)})
 	})
 }

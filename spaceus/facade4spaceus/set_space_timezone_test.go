@@ -40,13 +40,10 @@ func newValidSpaceDbo(userIDs []string) *dbo4spaceus.SpaceDbo {
 func setupMockDBForSetSpaceTimezone(
 	t *testing.T,
 	spaceDbo *dbo4spaceus.SpaceDbo,
-) {
+) dal.DB {
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	mockDB := mock_dal.NewMockDB(ctrl)
-	facade.GetSneatDB = func(ctx context.Context) (dal.DB, error) {
-		return mockDB, nil
-	}
 
 	mockDB.EXPECT().
 		RunReadwriteTransaction(gomock.Any(), gomock.Any()).
@@ -70,6 +67,7 @@ func setupMockDBForSetSpaceTimezone(
 				}).AnyTimes()
 			return worker(ctx, tx)
 		})
+	return mockDB
 }
 
 func TestSetSpaceTimezone_nil_ctx_panics(t *testing.T) {
@@ -101,12 +99,12 @@ func TestSetSpaceTimezone_empty_spaceID_returns_error(t *testing.T) {
 }
 
 func TestSetSpaceTimezone_member_sets_timezone(t *testing.T) {
-	ctx := facade.NewContextWithUserID(context.Background(), testUserID)
 	loc, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
 
 	spaceDbo := newValidSpaceDbo([]string{testUserID})
-	setupMockDBForSetSpaceTimezone(t, spaceDbo)
+	mockDB := setupMockDBForSetSpaceTimezone(t, spaceDbo)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), mockDB), testUserID)
 
 	space, err := SetSpaceTimezone(ctx, testSpaceID, loc)
 	require.NoError(t, err)
@@ -117,7 +115,6 @@ func TestSetSpaceTimezone_member_sets_timezone(t *testing.T) {
 
 func TestSetSpaceTimezone_non_member_rejected(t *testing.T) {
 	const otherUserID = "other_user"
-	ctx := facade.NewContextWithUserID(context.Background(), otherUserID)
 	loc, err := time.LoadLocation("Europe/Paris")
 	require.NoError(t, err)
 
@@ -125,9 +122,6 @@ func TestSetSpaceTimezone_non_member_rejected(t *testing.T) {
 	spaceDbo := newValidSpaceDbo([]string{testUserID})
 	ctrl := gomock.NewController(t)
 	mockDB := mock_dal.NewMockDB(ctrl)
-	facade.GetSneatDB = func(ctx context.Context) (dal.DB, error) {
-		return mockDB, nil
-	}
 	mockDB.EXPECT().
 		RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
@@ -146,6 +140,7 @@ func TestSetSpaceTimezone_non_member_rejected(t *testing.T) {
 			return worker(ctx, tx)
 		})
 
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), mockDB), otherUserID)
 	_, err = SetSpaceTimezone(ctx, testSpaceID, loc)
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, facade.ErrUnauthorized), "expected ErrUnauthorized, got: %v", err)

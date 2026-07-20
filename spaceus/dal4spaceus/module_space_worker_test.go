@@ -29,7 +29,6 @@ func (fooModuleSpaceData) Validate() error {
 
 func TestRunModuleSpaceWorker(t *testing.T) {
 	const userID = "user1"
-	ctxWithUser := facade.NewContextWithUserID(context.Background(), userID)
 	request := dto4spaceus.SpaceRequest{SpaceID: "space1"}
 	const moduleID = "test_module"
 	assertTxWorker := func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *ModuleSpaceWorkerParams[*fooModuleSpaceData]) (err error) {
@@ -43,7 +42,7 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 		assert.NotNil(t, params.SpaceModuleEntry.Record.Data())
 		return nil
 	}
-	facade.GetSneatDB = func(ctx context.Context) (dal.DB, error) {
+	provider := func(ctx context.Context) (dal.DB, error) {
 		ctrl := gomock.NewController(t)
 		db := mock_dal.NewMockDB(ctrl)
 		isContextWithUser := gomock.Cond(func(ctx context.Context) bool {
@@ -115,6 +114,7 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 		})
 		return db, nil
 	}
+	ctxWithUser := facade.NewContextWithUserID(facade.WithSneatDBProvider(context.Background(), provider), userID)
 	err := RunModuleSpaceWorkerWithUserCtx(ctxWithUser, request.SpaceID, moduleID, new(fooModuleSpaceData), assertTxWorker)
 	assert.Nil(t, err)
 	//type args[ModuleDbo SpaceModuleDbo] struct {

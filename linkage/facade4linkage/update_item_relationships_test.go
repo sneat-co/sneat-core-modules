@@ -24,10 +24,6 @@ func TestUpdateItemRelationships(t *testing.T) {
 	const collection1ID = "collection_1"
 	const module1ID = "module_1"
 
-	facade.GetSneatDB = func(ctx context.Context) (dal.DB, error) {
-		return nil, nil
-	}
-
 	tests := []struct {
 		name      string
 		args      args
@@ -39,7 +35,9 @@ func TestUpdateItemRelationships(t *testing.T) {
 			name:      "should_update_contact_with_reciprocal_role",
 			wantPanic: true, // TODO: Fix this test
 			args: args{
-				ctx: facade.NewContextWithUserID(context.Background(), "123"),
+				ctx: facade.NewContextWithUserID(facade.WithSneatDBProvider(context.Background(), func(context.Context) (dal.DB, error) {
+					return nil, nil
+				}), "123"),
 				request: dto4linkage.UpdateItemRequest{
 					SpaceRequest: dto4spaceus.SpaceRequest{
 						SpaceID: space1ID,

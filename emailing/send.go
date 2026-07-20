@@ -9,24 +9,28 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 	"github.com/sneat-co/sneat-core-modules/common4all"
 	"github.com/sneat-co/sneat-go-core/emails"
-	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/i18n"
 )
 
 func CreateEmailRecordAndQueueForSending(ctx context.Context, emailEntity *models4auth.EmailData) (id int64, err error) {
+	service, err := serviceFromContext(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return service.CreateEmailRecordAndQueueForSending(ctx, emailEntity)
+}
+
+// CreateEmailRecordAndQueueForSending persists and schedules an email using the service dependencies.
+func (s *Service) CreateEmailRecordAndQueueForSending(ctx context.Context, emailEntity *models4auth.EmailData) (id int64, err error) {
 	var email models4auth.Email
 
-	var db dal.DB
-	if db, err = facade.GetSneatDB(ctx); err != nil {
-		return
-	}
-	if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		emailEntity.Status = "queued"
 		if email, err = common4all.Email.InsertEmail(ctx, tx, emailEntity); err != nil {
 			err = fmt.Errorf("%w: Failed to insert EmailAddress record", err)
 			return err
 		}
-		if err = DelaySendEmail(ctx, email.ID); err != nil {
+		if err = s.delaySendEmail(ctx, email.ID); err != nil {
 			err = fmt.Errorf("%w: Failed to delay sending", err)
 		}
 		return err
@@ -47,16 +51,21 @@ func GetEmailHtml(ctx context.Context, translator i18n.SingleLocaleTranslator, t
 	return buffer.String(), err
 }
 
-var GetEmailClient = func(_ context.Context) (emails.Client, error) {
-	panic("GetEmailClient is not initialized")
+func SendEmail(ctx context.Context, email emails.Email) (messageID string, err error) {
+	return sendEmail(ctx, GetEmailClient, email)
 }
 
-func SendEmail(ctx context.Context, email emails.Email) (messageID string, err error) {
+// SendEmail sends an email using the service client provider.
+func (s *Service) SendEmail(ctx context.Context, email emails.Email) (messageID string, err error) {
+	return sendEmail(ctx, s.emailClientProvider, email)
+}
+
+func sendEmail(ctx context.Context, provider EmailClientProvider, email emails.Email) (messageID string, err error) {
 	if email.Text == "" && email.HTML == "" {
 		panic(`email.Text == "" && email.HTML == ""`)
 	}
 	var emailClient emails.Client
-	emailClient, err = GetEmailClient(ctx)
+	emailClient, err = provider(ctx)
 	if err != nil {
 		return "", err
 	}

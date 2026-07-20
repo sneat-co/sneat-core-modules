@@ -79,9 +79,7 @@ func TestSpaceWorkerParams_GetRecords_SystemSpaceSkipsMembership(t *testing.T) {
 func TestRunModuleSpaceWorkerWithUserCtx_SystemSpaceRejectsUnauthenticated(t *testing.T) {
 	const spaceID coretypes.SpaceID = "games"
 	const moduleID = "test_module"
-	ctxNoUser := facade.NewContextWithUser(context.Background(), nil)
-
-	facade.GetSneatDB = func(ctx context.Context) (dal.DB, error) {
+	provider := func(ctx context.Context) (dal.DB, error) {
 		ctrl := gomock.NewController(t)
 		db := mock_dal.NewMockDB(ctrl)
 		// The space is loaded outside the transaction; mark it as a System space.
@@ -95,6 +93,7 @@ func TestRunModuleSpaceWorkerWithUserCtx_SystemSpaceRejectsUnauthenticated(t *te
 		// rejected before any transaction starts (no EXPECT() registered for it).
 		return db, nil
 	}
+	ctxNoUser := facade.NewContextWithUser(facade.WithSneatDBProvider(context.Background(), provider), nil)
 
 	worker := func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *ModuleSpaceWorkerParams[*fooModuleSpaceData]) error {
 		return nil

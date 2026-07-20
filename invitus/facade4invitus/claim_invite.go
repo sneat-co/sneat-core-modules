@@ -48,16 +48,18 @@ func (v *ClaimInviteRequest) Validate() error {
 }
 
 func ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite InviteEntry, err error) {
-	invite = NewInviteEntry(r.InviteID)
-
-	var db dal.DB
-
-	if db, err = facade.GetSneatDB(ctx); err != nil {
+	service, err := serviceFromContext(ctx)
+	if err != nil {
 		return
 	}
+	return service.ClaimInvite(ctx, r)
+}
+
+func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite InviteEntry, err error) {
+	invite = NewInviteEntry(r.InviteID)
 	now := time.Now()
 	userID := ctx.User().GetUserID()
-	if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		if err = tx.Get(ctx, invite.Record); err != nil {
 			return
 		}

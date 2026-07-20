@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func seedNamedTxn(t *testing.T, db dal.DB, userID, txID, chargeID string, amount int) {
@@ -28,8 +28,7 @@ func seedNamedTxn(t *testing.T, db dal.DB, userID, txID, chargeID string, amount
 func TestGetUserTransaction(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	seedNamedTxn(t, db, "u1", "tx1", "pi_9", 1050)
-	defer withDB(db, nil)()
-	fctx := facade.NewContextWithUserID(context.Background(), "u1")
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
 
 	got, err := GetUserTransaction(fctx, "tx1")
 	if err != nil {
@@ -41,8 +40,7 @@ func TestGetUserTransaction(t *testing.T) {
 }
 
 func TestGetUserTransaction_DBError(t *testing.T) {
-	defer withDB(nil, errors.New("no db"))()
-	fctx := facade.NewContextWithUserID(context.Background(), "u1")
+	fctx := facade.NewContextWithUserID(withDB(nil, errors.New("no db")), "u1")
 	if _, err := GetUserTransaction(fctx, "tx1"); err == nil {
 		t.Fatal("want db error")
 	}
@@ -51,8 +49,7 @@ func TestGetUserTransaction_DBError(t *testing.T) {
 func TestMarkTransactionRefunded(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	seedNamedTxn(t, db, "u1", "tx1", "pi_9", 1050)
-	defer withDB(db, nil)()
-	fctx := facade.NewContextWithUserID(context.Background(), "u1")
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
 
 	at := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
 	if err := MarkTransactionRefunded(fctx, "tx1", at); err != nil {
@@ -69,16 +66,14 @@ func TestMarkTransactionRefunded(t *testing.T) {
 
 func TestMarkTransactionRefunded_NotFound(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
-	defer withDB(db, nil)()
-	fctx := facade.NewContextWithUserID(context.Background(), "u1")
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
 	if err := MarkTransactionRefunded(fctx, "ghost", time.Now()); err == nil {
 		t.Fatal("want not-found error")
 	}
 }
 
 func TestMarkTransactionRefunded_DBError(t *testing.T) {
-	defer withDB(nil, errors.New("no db"))()
-	fctx := facade.NewContextWithUserID(context.Background(), "u1")
+	fctx := facade.NewContextWithUserID(withDB(nil, errors.New("no db")), "u1")
 	if err := MarkTransactionRefunded(fctx, "tx1", time.Now()); err == nil {
 		t.Fatal("want db error")
 	}

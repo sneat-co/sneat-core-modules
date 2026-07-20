@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 	"github.com/sneat-co/sneat-core-modules/common4all"
 	"github.com/sneat-co/sneat-core-modules/core/queues"
 	"github.com/sneat-co/sneat-go-core/emails"
-	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/delaying"
 	"github.com/strongo/logus"
 )
@@ -25,16 +23,19 @@ func DelaySendEmail(ctx context.Context, id int64) error {
 var ErrEmailIsInWrongStatus = errors.New("email is already sending or sent")
 
 func delayedSendEmail(ctx context.Context, id int64) (err error) {
+	service, err := serviceFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	return service.delayedSendEmail(ctx, id)
+}
+
+func (s *Service) delayedSendEmail(ctx context.Context, id int64) (err error) {
 	logus.Debugf(ctx, "delayedSendEmail(%v)", id)
 
 	var email models4auth.Email
 
-	var db dal.DB
-	if db, err = facade.GetSneatDB(ctx); err != nil {
-		return err
-	}
-
-	if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		if email, err = common4all.Email.GetEmailByID(ctx, tx, id); err != nil {
 			return err
 		}
@@ -64,10 +65,11 @@ func delayedSendEmail(ctx context.Context, id int64) (err error) {
 		Text:    email.Data.BodyText,
 		HTML:    email.Data.BodyHtml,
 	}
-	if sentMessageID, err = SendEmail(ctx, emailMessage); err != nil {
-		logus.Errorf(ctx, "Failed to send email: %v", err)
+	if sentMessageID, err = s.SendEmail(ctx, emailMessage); err != nil {
+		sendErr := err
+		logus.Errorf(ctx, "Failed to send email: %v", sendErr)
 
-		if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 			if email, err = common4all.Email.GetEmailByID(ctx, tx, id); err != nil {
 				return err
 			}
@@ -75,7 +77,7 @@ func delayedSendEmail(ctx context.Context, id int64) (err error) {
 				return fmt.Errorf("%w: expected 'sending' got email.Status=%s", ErrEmailIsInWrongStatus, email.Data.Status)
 			}
 			email.Data.Status = "error"
-			email.Data.Error = err.Error()
+			email.Data.Error = sendErr.Error()
 			return common4all.Email.UpdateEmail(ctx, tx, email)
 		}); err != nil {
 			logus.Errorf(ctx, err.Error())
@@ -85,7 +87,7 @@ func delayedSendEmail(ctx context.Context, id int64) (err error) {
 
 	logus.Infof(ctx, "Sent email, message ContactID: %v", sentMessageID)
 
-	if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		if email, err = common4all.Email.GetEmailByID(ctx, tx, id); err != nil {
 			return err
 		}
@@ -93,7 +95,7 @@ func delayedSendEmail(ctx context.Context, id int64) (err error) {
 			return fmt.Errorf("%w: expected 'sending' got email.Status=%s", ErrEmailIsInWrongStatus, email.Data.Status)
 		}
 		email.Data.Status = "sent"
-		email.Data.DtSent = time.Now()
+		email.Data.DtSent = s.now()
 		email.Data.AwsSesMessageID = sentMessageID
 		return common4all.Email.UpdateEmail(ctx, tx, email)
 	}); err != nil {

@@ -82,10 +82,6 @@ func Test_InitUserRecord(t *testing.T) {
 
 			mockCtrl := gomock.NewController(t)
 			db := mock_dal.NewMockDB(mockCtrl)
-			facade.GetSneatDB = func(ctx context.Context) (dal.DB, error) {
-				return db, nil
-			}
-
 			db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 				DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 					isContextWithUser := gomock.Cond(func(ctx context.Context) bool {
@@ -110,7 +106,8 @@ func Test_InitUserRecord(t *testing.T) {
 			// SETUP MOCKS ENDS
 
 			// TEST CALL BEGINS
-			gotParams, err := CreateUserRecords(facade.NewContextWithUser(ctx, tt.args.user), tt.args.userToCreate, tt.args.isCreateDefaultSpaces)
+			testCtx := facade.WithSneatDB(ctx, db)
+			gotParams, err := CreateUserRecords(facade.NewContextWithUser(testCtx, tt.args.user), tt.args.userToCreate, tt.args.isCreateDefaultSpaces)
 			// TEST CALL ENDS
 
 			if (err != nil) != tt.wantErr {

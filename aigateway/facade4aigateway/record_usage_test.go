@@ -27,36 +27,30 @@ func validUsage() *dbo4aigateway.UsageDbo {
 
 func TestRecordUsage_invalidRecord(t *testing.T) {
 	// A record failing Validate never touches the DB.
-	prev := facade.GetSneatDB
-	t.Cleanup(func() { facade.GetSneatDB = prev })
-	facade.GetSneatDB = func(context.Context) (dal.DB, error) {
+	ctx := facade.WithSneatDBProvider(context.Background(), func(context.Context) (dal.DB, error) {
 		t.Fatal("GetSneatDB must not be called for an invalid record")
 		return nil, nil
-	}
+	})
 	bad := validUsage()
 	bad.Product = ""
-	if err := RecordUsage(context.Background(), bad); err == nil {
+	if err := RecordUsage(ctx, bad); err == nil {
 		t.Fatal("expected validation error")
 	}
 }
 
 func TestRecordUsage_dbError(t *testing.T) {
-	prev := facade.GetSneatDB
-	t.Cleanup(func() { facade.GetSneatDB = prev })
 	wantErr := errors.New("no db")
-	facade.GetSneatDB = func(context.Context) (dal.DB, error) { return nil, wantErr }
-	if err := RecordUsage(context.Background(), validUsage()); !errors.Is(err, wantErr) {
+	ctx := facade.WithSneatDBProvider(context.Background(), func(context.Context) (dal.DB, error) { return nil, wantErr })
+	if err := RecordUsage(ctx, validUsage()); !errors.Is(err, wantErr) {
 		t.Fatalf("got %v, want %v", err, wantErr)
 	}
 }
 
 func TestRecordUsage_insertsRecord(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	prev := facade.GetSneatDB
-	t.Cleanup(func() { facade.GetSneatDB = prev })
 
 	db := mock_dal.NewMockDB(ctrl)
-	facade.GetSneatDB = func(context.Context) (dal.DB, error) { return db, nil }
+	ctx := facade.WithSneatDB(context.Background(), db)
 
 	db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, _ ...dal.TransactionOption) error {
@@ -65,7 +59,7 @@ func TestRecordUsage_insertsRecord(t *testing.T) {
 			return worker(ctx, tx)
 		})
 
-	if err := RecordUsage(context.Background(), validUsage()); err != nil {
+	if err := RecordUsage(ctx, validUsage()); err != nil {
 		t.Fatalf("RecordUsage: %v", err)
 	}
 }

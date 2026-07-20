@@ -7,7 +7,6 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
-	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 type inviteFields struct {
@@ -23,17 +22,21 @@ func WithInlineMessageID(inlineMessageID string) InviteFieldArg {
 }
 
 func SetInviteStatus(ctx context.Context, inviteID string, currentStatus, newStatus dbo4invitus.InviteStatus, fields ...InviteFieldArg) (invite InviteEntry, err error) {
-	invite = NewInviteEntry(inviteID)
-	var db dal.DB
-	if db, err = facade.GetSneatDB(ctx); err != nil {
+	service, err := serviceFromContext(ctx)
+	if err != nil {
 		return
 	}
+	return service.SetInviteStatus(ctx, inviteID, currentStatus, newStatus, fields...)
+}
+
+func (s *Service) SetInviteStatus(ctx context.Context, inviteID string, currentStatus, newStatus dbo4invitus.InviteStatus, fields ...InviteFieldArg) (invite InviteEntry, err error) {
+	invite = NewInviteEntry(inviteID)
 	args := new(inviteFields)
 	for _, arg := range fields {
 		arg(args)
 	}
 
-	if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		if err = tx.Get(ctx, invite.Record); err != nil {
 			return err
 		}
