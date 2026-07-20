@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
@@ -32,7 +32,7 @@ func withDB(db dal.DB, err error) func() {
 }
 
 func TestListUserTransactions_NewestFirstAndLimit(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	base := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
 	seedTxn(t, db, "u1", 100, base)
 	seedTxn(t, db, "u1", 200, base.Add(time.Minute))
@@ -61,7 +61,7 @@ func TestListUserTransactions_NewestFirstAndLimit(t *testing.T) {
 }
 
 func TestListUserTransactions_Empty(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	defer withDB(db, nil)()
 	fctx := facade.NewContextWithUserID(context.Background(), "u-none")
 	got, err := ListUserTransactions(fctx, 10)
@@ -93,7 +93,7 @@ func (d faultyQueryDB) ExecuteQueryToRecordsReader(context.Context, dal.Query) (
 }
 
 func TestListUserTransactions_QueryError(t *testing.T) {
-	defer withDB(faultyQueryDB{DB: dalgo2memory.NewDB(), err: errors.New("query boom")}, nil)()
+	defer withDB(faultyQueryDB{DB: sneatcoretesting.NewMemoryDB(), err: errors.New("query boom")}, nil)()
 	fctx := facade.NewContextWithUserID(context.Background(), "u1")
 	if _, err := ListUserTransactions(fctx, 0); err == nil {
 		t.Fatal("want query error")

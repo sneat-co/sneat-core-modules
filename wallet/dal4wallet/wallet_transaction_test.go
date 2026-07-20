@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 )
@@ -45,7 +45,7 @@ func TestNewTransactionEntry_RoundTrip(t *testing.T) {
 
 	// Insert then Get so the record is in a "retrieved" state, then adapt it back
 	// into a typed entry (NewTransactionEntryFromRecord is for loaded records).
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	ctx := context.Background()
 	if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Insert(ctx, entry.Record)
