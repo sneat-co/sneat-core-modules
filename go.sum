@@ -51,6 +51,8 @@ github.com/sneat-co/sneat-go-core v0.60.0 h1:YJ1VP1zeN9MMbdYIESD4y83tEof9ydYOTkx
 github.com/sneat-co/sneat-go-core v0.60.0/go.mod h1:fXBW2soDSslovEmCxECMfeFdA8RAnITPMjEY9xJpn8A=
 github.com/sneat-co/sneat-go-core v0.60.2 h1:xJDhFsOmIWkgZR8+vppAUWS8xyVhmQNwHZDGS13TfMY=
 github.com/sneat-co/sneat-go-core v0.60.2/go.mod h1:PmFzv71ciI4QQkKrzw9RgePRToXMoLYphtZZSHrG1Xw=
+github.com/sneat-co/sneat-go-core v0.60.3 h1:S/rc0Em28U8HcgcsxpvnsuvcEI3Bk2Z5BFYnJf7kFos=
+github.com/sneat-co/sneat-go-core v0.60.3/go.mod h1:PmFzv71ciI4QQkKrzw9RgePRToXMoLYphtZZSHrG1Xw=
 github.com/sneat-co/sneat-translations v0.9.0 h1:S15JibDkveOzDZ/maHstmJiI1uQsC/4L9cH9GgGLdjw=
 github.com/sneat-co/sneat-translations v0.9.0/go.mod h1:iH8ZVGWCGlWv5sIwnp1CEMp/+56pook6w/CNCgrrvXk=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
