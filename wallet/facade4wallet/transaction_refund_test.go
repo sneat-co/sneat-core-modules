@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
@@ -26,7 +26,7 @@ func seedNamedTxn(t *testing.T, db dal.DB, userID, txID, chargeID string, amount
 }
 
 func TestGetUserTransaction(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	seedNamedTxn(t, db, "u1", "tx1", "pi_9", 1050)
 	defer withDB(db, nil)()
 	fctx := facade.NewContextWithUserID(context.Background(), "u1")
@@ -49,7 +49,7 @@ func TestGetUserTransaction_DBError(t *testing.T) {
 }
 
 func TestMarkTransactionRefunded(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	seedNamedTxn(t, db, "u1", "tx1", "pi_9", 1050)
 	defer withDB(db, nil)()
 	fctx := facade.NewContextWithUserID(context.Background(), "u1")
@@ -68,7 +68,7 @@ func TestMarkTransactionRefunded(t *testing.T) {
 }
 
 func TestMarkTransactionRefunded_NotFound(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	defer withDB(db, nil)()
 	fctx := facade.NewContextWithUserID(context.Background(), "u1")
 	if err := MarkTransactionRefunded(fctx, "ghost", time.Now()); err == nil {

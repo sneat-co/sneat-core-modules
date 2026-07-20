@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
@@ -38,7 +38,7 @@ func TestDirectPaymentRequest_Validate(t *testing.T) {
 }
 
 func TestRecordDirectPayment_PublicAPI(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 500)
 	orig := dal4userus.RunUserWorker
 	defer func() { dal4userus.RunUserWorker = orig }()
@@ -68,7 +68,7 @@ func TestRecordDirectPayment_PublicAPI(t *testing.T) {
 }
 
 func TestRecordDirectPaymentTx_InsertMultiError(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 500)
 	boom := errors.New("insertmulti boom")
 	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -82,7 +82,7 @@ func TestRecordDirectPaymentTx_InsertMultiError(t *testing.T) {
 }
 
 func TestRecordDirectPaymentTx_InsertsLinkedPair(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 500)
 	req := DirectPaymentRequest{
 		Operation:   "donation",

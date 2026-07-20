@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -94,7 +94,7 @@ func TestWalletMoveRequest_validate(t *testing.T) {
 }
 
 func TestWalletMove_DebitSuccess(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	bal, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1", Operation: "stake-hold"}, moveSpend, nil)
 	if err != nil {
@@ -106,7 +106,7 @@ func TestWalletMove_DebitSuccess(t *testing.T) {
 }
 
 func TestWalletMove_CreditSuccess_NilWalletMap(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "", 0) // no wallet map at all
 	bal, err := runWorker(t, db, params, WalletMoveRequest{Currency: "XTR", Amount: 50, IdempotencyKey: "settle:c1", Operation: "stake-refund"}, moveCredit, nil)
 	if err != nil {
@@ -121,7 +121,7 @@ func TestWalletMove_DoesNotTouchCashIn(t *testing.T) {
 	// The withdrawal ceiling (CashIn) must reflect only real top-ups — never
 	// internal spend/credit. Seed a wallet with CashIn and confirm Spend/Credit
 	// leave it untouched.
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	item := params.User.Data.Wallet["EUR"]
 	item.CashIn = 1000
@@ -139,7 +139,7 @@ func TestWalletMove_DoesNotTouchCashIn(t *testing.T) {
 }
 
 func TestWalletMove_InsufficientFunds(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 100)
 	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1"}, moveSpend, nil)
 	if !errors.Is(err, ErrInsufficientFunds) {
@@ -151,7 +151,7 @@ func TestWalletMove_InsufficientFunds(t *testing.T) {
 }
 
 func TestWalletMove_Withdraw_Success(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	item := params.User.Data.Wallet["EUR"]
 	item.CashIn = 1000 // paid in €10 → fully withdrawable
@@ -171,7 +171,7 @@ func TestWalletMove_Withdraw_Success(t *testing.T) {
 }
 
 func TestWalletMove_Withdraw_InsufficientBalance(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 100)
 	item := params.User.Data.Wallet["EUR"]
 	item.CashIn = 1000 // plenty paid in, but only €1 spendable
@@ -184,7 +184,7 @@ func TestWalletMove_Withdraw_InsufficientBalance(t *testing.T) {
 }
 
 func TestWalletMove_Withdraw_ExceedsPaidIn(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000) // €10 spendable (e.g. incl. winnings)
 	item := params.User.Data.Wallet["EUR"]
 	item.CashIn = 500 // but only €5 was ever paid in
@@ -201,7 +201,7 @@ func TestWalletMove_Withdraw_ExceedsPaidIn(t *testing.T) {
 }
 
 func TestWalletMove_Withdraw_IdempotentReplay(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	item := params.User.Data.Wallet["EUR"]
 	item.CashIn = 1000
@@ -219,7 +219,7 @@ func TestWalletMove_Withdraw_IdempotentReplay(t *testing.T) {
 }
 
 func TestWalletMove_IdempotentReplay(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	req := WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1", Operation: "stake-hold"}
 	if _, err := runWorker(t, db, params, req, moveSpend, nil); err != nil {
@@ -237,7 +237,7 @@ func TestWalletMove_IdempotentReplay(t *testing.T) {
 }
 
 func TestWalletMove_ExistsError(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	boom := errors.New("exists boom")
 	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
@@ -250,7 +250,7 @@ func TestWalletMove_ExistsError(t *testing.T) {
 }
 
 func TestWalletMove_TransactionInsertError(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
 		func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
@@ -262,7 +262,7 @@ func TestWalletMove_TransactionInsertError(t *testing.T) {
 }
 
 func TestWalletMove_IdempotencyInsertError(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
 		func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
@@ -276,7 +276,7 @@ func TestWalletMove_IdempotencyInsertError(t *testing.T) {
 // --- public API (SpendFromUserWallet / CreditUserWallet / applyWalletMove) ---
 
 func TestPublicAPI_SpendAndCredit(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	orig := dal4userus.RunUserWorker
 	defer func() { dal4userus.RunUserWorker = orig }()
@@ -297,7 +297,7 @@ func TestPublicAPI_SpendAndCredit(t *testing.T) {
 }
 
 func TestPublicAPI_Withdraw(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000) // €10 spendable...
 	item := params.User.Data.Wallet["EUR"]
 	item.CashIn = 600 // ...but only €6 was ever paid in (the rest is winnings)

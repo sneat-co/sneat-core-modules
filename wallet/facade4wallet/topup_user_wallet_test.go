@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
@@ -46,7 +46,7 @@ func runTopup(t *testing.T, db dal.DB, params *dal4userus.UserWorkerParams, req 
 }
 
 func TestTopupWorker_CreditsAndDedups(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "", 0) // nil wallet → init path
 
 	_, bal, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 250, PaymentProviderChargeID: "pp1"})
@@ -66,7 +66,7 @@ func TestTopupWorker_CreditsAndDedups(t *testing.T) {
 }
 
 func TestTopupWorker_AccumulatesCashIn(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "", 0)
 	if _, _, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 250, PaymentProviderChargeID: "pp1"}); err != nil {
 		t.Fatalf("first topup: %v", err)
@@ -81,7 +81,7 @@ func TestTopupWorker_AccumulatesCashIn(t *testing.T) {
 }
 
 func TestTopupWorker_BotPlatform(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	// BotPlatform set without BotCode → error.
 	params := seedParams("u1", "EUR", 0)
 	if _, _, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp1", BotPlatform: "telegram"}); err == nil {
@@ -102,7 +102,7 @@ func TestTopupWorker_BotPlatform(t *testing.T) {
 func TestTopupWorker_ErrorBranches(t *testing.T) {
 	ctx := context.Background()
 	run := func(userID string, ftx func(dal.ReadwriteTransaction) dal.ReadwriteTransaction, req TopupUserWalletRequest) error {
-		db := dalgo2memory.NewDB()
+		db := sneatcoretesting.NewMemoryDB()
 		p := seedParams(userID, "EUR", 0)
 		return db.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 			_, _, e := topupUserWalletTxWorker(facade.NewContextWithUserID(c, userID), ftx(tx), p, req)
@@ -130,7 +130,7 @@ func TestTopupWorker_ErrorBranches(t *testing.T) {
 }
 
 func TestTopupWorker_BotChargeAlreadyProcessed(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	req := TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "ppX", BotPlatform: "telegram", BotCode: "bot"}
 	if _, _, err := runTopup(t, db, seedParams("ua", "EUR", 0), req); err != nil {
 		t.Fatalf("first bot topup: %v", err)
@@ -143,7 +143,7 @@ func TestTopupWorker_BotChargeAlreadyProcessed(t *testing.T) {
 }
 
 func TestTopupUserWallet_PublicAPI(t *testing.T) {
-	db := dalgo2memory.NewDB()
+	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 0)
 	orig := dal4userus.RunUserWorker
 	defer func() { dal4userus.RunUserWorker = orig }()
