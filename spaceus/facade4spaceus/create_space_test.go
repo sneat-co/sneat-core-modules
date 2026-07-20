@@ -23,15 +23,10 @@ import (
 func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 	ctx := context.Background()
 	user := facade.NewUserContext("TestUser")
-	ctxWithUser := facade.NewContextWithUser(ctx, user)
 
-	setupMockDb := func(insertMultiTimes int) {
+	setupMockDb := func(insertMultiTimes int) facade.ContextWithUser {
 		mockCtrl := gomock.NewController(t)
 		db := mock_dal.NewMockDB(mockCtrl)
-		facade.GetSneatDB = func(ctx context.Context) (dal.DB, error) {
-			return db, nil
-		}
-
 		tx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		assertContextWithDeadLine := gomock.Cond(func(x context.Context) bool {
 			_, ok := x.Deadline()
@@ -79,13 +74,11 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 			return worker(ctx, tx)
 		}).AnyTimes()
 
-		facade.GetSneatDB = func(ctx context.Context) (dal.DB, error) {
-			return db, nil
-		}
+		return facade.NewContextWithUser(facade.WithSneatDB(ctx, db), user)
 	}
 
 	t.Run("error on bad request", func(t *testing.T) {
-		setupMockDb(0)
+		ctxWithUser := setupMockDb(0)
 		fakeContributor := &fakeContactusSpaceContributor{}
 		RegisterContactusSpaceContributor(fakeContributor)
 		result, err := CreateSpace(ctxWithUser, dto4spaceus.CreateSpaceRequest{})
@@ -95,7 +88,7 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 	})
 
 	t.Run("user's 1st space", func(t *testing.T) {
-		setupMockDb(1)
+		ctxWithUser := setupMockDb(1)
 		fakeContributor := &fakeContactusSpaceContributor{}
 		RegisterContactusSpaceContributor(fakeContributor)
 

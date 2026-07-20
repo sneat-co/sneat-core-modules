@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -89,13 +88,24 @@ func GetSpaceJoinInfo(ctx context.Context, request JoinInfoRequest) (response Jo
 	if err = request.Validate(); err != nil {
 		return
 	}
-	var db dal.DB
-	if db, err = facade.GetSneatDB(ctx); err != nil {
+	service, err := serviceFromContext(ctx)
+	if err != nil {
 		return
 	}
+	return service.getSpaceJoinInfo(ctx, request)
+}
+
+func (s *Service) GetSpaceJoinInfo(ctx context.Context, request JoinInfoRequest) (response JoinInfoResponse, err error) {
+	if err = request.Validate(); err != nil {
+		return
+	}
+	return s.getSpaceJoinInfo(ctx, request)
+}
+
+func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest) (response JoinInfoResponse, err error) {
 
 	var inviteDbo *dbo4invitus.InviteDbo
-	inviteDbo, _, err = GetInviteByID(ctx, db, request.InviteID)
+	inviteDbo, _, err = GetInviteByID(ctx, s.db, request.InviteID)
 	if err != nil {
 		err = fmt.Errorf("failed to get invite record by ID=%s: %w", request.InviteID, err)
 		return
@@ -114,7 +124,7 @@ func GetSpaceJoinInfo(ctx context.Context, request JoinInfoRequest) (response Jo
 	}
 	var memberBrief *briefs4contactus.ContactBrief
 	if inviteDbo.To.ContactID != "" {
-		if memberBrief, err = contactusAccess.GetSpaceMemberContactBrief(ctx, db, inviteDbo.SpaceID, inviteDbo.To.ContactID); err != nil {
+		if memberBrief, err = contactusAccess.GetSpaceMemberContactBrief(ctx, s.db, inviteDbo.SpaceID, inviteDbo.To.ContactID); err != nil {
 			err = fmt.Errorf("failed to get space member's contact record: %w", err)
 			return
 		}

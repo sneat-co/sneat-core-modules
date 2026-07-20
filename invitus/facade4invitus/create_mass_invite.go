@@ -31,11 +31,26 @@ func CreateMassInvite(ctx facade.ContextWithUser, request CreateMassInviteReques
 		err = errors.New("user context is required")
 		return
 	}
-	var db dal.DB
-	if db, err = facade.GetSneatDB(ctx); err != nil {
+	service, err := serviceFromContext(ctx)
+	if err != nil {
 		return
 	}
-	err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+	return service.createMassInvite(ctx, request)
+}
+
+func (s *Service) CreateMassInvite(ctx facade.ContextWithUser, request CreateMassInviteRequest) (response CreateInviteResponse, err error) {
+	if err = request.Validate(); err != nil {
+		return response, fmt.Errorf("invalid request: %w", err)
+	}
+	userCtx := ctx.User()
+	if userCtx == nil || userCtx.GetUserID() == "" {
+		return response, errors.New("user context is required")
+	}
+	return s.createMassInvite(ctx, request)
+}
+
+func (s *Service) createMassInvite(ctx facade.ContextWithUser, request CreateMassInviteRequest) (response CreateInviteResponse, err error) {
+	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		response, err = createMassInviteTx(ctx, tx, request)
 		return
 	})

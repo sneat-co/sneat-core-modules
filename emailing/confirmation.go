@@ -9,6 +9,15 @@ import (
 )
 
 func CreateConfirmationEmailAndQueueForSending(ctx context.Context, user dbo4userus.UserEntry, userEmail models4auth.UserEmailEntry) error {
+	service, err := serviceFromContext(ctx)
+	if err != nil {
+		return err
+	}
+	return service.CreateConfirmationEmailAndQueueForSending(ctx, user, userEmail)
+}
+
+// CreateConfirmationEmailAndQueueForSending builds and queues a confirmation email.
+func (s *Service) CreateConfirmationEmailAndQueueForSending(ctx context.Context, user dbo4userus.UserEntry, userEmail models4auth.UserEmailEntry) error {
 	emailEntity := &models4auth.EmailData{
 		From:    "Alex @ DebtsTracker.io <alex@debtusbot.io>",
 		To:      userEmail.ID,
@@ -29,6 +38,6 @@ We are social:
   Twitter - https://twitter.com/debtstracker
 `, user.Data.GetFullName(), userEmail.ID, userEmail.Data.ConfirmationPin()),
 	}
-	_, err := CreateEmailRecordAndQueueForSending(ctx, emailEntity)
+	_, err := s.CreateEmailRecordAndQueueForSending(ctx, emailEntity)
 	return err
 }

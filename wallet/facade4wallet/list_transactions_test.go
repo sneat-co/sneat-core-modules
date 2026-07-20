@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func seedTxn(t *testing.T, db dal.DB, userID string, amount int, at time.Time) {
@@ -25,10 +25,8 @@ func seedTxn(t *testing.T, db dal.DB, userID string, amount int, at time.Time) {
 	}
 }
 
-func withDB(db dal.DB, err error) func() {
-	orig := facade.GetSneatDB
-	facade.GetSneatDB = func(context.Context) (dal.DB, error) { return db, err }
-	return func() { facade.GetSneatDB = orig }
+func withDB(db dal.DB, err error) context.Context {
+	return facade.WithSneatDBProvider(context.Background(), func(context.Context) (dal.DB, error) { return db, err })
 }
 
 func TestListUserTransactions_NewestFirstAndLimit(t *testing.T) {
@@ -37,8 +35,7 @@ func TestListUserTransactions_NewestFirstAndLimit(t *testing.T) {
 	seedTxn(t, db, "u1", 100, base)
 	seedTxn(t, db, "u1", 200, base.Add(time.Minute))
 	seedTxn(t, db, "u1", 300, base.Add(2*time.Minute))
-	defer withDB(db, nil)()
-	fctx := facade.NewContextWithUserID(context.Background(), "u1")
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
 
 	all, err := ListUserTransactions(fctx, 0) // 0 → default limit
 	if err != nil {
@@ -62,8 +59,7 @@ func TestListUserTransactions_NewestFirstAndLimit(t *testing.T) {
 
 func TestListUserTransactions_Empty(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
-	defer withDB(db, nil)()
-	fctx := facade.NewContextWithUserID(context.Background(), "u-none")
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u-none")
 	got, err := ListUserTransactions(fctx, 10)
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -74,8 +70,7 @@ func TestListUserTransactions_Empty(t *testing.T) {
 }
 
 func TestListUserTransactions_DBError(t *testing.T) {
-	defer withDB(nil, errors.New("no db"))()
-	fctx := facade.NewContextWithUserID(context.Background(), "u1")
+	fctx := facade.NewContextWithUserID(withDB(nil, errors.New("no db")), "u1")
 	if _, err := ListUserTransactions(fctx, 0); err == nil {
 		t.Fatal("want db error")
 	}
@@ -93,8 +88,7 @@ func (d faultyQueryDB) ExecuteQueryToRecordsReader(context.Context, dal.Query) (
 }
 
 func TestListUserTransactions_QueryError(t *testing.T) {
-	defer withDB(faultyQueryDB{DB: sneatcoretesting.NewMemoryDB(), err: errors.New("query boom")}, nil)()
-	fctx := facade.NewContextWithUserID(context.Background(), "u1")
+	fctx := facade.NewContextWithUserID(withDB(faultyQueryDB{DB: sneatcoretesting.NewMemoryDB(), err: errors.New("query boom")}, nil), "u1")
 	if _, err := ListUserTransactions(fctx, 0); err == nil {
 		t.Fatal("want query error")
 	}

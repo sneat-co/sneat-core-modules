@@ -6,10 +6,17 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
-	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 func GetPendingInviteForTarget(ctx context.Context, userID, spaceID, targetType, targetID string) (invite InviteEntry, err error) {
+	service, err := serviceFromContext(ctx)
+	if err != nil {
+		return invite, err
+	}
+	return service.GetPendingInviteForTarget(ctx, userID, spaceID, targetType, targetID)
+}
+
+func (s *Service) GetPendingInviteForTarget(ctx context.Context, userID, spaceID, targetType, targetID string) (invite InviteEntry, err error) {
 	invitesCollection := dal.NewRootCollectionRef("invites", "i")
 	var q = dal.From(invitesCollection).NewQuery().
 		WhereField("fromUserID", dal.Equal, userID).
@@ -21,12 +28,8 @@ func GetPendingInviteForTarget(ctx context.Context, userID, spaceID, targetType,
 		SelectIntoRecord(func() dal.Record {
 			return dal.NewRecordWithIncompleteKey(InvitesCollection, reflect.String, new(dbo4invitus.InviteDbo))
 		})
-	var db dal.DB
-	if db, err = facade.GetSneatDB(ctx); err != nil {
-		return
-	}
 	var records []dal.Record
-	records, err = dal.ExecuteQueryAndReadAllToRecords(ctx, q, db)
+	records, err = dal.ExecuteQueryAndReadAllToRecords(ctx, q, s.db)
 	if len(records) == 1 {
 		record := records[0]
 		invite.ID = record.Key().ID.(string)
