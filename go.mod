@@ -15,7 +15,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
-	github.com/sneat-co/ext-contactus/backend v0.1.2
+	github.com/sneat-co/ext-contactus/backend v0.1.6-0.20260721215756-58026a4fbd40
 	github.com/sneat-co/sneat-go-core v0.60.4
 	github.com/sneat-co/sneat-translations v0.9.0
 	github.com/stretchr/testify v1.11.1
@@ -47,13 +47,3 @@ require (
 	gopkg.in/check.v1 v1.0.0-20201130134442-10cb98267c6c // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
-
-replace github.com/dal-go/dalgo => ../../dal-go/dalgo
-
-replace github.com/strongo/strongoapp => ../../strongo/strongoapp
-
-replace github.com/sneat-co/sneat-go-core => ../sneat-go-core
-
-replace github.com/dal-go/record => ../../dal-go/record
-
-replace github.com/sneat-co/ext-contactus/backend => ../ext-contactus/backend
