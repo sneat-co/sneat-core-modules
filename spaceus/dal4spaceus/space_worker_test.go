@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -18,7 +18,7 @@ import (
 
 func TestSpaceWorkerParams_GetRecords(t *testing.T) {
 	type args struct {
-		records []dal.Record
+		records []record.Record
 	}
 	const userID = "user1"
 	const spaceID = "space1"
@@ -62,7 +62,7 @@ func TestSpaceWorkerParams_GetRecords(t *testing.T) {
 			tx.EXPECT().
 				GetMulti(ctx, gomock.Any()).
 				Times(1).
-				Do(func(ctx context.Context, records []dal.Record) error {
+				Do(func(ctx context.Context, records []record.Record) error {
 					if tt.params.UserCtx != nil {
 						assert.Equal(t, 1, len(records))
 					} else {

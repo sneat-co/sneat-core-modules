@@ -1,17 +1,15 @@
 package models4auth
 
 import (
-	"reflect"
-
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	dalrecord "github.com/dal-go/record"
 	"github.com/strongo/strongoapp/appuser"
+	"reflect"
 )
 
 const PasswordResetKind = "PwdRst"
 
 type PasswordReset struct {
-	record.WithID[int]
+	dalrecord.WithID[int]
 	Data *PasswordResetData
 }
 
@@ -24,7 +22,7 @@ type PasswordResetData struct {
 }
 
 func NewPasswordReset(id int, data *PasswordResetData) PasswordReset {
-	var key *dal.Key
+	var key *dalrecord.Key
 	if id == 0 {
 		key = NewPasswordResetIncompleteKey()
 	} else {
@@ -34,17 +32,17 @@ func NewPasswordReset(id int, data *PasswordResetData) PasswordReset {
 		data = new(PasswordResetData)
 	}
 	return PasswordReset{
-		WithID: record.NewWithID(id, key, data),
+		WithID: dalrecord.NewWithID(id, key, data),
 		Data:   data,
 	}
 }
 
-func NewPasswordResetKey(id int) *dal.Key {
-	return dal.NewKeyWithID(PasswordResetKind, id)
+func NewPasswordResetKey(id int) *dalrecord.Key {
+	return dalrecord.NewKeyWithID(PasswordResetKind, id)
 }
 
-func NewPasswordResetIncompleteKey() *dal.Key {
-	return dal.NewIncompleteKey(PasswordResetKind, reflect.Int, nil)
+func NewPasswordResetIncompleteKey() *dalrecord.Key {
+	return dalrecord.NewIncompleteKey(PasswordResetKind, reflect.Int, nil)
 }
 
 //func (PasswordReset) Kind() string {

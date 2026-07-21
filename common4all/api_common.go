@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/pquerna/ffjson/ffjson"
 	"github.com/strongo/logus"
 	"github.com/strongo/strongoapp"
@@ -40,7 +40,7 @@ func HasError(ctx context.Context, w http.ResponseWriter, err error, entity stri
 	switch {
 	case err == nil:
 		return false
-	case dal.IsNotFound(err):
+	case record.IsNotFound(err):
 		if notFoundStatus == 0 {
 			notFoundStatus = http.StatusNotFound
 		}

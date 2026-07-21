@@ -5,6 +5,7 @@ import (
 	"reflect"
 
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 )
 
@@ -25,10 +26,10 @@ func (s *Service) GetPendingInviteForTarget(ctx context.Context, userID, spaceID
 		WhereInArrayField("targetIDs", targetID).
 		WhereField("status", dal.Equal, dbo4invitus.InviteStatusPending).
 		Limit(1).
-		SelectIntoRecord(func() dal.Record {
-			return dal.NewRecordWithIncompleteKey(InvitesCollection, reflect.String, new(dbo4invitus.InviteDbo))
+		SelectIntoRecord(func() dalrecord.Record {
+			return dalrecord.NewRecordWithIncompleteKey(InvitesCollection, reflect.String, new(dbo4invitus.InviteDbo))
 		})
-	var records []dal.Record
+	var records []dalrecord.Record
 	records, err = dal.ExecuteQueryAndReadAllToRecords(ctx, q, s.db)
 	if len(records) == 1 {
 		record := records[0]

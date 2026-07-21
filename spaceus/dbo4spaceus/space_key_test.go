@@ -1,9 +1,9 @@
 package dbo4spaceus
 
 import (
-	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 
+	"github.com/dal-go/record"
 	"reflect"
 	"testing"
 )
@@ -47,17 +47,17 @@ func TestNewSpaceKey(t *testing.T) {
 	tests := []struct {
 		name string
 		args args
-		want *dal.Key
+		want *record.Key
 	}{
 		{
 			name: "should_pass",
 			args: args{id: "TestSpace"},
-			want: dal.NewKeyWithID(SpacesCollection, "TestSpace"),
+			want: record.NewKeyWithID(SpacesCollection, "TestSpace"),
 		},
 		{
 			name: "should_pass_spot_space_id",
 			args: args{id: coretypes.SpotSpaceID("abc123")},
-			want: dal.NewKeyWithID(SpacesCollection, "spot~abc123"),
+			want: record.NewKeyWithID(SpacesCollection, "spot~abc123"),
 		},
 	}
 	for _, tt := range tests {

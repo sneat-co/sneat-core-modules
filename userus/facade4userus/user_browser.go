@@ -10,6 +10,7 @@ import (
 	"github.com/strongo/logus"
 
 	"context"
+	"github.com/dal-go/record"
 )
 
 func insertUserBrowser(ctx context.Context, data *models4auth.UserBrowserData) (userBrowser models4auth.UserBrowser, err error) {
@@ -37,7 +38,7 @@ func SaveUserBrowser(ctx context.Context, userID string, userAgent string) (user
 		return
 	}
 
-	var records []dal.Record
+	var records []record.Record
 	if records, err = dal.ExecuteQueryAndReadAllToRecords(ctx, query, db); err != nil {
 		return
 	}

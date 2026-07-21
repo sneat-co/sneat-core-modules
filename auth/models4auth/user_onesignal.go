@@ -3,7 +3,7 @@ package models4auth
 import (
 	"time"
 
-	"github.com/dal-go/dalgo/record"
+	"github.com/dal-go/record"
 )
 
 const UserOneSignalKind = "UserOneSignal"

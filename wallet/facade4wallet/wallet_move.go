@@ -5,7 +5,8 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/const4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
@@ -85,9 +86,9 @@ func (v *walletMoveIdempotencyDbo) Validate() error {
 	return v.CreatedAtField.Validate()
 }
 
-func newWalletIdempotencyKey(userID, idemKey string) *dal.Key {
+func newWalletIdempotencyKey(userID, idemKey string) *record.Key {
 	userWalletKey := dal4userus.NewUserExtKey(userID, const4wallet.ExtensionID)
-	return dal.NewKeyWithParentAndID(userWalletKey, IdempotencyKeysCollection, idemKey)
+	return record.NewKeyWithParentAndID(userWalletKey, IdempotencyKeysCollection, idemKey)
 }
 
 // SpendFromUserWallet debits req.Amount of req.Currency from the user's wallet,
@@ -201,7 +202,7 @@ func walletMoveTxWorker(
 
 	idemDbo := &walletMoveIdempotencyDbo{Kind: idemKind, Operation: req.Operation, Currency: req.Currency, Amount: req.Amount}
 	idemDbo.CreatedAt = params.Started
-	if err = tx.Insert(ctx, dal.NewRecordWithData(idemKey, idemDbo)); err != nil {
+	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idemDbo)); err != nil {
 		return 0, fmt.Errorf("failed to record wallet idempotency key: %w", err)
 	}
 	return walletItem.Balance, nil

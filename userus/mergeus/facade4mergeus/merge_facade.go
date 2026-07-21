@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/mergeus/dbo4mergeus"
 	"github.com/strongo/strongoapp/appuser"
@@ -24,9 +25,9 @@ func RegisterMergeRekeyer(r dbo4mergeus.MergeRekeyer) {
 	rekeyers = append(rekeyers, r)
 }
 
-// mergeProposalKey returns the dal.Key for a merge proposal document.
-func mergeProposalKey(userID1, userID2 string) *dal.Key {
-	return dal.NewKeyWithID(dbo4mergeus.MergeProposalsCollection, dbo4mergeus.ProposalID(userID1, userID2))
+// mergeProposalKey returns the record.Key for a merge proposal document.
+func mergeProposalKey(userID1, userID2 string) *dalrecord.Key {
+	return dalrecord.NewKeyWithID(dbo4mergeus.MergeProposalsCollection, dbo4mergeus.ProposalID(userID1, userID2))
 }
 
 // ProposeMerge creates or retrieves a merge proposal for the given pair.
@@ -56,15 +57,15 @@ func ProposeMerge(
 	ids := []string{userID1, userID2}
 	sort.Strings(ids)
 	proposalID = strings.Join(ids, ":")
-	key := dal.NewKeyWithID(dbo4mergeus.MergeProposalsCollection, proposalID)
+	key := dalrecord.NewKeyWithID(dbo4mergeus.MergeProposalsCollection, proposalID)
 
 	err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		existing := new(dbo4mergeus.MergeProposalDbo)
-		record := dal.NewRecordWithData(key, existing)
+		record := dalrecord.NewRecordWithData(key, existing)
 		if getErr := tx.Get(ctx, record); getErr == nil {
 			// Already exists — idempotent, no-op.
 			return nil
-		} else if !dal.IsNotFound(getErr) {
+		} else if !dalrecord.IsNotFound(getErr) {
 			return fmt.Errorf("failed to check for existing merge proposal: %w", getErr)
 		}
 
@@ -82,7 +83,7 @@ func ProposeMerge(
 		if valErr := proposal.Validate(); valErr != nil {
 			return fmt.Errorf("merge proposal failed validation: %w", valErr)
 		}
-		record = dal.NewRecordWithData(key, proposal)
+		record = dalrecord.NewRecordWithData(key, proposal)
 		return tx.Insert(ctx, record)
 	})
 	if err != nil {
@@ -102,7 +103,7 @@ func ConfirmMerge(
 	key := mergeProposalKey(userID1, userID2)
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		proposal := new(dbo4mergeus.MergeProposalDbo)
-		record := dal.NewRecordWithData(key, proposal)
+		record := dalrecord.NewRecordWithData(key, proposal)
 		if err := tx.Get(ctx, record); err != nil {
 			return fmt.Errorf("ConfirmMerge: failed to load proposal: %w", err)
 		}
@@ -127,7 +128,7 @@ func AbortMerge(
 	key := mergeProposalKey(userID1, userID2)
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		proposal := new(dbo4mergeus.MergeProposalDbo)
-		record := dal.NewRecordWithData(key, proposal)
+		record := dalrecord.NewRecordWithData(key, proposal)
 		if err := tx.Get(ctx, record); err != nil {
 			return fmt.Errorf("AbortMerge: failed to load proposal: %w", err)
 		}
@@ -183,7 +184,7 @@ func ExecuteMerge(
 
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		proposal := new(dbo4mergeus.MergeProposalDbo)
-		proposalRecord := dal.NewRecordWithData(proposalKey, proposal)
+		proposalRecord := dalrecord.NewRecordWithData(proposalKey, proposal)
 		if err := tx.Get(ctx, proposalRecord); err != nil {
 			return fmt.Errorf("ExecuteMerge: failed to load proposal: %w", err)
 		}
@@ -245,7 +246,7 @@ func WriteMergeAudit(
 	survivorID, mergedID string,
 	rekeyMap map[string]map[string]string,
 ) error {
-	auditKey := dal.NewKeyWithID(dbo4mergeus.MergeAuditsCollection,
+	auditKey := dalrecord.NewKeyWithID(dbo4mergeus.MergeAuditsCollection,
 		fmt.Sprintf("%s-into-%s-%d", mergedID, survivorID, time.Now().UnixNano()))
 	audit := &dbo4mergeus.MergeAuditDbo{
 		SurvivorID: survivorID,
@@ -256,7 +257,7 @@ func WriteMergeAudit(
 	if err := audit.Validate(); err != nil {
 		return fmt.Errorf("WriteMergeAudit: invalid audit record: %w", err)
 	}
-	record := dal.NewRecordWithData(auditKey, audit)
+	record := dalrecord.NewRecordWithData(auditKey, audit)
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Insert(ctx, record)
 	})

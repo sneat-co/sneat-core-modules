@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 )
 
@@ -24,6 +24,6 @@ func SaveUserOneSignal(_ context.Context, userID string, oneSignalUserID string)
 	return userOneSignal, errors.New("not implemented")
 }
 
-func NewUserOneSignalKey(oneSignalUserID string) *dal.Key {
-	return dal.NewKeyWithID(models4auth.UserOneSignalKind, oneSignalUserID)
+func NewUserOneSignalKey(oneSignalUserID string) *record.Key {
+	return record.NewKeyWithID(models4auth.UserOneSignalKind, oneSignalUserID)
 }

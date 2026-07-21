@@ -5,17 +5,18 @@ import (
 	"errors"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 )
 
-func NewUserFacebookKey(ctx context.Context, fbAppOrPageID, fbUserOrPageScopeID string) *dal.Key {
+func NewUserFacebookKey(ctx context.Context, fbAppOrPageID, fbUserOrPageScopeID string) *record.Key {
 	if fbAppOrPageID == "" {
 		panic("fbAppOrPageID is empty string")
 	}
 	if fbUserOrPageScopeID == "" {
 		panic("fbUserOrPageScopeID is empty string")
 	}
-	return dal.NewKeyWithID(models4auth.UserFacebookCollection, fbAppOrPageID+":"+fbUserOrPageScopeID)
+	return record.NewKeyWithID(models4auth.UserFacebookCollection, fbAppOrPageID+":"+fbUserOrPageScopeID)
 }
 
 type UserFacebookDalGae struct {

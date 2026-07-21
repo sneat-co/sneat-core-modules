@@ -5,7 +5,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/unsorted4auth"
 	"github.com/sneat-co/sneat-core-modules/common4all"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
@@ -34,7 +34,7 @@ func handleSignInAnonymous(ctx context.Context, w http.ResponseWriter, r *http.R
 	userEntity, err := dal4userus.GetUserByID(ctx, nil, userID)
 
 	if err != nil {
-		if dal.IsNotFound(err) {
+		if record.IsNotFound(err) {
 			common4all.ErrorAsJson(ctx, w, http.StatusBadRequest, err)
 		} else {
 			common4all.ErrorAsJson(ctx, w, http.StatusInternalServerError, err)

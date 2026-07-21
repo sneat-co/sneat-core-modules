@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/stretchr/testify/assert"
 )
@@ -23,7 +24,7 @@ type fakeExistsTx struct {
 	err           error
 }
 
-func (f *fakeExistsTx) Exists(context.Context, *dal.Key) (bool, error) {
+func (f *fakeExistsTx) Exists(context.Context, *record.Key) (bool, error) {
 	if f.err != nil {
 		return false, f.err
 	}
@@ -37,7 +38,7 @@ func (f *fakeExistsTx) Exists(context.Context, *dal.Key) (bool, error) {
 
 // TestGenerateNewSpaceModuleItemKey_HappyPath is the regression for the bug
 // where Exists reports a missing doc as (false, nil) — not a not-found error —
-// so the old `if err != nil { if dal.IsNotFound(err) … }` form never returned an
+// so the old `if err != nil { if record.IsNotFound(err) … }` form never returned an
 // id and always exhausted maxAttempts. A free key must yield a valid id.
 func TestGenerateNewSpaceModuleItemKey_HappyPath(t *testing.T) {
 	tx := &fakeExistsTx{} // no collisions: every Exists → (false, nil)
@@ -94,7 +95,7 @@ func TestGenerateNewSpaceModuleItemKey(t *testing.T) {
 		name      string
 		args      args
 		wantId    string
-		wantKey   *dal.Key
+		wantKey   *record.Key
 		wantErr   assert.ErrorAssertionFunc
 		wantPanic string
 	}{

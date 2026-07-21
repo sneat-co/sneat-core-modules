@@ -1,12 +1,11 @@
 package facade4auth
 
 import (
+	"github.com/dal-go/record"
 	"testing"
-
-	"github.com/dal-go/dalgo/dal"
 )
 
-func testStringKey(t *testing.T, expectedID string, key *dal.Key) {
+func testStringKey(t *testing.T, expectedID string, key *record.Key) {
 	if key == nil {
 		t.Error("key is nil")
 		return

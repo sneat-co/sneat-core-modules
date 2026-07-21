@@ -12,7 +12,7 @@ func TestNewUserEmailKey(t *testing.T) {
 }
 
 func TestUserEmailGaeDal_GetUserEmailByID(t *testing.T) {
-	//gaedb.Get = func(ctx context.Context, key *dal.Key, val any) error {
+	//gaedb.Get = func(ctx context.Context, key *record.Key, val any) error {
 	//	return nil
 	//}
 	t.Log("TestUserEmailGaeDal_GetUserEmailByID commented out")

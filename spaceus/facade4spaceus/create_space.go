@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
-	"github.com/dal-go/dalgo/update"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/gosimple/slug"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
@@ -29,7 +29,7 @@ type CreateSpaceParams struct {
 	UserUpdates []update.Update
 	User        dbo4userus.UserEntry
 	Space       dbo4spaceus.SpaceEntry
-	*record.WithRecordChanges
+	*dalrecord.Changes
 }
 
 // CreateSpace creates SpaceIDs record
@@ -46,14 +46,14 @@ func CreateSpace(
 	err = dal4userus.RunUserWorker(ctx, true,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) (err error) {
 			createSpaceParams = CreateSpaceParams{
-				User:              params.User,
-				WithRecordChanges: new(record.WithRecordChanges),
+				User:    params.User,
+				Changes: new(dalrecord.Changes),
 			}
 			now := time.Now()
 			if err = CreateSpaceTxWorker(ctx, tx, now, request, &createSpaceParams); err != nil {
 				return
 			}
-			if err = createSpaceParams.ApplyChanges(ctx, tx); err != nil {
+			if err = dal.ApplyChanges(ctx, tx, createSpaceParams.Changes); err != nil {
 				err = fmt.Errorf("failed to apply changes returned by CreateSpaceTxWorker(): %w", err)
 			}
 			params.UserUpdates = append(params.UserUpdates, createSpaceParams.UserUpdates...)
@@ -224,9 +224,9 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 			return "", errors.New("too many attempts to get an unique space ContactID")
 		}
 		spaceID = coretypes.SpaceID(strings.ToLower(string(spaceID)))
-		spaceKey := dal.NewKeyWithID(dbo4spaceus.SpacesCollection, spaceID)
-		spaceRecord := dal.NewRecordWithData(spaceKey, nil)
-		if err = getter.Get(ctx, spaceRecord); dal.IsNotFound(err) {
+		spaceKey := dalrecord.NewKeyWithID(dbo4spaceus.SpacesCollection, spaceID)
+		spaceRecord := dalrecord.NewRecordWithData(spaceKey, nil)
+		if err = getter.Get(ctx, spaceRecord); dalrecord.IsNotFound(err) {
 			return spaceID, nil
 		} else if err != nil {
 			return spaceID, err

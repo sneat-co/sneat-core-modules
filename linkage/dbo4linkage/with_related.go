@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/strongo/strongoapp/with"
 	"github.com/strongo/validation"
@@ -168,7 +168,7 @@ func (v *WithRelated) Validate() error {
 // the system namespace instead of walking off the top of the key. See
 // sneat-specs Decision 0002:
 // https://github.com/sneat-co/sneat-specs/blob/main/spec/decisions/0002-reserved-extension-space-ids.md
-func (v *WithRelated) ValidateWithKey(key *dal.Key) error {
+func (v *WithRelated) ValidateWithKey(key *record.Key) error {
 	// A record lives either at:
 	//   /spaces/{space-id}/ext/{ext-id}/{collection}/{item-id}[/...]  (space-bound)
 	// or, for the spaceless system namespace, at:

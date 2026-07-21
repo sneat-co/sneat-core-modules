@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/botcharges"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
@@ -85,7 +86,7 @@ func topupUserWalletTxWorker(
 			return
 		}
 		var isProcessedCharge bool
-		if isProcessedCharge, err = botcharges.IsProcessedCharge(ctx, tx, request.BotPlatform, request.BotCode, chargeID); err != nil && !dal.IsNotFound(err) {
+		if isProcessedCharge, err = botcharges.IsProcessedCharge(ctx, tx, request.BotPlatform, request.BotCode, chargeID); err != nil && !record.IsNotFound(err) {
 			err = fmt.Errorf("failed to check if charge is processed: %w", err)
 			return
 		}

@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
@@ -41,9 +42,9 @@ type MemberContact interface {
 	// ID returns the contact ID.
 	ID() string
 	// Key returns the contact record key.
-	Key() *dal.Key
+	Key() *record.Key
 	// Record returns the underlying contact record.
-	Record() dal.Record
+	Record() record.Record
 	// ContactBase exposes the contact's mutable base fields
 	// (Names, Roles, UserID, etc.).
 	ContactBase() *briefs4contactus.ContactBase
@@ -79,7 +80,7 @@ type SpaceContactsSession interface {
 	SpaceModuleRecordExists() bool
 
 	// SpaceModuleKey returns the space module record key (for error reporting).
-	SpaceModuleKey() *dal.Key
+	SpaceModuleKey() *record.Key
 
 	// SpaceModuleRecordError returns the space module record error (for error reporting).
 	SpaceModuleRecordError() error
@@ -91,7 +92,7 @@ type SpaceContactsSession interface {
 	AppendSpaceUpdates(updates ...update.Update)
 
 	// GetRecords batch-loads the space-module record plus any extra records.
-	GetRecords(ctx context.Context, tx dal.ReadSession, extraRecords ...dal.Record) error
+	GetRecords(ctx context.Context, tx dal.ReadSession, extraRecords ...record.Record) error
 
 	// NewMemberContact creates a member contact entry (not loaded) for the given contact ID.
 	NewMemberContact(contactID string) MemberContact

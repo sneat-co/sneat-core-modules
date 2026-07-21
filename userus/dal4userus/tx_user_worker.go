@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -41,8 +42,8 @@ var RunUserWorkerTx = func(ctx facade.ContextWithUser, tx dal.ReadwriteTransacti
 		Started: time.Now(),
 	}
 	if err = tx.Get(ctx, params.User.Record); err != nil {
-		if dal.IsNotFound(err) && !userRecordMustExists {
-			params.User.Record.SetError(dal.ErrRecordNotFound)
+		if record.IsNotFound(err) && !userRecordMustExists {
+			params.User.Record.SetError(record.ErrRecordNotFound)
 		} else {
 			return fmt.Errorf("failed to load user record: %w", err)
 		}

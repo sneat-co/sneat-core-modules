@@ -4,6 +4,7 @@ import (
 	"reflect"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/const4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
@@ -30,9 +31,9 @@ func ListUserTransactions(ctx facade.ContextWithUser, limit int) ([]dal4wallet.T
 		NewQuery().
 		OrderBy(dal.DescendingField("createdAt")).
 		Limit(limit).
-		SelectIntoRecord(func() dal.Record {
-			return dal.NewRecordWithData(
-				dal.NewIncompleteKey(const4wallet.TransactionsCollection, reflect.String, parent),
+		SelectIntoRecord(func() record.Record {
+			return record.NewRecordWithData(
+				record.NewIncompleteKey(const4wallet.TransactionsCollection, reflect.String, parent),
 				new(dbo4wallet.WalletTransactionDbo),
 			).SetError(nil)
 		})

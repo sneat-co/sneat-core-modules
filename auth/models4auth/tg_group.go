@@ -1,17 +1,16 @@
 package models4auth
 
 import (
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	dalrecord "github.com/dal-go/record"
 )
 
 const TgGroupKind = "TgGroup"
 
-type TgGroup = record.DataWithID[int64, *TgGroupData]
+type TgGroup = dalrecord.DataWithID[int64, *TgGroupData]
 
 func NewTgGroup(id int64, data *TgGroupData) TgGroup {
-	key := dal.NewKeyWithID(TgGroupKind, id)
-	return record.NewDataWithID(id, key, data)
+	key := dalrecord.NewKeyWithID(TgGroupKind, id)
+	return dalrecord.NewDataWithID(id, key, data)
 }
 
 //var _ db.EntityHolder = (*TgGroup)(nil)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -54,7 +55,7 @@ func TestSpaceWorkerParams_GetRecords_SystemSpaceSkipsMembership(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			tx := mock_dal.NewMockReadTransaction(ctrl)
 			tx.EXPECT().GetMulti(ctx, gomock.Any()).Times(1).Do(
-				func(ctx context.Context, records []dal.Record) error {
+				func(ctx context.Context, records []dalrecord.Record) error {
 					for i := range records {
 						records[i].SetError(nil)
 					}
@@ -84,7 +85,7 @@ func TestRunModuleSpaceWorkerWithUserCtx_SystemSpaceRejectsUnauthenticated(t *te
 		db := mock_dal.NewMockDB(ctrl)
 		// The space is loaded outside the transaction; mark it as a System space.
 		db.EXPECT().Get(gomock.Any(), gomock.Any()).Times(1).DoAndReturn(
-			func(ctx context.Context, record dal.Record) error {
+			func(ctx context.Context, record dalrecord.Record) error {
 				record.SetError(nil)
 				fillSpace(record.Data().(*dbo4spaceus.SpaceDbo), coretypes.SpaceTypeSystem, []string{"member1"})
 				return nil

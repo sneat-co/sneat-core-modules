@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/stretchr/testify/assert"
 )
@@ -14,7 +15,7 @@ func TestTxGetUsers(t *testing.T) {
 	type args struct {
 		ctx   context.Context
 		tx    dal.ReadwriteTransaction
-		users []dal.Record
+		users []record.Record
 	}
 	tests := []struct {
 		name    string

@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/aigateway/dbo4aigateway"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -26,7 +27,7 @@ func RecordUsage(ctx context.Context, dbo *dbo4aigateway.UsageDbo) error {
 	if err != nil {
 		return err
 	}
-	rec := dal.NewRecordWithIncompleteKey(UsageCollection, reflect.String, dbo)
+	rec := record.NewRecordWithIncompleteKey(UsageCollection, reflect.String, dbo)
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Insert(ctx, rec, dal.WithTimeStampStringID(dal.TimeStampAccuracyMicrosecond, 36, 3))
 	})

@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/token4auth"
 	"github.com/sneat-co/sneat-core-modules/auth/unsorted4auth"
 	"github.com/sneat-co/sneat-core-modules/common4all"
@@ -41,7 +42,7 @@ func handleDisconnect(_ context.Context, w http.ResponseWriter, r *http.Request,
 
 					deleteFbUser := func(userAccount appuser.AccountKey) error {
 						if userFb, err := unsorted4auth.UserFacebook.GetFbUserByFbID(ctx, userAccount.App, userAccount.ID); err != nil {
-							if !dal.IsNotFound(err) {
+							if !record.IsNotFound(err) {
 								return err
 							}
 						} else if fbUserAppID := userFb.FbUserData().GetAppUserID(); fbUserAppID == appUser.ID {
@@ -68,7 +69,7 @@ func handleDisconnect(_ context.Context, w http.ResponseWriter, r *http.Request,
 							return err
 						} else if userAccount != nil {
 							if userGoogle, err := unsorted4auth.UserGoogle.GetUserGoogleByID(ctx, userAccount.ID); err != nil {
-								if !dal.IsNotFound(err) {
+								if !record.IsNotFound(err) {
 									return err
 								}
 							} else if userGoogle.Data.GetAppUserID() == appUser.ID {

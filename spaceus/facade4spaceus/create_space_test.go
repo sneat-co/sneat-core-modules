@@ -8,7 +8,8 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
-	"github.com/dal-go/dalgo/update"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -32,7 +33,7 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 			_, ok := x.Deadline()
 			return ok
 		})
-		tx.EXPECT().Get(assertContextWithDeadLine, gomock.Any()).DoAndReturn(func(ctx context.Context, record dal.Record) error {
+		tx.EXPECT().Get(assertContextWithDeadLine, gomock.Any()).DoAndReturn(func(ctx context.Context, record dalrecord.Record) error {
 			switch record.Key().Collection() {
 			case dbo4userus.UsersCollection:
 				record.SetError(nil)
@@ -54,20 +55,20 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 				}
 				return nil
 			default:
-				err := dal.ErrRecordNotFound
+				err := dalrecord.ErrRecordNotFound
 				record.SetError(err)
 				return err
 			}
 		}).AnyTimes()
-		tx.EXPECT().Insert(assertContextWithDeadLine, gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, record dal.Record, opts ...dal.InsertOption) error {
+		tx.EXPECT().Insert(assertContextWithDeadLine, gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, record dalrecord.Record, opts ...dal.InsertOption) error {
 			return nil
 		}).AnyTimes()
 		if insertMultiTimes > 0 {
-			tx.EXPECT().InsertMulti(assertContextWithDeadLine, gomock.Any()).DoAndReturn(func(ctx context.Context, records []dal.Record, opts ...dal.InsertOption) error {
+			tx.EXPECT().InsertMulti(assertContextWithDeadLine, gomock.Any()).DoAndReturn(func(ctx context.Context, records []dalrecord.Record, opts ...dal.InsertOption) error {
 				return nil
 			}).Times(insertMultiTimes)
 		}
-		tx.EXPECT().Update(assertContextWithDeadLine, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key *dal.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+		tx.EXPECT().Update(assertContextWithDeadLine, gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, key *dalrecord.Key, updates []update.Update, preconditions ...dal.Precondition) error {
 			return nil
 		}).AnyTimes()
 		db.EXPECT().RunReadwriteTransaction(assertContextWithDeadLine, gomock.Any()).DoAndReturn(func(ctx context.Context, worker func(ctx context.Context, tx dal.ReadwriteTransaction) error, o ...dal.TransactionOption) error {
@@ -118,20 +119,20 @@ func (f *fakeContactusSpaceContributor) BuildSpaceCreationRecords(
 	_ briefs4contactus.ContactBrief,
 	_ time.Time,
 	_ string,
-) ([]dal.Record, error) {
+) ([]dalrecord.Record, error) {
 	f.called = true
 	f.gotSpaceID = spaceID
-	rec := dal.NewRecordWithData(dal.NewKeyWithID("contactus", "contactus"), &struct{}{})
+	rec := dalrecord.NewRecordWithData(dalrecord.NewKeyWithID("contactus", "contactus"), &struct{}{})
 	rec.MarkAsChanged()
 	rec.SetError(nil)
-	return []dal.Record{rec}, nil
+	return []dalrecord.Record{rec}, nil
 }
 
 func Test_getUniqueSpaceID(t *testing.T) {
 	ctx := context.Background()
 	mockCtrl := gomock.NewController(t)
 	readSession := mock_dal.NewMockReadSession(mockCtrl)
-	readSession.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dal.ErrRecordNotFound)
+	readSession.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound)
 	spaceID, err := getUniqueSpaceID(ctx, readSession, "TestCompany LTD")
 	assert.NoError(t, err)
 	assert.Equal(t, coretypes.SpaceID("testcompanyltd"), spaceID)

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -53,8 +54,8 @@ func NewUserEntries(userIDs []string) []dbo4userus.UserEntry {
 }
 
 // UserRecords converts user entries to slice of Dalgo records
-func UserRecords(users []dbo4userus.UserEntry) (records []dal.Record) {
-	records = make([]dal.Record, len(users))
+func UserRecords(users []dbo4userus.UserEntry) (records []record.Record) {
+	records = make([]record.Record, len(users))
 	for i, u := range users {
 		records[i] = u.Record
 	}

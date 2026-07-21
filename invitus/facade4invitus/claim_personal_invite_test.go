@@ -8,7 +8,8 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
-	"github.com/dal-go/dalgo/update"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
@@ -26,8 +27,8 @@ import (
 // fakeMemberContact is a contactus-free test double for MemberContact.
 type fakeMemberContact struct {
 	id          string
-	key         *dal.Key
-	record      dal.Record
+	key         *dalrecord.Key
+	record      dalrecord.Record
 	contactBase *briefs4contactus.ContactBase
 	emails      map[string]*with.CommunicationChannelProps
 	phones      map[string]*with.CommunicationChannelProps
@@ -36,14 +37,14 @@ type fakeMemberContact struct {
 func newFakeMemberContact(id string) *fakeMemberContact {
 	return &fakeMemberContact{
 		id:          id,
-		key:         dal.NewKeyWithID("contacts", id),
+		key:         dalrecord.NewKeyWithID("contacts", id),
 		contactBase: &briefs4contactus.ContactBase{},
 	}
 }
 
 func (m *fakeMemberContact) ID() string                                 { return m.id }
-func (m *fakeMemberContact) Key() *dal.Key                              { return m.key }
-func (m *fakeMemberContact) Record() dal.Record                         { return m.record }
+func (m *fakeMemberContact) Key() *dalrecord.Key                        { return m.key }
+func (m *fakeMemberContact) Record() dalrecord.Record                   { return m.record }
 func (m *fakeMemberContact) ContactBase() *briefs4contactus.ContactBase { return m.contactBase }
 func (m *fakeMemberContact) Emails() map[string]*with.CommunicationChannelProps {
 	return m.emails
@@ -94,7 +95,7 @@ func (s *fakeSpaceContactsSession) SpaceModuleUserIDs() []string { return s.modu
 
 func (s *fakeSpaceContactsSession) SpaceModuleRecordExists() bool { return false }
 
-func (s *fakeSpaceContactsSession) SpaceModuleKey() *dal.Key { return nil }
+func (s *fakeSpaceContactsSession) SpaceModuleKey() *dalrecord.Key { return nil }
 
 func (s *fakeSpaceContactsSession) SpaceModuleRecordError() error { return nil }
 
@@ -106,7 +107,7 @@ func (s *fakeSpaceContactsSession) AppendSpaceUpdates(updates ...update.Update) 
 	s.spaceUpdates = append(s.spaceUpdates, updates...)
 }
 
-func (s *fakeSpaceContactsSession) GetRecords(_ context.Context, _ dal.ReadSession, _ ...dal.Record) error {
+func (s *fakeSpaceContactsSession) GetRecords(_ context.Context, _ dal.ReadSession, _ ...dalrecord.Record) error {
 	return nil
 }
 
@@ -241,7 +242,7 @@ func Test_createOrUpdateUserRecord(t *testing.T) {
 			name: "nil_params",
 			args: args{
 				user:            dbo4userus.NewUserEntry("test_user_id"),
-				userRecordError: dal.ErrRecordNotFound,
+				userRecordError: dalrecord.ErrRecordNotFound,
 				space: dbo4spaceus.NewSpaceEntryWithDbo("testspaceid", &dbo4spaceus.SpaceDbo{
 					SpaceBrief: dbo4spaceus.SpaceBrief{
 						OptionalCountryID: with.OptionalCountryID{

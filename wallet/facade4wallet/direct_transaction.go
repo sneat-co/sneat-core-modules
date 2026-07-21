@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
@@ -85,7 +86,7 @@ func recordDirectPaymentTx(
 	topupTransactionDbo.RelatedTransactionID = withdrawID
 	withdrawTransactionDbo.RelatedTransactionID = topupID
 
-	transactions := []dal.Record{
+	transactions := []record.Record{
 		topupTransactionEntry.Record,
 		withdrawTransactionEntry.Record,
 	}

@@ -91,7 +91,7 @@ func handleSignedInWithGooglePlus(ctx context.Context, w http.ResponseWriter, r 
 	//	func(ctx context.Context) (err error) {
 	//		userGooglePlus, err = dtdal.UserGooglePlus.GetUserGooglePlusByID(ctx, googleAuthData.UserId)
 	//		if err != nil {
-	//			if dal.IsNotFound(err) {
+	//			if record.IsNotFound(err) {
 	//				err = nil
 	//				userGooglePlus.DtCreated = time.Now()
 	//			} else {

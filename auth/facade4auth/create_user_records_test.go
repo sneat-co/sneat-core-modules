@@ -7,6 +7,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -31,11 +32,11 @@ func (fakeContactusSpaceContributor) BuildSpaceCreationRecords(
 	_ briefs4contactus.ContactBrief,
 	_ time.Time,
 	_ string,
-) ([]dal.Record, error) {
-	rec := dal.NewRecordWithData(dal.NewKeyWithID("contactus", "contactus_"+string(spaceID)), &struct{}{})
+) ([]record.Record, error) {
+	rec := record.NewRecordWithData(record.NewKeyWithID("contactus", "contactus_"+string(spaceID)), &struct{}{})
 	rec.MarkAsChanged()
 	rec.SetError(nil)
-	return []dal.Record{rec}, nil
+	return []record.Record{rec}, nil
 }
 
 func Test_InitUserRecord(t *testing.T) {
@@ -88,9 +89,9 @@ func Test_InitUserRecord(t *testing.T) {
 						return facade.GetUserContext(ctx) != nil
 					})
 					tx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-					tx.EXPECT().Get(isContextWithUser, gomock.Any()).Return(dal.ErrRecordNotFound).AnyTimes() // TODO: Assert gets
-					tx.EXPECT().Insert(isContextWithUser, gomock.Any()).Return(nil)                           // TODO: Assert inserts
-					tx.EXPECT().InsertMulti(isContextWithUser, gomock.Any()).Return(nil)                      // TODO: Assert inserts
+					tx.EXPECT().Get(isContextWithUser, gomock.Any()).Return(record.ErrRecordNotFound).AnyTimes() // TODO: Assert gets
+					tx.EXPECT().Insert(isContextWithUser, gomock.Any()).Return(nil)                              // TODO: Assert inserts
+					tx.EXPECT().InsertMulti(isContextWithUser, gomock.Any()).Return(nil)                         // TODO: Assert inserts
 					return f(ctx, tx)
 				})
 

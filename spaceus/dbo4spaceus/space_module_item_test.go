@@ -69,7 +69,7 @@ func TestNewSpaceModuleItemIncompleteKey(t *testing.T) {
 	tests := []struct {
 		name string
 		args args
-		//want *dal.Key
+		//want *record.Key
 	}{
 		{
 			name: "test1",
@@ -78,7 +78,7 @@ func TestNewSpaceModuleItemIncompleteKey(t *testing.T) {
 				moduleID:   "module1",
 				collection: "collection1",
 			},
-			//want: dal.NewIncompleteKey("collection1", reflect.TypeOf(""), dal.NewKeyWithParent("space1", "module1")),
+			//want: record.NewIncompleteKey("collection1", reflect.TypeOf(""), dal.NewKeyWithParent("space1", "module1")),
 		},
 	}
 	for _, tt := range tests {

@@ -1,8 +1,7 @@
 package models4auth
 
 import (
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	dalrecord "github.com/dal-go/record"
 	"github.com/strongo/strongoapp/appuser"
 )
 
@@ -10,13 +9,13 @@ var _ appuser.AccountData = (*UserFacebookData)(nil)
 
 type UserFacebook struct {
 	// TODO: db.NoIntID - replace with DALGO
-	record.WithID[string]
+	dalrecord.WithID[string]
 	FbAppOrPageID       string
 	FbUserOrPageScopeID string
 	data                *UserFacebookData
 }
 
-//func (u *UserFacebook) Key() *dal.Key {
+//func (u *UserFacebook) Key() *record.Key {
 //	return u.WithID.Key
 //}
 
@@ -32,7 +31,7 @@ func (u *UserFacebook) FbUserData() appuser.AccountData {
 	return u.data
 }
 
-func (u *UserFacebook) Record() dal.Record {
+func (u *UserFacebook) Record() dalrecord.Record {
 	return u.WithID.Record
 }
 

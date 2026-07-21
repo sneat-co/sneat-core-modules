@@ -1,11 +1,9 @@
 package models4auth
 
 import (
+	dalrecord "github.com/dal-go/record"
 	"reflect"
 	"time"
-
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
 )
 
 const UserBrowserKind = "UserBrowser"
@@ -17,17 +15,17 @@ type UserBrowserData struct {
 }
 
 type UserBrowser struct {
-	record.WithID[int]
+	dalrecord.WithID[int]
 	Data *UserBrowserData
 }
 
-func NewUserBrowserRecord() dal.Record {
-	return dal.NewRecordWithIncompleteKey(UserBrowserKind, reflect.Int, new(UserBrowserData))
+func NewUserBrowserRecord() dalrecord.Record {
+	return dalrecord.NewRecordWithIncompleteKey(UserBrowserKind, reflect.Int, new(UserBrowserData))
 }
 
 func NewUserBrowserWithIncompleteKey(data *UserBrowserData) UserBrowser {
 	return UserBrowser{
-		WithID: record.NewWithID[int](0, dal.NewIncompleteKey(UserBrowserKind, reflect.Int, nil), data),
+		WithID: dalrecord.NewWithID[int](0, dalrecord.NewIncompleteKey(UserBrowserKind, reflect.Int, nil), data),
 		Data:   data,
 	}
 }
