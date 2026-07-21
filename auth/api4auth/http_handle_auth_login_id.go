@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 	"github.com/sneat-co/sneat-core-modules/auth/token4auth"
 	"github.com/sneat-co/sneat-core-modules/auth/unsorted4auth"
@@ -43,7 +44,7 @@ func handleAuthLoginId(ctx context.Context, w http.ResponseWriter, r *http.Reque
 
 	if loginID != 0 {
 		if loginPin, err := unsorted4auth.LoginPin.GetLoginPinByID(ctx, nil, loginID); err != nil {
-			if dal.IsNotFound(err) {
+			if record.IsNotFound(err) {
 				w.WriteHeader(http.StatusInternalServerError)
 				logus.Errorf(ctx, err.Error())
 				return

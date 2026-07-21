@@ -2,15 +2,13 @@ package models4auth
 
 import (
 	"encoding/base64"
-
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	dalrecord "github.com/dal-go/record"
 	"github.com/strongo/strongoapp/appuser"
 	"github.com/strongo/strongoapp/person"
 )
 
-func NewUserEmailKey(email string) *dal.Key {
-	return dal.NewKeyWithID(UserEmailKind, GetEmailID(email))
+func NewUserEmailKey(email string) *dalrecord.Key {
+	return dalrecord.NewKeyWithID(UserEmailKind, GetEmailID(email))
 }
 
 func NewUserEmail(email string, data *UserEmailDbo) UserEmailEntry {
@@ -19,7 +17,7 @@ func NewUserEmail(email string, data *UserEmailDbo) UserEmailEntry {
 		data = new(UserEmailDbo)
 	}
 	return UserEmailEntry{
-		DataWithID: record.NewDataWithID(id, NewUserEmailKey(email), data),
+		DataWithID: dalrecord.NewDataWithID(id, NewUserEmailKey(email), data),
 	}
 }
 

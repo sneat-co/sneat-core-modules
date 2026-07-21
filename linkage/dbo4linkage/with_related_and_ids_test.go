@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 

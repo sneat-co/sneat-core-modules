@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 	"github.com/sneat-co/sneat-core-modules/common4all"
 	"github.com/sneat-co/sneat-core-modules/core/queues"
@@ -46,7 +47,7 @@ func (s *Service) delayedSendEmail(ctx context.Context, id int64) (err error) {
 		return common4all.Email.UpdateEmail(ctx, tx, email)
 	}, nil); err != nil {
 		err = fmt.Errorf("failed to update email status to 'queued': %w", err)
-		if dal.IsNotFound(err) {
+		if record.IsNotFound(err) {
 			logus.Warningf(ctx, err.Error())
 			return nil // Do not retry
 		} else if errors.Is(err, ErrEmailIsInWrongStatus) {

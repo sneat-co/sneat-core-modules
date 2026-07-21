@@ -6,8 +6,8 @@ import (
 	"slices"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
-	"github.com/dal-go/dalgo/update"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -17,7 +17,7 @@ import (
 // ModuleSpaceWorkerParams passes data to a space worker
 type ModuleSpaceWorkerParams[D SpaceModuleDbo] struct {
 	*SpaceWorkerParams
-	SpaceModuleEntry   record.DataWithID[coretypes.ExtID, D]
+	SpaceModuleEntry   dalrecord.DataWithID[coretypes.ExtID, D]
 	SpaceModuleUpdates []update.Update
 }
 
@@ -28,7 +28,7 @@ func (v *ModuleSpaceWorkerParams[D]) AddSpaceModuleUpdates(updates ...update.Upd
 	}
 }
 
-func (v *ModuleSpaceWorkerParams[D]) GetRecords(ctx context.Context, tx dal.ReadSession, records ...dal.Record) error {
+func (v *ModuleSpaceWorkerParams[D]) GetRecords(ctx context.Context, tx dal.ReadSession, records ...dalrecord.Record) error {
 	records = append(records, v.SpaceModuleEntry.Record)
 	return v.SpaceWorkerParams.GetRecords(ctx, tx, records...)
 }
@@ -64,8 +64,8 @@ func NewSpaceModuleWorkerParams[D SpaceModuleDbo](
 ) *ModuleSpaceWorkerParams[D] {
 	return &ModuleSpaceWorkerParams[D]{
 		SpaceWorkerParams: spaceWorkerParams,
-		SpaceModuleEntry: record.NewDataWithID(moduleID,
-			dal.NewKeyWithParentAndID(spaceWorkerParams.Space.Key, dbo4spaceus.SpaceModulesCollection, moduleID),
+		SpaceModuleEntry: dalrecord.NewDataWithID(moduleID,
+			dalrecord.NewKeyWithParentAndID(spaceWorkerParams.Space.Key, dbo4spaceus.SpaceModulesCollection, moduleID),
 			data,
 		),
 	}

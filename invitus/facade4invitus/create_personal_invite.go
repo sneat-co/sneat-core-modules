@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -18,12 +19,12 @@ import (
 	"github.com/strongo/validation"
 )
 
-func NewInviteKey(inviteID string) *dal.Key {
-	return dal.NewKeyWithID(InvitesCollection, inviteID)
+func NewInviteKey(inviteID string) *record.Key {
+	return record.NewKeyWithID(InvitesCollection, inviteID)
 }
 
-func NewInviteKeyWithoutID() *dal.Key {
-	return dal.NewIncompleteKey(InvitesCollection, reflect.String, nil)
+func NewInviteKeyWithoutID() *record.Key {
+	return record.NewIncompleteKey(InvitesCollection, reflect.String, nil)
 }
 
 var randomPinCode = func() string {
@@ -109,14 +110,14 @@ func createInviteToContactTx(
 		return
 	}
 
-	var inviteKey *dal.Key
-	if inviteKey, err = dal.NewKeyWithOptions(InvitesCollection, dal.WithRandomStringID(dal.RandomLength(6))); err != nil {
+	var inviteKey *record.Key
+	if inviteKey, err = record.NewKeyWithOptions(InvitesCollection, dal.WithRandomStringID(dal.RandomLength(6))); err != nil {
 		return
 	}
-	inviteRecord := dal.NewRecordWithData(inviteKey, inviteDbo)
+	inviteRecord := record.NewRecordWithData(inviteKey, inviteDbo)
 	//invite.ID = randomInviteID()
 	//inviteKey := NewInviteKey(invite.ID)
-	//inviteRecord := dal.NewRecordWithData(inviteKey, personalInvite)
+	//inviteRecord := record.NewRecordWithData(inviteKey, personalInvite)
 
 	if err = tx.Insert(ctx, inviteRecord); err != nil {
 		err = fmt.Errorf("failed to insert a new invite record into database: %w", err)

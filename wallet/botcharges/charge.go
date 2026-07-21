@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/strongo/validation"
 )
 
@@ -45,10 +46,10 @@ const chargesCollection = "charges"
 const botPlatformsCollection = "botPlatforms"
 const botsCollection = "bots"
 
-func newMessengerChargeKey(platform, bot, chargeID string) *dal.Key {
-	botPlatformKey := dal.NewKeyWithID(botPlatformsCollection, platform)
-	botKey := dal.NewKeyWithParentAndID(botPlatformKey, botsCollection, bot)
-	return dal.NewKeyWithParentAndID(botKey, chargesCollection, chargeID)
+func newMessengerChargeKey(platform, bot, chargeID string) *dalrecord.Key {
+	botPlatformKey := dalrecord.NewKeyWithID(botPlatformsCollection, platform)
+	botKey := dalrecord.NewKeyWithParentAndID(botPlatformKey, botsCollection, bot)
+	return dalrecord.NewKeyWithParentAndID(botKey, chargesCollection, chargeID)
 }
 
 func IsProcessedCharge(ctx context.Context, tx dal.Getter, platform, bot, chargeID string) (bool, error) {
@@ -58,6 +59,6 @@ func IsProcessedCharge(ctx context.Context, tx dal.Getter, platform, bot, charge
 
 func SaveCharge(ctx context.Context, tx dal.ReadwriteTransaction, platform, bot string, charge *ChargeDbo) error {
 	chargeKey := newMessengerChargeKey(platform, bot, charge.ProviderChargeID)
-	record := dal.NewRecordWithData(chargeKey, charge)
+	record := dalrecord.NewRecordWithData(chargeKey, charge)
 	return tx.Insert(ctx, record)
 }

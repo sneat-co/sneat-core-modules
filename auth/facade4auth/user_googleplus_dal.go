@@ -7,8 +7,8 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 )
 
-//func newUserGooglePlusKey(id string) *dal.Key {
-//	return dal.NewKeyWithID(models.UserGooglePlusKind, id)
+//func newUserGooglePlusKey(id string) *record.Key {
+//	return record.NewKeyWithID(models.UserGooglePlusKind, id)
 //}
 
 type UserGooglePlusDalGae struct {

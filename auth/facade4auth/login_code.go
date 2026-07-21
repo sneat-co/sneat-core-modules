@@ -11,6 +11,7 @@ import (
 	"github.com/strongo/logus"
 
 	"context"
+	"github.com/dal-go/record"
 )
 
 type LoginCodeDalGae struct {
@@ -29,10 +30,10 @@ func (LoginCodeDalGae) NewLoginCode(ctx context.Context, userID string) (code in
 	for i := 1; i < 20; i++ {
 		code = random.Intn(99999) + 1
 		loginCode := models4auth.NewLoginCode(code, nil)
-		if err = db.Get(ctx, loginCode.Record); dal.IsNotFound(err) {
+		if err = db.Get(ctx, loginCode.Record); record.IsNotFound(err) {
 			var created bool
 			err = facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-				if err := tx.Get(ctx, loginCode.Record); dal.IsNotFound(err) || err == nil && loginCode.Data.Created.Add(time.Hour).Before(time.Now()) {
+				if err := tx.Get(ctx, loginCode.Record); record.IsNotFound(err) || err == nil && loginCode.Data.Created.Add(time.Hour).Before(time.Now()) {
 					loginCode.Data.Created = time.Now()
 					loginCode.Data.UserID = userID
 					loginCode.Data.Claimed = time.Time{}
@@ -65,7 +66,7 @@ func (LoginCodeDalGae) ClaimLoginCode(ctx context.Context, code int) (userID str
 	err = facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		loginCode := models4auth.NewLoginCode(code, nil)
 		if err = tx.Get(ctx, loginCode.Record); err != nil {
-			if dal.IsNotFound(err) {
+			if record.IsNotFound(err) {
 				return err
 			} else {
 				return err

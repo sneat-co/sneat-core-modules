@@ -31,7 +31,7 @@ package facade4userus
 //
 //func createUserTx(ctx context.Context, tx dal.ReadwriteTransaction, userID string, request dto4userus.CreateUserRequestWithRemoteClientInfo) error {
 //	user := dbo4userus.NewUserContext(userID)
-//	if err := TxGetUserByID(ctx, tx, user.Record); !dal.IsNotFound(err) {
+//	if err := TxGetUserByID(ctx, tx, user.Record); !record.IsNotFound(err) {
 //		return err // Might be nil or not related to "record not found"
 //	}
 //

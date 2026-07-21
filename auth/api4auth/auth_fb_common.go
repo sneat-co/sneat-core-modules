@@ -89,10 +89,10 @@ func signInFbUser(ctx context.Context, fbAppID, fbUserID string, r *http.Request
 		//}
 	}
 
-	//if userFacebook, err = dtdal.UserFacebook.GetFbUserByFbID(ctx, fbAppID, fbUserID); err != nil && !dal.IsNotFound(err) {
+	//if userFacebook, err = dtdal.UserFacebook.GetFbUserByFbID(ctx, fbAppID, fbUserID); err != nil && !record.IsNotFound(err) {
 	//	err = fmt.Errorf("%w: Failed to get UserFacebook record by ContactID", err)
 	//	return
-	//} else if !dal.IsNotFound(err) && fbUserID != "" && fbUserID != userFacebook.FbUserOrPageScopeID {
+	//} else if !record.IsNotFound(err) && fbUserID != "" && fbUserID != userFacebook.FbUserOrPageScopeID {
 	//	err = fmt.Errorf("%w: fbUserID:%v != userFacebook.ContactID:%v", ErrUnauthorized, fbUserID, userFacebook.FbUserOrPageScopeID)
 	//	return
 	//}

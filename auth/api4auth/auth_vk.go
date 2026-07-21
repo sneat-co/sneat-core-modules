@@ -39,7 +39,7 @@ func handleSignedWithVK(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	//// Try to get UserVk entity by key and if it has AppUserIntID we can create and return token right away
 	//vkUser, err := dtdal.UserVk.GetUserVkByID(ctx, vkUserID)
 	//if err != nil {
-	//	if dal.IsNotFound(err) {  // It's OK if UserVk entity not found.
+	//	if record.IsNotFound(err) {  // It's OK if UserVk entity not found.
 	//		logus.Debugf(ctx, "UserVk entity not found by vkUserID=%d", vkUserID)
 	//	} else {  // For other errors fail gracefully.
 	//		InternalError(ctx, hashedWriter, err)

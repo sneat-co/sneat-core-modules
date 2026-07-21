@@ -6,14 +6,14 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
-	"github.com/dal-go/dalgo/update"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade/db"
 )
 
-var txUpdate = func(ctx context.Context, tx dal.ReadwriteTransaction, key *dal.Key, data []update.Update, opts ...dal.Precondition) error {
+var txUpdate = func(ctx context.Context, tx dal.ReadwriteTransaction, key *dalrecord.Key, data []update.Update, opts ...dal.Precondition) error {
 	return db.TxUpdate(ctx, tx, key, data, opts...)
 }
 
@@ -30,7 +30,7 @@ func txUpdateSpace(ctx context.Context, tx dal.ReadwriteTransaction, timestamp t
 }
 
 func txUpdateSpaceModule[D SpaceModuleDbo](ctx context.Context, tx dal.ReadwriteTransaction, _ time.Time,
-	spaceModule record.DataWithID[coretypes.ExtID, D], data []update.Update, opts ...dal.Precondition) error {
+	spaceModule dalrecord.DataWithID[coretypes.ExtID, D], data []update.Update, opts ...dal.Precondition) error {
 	if !spaceModule.Record.Exists() {
 		return fmt.Errorf("an attempt to update a space module record that does not exist: %s", spaceModule.Key.String())
 	}

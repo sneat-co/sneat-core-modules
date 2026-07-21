@@ -13,8 +13,8 @@ func createDefaultUserSpacesTx(ctx context.Context, tx dal.ReadwriteTransaction,
 	for _, spaceType := range []coretypes.SpaceType{coretypes.SpaceTypeFamily, coretypes.SpaceTypePersonal} {
 		if spaceID, _ := params.User.Data.GetFirstSpaceBriefBySpaceType(spaceType); spaceID == "" {
 			createSpaceParams := facade4spaceus.CreateSpaceParams{
-				User:              params.User,
-				WithRecordChanges: &params.WithRecordChanges,
+				User:    params.User,
+				Changes: &params.Changes,
 			}
 			spaceRequest := dto4spaceus.CreateSpaceRequest{Type: spaceType}
 			if err = facade4spaceus.CreateSpaceTxWorker(ctx, tx, params.Started, spaceRequest, &createSpaceParams); err != nil {

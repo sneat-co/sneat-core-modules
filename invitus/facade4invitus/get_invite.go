@@ -4,13 +4,14 @@ import (
 	"context"
 
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 )
 
 // GetInviteByID returns an invitation record by ContactID
-func GetInviteByID(ctx context.Context, getter dal.ReadSession, id string) (inviteDto *dbo4invitus.InviteDbo, inviteRecord dal.Record, err error) {
+func GetInviteByID(ctx context.Context, getter dal.ReadSession, id string) (inviteDto *dbo4invitus.InviteDbo, inviteRecord dalrecord.Record, err error) {
 	inviteDto = new(dbo4invitus.InviteDbo)
-	inviteRecord = dal.NewRecordWithData(NewInviteKey(id), inviteDto)
+	inviteRecord = dalrecord.NewRecordWithData(NewInviteKey(id), inviteDto)
 	return inviteDto, inviteRecord, getter.Get(ctx, inviteRecord)
 }
 
@@ -24,21 +25,21 @@ func GetInviteByInlineQueryID(ctx context.Context, getter dal.ReadSession, inlin
 	q := dal.From(dal.NewCollectionRef(InvitesCollection, "", nil)).NewQuery().
 		WhereField("inlineQueryID", dal.Equal, inlineQueryID).
 		Limit(1).
-		SelectIntoRecord(func() dal.Record {
+		SelectIntoRecord(func() dalrecord.Record {
 			return NewInviteEntryWithDbo("", new(dbo4invitus.InviteDbo)).Record
 		})
-	var records []dal.Record
+	var records []dalrecord.Record
 	if records, err = dal.ExecuteQueryAndReadAllToRecords(ctx, q, getter); err != nil {
 		return
 	}
 	if len(records) == 0 {
-		err = dal.ErrRecordNotFound
+		err = dalrecord.ErrRecordNotFound
 		return
 	}
 	r := records[0]
 	key := r.Key()
 	invite = InviteEntry{
-		RecordWithID: dal.RecordWithID[string]{
+		WithID: dalrecord.WithID[string]{
 			ID:     key.ID.(string),
 			Key:    key,
 			Record: r,

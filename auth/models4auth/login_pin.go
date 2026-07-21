@@ -1,18 +1,16 @@
 package models4auth
 
 import (
+	dalrecord "github.com/dal-go/record"
 	"reflect"
 	"time"
-
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
 )
 
 const LoginPinKind = "LoginPin"
 
 // LoginPin - TODO check and describe how it is different from LoginCode
 type LoginPin struct {
-	record.WithID[int]
+	dalrecord.WithID[int]
 	Data *LoginPinData
 }
 
@@ -55,15 +53,15 @@ func (entity *LoginPinData) IsActive(channel string) bool {
 	return entity.SignedIn.IsZero() && entity.Channel == channel
 }
 
-func NewLoginPinIncompleteKey() *dal.Key {
-	return dal.NewIncompleteKey(LoginPinKind, reflect.Int, nil)
+func NewLoginPinIncompleteKey() *dalrecord.Key {
+	return dalrecord.NewIncompleteKey(LoginPinKind, reflect.Int, nil)
 }
 
-func NewLoginPinKey(id int) *dal.Key {
+func NewLoginPinKey(id int) *dalrecord.Key {
 	if id == 0 {
 		return NewLoginPinIncompleteKey()
 	}
-	return dal.NewKeyWithID(LoginPinKind, id)
+	return dalrecord.NewKeyWithID(LoginPinKind, id)
 }
 
 func NewLoginPin(id int, data *LoginPinData) LoginPin {
@@ -72,7 +70,7 @@ func NewLoginPin(id int, data *LoginPinData) LoginPin {
 	}
 	key := NewLoginPinKey(id)
 	return LoginPin{
-		WithID: record.NewWithID(id, key, data),
+		WithID: dalrecord.NewWithID(id, key, data),
 		Data:   data,
 	}
 }

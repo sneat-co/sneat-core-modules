@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dal-go/dalgo/record"
+	"github.com/dal-go/record"
 	"github.com/strongo/strongoapp/appuser"
 	"github.com/strongo/strongoapp/person"
 	"golang.org/x/crypto/bcrypt"

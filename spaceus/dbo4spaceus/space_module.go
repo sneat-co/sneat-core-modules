@@ -1,8 +1,7 @@
 package dbo4spaceus
 
 import (
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/core/coremodels"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
@@ -13,18 +12,18 @@ const SpaceModulesCollection = coremodels.ExtCollection
 // Spaceless key-builder: when the space is empty, build /ext/{ext-id}/... and do
 // NOT call NewSpaceKey (which panics on empty). See sneat-specs Decision 0002:
 // https://github.com/sneat-co/sneat-specs/blob/main/spec/decisions/0002-reserved-extension-space-ids.md
-func NewSpaceModuleKey(spaceID coretypes.SpaceID, moduleID coretypes.ExtID) *dal.Key {
+func NewSpaceModuleKey(spaceID coretypes.SpaceID, moduleID coretypes.ExtID) *dalrecord.Key {
 	if spaceID == "" {
 		// Spaceless system namespace: global/system extension records live at
 		// /ext/{ext-id}/... with no /spaces/{space-id} prefix (sneat-specs
 		// Decision 0002). NewSpaceKey is intentionally NOT called here.
-		return dal.NewKeyWithID(SpaceModulesCollection, moduleID)
+		return dalrecord.NewKeyWithID(SpaceModulesCollection, moduleID)
 	}
 	spaceKey := NewSpaceKey(spaceID)
-	return dal.NewKeyWithParentAndID(spaceKey, SpaceModulesCollection, moduleID)
+	return dalrecord.NewKeyWithParentAndID(spaceKey, SpaceModulesCollection, moduleID)
 }
 
-func NewSpaceModuleEntry[D any](spaceID coretypes.SpaceID, moduleID coretypes.ExtID, data D) record.DataWithID[coretypes.ExtID, D] {
+func NewSpaceModuleEntry[D any](spaceID coretypes.SpaceID, moduleID coretypes.ExtID, data D) dalrecord.DataWithID[coretypes.ExtID, D] {
 	key := NewSpaceModuleKey(spaceID, moduleID)
-	return record.NewDataWithID(moduleID, key, data)
+	return dalrecord.NewDataWithID(moduleID, key, data)
 }

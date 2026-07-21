@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/unsorted4auth"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -46,7 +47,7 @@ func (userDal UserDalGae) GetUserByVkUserID(_ context.Context, vkUserID int64) (
 //	if db, err = getDB(c); err != nil {
 //		return
 //	}
-//	var userRecords []dal.Record
+//	var userRecords []record.Record
 //
 //	if userRecords, err = db.QueryAllRecords(ctx, query); err != nil {
 //		return
@@ -57,7 +58,7 @@ func (userDal UserDalGae) GetUserByVkUserID(_ context.Context, vkUserID int64) (
 //		ur := userRecords[0]
 //		return models4debtus.NewAppUserOBSOLETE(ur.Key().ContactID.(string), ur.Data().(*models4debtus.DebutsAppUserDataOBSOLETE)), nil
 //	case 0:
-//		err = dal.ErrRecordNotFound
+//		err = record.ErrRecordNotFound
 //		logus.Debugf(c, "getUserByQuery(%v) => %v", searchCriteria, err)
 //		return
 //	default: // > 1
@@ -103,9 +104,9 @@ func GenerateRandomUserID(ctx context.Context, tx dal.ReadwriteTransaction) (use
 		userID = random.ID(12)
 		userKey := dbo4userus.NewUserKey(userID)
 		userData := make(map[string]any)
-		userRecord := dal.NewRecordWithData(userKey, userData)
+		userRecord := record.NewRecordWithData(userKey, userData)
 		if err = tx.Get(ctx, userRecord); err != nil {
-			if dal.IsNotFound(err) {
+			if record.IsNotFound(err) {
 				err = nil
 				return
 			}

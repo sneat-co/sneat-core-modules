@@ -6,12 +6,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 // faultyTx wraps a real transaction and injects failures on Exists / the Nth
@@ -24,21 +25,21 @@ type faultyTx struct {
 	failInsertOnCall int // 1-based; 0 = never
 }
 
-func (t *faultyTx) InsertMulti(ctx context.Context, records []dal.Record, opts ...dal.InsertOption) error {
+func (t *faultyTx) InsertMulti(ctx context.Context, records []dalrecord.Record, opts ...dal.InsertOption) error {
 	if t.failInsertMulti != nil {
 		return t.failInsertMulti
 	}
 	return t.ReadwriteTransaction.InsertMulti(ctx, records, opts...)
 }
 
-func (t *faultyTx) Exists(ctx context.Context, key *dal.Key) (bool, error) {
+func (t *faultyTx) Exists(ctx context.Context, key *dalrecord.Key) (bool, error) {
 	if t.failExists != nil {
 		return false, t.failExists
 	}
 	return t.ReadwriteTransaction.Exists(ctx, key)
 }
 
-func (t *faultyTx) Insert(ctx context.Context, record dal.Record, opts ...dal.InsertOption) error {
+func (t *faultyTx) Insert(ctx context.Context, record dalrecord.Record, opts ...dal.InsertOption) error {
 	t.insertCalls++
 	if t.failInsertOnCall == t.insertCalls {
 		return errors.New("injected insert failure")

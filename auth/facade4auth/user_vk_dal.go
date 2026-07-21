@@ -5,12 +5,12 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 )
 
-func NewUserVkKey(vkUserID int64) *dal.Key {
-	return dal.NewKeyWithID(models4auth.UserVkKind, strconv.FormatInt(vkUserID, 10))
+func NewUserVkKey(vkUserID int64) *record.Key {
+	return record.NewKeyWithID(models4auth.UserVkKind, strconv.FormatInt(vkUserID, 10))
 }
 
 type UserVkDalGae struct {

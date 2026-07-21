@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
@@ -49,7 +50,7 @@ func getPersonalInviteRecords(ctx context.Context, getter dal.ReadSession, sessi
 	}
 	invite = NewInviteEntry(inviteID)
 
-	records := []dal.Record{invite.Record}
+	records := []record.Record{invite.Record}
 	if err = session.GetRecords(ctx, getter, records...); err != nil {
 		return
 	}

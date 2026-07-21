@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
-	"github.com/dal-go/dalgo/update"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -34,7 +34,7 @@ type SpaceWorkerParams struct {
 	//
 	Space         dbo4spaceus.SpaceEntry
 	SpaceUpdates  []update.Update
-	RecordUpdates []record.Updates
+	RecordUpdates []dalrecord.Updates
 }
 
 func (v SpaceWorkerParams) UserID() string {
@@ -44,7 +44,7 @@ func (v SpaceWorkerParams) UserID() string {
 	return v.UserCtx.GetUserID()
 }
 
-func (v SpaceWorkerParams) hasSpaceRecord(records []dal.Record) bool {
+func (v SpaceWorkerParams) hasSpaceRecord(records []dalrecord.Record) bool {
 	for _, rec := range records {
 		if rec == v.Space.Record {
 			return true
@@ -54,7 +54,7 @@ func (v SpaceWorkerParams) hasSpaceRecord(records []dal.Record) bool {
 }
 
 // GetRecords loads records from DB. If userID is passed, it will check for user permissions
-func (v SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, records ...dal.Record) (err error) {
+func (v SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, records ...dalrecord.Record) (err error) {
 	userID := v.UserID()
 
 	hasSpaceRecord := v.hasSpaceRecord(records)
@@ -150,7 +150,7 @@ func runSpaceWorkerTx(
 	return
 }
 
-func applyRecordUpdates(ctx context.Context, tx dal.ReadwriteTransaction, recordUpdates []record.Updates) error {
+func applyRecordUpdates(ctx context.Context, tx dal.ReadwriteTransaction, recordUpdates []dalrecord.Updates) error {
 	for i, rec := range recordUpdates {
 		if rec.Record == nil {
 			panic(fmt.Sprintf("recordUpdates[%d] == nil", i))
@@ -204,7 +204,7 @@ func applySpaceModuleUpdates[D SpaceModuleDbo](
 	if len(params.SpaceModuleUpdates) == 0 && !params.SpaceModuleEntry.Record.HasChanged() {
 		return nil
 	}
-	if err = params.SpaceModuleEntry.Record.Error(); err != nil && !dal.IsNotFound(err) {
+	if err = params.SpaceModuleEntry.Record.Error(); err != nil && !dalrecord.IsNotFound(err) {
 		return fmt.Errorf("an attempt to update a space module record that has an error: %w", err)
 	}
 	if !params.SpaceModuleEntry.Record.HasChanged() {

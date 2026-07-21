@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -41,7 +41,7 @@ func CreateUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToC
 			if err = CreateUserRecordsTxWorker(ctx, tx, userInfo, userToCreate, &params, isCreateDefaultSpaces); err != nil {
 				return
 			}
-			if err = params.ApplyChanges(ctx, tx); err != nil {
+			if err = dal.ApplyChanges(ctx, tx, &params.Changes); err != nil {
 				err = fmt.Errorf("failed to apply changes returned by CreateUserRecordsTxWorker(): %w", err)
 			}
 			return

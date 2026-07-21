@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/core/coremodels"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
@@ -49,7 +50,7 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 			return facade.GetUserContext(ctx) != nil
 		})
 
-		db.EXPECT().Get(isContextWithUser, gomock.Any()).DoAndReturn(func(ctx context.Context, record dal.Record) error {
+		db.EXPECT().Get(isContextWithUser, gomock.Any()).DoAndReturn(func(ctx context.Context, record dalrecord.Record) error {
 			record.SetError(nil)
 			spaceDbo := record.Data().(*dbo4spaceus.SpaceDbo)
 			spaceDbo.UserIDs = []string{userID}
@@ -59,7 +60,7 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 		//db2.RunReadwriteTransaction()
 		db.EXPECT().RunReadwriteTransaction(isContextWithUser, gomock.Any()).DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
 			tx := mock_dal.NewMockReadwriteTransaction(ctrl)
-			//tx.EXPECT().Get(ctx, gomock.Any()).DoAndReturn(func(ctx context.Context, record dal.Record) error {
+			//tx.EXPECT().Get(ctx, gomock.Any()).DoAndReturn(func(ctx context.Context, record record.Record) error {
 			//	switch key := record.Key(); key.Collection() {
 			//	case "spaces":
 			//		record.SetError(nil)
@@ -81,7 +82,7 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 			//	return nil
 			//})
 			spaceGetCounter := 0
-			tx.EXPECT().GetMulti(isContextWithUser, gomock.Any()).DoAndReturn(func(ctx context.Context, records []dal.Record) error {
+			tx.EXPECT().GetMulti(isContextWithUser, gomock.Any()).DoAndReturn(func(ctx context.Context, records []dalrecord.Record) error {
 				for _, record := range records {
 					switch key := record.Key(); key.Collection() {
 					case "spaces":

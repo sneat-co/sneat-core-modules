@@ -1,8 +1,7 @@
 package dbo4userus
 
 import (
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
+	"github.com/dal-go/record"
 )
 
 // UserEntry wraps UserDbo with dalgo record
@@ -23,12 +22,12 @@ func NewUserEntry(id string) (user UserEntry) {
 // NewUserEntryWithDbo creates new user context with user DTO
 func NewUserEntryWithDbo(id string, dto *UserDbo) (user UserEntry) {
 	key := NewUserKey(id)
-	user.RecordWithID = dal.RecordWithID[string]{
+	user.WithID = record.WithID[string]{
 		ID:     id,
 		FullID: "users/" + id,
 		Key:    key,
 	}
 	user.Data = dto
-	user.Record = dal.NewRecordWithData(user.Key, dto)
+	user.Record = record.NewRecordWithData(user.Key, dto)
 	return
 }

@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -56,11 +57,11 @@ func JoinSpace(ctx facade.ContextWithUser, request JoinSpaceRequest) (space *dbo
 			uid := ctx.User().GetUserID()
 			userKey := dbo4userus.NewUserKey(uid)
 			userDto := new(dbo4userus.UserDbo)
-			userRecord := dal.NewRecordWithData(userKey, userDto)
+			userRecord := record.NewRecordWithData(userKey, userDto)
 
 			inviteKey := NewInviteKey(request.InviteID)
 			inviteDto := new(dbo4invitus.InviteDbo)
-			inviteRecord := dal.NewRecordWithData(inviteKey, inviteDto)
+			inviteRecord := record.NewRecordWithData(inviteKey, inviteDto)
 
 			if err = session.GetRecords(ctx, tx, userRecord, inviteRecord); err != nil {
 				return fmt.Errorf("failed to get some records from DB by ContactID: %w", err)
@@ -124,10 +125,10 @@ func JoinSpace(ctx facade.ContextWithUser, request JoinSpaceRequest) (space *dbo
 	return
 }
 
-//func joinAddUserToLastScrum(ctx context.Context, tx dal.ReadwriteTransaction, spaceKey *dal.Key, space dbo4spaceus.SpaceDbo, uID string) (err error) {
-//	scrumKey := dal.NewKeyWithID("scrums", space.Last.Scrum.ContactID, dal.WithParentKey(spaceKey))
+//func joinAddUserToLastScrum(ctx context.Context, tx dal.ReadwriteTransaction, spaceKey *record.Key, space dbo4spaceus.SpaceDbo, uID string) (err error) {
+//	scrumKey := record.NewKeyWithID("scrums", space.Last.Scrum.ContactID, record.WithParentKey(spaceKey))
 //	scrum := new(dbscrum.Scrum)
-//	scrumRecord := dal.NewRecordWithData(scrumKey, scrum)
+//	scrumRecord := record.NewRecordWithData(scrumKey, scrum)
 //	if err = tx.Get(ctx, scrumRecord); err != nil {
 //		return err
 //	}
@@ -150,7 +151,7 @@ func onJoinUpdateInvite(
 	ctx context.Context,
 	tx dal.ReadwriteTransaction,
 	uid string,
-	inviteKey *dal.Key,
+	inviteKey *record.Key,
 	inviteDto *dbo4invitus.InviteDbo,
 ) (err error) {
 	inviteDto.To.UserID = uid
@@ -171,7 +172,7 @@ func onJoinAddSpaceToUser(
 	ctx context.Context,
 	tx dal.ReadwriteTransaction,
 	userDto *dbo4userus.UserDbo,
-	userRecord dal.Record,
+	userRecord record.Record,
 	spaceID coretypes.SpaceID,
 	space *dbo4spaceus.SpaceDbo,
 	member MemberContact,

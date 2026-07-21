@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/strongo/strongoapp/with"
@@ -61,25 +61,25 @@ func TestRelatedItemKey_Validate(t *testing.T) {
 
 func TestWithRelated_ValidateWithKey(t *testing.T) {
 	// space-bound record key: /spaces/{spaceID}/ext/{extID}/{collection}/{itemID}
-	spaceBoundKey := dal.NewKeyWithParentAndID(
-		dal.NewKeyWithParentAndID(
-			dal.NewKeyWithID("spaces", "space1"),
+	spaceBoundKey := record.NewKeyWithParentAndID(
+		record.NewKeyWithParentAndID(
+			record.NewKeyWithID("spaces", "space1"),
 			"ext", "contactus"),
 		"contacts", "item1")
 	// spaceless system-namespace key: /ext/{extID}/{collection}/{itemID}
-	systemKey := dal.NewKeyWithParentAndID(
-		dal.NewKeyWithID("ext", "contactus"),
+	systemKey := record.NewKeyWithParentAndID(
+		record.NewKeyWithID("ext", "contactus"),
 		"contacts", "item1")
 	// nested spaceless key: /ext/{extID}/spots/{spotID}/days/{date}
-	nestedSystemKey := dal.NewKeyWithParentAndID(
-		dal.NewKeyWithParentAndID(
-			dal.NewKeyWithID("ext", "happenings"),
+	nestedSystemKey := record.NewKeyWithParentAndID(
+		record.NewKeyWithParentAndID(
+			record.NewKeyWithID("ext", "happenings"),
 			"spots", "spot1"),
 		"days", "2026-06-29")
 
 	tests := []struct {
 		name string
-		key  *dal.Key
+		key  *record.Key
 	}{
 		{name: "space_bound", key: spaceBoundKey},
 		{name: "system_namespace", key: systemKey},

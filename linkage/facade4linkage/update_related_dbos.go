@@ -3,8 +3,8 @@ package facade4linkage
 //import (
 //	"fmt"
 //	"github.com/dal-go/dalgo/dal"
-//	"github.com/dal-go/dalgo/record"
-//	"github.com/dal-go/dalgo/update"
+//	"github.com/dal-go/record"
+//	"github.com/dal-go/record/update"
 //	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 //	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
 //	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"

@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 
+	"github.com/dal-go/record"
 	core "github.com/sneat-co/sneat-go-core"
 )
 
@@ -17,7 +17,7 @@ const SpacesFiled = "spaces"
 //const SpaceBriefsCollection = "briefs"
 
 // NewSpaceKey create new doc ref
-func NewSpaceKey(spaceID coretypes.SpaceID) *dal.Key {
+func NewSpaceKey(spaceID coretypes.SpaceID) *record.Key {
 	const maxLen = 30
 	if spaceID == "" {
 		panic("spaceID is empty string")
@@ -35,5 +35,5 @@ func NewSpaceKey(spaceID coretypes.SpaceID) *dal.Key {
 			panic(fmt.Sprintf("space ContactID has non alphanumeric characters or letters in upper case: [%s]", spaceID))
 		}
 	}
-	return dal.NewKeyWithID(SpacesCollection, string(spaceID))
+	return record.NewKeyWithID(SpacesCollection, string(spaceID))
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 	"github.com/sneat-co/sneat-core-modules/auth/unsorted4auth"
 	"github.com/sneat-co/sneat-core-modules/common4all"
@@ -45,7 +46,7 @@ import (
 //	}
 //
 //	if _, err := unsorted4auth.UserEmail.GetUserEmailByID(ctx, nil, email); err != nil {
-//		if !dal.IsNotFound(err) {
+//		if !record.IsNotFound(err) {
 //			common4all.ErrorAsJson(ctx, w, http.StatusInternalServerError, err)
 //			return
 //		} else {
@@ -87,7 +88,7 @@ import (
 //
 //	userEmail, err := unsorted4auth.UserEmail.GetUserEmailByID(ctx, nil, email)
 //	if err != nil {
-//		if dal.IsNotFound(err) {
+//		if record.IsNotFound(err) {
 //			common4all.ErrorAsJson(ctx, w, http.StatusForbidden, errors.New("unknown email"))
 //		} else {
 //			common4all.ErrorAsJson(ctx, w, http.StatusInternalServerError, err)
@@ -105,7 +106,7 @@ import (
 func handleRequestPasswordReset(ctx context.Context, w http.ResponseWriter, r *http.Request) {
 	email := r.PostFormValue("email")
 	userEmail, err := unsorted4auth.UserEmail.GetUserEmailByID(ctx, nil, email)
-	if dal.IsNotFound(err) {
+	if record.IsNotFound(err) {
 		common4all.ErrorAsJson(ctx, w, http.StatusForbidden, errors.New("unknown email"))
 		return
 	}
@@ -146,7 +147,7 @@ func handleChangePasswordAndSignIn2(ctx context.Context, w http.ResponseWriter, 
 	}
 
 	if passwordReset, err = unsorted4auth.PasswordReset.GetPasswordResetByID(ctx, nil, passwordReset.ID); err != nil {
-		if dal.IsNotFound(err) {
+		if record.IsNotFound(err) {
 			common4all.ErrorAsJson(ctx, w, http.StatusForbidden, errors.New("unknown pin"))
 			return
 		}
@@ -160,7 +161,7 @@ func handleChangePasswordAndSignIn2(ctx context.Context, w http.ResponseWriter, 
 		appUser := dbo4userus.NewUserEntry(passwordReset.Data.AppUserID)
 		userEmail := models4auth.NewUserEmail(passwordReset.Data.Email, nil)
 
-		records := []dal.Record{appUser.Record, userEmail.Record, passwordReset.Record}
+		records := []record.Record{appUser.Record, userEmail.Record, passwordReset.Record}
 
 		//var db dal.DB
 		//if db, err = facade.GetSneatDB(ctx); err != nil {
@@ -239,13 +240,13 @@ func handleConfirmEmailAndSignIn2(ctx context.Context, w http.ResponseWriter, r 
 		userEmail.Data.SetLastLoginAt(now)
 		appUser.Data.SetLastLoginAt(now)
 
-		entities := []dal.Record{appUser.Record, userEmail.Record}
+		entities := []record.Record{appUser.Record, userEmail.Record}
 		if err = tx.SetMulti(ctx, entities); err != nil {
 			return err
 		}
 		return err
 	}); err != nil {
-		if dal.IsNotFound(err) {
+		if record.IsNotFound(err) {
 			common4all.ErrorAsJson(ctx, w, http.StatusBadRequest, err)
 			return
 		} else if errors.Is(err, errInvalidEmailConformationPin) {

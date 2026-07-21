@@ -1,11 +1,9 @@
 package models4auth
 
 import (
+	dalrecord "github.com/dal-go/record"
 	"reflect"
 	"time"
-
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
 
 	"errors"
 )
@@ -13,15 +11,15 @@ import (
 const EmailKind = "EmailAddress"
 
 type Email struct {
-	record.WithID[int64]
+	dalrecord.WithID[int64]
 	Data *EmailData
 }
 
-func NewEmailKey(id int64) *dal.Key {
+func NewEmailKey(id int64) *dalrecord.Key {
 	if id == 0 {
-		return dal.NewIncompleteKey(EmailKind, reflect.Int64, nil)
+		return dalrecord.NewIncompleteKey(EmailKind, reflect.Int64, nil)
 	}
-	return dal.NewKeyWithID(EmailKind, id)
+	return dalrecord.NewKeyWithID(EmailKind, id)
 }
 
 func NewEmail(id int64, data *EmailData) Email {
@@ -30,7 +28,7 @@ func NewEmail(id int64, data *EmailData) Email {
 		data = new(EmailData)
 	}
 	return Email{
-		WithID: record.NewWithID(id, key, data),
+		WithID: dalrecord.NewWithID(id, key, data),
 		Data:   data,
 	}
 }

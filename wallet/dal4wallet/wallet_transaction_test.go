@@ -5,9 +5,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestNewTransactionID_SortableAndUnique(t *testing.T) {
@@ -52,7 +53,7 @@ func TestNewTransactionEntry_RoundTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("insert: %v", err)
 	}
-	loaded := dal.NewRecordWithData(newTransactionKey("u1", id), &dbo4wallet.WalletTransactionDbo{})
+	loaded := record.NewRecordWithData(newTransactionKey("u1", id), &dbo4wallet.WalletTransactionDbo{})
 	if err := db.Get(ctx, loaded); err != nil {
 		t.Fatalf("get: %v", err)
 	}

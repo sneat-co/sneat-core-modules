@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
-	"github.com/dal-go/dalgo/update"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
@@ -63,11 +63,11 @@ func NewMapBriefsAdapter[ModuleDbo SpaceModuleDbo](
 // SpaceItemWorkerParams defines params for space item worker
 type SpaceItemWorkerParams[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo] struct {
 	*ModuleSpaceWorkerParams[ModuleDbo]
-	SpaceItem        record.DataWithID[string, ItemDbo]
+	SpaceItem        dalrecord.DataWithID[string, ItemDbo]
 	SpaceItemUpdates []update.Update
 }
 
-func (v *SpaceItemWorkerParams[SpaceModuleDbo, SpaceItemDbo]) GetRecords(ctx context.Context, tx dal.ReadSession, records ...dal.Record) error {
+func (v *SpaceItemWorkerParams[SpaceModuleDbo, SpaceItemDbo]) GetRecords(ctx context.Context, tx dal.ReadSession, records ...dalrecord.Record) error {
 	records = append(records, v.SpaceItem.Record)
 	return v.ModuleSpaceWorkerParams.GetRecords(ctx, tx, records...)
 }
@@ -84,10 +84,10 @@ func RunSpaceItemWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 ) (err error) {
 	return RunModuleSpaceWorkerWithUserCtx(ctx, request.SpaceID, moduleID, spaceModuleDbo,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, moduleSpaceWorkerParams *ModuleSpaceWorkerParams[ModuleDbo]) (err error) {
-			spaceItemKey := dal.NewKeyWithParentAndID(moduleSpaceWorkerParams.SpaceModuleEntry.Key, spaceItemCollection, request.ID)
+			spaceItemKey := dalrecord.NewKeyWithParentAndID(moduleSpaceWorkerParams.SpaceModuleEntry.Key, spaceItemCollection, request.ID)
 			params := SpaceItemWorkerParams[ModuleDbo, ItemDbo]{
 				ModuleSpaceWorkerParams: moduleSpaceWorkerParams,
-				SpaceItem:               record.NewDataWithID(request.ID, spaceItemKey, spaceItemDbo),
+				SpaceItem:               dalrecord.NewDataWithID(request.ID, spaceItemKey, spaceItemDbo),
 			}
 			if err = worker(ctx, tx, &params); err != nil {
 				return err
@@ -130,7 +130,7 @@ func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 	if err = tx.Get(ctx, params.Space.Record); err != nil {
 		return
 	}
-	if err = tx.Get(ctx, params.SpaceItem.Record); err != nil && !dal.IsNotFound(err) {
+	if err = tx.Get(ctx, params.SpaceItem.Record); err != nil && !dalrecord.IsNotFound(err) {
 		return err
 	}
 	if err = tx.Get(ctx, params.SpaceModuleEntry.Record); err != nil {
@@ -164,7 +164,7 @@ func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 	return err
 }
 
-func deleteBrief[D SpaceModuleDbo](spaceModuleEntry record.DataWithID[coretypes.ExtID, D], itemID string, adapter BriefsAdapter[D], updates []update.Update) ([]update.Update, error) {
+func deleteBrief[D SpaceModuleDbo](spaceModuleEntry dalrecord.DataWithID[coretypes.ExtID, D], itemID string, adapter BriefsAdapter[D], updates []update.Update) ([]update.Update, error) {
 	if adapter == nil {
 		return updates, nil
 	}

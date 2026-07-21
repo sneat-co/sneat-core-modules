@@ -1,7 +1,7 @@
 package models4auth
 
 import (
-	"github.com/dal-go/dalgo/record"
+	"github.com/dal-go/record"
 	"github.com/strongo/strongoapp/appuser"
 )
 

@@ -6,7 +6,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 )
@@ -22,7 +23,7 @@ var TxUpdateUser = func(
 	ctx context.Context,
 	transaction dal.ReadwriteTransaction,
 	timestamp time.Time,
-	userKey *dal.Key,
+	userKey *record.Key,
 	data []update.Update,
 	opts ...dal.Precondition,
 ) error {
@@ -39,7 +40,7 @@ var TxUpdateUser = func(
 }
 
 // TxGetUsers load user records
-func TxGetUsers(ctx context.Context, tx dal.ReadwriteTransaction, users []dal.Record) (err error) {
+func TxGetUsers(ctx context.Context, tx dal.ReadwriteTransaction, users []record.Record) (err error) {
 	if len(users) == 0 {
 		return nil
 	}

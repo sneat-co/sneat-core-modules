@@ -8,7 +8,8 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -51,7 +52,7 @@ func setupMockDBForSetSpaceTimezone(
 			tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 			tx.EXPECT().
 				GetMulti(gomock.Any(), gomock.Any()).
-				DoAndReturn(func(ctx context.Context, records []dal.Record) error {
+				DoAndReturn(func(ctx context.Context, records []record.Record) error {
 					for _, rec := range records {
 						if rec.Key().Collection() == "spaces" {
 							rec.SetError(nil)
@@ -62,7 +63,7 @@ func setupMockDBForSetSpaceTimezone(
 				}).AnyTimes()
 			tx.EXPECT().
 				Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
-				DoAndReturn(func(ctx context.Context, key *dal.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+				DoAndReturn(func(ctx context.Context, key *record.Key, updates []update.Update, preconditions ...dal.Precondition) error {
 					return nil
 				}).AnyTimes()
 			return worker(ctx, tx)
@@ -128,7 +129,7 @@ func TestSetSpaceTimezone_non_member_rejected(t *testing.T) {
 			tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 			tx.EXPECT().
 				GetMulti(gomock.Any(), gomock.Any()).
-				DoAndReturn(func(ctx context.Context, records []dal.Record) error {
+				DoAndReturn(func(ctx context.Context, records []record.Record) error {
 					for _, rec := range records {
 						if rec.Key().Collection() == "spaces" {
 							rec.SetError(nil)

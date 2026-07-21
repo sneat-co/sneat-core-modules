@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 
-	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 )
 
-func NewUserGoogleKey(id string) *dal.Key {
-	return dal.NewKeyWithID(models4auth.UserGoogleCollection, id)
+func NewUserGoogleKey(id string) *record.Key {
+	return record.NewKeyWithID(models4auth.UserGoogleCollection, id)
 }
 
 type UserGoogleDalGae struct {
@@ -24,7 +24,7 @@ func (UserGoogleDalGae) GetUserGoogleByID(_ context.Context, googleUserID string
 	//userGoogle.Data = new(models.UserGoogleData)
 	//if err = gaedb.Get(ctx, NewUserGoogleKey(googleUserID), userGoogle.Data); err != nil {
 	//	if err == datastore.ErrNoSuchEntity {
-	//		err = dal.ErrRecordNotFound
+	//		err = record.ErrRecordNotFound
 	//	}
 	//	return
 	//}

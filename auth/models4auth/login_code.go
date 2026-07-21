@@ -2,11 +2,9 @@ package models4auth
 
 import (
 	"fmt"
+	dalrecord "github.com/dal-go/record"
 	"strconv"
 	"time"
-
-	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/record"
 
 	"errors"
 )
@@ -15,7 +13,7 @@ const LoginCodeKind = "LoginCode"
 
 // LoginCode - TODO check and describe how it is different from LoginPin
 type LoginCode struct {
-	record.WithID[int]
+	dalrecord.WithID[int]
 	Data *LoginCodeData
 }
 
@@ -29,8 +27,8 @@ type LoginCodeData struct {
 
 const CodeLength = 5
 
-func NewLoginCodeKey(code int) *dal.Key {
-	return dal.NewKeyWithID(LoginCodeKind, code)
+func NewLoginCodeKey(code int) *dalrecord.Key {
+	return dalrecord.NewKeyWithID(LoginCodeKind, code)
 }
 
 func NewLoginCode(code int, data *LoginCodeData) *LoginCode {
@@ -39,7 +37,7 @@ func NewLoginCode(code int, data *LoginCodeData) *LoginCode {
 	}
 	key := NewLoginCodeKey(code)
 	return &LoginCode{
-		WithID: record.NewWithID(code, key, data),
+		WithID: dalrecord.NewWithID(code, key, data),
 		Data:   data,
 	}
 }

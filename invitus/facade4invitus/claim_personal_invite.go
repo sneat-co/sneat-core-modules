@@ -7,7 +7,8 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/dalgo/update"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
@@ -79,7 +80,7 @@ func ClaimPersonalInvite(
 
 			user := dbo4userus.NewUserEntry(uid)
 			if err = dal4userus.GetUser(ctx, tx, user); err != nil {
-				if !dal.IsNotFound(err) {
+				if !record.IsNotFound(err) {
 					return err
 				}
 			}
