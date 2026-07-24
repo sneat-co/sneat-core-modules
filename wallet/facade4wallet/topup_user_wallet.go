@@ -10,10 +10,21 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/botcharges"
+	"github.com/sneat-co/sneat-core-modules/wallet/const4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/strongoapp/with"
 	"github.com/strongo/validation"
+)
+
+// PaymentModeTest / PaymentModeLive are the recognised values of
+// TopupUserWalletRequest.PaymentMode. An empty PaymentMode is also valid — it
+// means the credit did not originate from a mode-split payment rail (e.g. a
+// legacy caller, or Telegram Stars, which has no test/live split).
+const (
+	PaymentModeTest = "test"
+	PaymentModeLive = "live"
 )
 
 type TopupUserWalletRequest struct {
@@ -24,6 +35,12 @@ type TopupUserWalletRequest struct {
 	PaymentProviderChargeID string `json:"paymentProviderChargeID,omitempty"`
 	BotPlatform             string `json:"botPlatform,omitempty"`
 	BotCode                 string `json:"botCode,omitempty"`
+	// PaymentMode is the provenance of the payment-provider charge that funded
+	// this credit: "test" | "live" | "" (empty for callers with no test/live
+	// split — legacy direct callers, Telegram Stars). It is persisted verbatim
+	// onto the resulting WalletTransactionDbo so every credit's origin mode is
+	// auditable forever, independent of whatever env/config produced it.
+	PaymentMode string `json:"paymentMode,omitempty"`
 }
 
 func (v TopupUserWalletRequest) Validate() error {
@@ -42,10 +59,57 @@ func (v TopupUserWalletRequest) Validate() error {
 	if v.PaymentProviderChargeID == "" {
 		return validation.NewErrRequestIsMissingRequiredField("paymentProviderChargeID")
 	}
+	switch v.PaymentMode {
+	case "", PaymentModeTest, PaymentModeLive: // OK
+	default:
+		return validation.NewErrBadRequestFieldValue("paymentMode", "expected 'test', 'live' or empty, got: "+v.PaymentMode)
+	}
 	return nil
 }
 
 var ErrAlreadyProcessed = errors.New("transaction is already processed")
+
+// TopupChargeKeysCollection is the durable per-user dedup index for wallet
+// top-ups — mirroring IdempotencyKeysCollection's Insert-in-the-same-transaction
+// pattern (see wallet_move.go). The top-up's charge id (PaymentProviderChargeID,
+// falling back to MessengerChargeID) is the record ID, and the record is
+// INSERTED (not Set) in the SAME transaction as the balance credit.
+//
+// This is the authoritative dedupe path. Comparing the incoming charge id
+// against only WalletItem.LastTransaction (the old approach) is NOT
+// authoritative: LastTransaction is overwritten by whatever credit lands most
+// recently, so a Stripe webhook redelivery of an EARLIER charge that arrives
+// after any other wallet activity (a second top-up, an internal credit, ...)
+// would no longer match LastTransaction and would be credited a second time.
+// The ledger below is immune to that: it is keyed by the charge id itself and
+// checked/written atomically inside the same transaction as the credit, so a
+// replay is caught regardless of what happened to the wallet in between.
+const TopupChargeKeysCollection = "walletTopupChargeKeys"
+
+// topupChargeDbo is the dedup marker stored under TopupChargeKeysCollection.
+type topupChargeDbo struct {
+	with.CreatedAtField
+	Currency      string `json:"currency" firestore:"currency"`
+	Amount        int    `json:"amount" firestore:"amount"`
+	TransactionID string `json:"transactionID,omitempty" firestore:"transactionID,omitempty"`
+	// PaymentMode mirrors TopupUserWalletRequest.PaymentMode for audit purposes.
+	PaymentMode string `json:"paymentMode,omitempty" firestore:"paymentMode,omitempty"`
+}
+
+func (v *topupChargeDbo) Validate() error {
+	if v.Currency == "" {
+		return validation.NewErrRecordIsMissingRequiredField("currency")
+	}
+	if v.Amount == 0 {
+		return validation.NewErrRecordIsMissingRequiredField("amount")
+	}
+	return v.CreatedAtField.Validate()
+}
+
+func newTopupChargeKey(userID, chargeID string) *record.Key {
+	userWalletKey := dal4userus.NewUserExtKey(userID, const4wallet.ExtensionID)
+	return record.NewKeyWithParentAndID(userWalletKey, TopupChargeKeysCollection, chargeID)
+}
 
 func TopupUserWallet(ctx facade.ContextWithUser, request TopupUserWalletRequest) (transactionID string, balance int, err error) {
 	if err = request.Validate(); err != nil {
@@ -70,27 +134,41 @@ func topupUserWalletTxWorker(
 		userWorkerParams.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
 	walletItem := userWorkerParams.User.Data.Wallet[request.Currency]
-
-	lastTransaction := walletItem.LastTransaction
-
-	if request.MessengerChargeID != "" && lastTransaction.MessengerChargeID == request.MessengerChargeID {
-		err = fmt.Errorf("%w: MessengerChargeID=%s", ErrAlreadyProcessed, request.MessengerChargeID)
-		return
-	}
-	if request.PaymentProviderChargeID != "" && lastTransaction.ProviderPaymentChargeID == request.PaymentProviderChargeID {
-		err = fmt.Errorf("%w: PaymentProviderChargeID=%s", ErrAlreadyProcessed, request.PaymentProviderChargeID)
-		return
-	}
+	userID := userWorkerParams.User.ID
 
 	chargeID := request.PaymentProviderChargeID
 	if chargeID == "" {
 		chargeID = request.MessengerChargeID
 	}
+
+	// Authoritative in-transaction dedupe (see TopupChargeKeysCollection doc):
+	// the charge id ledger record is checked here and INSERTED further below in
+	// the SAME transaction as the balance credit. Unlike comparing against
+	// WalletItem.LastTransaction, this catches a redelivery no matter what else
+	// happened to the wallet in between.
+	var topupChargeKey *record.Key
+	if chargeID != "" {
+		topupChargeKey = newTopupChargeKey(userID, chargeID)
+		var alreadyProcessed bool
+		if alreadyProcessed, err = tx.Exists(ctx, topupChargeKey); err != nil {
+			err = fmt.Errorf("failed to check wallet topup charge key: %w", err)
+			return
+		}
+		if alreadyProcessed {
+			err = fmt.Errorf("%w: chargeID=%s", ErrAlreadyProcessed, chargeID)
+			return
+		}
+	}
+
 	if request.BotPlatform != "" {
 		if request.BotCode == "" {
 			err = validation.NewErrRequestIsMissingRequiredField("botCode")
 			return
 		}
+		// botcharges is a SECOND, complementary guard: it is keyed globally by
+		// platform+bot+chargeID (no user in the key path), so it also catches the
+		// same provider/messenger charge id being replayed against a DIFFERENT
+		// user — a case the per-user ledger above cannot see.
 		var isProcessedCharge bool
 		if isProcessedCharge, err = botcharges.IsProcessedCharge(ctx, tx, request.BotPlatform, request.BotCode, chargeID); err != nil && !record.IsNotFound(err) {
 			err = fmt.Errorf("failed to check if charge is processed: %w", err)
@@ -122,8 +200,8 @@ func topupUserWalletTxWorker(
 		AppID:                   request.BotCode,
 		MessengerChargeID:       request.MessengerChargeID,
 		ProviderPaymentChargeID: request.PaymentProviderChargeID,
+		PaymentMode:             request.PaymentMode,
 	}
-	userID := ctx.User().GetUserID()
 	now := time.Now()
 	transactionID = dal4wallet.NewTransactionID(now)
 	walletTransactionDbo.CreatedAt = now
@@ -131,6 +209,20 @@ func topupUserWalletTxWorker(
 
 	if err = tx.Insert(ctx, transactionEntry.Record); err != nil {
 		return
+	}
+
+	if topupChargeKey != nil {
+		chargeDbo := &topupChargeDbo{
+			Currency:      request.Currency,
+			Amount:        request.Amount,
+			TransactionID: transactionID,
+			PaymentMode:   request.PaymentMode,
+		}
+		chargeDbo.CreatedAt = now
+		if err = tx.Insert(ctx, record.NewRecordWithData(topupChargeKey, chargeDbo)); err != nil {
+			err = fmt.Errorf("failed to record wallet topup charge key: %w", err)
+			return
+		}
 	}
 
 	if request.BotCode != "" {
