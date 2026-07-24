@@ -30,6 +30,12 @@ func (v TopupUserWalletRequest) Validate() error {
 	if v.Currency == "" {
 		return validation.NewErrRequestIsMissingRequiredField("currency")
 	}
+	if dbo4wallet.IsGameCurrency(v.Currency) {
+		// A game currency (e.g. coins) is free and non-purchasable: it must never
+		// be credited via a payment provider (this is the only path that raises
+		// CashIn, which would in turn make it withdrawable).
+		return validation.NewErrBadRequestFieldValue("currency", dbo4wallet.ErrGameCurrencyNotAllowed.Error())
+	}
 	if v.Amount == 0 {
 		return validation.NewErrRequestIsMissingRequiredField("amount")
 	}

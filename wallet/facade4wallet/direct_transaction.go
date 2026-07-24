@@ -28,6 +28,11 @@ func (v DirectPaymentRequest) Validate() error {
 	if v.Currency == "" {
 		return validation.NewErrRequestIsMissingRequiredField("currency")
 	}
+	if dbo4wallet.IsGameCurrency(v.Currency) {
+		// Direct payments record real money moving through the app; a free game
+		// currency is never a real payment.
+		return validation.NewErrBadRequestFieldValue("currency", dbo4wallet.ErrGameCurrencyNotAllowed.Error())
+	}
 	if v.Amount == 0 {
 		return validation.NewErrRequestIsMissingRequiredField("amount")
 	}

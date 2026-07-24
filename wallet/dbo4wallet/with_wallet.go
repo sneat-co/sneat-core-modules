@@ -11,6 +11,32 @@ import (
 const EUR = "EUR"
 const TelegramStarsCurrency = "XTR"
 
+// GameCoinCurrency ("coins") is a free, non-purchasable, non-cashable in-game
+// currency. It is deliberately NOT a 3-letter ISO code so it can never be
+// mistaken for real money (EUR / Telegram Stars), and it is hard-excluded from
+// every real-money seam — see IsGameCurrency and the guards in facade4wallet.
+const GameCoinCurrency = "COIN"
+
+// ErrGameCurrencyNotAllowed is returned when a real-money operation (top-up,
+// withdrawal, direct payment, or a payment-rail settlement) is attempted on a
+// game currency. Game currencies move ONLY via internal CreditUserWallet
+// (grants, winnings) and SpendFromUserWallet (stakes, losses); they are never
+// bought, cashed out, or converted.
+var ErrGameCurrencyNotAllowed = errors.New("operation not allowed for a game currency")
+
+// IsGameCurrency reports whether currency is an internal game currency (free,
+// non-purchasable, non-cashable) rather than a real-money currency (EUR,
+// Telegram Stars). Every caller that moves real money MUST reject game
+// currencies.
+func IsGameCurrency(currency string) bool {
+	switch currency {
+	case GameCoinCurrency:
+		return true
+	default:
+		return false
+	}
+}
+
 type WithWallet struct {
 	Wallet map[string]WalletItem `json:"wallet,omitempty" firestore:"wallet,omitempty"`
 }
@@ -86,7 +112,9 @@ func (w WithWallet) Validate() error {
 }
 
 func validateCurrencyCode(currency string) error {
-
+	if IsGameCurrency(currency) {
+		return nil // game currencies are intentionally non-ISO (see IsGameCurrency)
+	}
 	switch len(currency) {
 	case 3:
 		break // OK

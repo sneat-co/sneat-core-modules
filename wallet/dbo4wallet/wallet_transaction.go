@@ -59,19 +59,21 @@ func (v *WalletTransactionDbo) Validate() error {
 	case "":
 		return validation.NewErrRecordIsMissingRequiredField("type")
 	}
-	switch currencyLength := len(v.Currency); currencyLength {
-	case 0:
-		return validation.NewErrRecordIsMissingRequiredField("currency")
-	case 3:
-		switch v.Currency {
-		case // Supported currencies
-			"XTR", // XTR is for Telegram stars
-			"EUR":
+	if !IsGameCurrency(v.Currency) { // game currencies are intentionally non-ISO
+		switch currencyLength := len(v.Currency); currencyLength {
+		case 0:
+			return validation.NewErrRecordIsMissingRequiredField("currency")
+		case 3:
+			switch v.Currency {
+			case // Supported currencies
+				"XTR", // XTR is for Telegram stars
+				"EUR":
+			default:
+				return validation.NewErrBadRecordFieldValue("currency", "unsupported value: "+v.Currency)
+			}
 		default:
-			return validation.NewErrBadRecordFieldValue("currency", "unsupported value: "+v.Currency)
+			return validation.NewErrBadRecordFieldValue("currency", "expected to be 3 characters long, got "+strconv.Itoa(currencyLength))
 		}
-	default:
-		return validation.NewErrBadRecordFieldValue("currency", "expected to be 3 characters long, got "+strconv.Itoa(currencyLength))
 	}
 	//switch v.Operation {
 	//case TopupOperation:
