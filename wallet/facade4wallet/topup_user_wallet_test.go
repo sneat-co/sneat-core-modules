@@ -5,11 +5,13 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
+	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestTopupUserWalletRequest_Validate(t *testing.T) {
@@ -53,15 +55,119 @@ func TestTopupWorker_CreditsAndDedups(t *testing.T) {
 	if err != nil || bal != 250 {
 		t.Fatalf("topup: bal=%d err=%v", bal, err)
 	}
-	// Replay same PaymentProviderChargeID → dedup via LastTransaction.
+	// Replay same PaymentProviderChargeID → dedup via the authoritative topup
+	// charge-id ledger (TopupChargeKeysCollection), not WalletItem.LastTransaction.
 	if _, _, err = runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 250, PaymentProviderChargeID: "pp1"}); !errors.Is(err, ErrAlreadyProcessed) {
 		t.Fatalf("provider replay: want ErrAlreadyProcessed, got %v", err)
 	}
-	// Replay same MessengerChargeID → dedup.
+	// Replay same MessengerChargeID → dedup, again via the ledger (a REAL first
+	// credit, not a manually-seeded LastTransaction — the ledger entry only
+	// exists once the charge id has actually gone through a credit).
 	params2 := seedParams("u2", "EUR", 0)
-	params2.User.Data.Wallet["EUR"] = dbo4wallet.WalletItem{Balance: 10, LastTransaction: dbo4wallet.LastTransaction{MessengerChargeID: "mc1"}}
+	if _, bal, err = runTopup(t, db, params2, TopupUserWalletRequest{Currency: "EUR", Amount: 10, MessengerChargeID: "mc1"}); err != nil || bal != 10 {
+		t.Fatalf("messenger first: bal=%d err=%v", bal, err)
+	}
 	if _, _, err = runTopup(t, db, params2, TopupUserWalletRequest{Currency: "EUR", Amount: 5, MessengerChargeID: "mc1"}); !errors.Is(err, ErrAlreadyProcessed) {
 		t.Fatalf("messenger replay: want ErrAlreadyProcessed, got %v", err)
+	}
+}
+
+// TestTopupWorker_DedupSurvivesInterleavedActivity is the review's exact repro
+// for the LastTransaction-only dedupe bug: credit chargeID X, interleave
+// ANOTHER credit Y for the same user+currency (which overwrites
+// WalletItem.LastTransaction so it no longer points at X), then redeliver X.
+// The old code compared only against LastTransaction and would have credited X
+// a second time here. The authoritative per-charge ledger must not.
+func TestTopupWorker_DedupSurvivesInterleavedActivity(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", "EUR", 0)
+
+	// 1) credit chargeID X.
+	_, bal, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 500, PaymentProviderChargeID: "ch_X", PaymentMode: PaymentModeLive})
+	if err != nil || bal != 500 {
+		t.Fatalf("first credit (X): bal=%d err=%v", bal, err)
+	}
+
+	// 2) interleave another credit Y — this OVERWRITES WalletItem.LastTransaction,
+	// which is exactly what defeated the old LastTransaction-only dedupe.
+	_, bal, err = runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 300, PaymentProviderChargeID: "ch_Y", PaymentMode: PaymentModeLive})
+	if err != nil || bal != 800 {
+		t.Fatalf("interleaved credit (Y): bal=%d err=%v", bal, err)
+	}
+	if got := params.User.Data.Wallet["EUR"].LastTransaction.ProviderPaymentChargeID; got != "ch_Y" {
+		t.Fatalf("precondition: LastTransaction should now point at Y, got %q", got)
+	}
+
+	// 3) Stripe redelivers X (e.g. a retried webhook). Must be a no-op
+	// (ErrAlreadyProcessed), NOT a second credit.
+	if _, _, err = runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 500, PaymentProviderChargeID: "ch_X", PaymentMode: PaymentModeLive}); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("redelivered X: want ErrAlreadyProcessed, got %v", err)
+	}
+	if got := params.User.Data.Wallet["EUR"].Balance; got != 800 {
+		t.Fatalf("balance after redelivered X = %d, want 800 (X must not be credited twice)", got)
+	}
+	if got := params.User.Data.Wallet["EUR"].CashIn; got != 800 {
+		t.Fatalf("cashIn after redelivered X = %d, want 800 (X must not be credited twice)", got)
+	}
+}
+
+// TestTopupWorker_PersistsPaymentMode confirms PaymentMode is persisted both on
+// the wallet transaction record (the auditable history) and on the topup
+// charge-id ledger record (the dedupe index), verbatim from the request.
+func TestTopupWorker_PersistsPaymentMode(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", "EUR", 0)
+	userID := params.User.ID
+
+	txID, _, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 100, PaymentProviderChargeID: "pp_mode", PaymentMode: PaymentModeTest})
+	if err != nil {
+		t.Fatalf("topup: %v", err)
+	}
+
+	// The wallet transaction record carries the mode.
+	txnEntry := dal4wallet.NewTransactionEntry(userID, txID, new(dbo4wallet.WalletTransactionDbo))
+	if err = db.RunReadwriteTransaction(context.Background(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Get(c, txnEntry.Record)
+	}); err != nil {
+		t.Fatalf("get transaction record: %v", err)
+	}
+	if txnEntry.Data.PaymentMode != PaymentModeTest {
+		t.Fatalf("transaction PaymentMode = %q, want %q", txnEntry.Data.PaymentMode, PaymentModeTest)
+	}
+
+	// The dedupe ledger record also carries the mode (for audit).
+	chargeKey := newTopupChargeKey(userID, "pp_mode")
+	chargeRecord := record.NewRecordWithData(chargeKey, new(topupChargeDbo))
+	if err = db.RunReadwriteTransaction(context.Background(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Get(c, chargeRecord)
+	}); err != nil {
+		t.Fatalf("get topup charge ledger record: %v", err)
+	}
+	if got := chargeRecord.Data().(*topupChargeDbo).PaymentMode; got != PaymentModeTest {
+		t.Fatalf("ledger PaymentMode = %q, want %q", got, PaymentModeTest)
+	}
+}
+
+func TestTopupUserWalletRequest_Validate_PaymentMode(t *testing.T) {
+	base := TopupUserWalletRequest{Currency: "EUR", Amount: 100, PaymentProviderChargeID: "pp1"}
+	cases := []struct {
+		name    string
+		mode    string
+		wantErr bool
+	}{
+		{"empty", "", false},
+		{"test", PaymentModeTest, false},
+		{"live", PaymentModeLive, false},
+		{"garbage", "sandbox", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := base
+			r.PaymentMode = tc.mode
+			if err := r.Validate(); (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() err=%v wantErr=%v", err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -109,22 +215,32 @@ func TestTopupWorker_ErrorBranches(t *testing.T) {
 			return e
 		})
 	}
-	// transaction insert error (the string-id insert line)
+	// transaction insert error (1st insert: the wallet transaction record)
 	if err := run("u1", func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 		return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 1}
 	}, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp1"}); err == nil {
 		t.Fatal("want txn insert error")
 	}
-	// botcharges Exists error (non-NotFound)
+	// topup charge ledger / botcharges Exists error (non-NotFound) — the
+	// authoritative ledger check runs before the botcharges check, so this now
+	// fails there first; either way an error must surface.
 	if err := run("u2", func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 		return &faultyTx{ReadwriteTransaction: tx, failExists: errors.New("exists boom")}
 	}, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp2", BotPlatform: "telegram", BotCode: "bot"}); err == nil {
-		t.Fatal("want botcharges exists error")
+		t.Fatal("want exists error")
 	}
-	// SaveCharge insert error (2nd insert in the bot path)
+	// topup charge ledger insert error (2nd insert, after the wallet transaction
+	// record and before botcharges.SaveCharge)
 	if err := run("u3", func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 		return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 2}
 	}, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp3", BotPlatform: "telegram", BotCode: "bot"}); err == nil {
+		t.Fatal("want topup charge ledger insert error")
+	}
+	// SaveCharge insert error (3rd insert: wallet transaction, then the topup
+	// charge ledger, then botcharges.SaveCharge)
+	if err := run("u4", func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 3}
+	}, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp4", BotPlatform: "telegram", BotCode: "bot"}); err == nil {
 		t.Fatal("want SaveCharge insert error")
 	}
 }
