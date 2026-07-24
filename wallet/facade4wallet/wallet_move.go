@@ -117,6 +117,13 @@ func CreditUserWallet(ctx facade.ContextWithUser, req WalletMoveRequest) (balanc
 // refund (refundStarPayment / Stripe refund; "0 = full" is a rail convention
 // resolved before this call) is the host's concern.
 func WithdrawFromUserWallet(ctx facade.ContextWithUser, req WalletMoveRequest) (balance int, err error) {
+	if dbo4wallet.IsGameCurrency(req.Currency) {
+		// A game currency (e.g. coins) is non-cashable. This is already implied
+		// (it never accrues CashIn, so the CashOut ≤ CashIn invariant would fail),
+		// but reject it explicitly so the boundary is obvious and cannot be
+		// bypassed by any future CashIn write.
+		return 0, fmt.Errorf("%w: cannot withdraw %s", dbo4wallet.ErrGameCurrencyNotAllowed, req.Currency)
+	}
 	return applyWalletMove(ctx, req, moveWithdraw)
 }
 
