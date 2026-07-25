@@ -31,7 +31,7 @@ func TestWalletTransactionDbo_Validate(t *testing.T) {
 		{"empty-type", func(d *WalletTransactionDbo) { d.Type = "" }},
 		{"empty-currency", func(d *WalletTransactionDbo) { d.Currency = "" }},
 		{"bad-currency-len", func(d *WalletTransactionDbo) { d.Currency = "EU" }},
-		{"unsupported-currency", func(d *WalletTransactionDbo) { d.Currency = "USD" }},
+		{"unsupported-currency", func(d *WalletTransactionDbo) { d.Currency = "GBP" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

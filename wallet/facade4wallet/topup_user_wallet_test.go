@@ -24,7 +24,14 @@ func TestTopupUserWalletRequest_Validate(t *testing.T) {
 		{"valid", func(*TopupUserWalletRequest) {}, false},
 		{"no-currency", func(r *TopupUserWalletRequest) { r.Currency = "" }, true},
 		{"zero-amount", func(r *TopupUserWalletRequest) { r.Amount = 0 }, true},
-		{"no-charge-id", func(r *TopupUserWalletRequest) { r.PaymentProviderChargeID = "" }, true},
+		{"messenger-charge-only", func(r *TopupUserWalletRequest) {
+			r.PaymentProviderChargeID = ""
+			r.MessengerChargeID = "tg1"
+		}, false},
+		{"no-charge-id", func(r *TopupUserWalletRequest) {
+			r.PaymentProviderChargeID = ""
+			r.MessengerChargeID = ""
+		}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -34,6 +41,28 @@ func TestTopupUserWalletRequest_Validate(t *testing.T) {
 				t.Fatalf("Validate() err=%v wantErr=%v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestTopupUserWalletRequest_ValidatePaymentMode(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		wantErr bool
+	}{
+		{"", false},
+		{PaymentModeTest, false},
+		{PaymentModeLive, false},
+		{"sandbox", true},
+	} {
+		request := TopupUserWalletRequest{
+			Currency:                "EUR",
+			Amount:                  100,
+			PaymentProviderChargeID: "provider_charge",
+			PaymentMode:             tc.mode,
+		}
+		if err := request.Validate(); (err != nil) != tc.wantErr {
+			t.Errorf("Validate() with payment mode %q: err=%v, wantErr=%v", tc.mode, err, tc.wantErr)
+		}
 	}
 }
 
@@ -148,29 +177,6 @@ func TestTopupWorker_PersistsPaymentMode(t *testing.T) {
 	}
 }
 
-func TestTopupUserWalletRequest_Validate_PaymentMode(t *testing.T) {
-	base := TopupUserWalletRequest{Currency: "EUR", Amount: 100, PaymentProviderChargeID: "pp1"}
-	cases := []struct {
-		name    string
-		mode    string
-		wantErr bool
-	}{
-		{"empty", "", false},
-		{"test", PaymentModeTest, false},
-		{"live", PaymentModeLive, false},
-		{"garbage", "sandbox", true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			r := base
-			r.PaymentMode = tc.mode
-			if err := r.Validate(); (err != nil) != tc.wantErr {
-				t.Fatalf("Validate() err=%v wantErr=%v", err, tc.wantErr)
-			}
-		})
-	}
-}
-
 func TestTopupWorker_AccumulatesCashIn(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "", 0)
@@ -200,8 +206,45 @@ func TestTopupWorker_BotPlatform(t *testing.T) {
 	}
 	// MessengerChargeID-only (no provider charge) → chargeID falls back to it.
 	params = seedParams("u5", "EUR", 0)
-	if _, bal, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 7, MessengerChargeID: "mc5", BotPlatform: "telegram", BotCode: "committedbot"}); err != nil || bal != 7 {
+	if _, bal, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "XTR", Amount: 7, MessengerChargeID: "mc5", BotPlatform: "telegram", BotCode: "committedbot"}); err != nil || bal != 7 {
 		t.Fatalf("messenger-only bot topup: bal=%d err=%v", bal, err)
+	}
+	// A different Telegram charge must get its own durable index entry rather
+	// than colliding on an empty provider charge ID.
+	params = seedParams("u6", "XTR", 0)
+	if _, bal, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "XTR", Amount: 9, MessengerChargeID: "mc6", BotPlatform: "telegram", BotCode: "committedbot"}); err != nil || bal != 9 {
+		t.Fatalf("second messenger-only bot topup: bal=%d err=%v", bal, err)
+	}
+}
+
+func TestTopupWorker_PersistsTelegramAuditFields(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", "XTR", 0)
+	request := TopupUserWalletRequest{
+		Currency:          "XTR",
+		Amount:            25,
+		InvoicePayload:    "commitius-fund:c1:XTR:25",
+		MessengerUserID:   "123456",
+		MessengerChargeID: "tg_charge_1",
+		BotPlatform:       "telegram",
+		BotCode:           "committedbot",
+		PaymentMode:       "",
+	}
+	transactionID, _, err := runTopup(t, db, params, request)
+	if err != nil {
+		t.Fatalf("topup: %v", err)
+	}
+	entry := dal4wallet.NewTransactionEntry("u1", transactionID, &dbo4wallet.WalletTransactionDbo{})
+	if err = db.Get(context.Background(), entry.Record); err != nil {
+		t.Fatalf("get wallet transaction: %v", err)
+	}
+	got := entry.Data
+	if got.InvoicePayload != request.InvoicePayload ||
+		got.MessengerUserID != request.MessengerUserID ||
+		got.MessengerChargeID != request.MessengerChargeID ||
+		got.AppID != request.BotCode ||
+		got.PaymentMode != request.PaymentMode {
+		t.Fatalf("wallet transaction audit fields = %+v", got)
 	}
 }
 

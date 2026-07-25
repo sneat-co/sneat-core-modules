@@ -63,12 +63,12 @@ func TestWithWallet_GetBalanceAndValidate(t *testing.T) {
 }
 
 func TestValidateCurrencyCode(t *testing.T) {
-	for _, ok := range []string{"EUR", "XTR"} {
+	for _, ok := range []string{"EUR", "USD", "XTR"} {
 		if err := validateCurrencyCode(ok); err != nil {
 			t.Errorf("%s should be valid: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "EU", "EURO", "eur", "USD"} {
+	for _, bad := range []string{"", "EU", "EURO", "eur", "GBP"} {
 		if err := validateCurrencyCode(bad); err == nil {
 			t.Errorf("%q should be invalid", bad)
 		}

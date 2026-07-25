@@ -36,11 +36,12 @@ type WalletTransactionDbo struct {
 	AppPlatform string `json:"appPlatform,omitempty" firestore:"appPlatform,omitempty"`
 	AppID       string `json:"appID,omitempty" firestore:"appID,omitempty"`
 	//
+	InvoicePayload          string `json:"invoicePayload,omitempty" firestore:"invoicePayload,omitempty"`
+	MessengerUserID         string `json:"messengerUserID,omitempty" firestore:"messengerUserID,omitempty"`
 	MessengerChargeID       string `json:"messengerChargeID,omitempty" firestore:"messengerChargeID,omitempty"`
 	ProviderPaymentChargeID string `json:"providerPaymentChargeID,omitempty" firestore:"providerPaymentChargeID,omitempty"`
 	// PaymentMode is the provenance of the payment-provider charge that funded a
-	// credit: "test" | "live" | "" (empty for legacy callers and Telegram Stars,
-	// which have no test/live split). Persisted verbatim from
+	// credit: "test" | "live" | "" (empty for legacy callers). Persisted from
 	// facade4wallet.TopupUserWalletRequest.PaymentMode so every credit's origin
 	// mode is auditable forever, independent of current env/config.
 	PaymentMode string `json:"paymentMode,omitempty" firestore:"paymentMode,omitempty"`
@@ -73,7 +74,8 @@ func (v *WalletTransactionDbo) Validate() error {
 			switch v.Currency {
 			case // Supported currencies
 				"XTR", // XTR is for Telegram stars
-				"EUR":
+				"EUR",
+				"USD":
 			default:
 				return validation.NewErrBadRecordFieldValue("currency", "unsupported value: "+v.Currency)
 			}
