@@ -12,8 +12,9 @@ var _ facade.Request = (*CreateSpaceRequest)(nil)
 
 // CreateSpaceRequest request
 type CreateSpaceRequest struct {
-	Type  coretypes.SpaceType `json:"type"`
-	Title string              `json:"title,omitempty"`
+	Type      coretypes.SpaceType `json:"type"`
+	Title     string              `json:"title,omitempty"`
+	RequestID string              `json:"requestID,omitempty"`
 }
 
 // Validate validates request
@@ -28,6 +29,12 @@ func (request *CreateSpaceRequest) Validate() error {
 		request.Type != coretypes.SpaceTypePersonal &&
 		strings.TrimSpace(request.Title) == "" {
 		return validation.NewErrRecordIsMissingRequiredField("title")
+	}
+	if request.RequestID != strings.TrimSpace(request.RequestID) {
+		return validation.NewErrBadRequestFieldValue("requestID", "must not have leading or trailing whitespace")
+	}
+	if len(request.RequestID) > 100 {
+		return validation.NewErrBadRequestFieldValue("requestID", "must not exceed 100 characters")
 	}
 	return nil
 }
