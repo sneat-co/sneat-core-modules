@@ -223,6 +223,31 @@ func TestUserDbo_validateSpaces(t *testing.T) {
 			wantErr:        false,
 		},
 		{
+			name: "duplicate_titles_are_valid_because_space_names_are_not_identifiers",
+			spaces: map[string]*UserSpaceBrief{
+				"space1": {
+					SpaceBrief: dbo4spaceus.SpaceBrief{
+						Type:   coretypes.SpaceTypeGroup,
+						Title:  "United",
+						Status: "active",
+					},
+					UserContactID: "contact1",
+					Roles:         []string{const4contactus.SpaceMemberRoleOwner},
+				},
+				"space2": {
+					SpaceBrief: dbo4spaceus.SpaceBrief{
+						Type:   coretypes.SpaceTypeGroup,
+						Title:  "United",
+						Status: "active",
+					},
+					UserContactID: "contact2",
+					Roles:         []string{const4contactus.SpaceMemberRoleContributor},
+				},
+			},
+			spaceIDs: []string{"space1", "space2"},
+			wantErr:  false,
+		},
+		{
 			name: "spaces_length_mismatch",
 			spaces: map[string]*UserSpaceBrief{
 				"space1": {

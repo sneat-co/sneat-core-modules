@@ -240,8 +240,6 @@ func (v *UserDbo) validateSpaces() error {
 			fmt.Sprintf("len(v.Spaces) != len(v.SpaceIDs): %d != %d", len(v.Spaces), len(v.SpaceIDs)))
 	}
 	if len(v.Spaces) > 0 {
-		spaceIDs := make([]coretypes.SpaceID, 0, len(v.Spaces))
-		spaceTitles := make([]string, 0, len(v.Spaces))
 		for spaceID, space := range v.Spaces {
 			if spaceID == "" {
 				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces['%s']", spaceID), "holds empty id")
@@ -252,14 +250,6 @@ func (v *UserDbo) validateSpaces() error {
 			if err := space.Validate(); err != nil {
 				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces[%s]{title=%s}", spaceID, space.Title), err.Error())
 			}
-			if space.Title != "" {
-				if i := slices.Index(spaceTitles, space.Title); i >= 0 {
-					return validation.NewErrBadRecordFieldValue("spaces",
-						fmt.Sprintf("at least 2 spaces (%s & %s) with same title: '%s'", spaceID, spaceIDs[i], space.Title))
-				}
-			}
-			spaceIDs = append(spaceIDs, coretypes.SpaceID(spaceID))
-			spaceTitles = append(spaceTitles, space.Title)
 		}
 	}
 	if v.DefaultSpaceID != "" {
