@@ -20,17 +20,18 @@ func TestWithWallet_Validate_AcceptsCoinAlongsideRealCurrencies(t *testing.T) {
 	w := WithWallet{Wallet: map[string]WalletItem{
 		GameCoinCurrency:      {Balance: 500},
 		EUR:                   {Balance: 100, CashIn: 100},
+		USD:                   {Balance: 200, CashIn: 200},
 		TelegramStarsCurrency: {Balance: 10},
 	}}
 	if err := w.Validate(); err != nil {
-		t.Fatalf("WithWallet.Validate() with coin+EUR+XTR: %v", err)
+		t.Fatalf("WithWallet.Validate() with coin+EUR+USD+XTR: %v", err)
 	}
 }
 
 func TestWithWallet_Validate_RejectsUnsupportedCurrencies(t *testing.T) {
 	// A real 3-letter code that is not on the allow-list is still rejected...
-	if err := (WithWallet{Wallet: map[string]WalletItem{"USD": {Balance: 1}}}).Validate(); err == nil {
-		t.Error("WithWallet.Validate() accepted unsupported currency USD")
+	if err := (WithWallet{Wallet: map[string]WalletItem{"GBP": {Balance: 1}}}).Validate(); err == nil {
+		t.Error("WithWallet.Validate() accepted unsupported currency GBP")
 	}
 	// ...and a 4-letter non-game code does NOT sneak in via the game path.
 	if err := (WithWallet{Wallet: map[string]WalletItem{"GOLD": {Balance: 1}}}).Validate(); err == nil {

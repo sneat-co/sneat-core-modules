@@ -15,6 +15,7 @@ type ChargeDbo struct {
 	TotalAmount    int    `json:"totalAmount" firestore:"totalAmount"`
 	InvoicePayload string `json:"invoicePayload" firestore:"invoicePayload"`
 	//
+	MessengerUserID   string `json:"messengerUserID,omitempty" firestore:"messengerUserID,omitempty"`
 	MessengerChargeID string `json:"messengerChargeID,omitempty" firestore:"messengerChargeID,omitempty"`
 	ProviderChargeID  string `json:"providerChargeID,omitempty" firestore:"providerChargeID,omitempty"`
 
@@ -58,7 +59,13 @@ func IsProcessedCharge(ctx context.Context, tx dal.Getter, platform, bot, charge
 }
 
 func SaveCharge(ctx context.Context, tx dal.ReadwriteTransaction, platform, bot string, charge *ChargeDbo) error {
-	chargeKey := newMessengerChargeKey(platform, bot, charge.ProviderChargeID)
+	chargeID := charge.ProviderChargeID
+	if chargeID == "" {
+		// Telegram Stars have no third-party provider. Their durable,
+		// refundable identifier is telegram_payment_charge_id.
+		chargeID = charge.MessengerChargeID
+	}
+	chargeKey := newMessengerChargeKey(platform, bot, chargeID)
 	record := dalrecord.NewRecordWithData(chargeKey, charge)
 	return tx.Insert(ctx, record)
 }

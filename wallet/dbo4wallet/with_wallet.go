@@ -9,6 +9,7 @@ import (
 )
 
 const EUR = "EUR"
+const USD = "USD"
 const TelegramStarsCurrency = "XTR"
 
 // GameCoinCurrency ("coins") is a free, non-purchasable, non-cashable in-game
@@ -127,7 +128,7 @@ func validateCurrencyCode(currency string) error {
 		return fmt.Errorf("invalid currency '%s': expected to be 3 characters long in UPPER case", currency)
 	}
 	switch currency {
-	case TelegramStarsCurrency, EUR: // Supported currencies
+	case TelegramStarsCurrency, EUR, USD: // Supported currencies
 	default:
 		return fmt.Errorf("unsuppported currency: %s", currency)
 	}

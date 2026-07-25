@@ -19,9 +19,8 @@ import (
 )
 
 // PaymentModeTest / PaymentModeLive are the recognised values of
-// TopupUserWalletRequest.PaymentMode. An empty PaymentMode is also valid — it
-// means the credit did not originate from a mode-split payment rail (e.g. a
-// legacy caller, or Telegram Stars, which has no test/live split).
+// TopupUserWalletRequest.PaymentMode. An empty PaymentMode is also valid for
+// legacy callers whose origin mode was not captured.
 const (
 	PaymentModeTest = "test"
 	PaymentModeLive = "live"
@@ -35,11 +34,12 @@ type TopupUserWalletRequest struct {
 	PaymentProviderChargeID string `json:"paymentProviderChargeID,omitempty"`
 	BotPlatform             string `json:"botPlatform,omitempty"`
 	BotCode                 string `json:"botCode,omitempty"`
+	MessengerUserID         string `json:"messengerUserID,omitempty"`
 	// PaymentMode is the provenance of the payment-provider charge that funded
-	// this credit: "test" | "live" | "" (empty for callers with no test/live
-	// split — legacy direct callers, Telegram Stars). It is persisted verbatim
-	// onto the resulting WalletTransactionDbo so every credit's origin mode is
-	// auditable forever, independent of whatever env/config produced it.
+	// this credit: "test" | "live" | "" (empty for legacy callers). It is
+	// persisted verbatim onto the resulting WalletTransactionDbo so every
+	// credit's origin mode is auditable forever, independent of whatever
+	// env/config produced it.
 	PaymentMode string `json:"paymentMode,omitempty"`
 }
 
@@ -56,11 +56,11 @@ func (v TopupUserWalletRequest) Validate() error {
 	if v.Amount == 0 {
 		return validation.NewErrRequestIsMissingRequiredField("amount")
 	}
-	if v.PaymentProviderChargeID == "" {
-		return validation.NewErrRequestIsMissingRequiredField("paymentProviderChargeID")
+	if v.MessengerChargeID == "" && v.PaymentProviderChargeID == "" {
+		return validation.NewErrRequestIsMissingRequiredField("messengerChargeID|paymentProviderChargeID")
 	}
 	switch v.PaymentMode {
-	case "", PaymentModeTest, PaymentModeLive: // OK
+	case "", PaymentModeTest, PaymentModeLive:
 	default:
 		return validation.NewErrBadRequestFieldValue("paymentMode", "expected 'test', 'live' or empty, got: "+v.PaymentMode)
 	}
@@ -198,6 +198,8 @@ func topupUserWalletTxWorker(
 		Balance:                 walletItem.Balance,
 		AppPlatform:             request.BotPlatform,
 		AppID:                   request.BotCode,
+		InvoicePayload:          request.InvoicePayload,
+		MessengerUserID:         request.MessengerUserID,
 		MessengerChargeID:       request.MessengerChargeID,
 		ProviderPaymentChargeID: request.PaymentProviderChargeID,
 		PaymentMode:             request.PaymentMode,
@@ -210,7 +212,6 @@ func topupUserWalletTxWorker(
 	if err = tx.Insert(ctx, transactionEntry.Record); err != nil {
 		return
 	}
-
 	if topupChargeKey != nil {
 		chargeDbo := &topupChargeDbo{
 			Currency:      request.Currency,
@@ -230,6 +231,7 @@ func topupUserWalletTxWorker(
 			Currency:            request.Currency,
 			TotalAmount:         request.Amount,
 			InvoicePayload:      request.InvoicePayload,
+			MessengerUserID:     request.MessengerUserID,
 			MessengerChargeID:   request.MessengerChargeID,
 			ProviderChargeID:    request.PaymentProviderChargeID,
 			UserID:              userWorkerParams.User.ID,
