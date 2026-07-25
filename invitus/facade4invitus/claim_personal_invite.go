@@ -2,6 +2,7 @@ package facade4invitus
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
@@ -23,16 +25,22 @@ import (
 
 type InviteClaimOperation string
 
+type inviteClaimAccessContext struct{}
+
+func (inviteClaimAccessContext) GetUserID() string { return "" }
+
 const (
 	InviteClaimOperationAccept  InviteClaimOperation = "accept"
 	InviteClaimOperationDecline InviteClaimOperation = "decline"
 )
 
 var (
-	ErrInvitePinDoesNotMatch = fmt.Errorf("%w: pin code does not match", facade.ErrBadRequest)
-	ErrInviteAlreadyAccepted = fmt.Errorf("invite is already accepted")
-	ErrInviteIsRevoked       = fmt.Errorf("invite is revoked")
-	ErrInviteExpired         = fmt.Errorf("invite is expired")
+	ErrInvitePinDoesNotMatch   = fmt.Errorf("%w: pin code does not match", facade.ErrBadRequest)
+	ErrInviteSpaceDoesNotMatch = fmt.Errorf("%w: invite does not belong to the requested space", facade.ErrBadRequest)
+	ErrInviteClaimedByAnother  = fmt.Errorf("%w: invite was claimed by another user", facade.ErrForbidden)
+	ErrInviteAlreadyAccepted   = fmt.Errorf("invite is already accepted")
+	ErrInviteIsRevoked         = fmt.Errorf("invite is revoked")
+	ErrInviteExpired           = fmt.Errorf("invite is expired")
 )
 
 // ClaimPersonalInviteRequest holds parameters for accepting a personal invite
@@ -65,7 +73,13 @@ func ClaimPersonalInvite(
 	}
 	uid := ctx.User().GetUserID()
 
-	err = contactusAccess.RunSpaceContactsTx(ctx, request.SpaceRequest,
+	// The invitee is not a space member yet, so the ordinary contactus worker's
+	// membership gate must not run before the invite proof is checked. Use an
+	// access-neutral transaction context here and retain the authenticated UID
+	// above; this flow authorises the mutation by the invite ID + PIN inside the
+	// same transaction.
+	claimTxCtx := facade.NewContextWithUser(ctx, inviteClaimAccessContext{})
+	err = contactusAccess.RunSpaceContactsTx(claimTxCtx, request.SpaceRequest,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session SpaceContactsSession) error {
 			response.Space = session.Space()
 
@@ -73,9 +87,8 @@ func ClaimPersonalInvite(
 			if response.Invite, member, err = getPersonalInviteRecords(ctx, tx, session, request.InviteID); err != nil {
 				return err
 			}
-
-			if response.Invite.Data.Pin != request.Pin {
-				return ErrInvitePinDoesNotMatch
+			if err = validatePersonalInviteClaimProof(response.Invite, request.SpaceID, request.Pin, uid); err != nil {
+				return err
 			}
 
 			user := dbo4userus.NewUserEntry(uid)
@@ -118,6 +131,36 @@ func ClaimPersonalInvite(
 			return err
 		})
 	return
+}
+
+func validatePersonalInviteClaimProof(
+	invite InviteEntry,
+	spaceID coretypes.SpaceID,
+	pin, userID string,
+) error {
+	if err := validatePersonalInviteClaimTarget(invite, spaceID); err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare([]byte(invite.Data.Pin), []byte(pin)) != 1 {
+		return ErrInvitePinDoesNotMatch
+	}
+	if (invite.Data.Status == dbo4invitus.InviteStatusAccepted ||
+		invite.Data.Status == dbo4invitus.InviteStatusDeclined) &&
+		invite.Data.To.UserID != userID {
+		return ErrInviteClaimedByAnother
+	}
+	return nil
+}
+
+func validatePersonalInviteClaimTarget(invite InviteEntry, spaceID coretypes.SpaceID) error {
+	if invite.Data == nil || invite.Data.To == nil || invite.Data.SpaceID != spaceID {
+		return ErrInviteSpaceDoesNotMatch
+	}
+	expectedContactID := briefs4contactus.GetFullContactID(spaceID, invite.Data.To.ContactID)
+	if invite.Data.ToSpaceContactID != expectedContactID {
+		return ErrInviteSpaceDoesNotMatch
+	}
+	return nil
 }
 
 func updateMemberRecord(
@@ -171,11 +214,9 @@ func updateContactusSpaceRecord(
 		return spaceMember, fmt.Errorf("space member is not found by inviteToMemberID=%s", inviteToMemberID)
 	}
 
-	if session.Space().Data.HasUserID(uid) {
-		goto UserIdAdded
+	if !session.Space().Data.HasUserID(uid) {
+		session.AppendSpaceUpdates(session.Space().Data.AddUserID(uid)...)
 	}
-	session.AppendSpaceUpdates(update.ByFieldName("userIDs", session.Space().Data.UserIDs))
-UserIdAdded:
 	return spaceMember, err
 }
 
@@ -202,18 +243,16 @@ func createOrUpdateUserRecord(
 	}
 
 	userSpaceInfo := dbo4userus.UserSpaceBrief{
-		SpaceBrief: session.Space().Data.SpaceBrief,
-		Roles:      invite.Data.Roles, // TODO: Validate roles?
+		SpaceBrief:    session.Space().Data.SpaceBrief,
+		UserContactID: member.ID(),
+		Roles:         invite.Data.Roles, // TODO: Validate roles?
 	}
 	if err = userSpaceInfo.Validate(); err != nil {
 		return fmt.Errorf("invalid user space info: %w", err)
 	}
-	user.Data.Spaces[string(request.SpaceID)] = &userSpaceInfo
-	user.Data.SpaceIDs = append(user.Data.SpaceIDs, string(request.SpaceID))
+	spaceBriefUpdates := user.Data.SetSpaceBrief(request.SpaceID, &userSpaceInfo)
 	if existingUser {
-		userUpdates := []update.Update{
-			update.ByFieldName("spaces", user.Data.Spaces),
-		}
+		userUpdates := spaceBriefUpdates
 		userUpdates = updatePersonDetails(&user.Data.ContactBase, member.ContactBase(), spaceMember, userUpdates)
 		if err = user.Data.Validate(); err != nil {
 			return fmt.Errorf("user record prepared for update is not valid: %w", err)

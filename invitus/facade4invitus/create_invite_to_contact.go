@@ -152,13 +152,15 @@ func (s *Service) createOrReuseInviteToContact(
 			invite.ID = session.GetContactInviteBriefByChannelAndInviterUserID(request.To.Channel, userID)
 			if invite.ID != "" {
 				invite, err = GetPersonalInviteByID(ctx, tx, invite.ID)
-				if invite.Data.Status == "active" || invite.Data.Status == "" {
+				if err != nil {
+					return err
+				}
+				if isReusablePersonalInviteStatus(invite.Data.Status) {
 					response.Invite = invite
 					return
 				}
 				invite.Data = nil
 				session.AppendContactDeleteInviteBrief(invite.ID)
-				return
 			}
 
 			if invite.Data == nil {
@@ -204,6 +206,23 @@ func (s *Service) createOrReuseInviteToContact(
 		}
 	}
 	return
+}
+
+// isReusablePersonalInviteStatus reports whether an existing personal invite
+// can still be delivered or claimed. "active" and an empty status were emitted
+// by older versions and remain readable during migration; new records always use
+// the canonical pending/sending/sent lifecycle.
+func isReusablePersonalInviteStatus(status dbo4invitus.InviteStatus) bool {
+	switch status {
+	case dbo4invitus.InviteStatusPending,
+		dbo4invitus.InviteStatusSending,
+		dbo4invitus.InviteStatusSent,
+		"active",
+		"":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Service) setInviteMessageID(ctx context.Context, invite InviteEntry, messageID string) error {

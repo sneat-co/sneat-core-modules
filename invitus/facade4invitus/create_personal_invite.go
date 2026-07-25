@@ -83,9 +83,10 @@ func createInviteToContactTx(
 	}
 	from.UserID = uid
 	inviteDbo := &dbo4invitus.InviteDbo{
-		Status:  "active",
-		Pin:     randomPinCode(),
-		SpaceID: spaceID,
+		Status:     dbo4invitus.InviteStatusPending,
+		Pin:        randomPinCode(),
+		SpaceID:    spaceID,
+		FromUserID: uid,
 		InviteBase: dbo4invitus.InviteBase{
 			Type:    "personal",
 			Channel: to.Channel,
