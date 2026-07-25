@@ -11,13 +11,17 @@ import (
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/strongo/strongoapp/person"
+	"github.com/strongo/strongoapp/with"
 	"go.uber.org/mock/gomock"
 )
 
@@ -110,6 +114,7 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 // spaceus tests stay decoupled from the contactus module.
 type fakeContactusSpaceContributor struct {
 	called     bool
+	callCount  int
 	gotSpaceID coretypes.SpaceID
 }
 
@@ -121,11 +126,94 @@ func (f *fakeContactusSpaceContributor) BuildSpaceCreationRecords(
 	_ string,
 ) ([]dalrecord.Record, error) {
 	f.called = true
+	f.callCount++
 	f.gotSpaceID = spaceID
 	rec := dalrecord.NewRecordWithData(dalrecord.NewKeyWithID("contactus", "contactus"), &struct{}{})
 	rec.MarkAsChanged()
 	rec.SetError(nil)
 	return []dalrecord.Record{rec}, nil
+}
+
+func TestCreateSpaceIsIdempotentByCallerRequestID(t *testing.T) {
+	const userID = "creator-1"
+	db := sneatcoretesting.NewMemoryDB()
+	userData := &dbo4userus.UserDbo{
+		ContactBase: briefs4contactus.ContactBase{
+			ContactBrief: briefs4contactus.ContactBrief{
+				Type:     briefs4contactus.ContactTypePerson,
+				Gender:   dbmodels.GenderUnknown,
+				AgeGroup: dbmodels.AgeGroupAdult,
+				Names:    &person.NameFields{FirstName: "Creator"},
+			},
+			Status: dbmodels.StatusActive,
+		},
+		Created: dbmodels.CreatedInfo{
+			Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
+		},
+	}
+	userData.CountryID = with.UnknownCountryID
+	user := dbo4userus.NewUserEntryWithDbo(userID, userData)
+	require.NoError(t, db.RunReadwriteTransaction(
+		context.Background(),
+		func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Insert(ctx, user.Record)
+		},
+	))
+
+	contributor := &fakeContactusSpaceContributor{}
+	RegisterContactusSpaceContributor(contributor)
+	ctx := facade.NewContextWithUserID(
+		facade.WithSneatDB(context.Background(), db),
+		userID,
+	)
+	request := dto4spaceus.CreateSpaceRequest{
+		Type:      coretypes.SpaceTypeGroup,
+		Title:     "United",
+		RequestID: "telegram:chat-1:wizard-2",
+	}
+
+	first, err := CreateSpace(ctx, request)
+	require.NoError(t, err)
+	require.True(t, first.Created)
+	second, err := CreateSpace(ctx, request)
+	require.NoError(t, err)
+	require.False(t, second.Created)
+
+	require.Equal(t, first.Space.ID, second.Space.ID)
+	require.Equal(t, idempotentSpaceID(userID, request.RequestID), first.Space.ID)
+	require.Equal(t, 1, contributor.callCount)
+	require.Equal(t, []string{userID}, second.Space.Data.UserIDs)
+	require.NotNil(t, second.User.Data.GetUserSpaceInfoByID(second.Space.ID))
+}
+
+func TestCreateSpaceRejectsRequestIDReuseWithDifferentPayload(t *testing.T) {
+	userData := &dbo4userus.UserDbo{
+		Spaces: map[string]*dbo4userus.UserSpaceBrief{},
+	}
+	user := dbo4userus.NewUserEntryWithDbo("creator-1", userData)
+	request := dto4spaceus.CreateSpaceRequest{
+		Type:      coretypes.SpaceTypeGroup,
+		Title:     "Different",
+		RequestID: "same-request",
+	}
+	spaceID := idempotentSpaceID(user.ID, request.RequestID)
+	user.Data.SetSpaceBrief(spaceID, &dbo4userus.UserSpaceBrief{
+		SpaceBrief: dbo4spaceus.SpaceBrief{
+			Type:   coretypes.SpaceTypeGroup,
+			Title:  "Original",
+			Status: dbmodels.StatusActive,
+		},
+		UserContactID: "creator-contact",
+		Roles:         []string{"owner"},
+	})
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo([]string{user.ID}))
+	space.Data.Type = coretypes.SpaceTypeGroup
+	space.Data.Title = "Original"
+	space.Data.CreatedBy = user.ID
+
+	err := validateIdempotentSpaceReplay(request, user, space)
+	require.Error(t, err)
+	require.ErrorIs(t, err, facade.ErrBadRequest)
 }
 
 func Test_getUniqueSpaceID(t *testing.T) {

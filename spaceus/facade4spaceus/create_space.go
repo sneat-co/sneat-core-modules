@@ -2,6 +2,8 @@ package facade4spaceus
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -26,6 +28,7 @@ import (
 
 // CreateSpaceParams is a result of CreateSpace
 type CreateSpaceParams struct {
+	Created     bool
 	UserUpdates []update.Update
 	User        dbo4userus.UserEntry
 	Space       dbo4spaceus.SpaceEntry
@@ -77,6 +80,21 @@ func CreateSpaceTxWorker(
 			params.Space = dbo4spaceus.NewSpaceEntry(params.Space.ID)
 			err = tx.Get(ctx, params.Space.Record)
 			return
+		}
+	}
+
+	var spaceID coretypes.SpaceID
+	if request.RequestID != "" {
+		spaceID = idempotentSpaceID(params.User.ID, request.RequestID)
+		existingSpace := dbo4spaceus.NewSpaceEntry(spaceID)
+		if err = tx.Get(ctx, existingSpace.Record); err == nil {
+			if err = validateIdempotentSpaceReplay(request, params.User, existingSpace); err != nil {
+				return err
+			}
+			params.Space = existingSpace
+			return nil
+		} else if !dalrecord.IsNotFound(err) {
+			return fmt.Errorf("failed to resolve create-space request %q: %w", request.RequestID, err)
 		}
 	}
 
@@ -137,15 +155,16 @@ func CreateSpaceTxWorker(
 		return
 	}
 
-	var spaceID coretypes.SpaceID
-	title := request.Title
-	if request.Type == "family" {
-		title = ""
-	}
-	spaceID, err = getUniqueSpaceID(ctx, tx, title)
-	if err != nil {
-		err = fmt.Errorf("failed to get an unique spaceID for a new spaceDbo: %w", err)
-		return
+	if spaceID == "" {
+		title := request.Title
+		if request.Type == "family" {
+			title = ""
+		}
+		spaceID, err = getUniqueSpaceID(ctx, tx, title)
+		if err != nil {
+			err = fmt.Errorf("failed to get an unique spaceID for a new spaceDbo: %w", err)
+			return
+		}
 	}
 
 	params.Space = dbo4spaceus.NewSpaceEntryWithDbo(spaceID, params.Space.Data)
@@ -197,8 +216,49 @@ func CreateSpaceTxWorker(
 	}
 	params.Space.Record.SetError(nil)
 	params.QueueForInsert(params.Space.Record)
+	params.Created = true
 
 	return
+}
+
+func idempotentSpaceID(userID, requestID string) coretypes.SpaceID {
+	sum := sha256.Sum256([]byte(userID + "\x00" + requestID))
+	return coretypes.SpaceID("sp" + hex.EncodeToString(sum[:10]))
+}
+
+func validateIdempotentSpaceReplay(
+	request dto4spaceus.CreateSpaceRequest,
+	user dbo4userus.UserEntry,
+	space dbo4spaceus.SpaceEntry,
+) error {
+	if err := space.Data.Validate(); err != nil {
+		return fmt.Errorf("space resolved by requestID is invalid: %w", err)
+	}
+	if space.Data.CreatedBy != user.ID ||
+		space.Data.Type != request.Type ||
+		space.Data.Title != request.Title {
+		return fmt.Errorf(
+			"%w: requestID %q was already used for a different space creation request",
+			facade.ErrBadRequest,
+			request.RequestID,
+		)
+	}
+	if !space.Data.HasUserID(user.ID) {
+		return fmt.Errorf(
+			"create-space request %q resolved to space %s but the creator is absent from space userIDs",
+			request.RequestID,
+			space.ID,
+		)
+	}
+	userSpaceBrief := user.Data.GetUserSpaceInfoByID(space.ID)
+	if userSpaceBrief == nil || userSpaceBrief.UserContactID == "" {
+		return fmt.Errorf(
+			"create-space request %q resolved to space %s but the creator's membership is incomplete",
+			request.RequestID,
+			space.ID,
+		)
+	}
+	return nil
 }
 
 func updateUserWithSpaceBrief(user dbo4userus.UserEntry, spaceID coretypes.SpaceID, userSpaceContactID string, spaceBrief dbo4spaceus.SpaceBrief, spaceUserRoles []string) (updates []update.Update) {

@@ -59,7 +59,11 @@ func (v SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, r
 
 	hasSpaceRecord := v.hasSpaceRecord(records)
 
-	if userID != "" && !hasSpaceRecord {
+	// Always load the root space transactionally. Access-neutral flows such as
+	// invite claims and policy-authorised self-joins still mutate space.userIDs;
+	// relying on the worker's pre-transaction snapshot would make concurrent
+	// membership changes overwrite one another.
+	if !hasSpaceRecord {
 		records = append(records, v.Space.Record)
 		hasSpaceRecord = true
 	}

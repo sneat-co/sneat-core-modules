@@ -3,6 +3,7 @@ package facade4invitus
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
 	"go.uber.org/mock/gomock"
@@ -220,6 +222,61 @@ func TestAcceptPersonalInviteRequest_Validate(t *testing.T) {
 	}
 }
 
+func TestValidatePersonalInviteClaimTarget(t *testing.T) {
+	const (
+		spaceID   = coretypes.SpaceID("space1")
+		contactID = "contact1"
+	)
+	valid := NewInviteEntryWithDbo("invite1", &dbo4invitus.InviteDbo{
+		SpaceID:          spaceID,
+		ToSpaceContactID: briefs4contactus.GetFullContactID(spaceID, contactID),
+		InviteBase: dbo4invitus.InviteBase{
+			To: &dbo4invitus.InviteTo{
+				InviteContact: dbo4invitus.InviteContact{ContactID: contactID},
+			},
+		},
+	})
+	require.NoError(t, validatePersonalInviteClaimTarget(valid, spaceID))
+	require.ErrorIs(t, validatePersonalInviteClaimTarget(valid, "space2"), ErrInviteSpaceDoesNotMatch)
+
+	valid.Data.ToSpaceContactID = briefs4contactus.GetFullContactID(spaceID, "another-contact")
+	require.ErrorIs(t, validatePersonalInviteClaimTarget(valid, spaceID), ErrInviteSpaceDoesNotMatch)
+}
+
+func TestValidatePersonalInviteClaimProof(t *testing.T) {
+	const (
+		spaceID   = coretypes.SpaceID("space1")
+		contactID = "contact1"
+		pin       = "123456"
+	)
+	invite := NewInviteEntryWithDbo("invite1", &dbo4invitus.InviteDbo{
+		SpaceID:          spaceID,
+		ToSpaceContactID: briefs4contactus.GetFullContactID(spaceID, contactID),
+		Pin:              pin,
+		InviteBase: dbo4invitus.InviteBase{
+			To: &dbo4invitus.InviteTo{
+				InviteContact: dbo4invitus.InviteContact{ContactID: contactID},
+			},
+		},
+	})
+
+	require.NoError(t, validatePersonalInviteClaimProof(invite, spaceID, pin, "user-1"))
+	require.ErrorIs(
+		t,
+		validatePersonalInviteClaimProof(invite, spaceID, "wrong-pin", "user-1"),
+		ErrInvitePinDoesNotMatch,
+	)
+
+	invite.Data.Status = dbo4invitus.InviteStatusAccepted
+	invite.Data.To.UserID = "user-1"
+	require.NoError(t, validatePersonalInviteClaimProof(invite, spaceID, pin, "user-1"))
+	require.ErrorIs(
+		t,
+		validatePersonalInviteClaimProof(invite, spaceID, pin, "user-2"),
+		ErrInviteClaimedByAnother,
+	)
+}
+
 func Test_createOrUpdateUserRecord(t *testing.T) {
 	ctx := context.Background()
 	type args struct {
@@ -322,6 +379,81 @@ func Test_createOrUpdateUserRecord(t *testing.T) {
 	}
 }
 
+func TestCreateOrUpdateUserRecordPersistsRequiredContactID(t *testing.T) {
+	const (
+		userID    = "accepting-user"
+		spaceID   = coretypes.SpaceID("space1")
+		contactID = "invitee-contact"
+	)
+	userData := &dbo4userus.UserDbo{
+		ContactBase: briefs4contactus.ContactBase{
+			ContactBrief: briefs4contactus.ContactBrief{
+				Type:     briefs4contactus.ContactTypePerson,
+				Gender:   "unknown",
+				AgeGroup: "adult",
+				Names:    &person.NameFields{FirstName: "Invitee"},
+			},
+			Status: "active",
+		},
+		Created: dbmodels.CreatedInfo{
+			Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
+		},
+	}
+	userData.CountryID = with.UnknownCountryID
+	user := dbo4userus.NewUserEntryWithDbo(userID, userData)
+	user.Record.SetError(nil)
+
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{
+			Type:   coretypes.SpaceTypeGroup,
+			Title:  "A group",
+			Status: "active",
+		},
+	})
+	session := &fakeSpaceContactsSession{space: space}
+	member := newFakeMemberContact(contactID)
+	invite := NewInviteEntryWithDbo("invite1", &dbo4invitus.InviteDbo{
+		Roles: []string{"contributor"},
+	})
+	request := ClaimPersonalInviteRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+	}
+
+	ctrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+	var persistedFields []string
+	tx.EXPECT().Update(gomock.Any(), user.Key, gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ *dalrecord.Key, updates []update.Update, _ ...dal.Precondition) error {
+			for _, u := range updates {
+				if u.FieldName() != "" {
+					persistedFields = append(persistedFields, u.FieldName())
+				} else {
+					persistedFields = append(persistedFields, strings.Join(u.FieldPath(), "."))
+				}
+			}
+			return nil
+		})
+
+	err := createOrUpdateUserRecord(
+		context.Background(),
+		tx,
+		time.Now(),
+		user,
+		request,
+		member,
+		session,
+		&briefs4contactus.ContactBase{},
+		invite,
+	)
+	require.NoError(t, err)
+	brief := user.Data.GetUserSpaceInfoByID(spaceID)
+	require.NotNil(t, brief)
+	require.Equal(t, contactID, brief.UserContactID)
+	require.Contains(t, user.Data.SpaceIDs, string(spaceID))
+	require.Contains(t, persistedFields, "spaces."+string(spaceID))
+	require.Contains(t, persistedFields, "spaceIDs")
+}
+
 func Test_updateInviteRecord(t *testing.T) {
 	ctx := context.Background()
 	type args struct {
@@ -339,7 +471,9 @@ func Test_updateInviteRecord(t *testing.T) {
 			name: "should_pass",
 			args: args{
 				status: dbo4invitus.InviteStatusAccepted,
+				uid:    "accepting-user",
 				invite: NewInviteEntryWithDbo("test_invite_id1", &dbo4invitus.InviteDbo{
+					Status:           "active",
 					ToSpaceContactID: "to_member_id2",
 					Address:          "to.test.user@example.com",
 					Pin:              "1234",
@@ -355,7 +489,6 @@ func Test_updateInviteRecord(t *testing.T) {
 							RemoteAddr: "127.0.0.1",
 						},
 					},
-					FromUserID: "from_user_id1",
 					InviteBase: dbo4invitus.InviteBase{
 						Type:    "personal",
 						Channel: "email",
@@ -383,13 +516,27 @@ func Test_updateInviteRecord(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mockCtrl := gomock.NewController(t)
 			tx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-			tx.EXPECT().Update(ctx, tt.args.invite.Key, gomock.Any()).Return(nil)
+			var persistedFields []string
+			tx.EXPECT().Update(ctx, tt.args.invite.Key, gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ *dalrecord.Key, updates []update.Update, _ ...dal.Precondition) error {
+					for _, u := range updates {
+						if u.FieldName() != "" {
+							persistedFields = append(persistedFields, u.FieldName())
+						} else {
+							persistedFields = append(persistedFields, strings.Join(u.FieldPath(), "."))
+						}
+					}
+					return nil
+				})
 			assert.Equal(t, "", tt.args.invite.Data.To.UserID)
 			if err := updateInviteStatus(ctx, tx, tt.args.uid, now, tt.args.invite, tt.args.status); (err != nil) != tt.wantErr {
 				t.Errorf("updateInviteStatus() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			assert.Equal(t, tt.args.status, tt.args.invite.Data.Status)
 			assert.Equal(t, tt.args.uid, tt.args.invite.Data.To.UserID)
+			assert.Equal(t, tt.args.invite.Data.From.UserID, tt.args.invite.Data.FromUserID)
+			assert.Equal(t, now, tt.args.invite.Data.Claimed)
+			assert.ElementsMatch(t, []string{"claimed", "status", "to.userID", "fromUserID"}, persistedFields)
 		})
 	}
 }
@@ -443,8 +590,6 @@ func Test_updateSpaceRecord(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			session := &fakeSpaceContactsSession{space: tt.args.space}
 			session.AddContact(tt.args.memberID, &tt.args.requestMember.Data.ContactBrief)
-			session.AddSpaceModuleUserID(tt.args.uid)
-			session.space.Data.AddUserID(tt.args.uid)
 			member := newFakeMemberContact("member1")
 			gotSpaceMember, err := updateContactusSpaceRecord(tt.args.uid, tt.args.memberID, session, member)
 			if (err != nil) != tt.wantErr {
@@ -452,6 +597,14 @@ func Test_updateSpaceRecord(t *testing.T) {
 				return
 			}
 			assert.NotNil(t, gotSpaceMember, "gotSpaceMember is nil")
+			assert.Equal(t, []string{tt.args.uid}, session.space.Data.UserIDs)
+			assert.Len(t, session.spaceUpdates, 1)
+			assert.Equal(t, "userIDs", session.spaceUpdates[0].FieldName())
+
+			_, err = updateContactusSpaceRecord(tt.args.uid, tt.args.memberID, session, member)
+			assert.NoError(t, err)
+			assert.Equal(t, []string{tt.args.uid}, session.space.Data.UserIDs)
+			assert.Len(t, session.spaceUpdates, 1, "replay must not queue another root-space update")
 		})
 	}
 }

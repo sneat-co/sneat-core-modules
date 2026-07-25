@@ -14,6 +14,9 @@ func TestCreateSpaceRequest_Validate(t *testing.T) {
 	}{
 		{name: "family_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeFamily}, wantErr: false},
 		{name: "company_with_title_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeCompany, Title: "Acme"}, wantErr: false},
+		{name: "request_id_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeCompany, Title: "Acme", RequestID: "telegram:chat-1:wizard-2"}, wantErr: false},
+		{name: "request_id_with_whitespace_rejected", request: CreateSpaceRequest{Type: coretypes.SpaceTypeCompany, Title: "Acme", RequestID: " retry "}, wantErr: true},
+		{name: "request_id_too_long_rejected", request: CreateSpaceRequest{Type: coretypes.SpaceTypeCompany, Title: "Acme", RequestID: string(make([]byte, 101))}, wantErr: true},
 		{name: "empty_type_rejected", request: CreateSpaceRequest{Type: ""}, wantErr: true},
 		{name: "system_rejected", request: CreateSpaceRequest{Type: coretypes.SpaceTypeSystem, Title: "Games"}, wantErr: true},
 	}

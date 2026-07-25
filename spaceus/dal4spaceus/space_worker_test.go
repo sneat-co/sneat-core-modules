@@ -30,7 +30,7 @@ func TestSpaceWorkerParams_GetRecords(t *testing.T) {
 		wantErr assert.ErrorAssertionFunc
 	}{
 		{
-			name: "no user context - space record not added",
+			name: "no user context - space record transactionally loaded",
 			params: SpaceWorkerParams{
 				Space:   dbo4spaceus.NewSpaceEntry(spaceID),
 				UserCtx: nil,
@@ -40,7 +40,7 @@ func TestSpaceWorkerParams_GetRecords(t *testing.T) {
 			},
 		},
 		{
-			name: "with user context - space record added",
+			name: "with user context - space record transactionally loaded",
 			params: SpaceWorkerParams{
 				Space:   dbo4spaceus.NewSpaceEntry(spaceID),
 				UserCtx: facade.NewUserContext(userID),
@@ -63,11 +63,7 @@ func TestSpaceWorkerParams_GetRecords(t *testing.T) {
 				GetMulti(ctx, gomock.Any()).
 				Times(1).
 				Do(func(ctx context.Context, records []record.Record) error {
-					if tt.params.UserCtx != nil {
-						assert.Equal(t, 1, len(records))
-					} else {
-						assert.Equal(t, 0, len(records))
-					}
+					assert.Equal(t, 1, len(records))
 					for i := range records {
 						records[i].SetError(nil)
 					}

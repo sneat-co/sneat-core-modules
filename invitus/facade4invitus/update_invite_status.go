@@ -80,15 +80,23 @@ func updateInviteStatus(
 			return
 		}
 		return
-	default:
+	}
+	if status == dbo4invitus.InviteStatusAccepted || status == dbo4invitus.InviteStatusDeclined {
 		invite.Data.Claimed = now
 		inviteUpdates = append(inviteUpdates, update.ByFieldName("claimed", now))
+		if invite.Data.To != nil && invite.Data.To.UserID != uid {
+			invite.Data.To.UserID = uid
+			inviteUpdates = append(inviteUpdates, update.ByFieldName("to.userID", uid))
+		}
 	}
 	invite.Data.Status = status
-	invite.Data.To.UserID = uid
 	inviteUpdates = append(inviteUpdates, update.ByFieldName("status", status))
-	if invite.Data.To.UserID == "" && (invite.Data.Type == dbo4invitus.InviteTypePersonal || invite.Data.Type == dbo4invitus.InviteTypePrivate) {
-		inviteUpdates = append(inviteUpdates, update.ByFieldName("to.userID", uid))
+	if invite.Data.FromUserID == "" && invite.Data.From.UserID != "" {
+		// Personal invites created before the canonical status migration stored
+		// the inviter only in from.userID. Repair the denormalised root field when
+		// such an invite is claimed so legacy active records remain usable.
+		invite.Data.FromUserID = invite.Data.From.UserID
+		inviteUpdates = append(inviteUpdates, update.ByFieldName("fromUserID", invite.Data.FromUserID))
 	}
 	if err = invite.Data.Validate(); err != nil {
 		return fmt.Errorf("personal invite record is not valid: %w", err)
