@@ -3,6 +3,7 @@ package gamecoins
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +58,146 @@ func TestEnsureDailyAllowance_GrantsStarterAndDaily(t *testing.T) {
 	daily := (*credits)[1].req
 	if daily.Amount != DailyGrant || daily.IdempotencyKey != "coin:daily:u1:2026-07-24" {
 		t.Errorf("daily grant wrong: %+v", daily)
+	}
+}
+
+func TestClaimDailyAllowance_FirstVisitReportsBothAdditiveGrants(t *testing.T) {
+	credits, _ := withStubbedWallet(t, nil, nil)
+	claim, err := claimDailyAllowanceAt(
+		context.Background(),
+		"u1",
+		time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !claim.StarterGranted || !claim.DailyGranted {
+		t.Fatalf("claim = %+v, want both grants reported", claim)
+	}
+	if got := claim.GrantedCoins(); got != StarterGrant+DailyGrant {
+		t.Fatalf("GrantedCoins() = %d, want %d", got, StarterGrant+DailyGrant)
+	}
+	if got := len(*credits); got != 2 {
+		t.Fatalf("credit calls = %d, want 2", got)
+	}
+	if daily := (*credits)[1].req; daily.Amount != 100 || daily.IdempotencyKey != "coin:daily:u1:2026-07-24" {
+		t.Fatalf("daily credit = %+v", daily)
+	}
+}
+
+type idempotentCreditLedger struct {
+	mu      sync.Mutex
+	applied map[string]moveCall
+	balance int
+}
+
+func (l *idempotentCreditLedger) credit(_ context.Context, userID string, req facade4wallet.WalletMoveRequest) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, exists := l.applied[req.IdempotencyKey]; exists {
+		return facade4wallet.ErrAlreadyProcessed
+	}
+	l.applied[req.IdempotencyKey] = moveCall{userID: userID, req: req}
+	l.balance += req.Amount
+	return nil
+}
+
+func withIdempotentCreditLedger(t *testing.T) *idempotentCreditLedger {
+	t.Helper()
+	ledger := &idempotentCreditLedger{applied: make(map[string]moveCall)}
+	origCredit := creditFn
+	creditFn = ledger.credit
+	t.Cleanup(func() { creditFn = origCredit })
+	return ledger
+}
+
+func TestClaimDailyAllowance_SameDayRetryReportsAlreadyClaimed(t *testing.T) {
+	ledger := withIdempotentCreditLedger(t)
+	at := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
+
+	first, err := claimDailyAllowanceAt(context.Background(), "u1", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry, err := claimDailyAllowanceAt(context.Background(), "u1", at.Add(3*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.StarterGranted || !first.DailyGranted {
+		t.Fatalf("first claim = %+v", first)
+	}
+	if retry.StarterGranted || retry.DailyGranted || retry.GrantedCoins() != 0 {
+		t.Fatalf("same-day retry = %+v / %d coins, want already claimed", retry, retry.GrantedCoins())
+	}
+	if ledger.balance != StarterGrant+DailyGrant {
+		t.Fatalf("balance = %d, want %d", ledger.balance, StarterGrant+DailyGrant)
+	}
+}
+
+func TestClaimDailyAllowance_NextUTCDayAddsExactlyDailyGrant(t *testing.T) {
+	ledger := withIdempotentCreditLedger(t)
+	firstDay := time.Date(2026, 7, 24, 23, 59, 0, 0, time.UTC)
+
+	if _, err := claimDailyAllowanceAt(context.Background(), "u1", firstDay); err != nil {
+		t.Fatal(err)
+	}
+	nextDay, err := claimDailyAllowanceAt(context.Background(), "u1", firstDay.Add(2*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nextDay.StarterGranted || !nextDay.DailyGranted {
+		t.Fatalf("next-day claim = %+v, want daily only", nextDay)
+	}
+	if got := nextDay.GrantedCoins(); got != DailyGrant {
+		t.Fatalf("next-day GrantedCoins() = %d, want %d", got, DailyGrant)
+	}
+	if ledger.balance != StarterGrant+2*DailyGrant {
+		t.Fatalf("balance = %d, want %d", ledger.balance, StarterGrant+2*DailyGrant)
+	}
+}
+
+func TestClaimDailyAllowance_ConcurrentRetriesCreditEachGrantOnce(t *testing.T) {
+	ledger := withIdempotentCreditLedger(t)
+	at := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
+	const callers = 32
+
+	results := make(chan AllowanceClaim, callers)
+	errors := make(chan error, callers)
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	for range callers {
+		go func() {
+			defer wg.Done()
+			claim, err := claimDailyAllowanceAt(context.Background(), "u1", at)
+			results <- claim
+			errors <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errors)
+
+	for err := range errors {
+		if err != nil {
+			t.Errorf("concurrent claim: %v", err)
+		}
+	}
+	var starterWinners, dailyWinners int
+	for claim := range results {
+		if claim.StarterGranted {
+			starterWinners++
+		}
+		if claim.DailyGranted {
+			dailyWinners++
+		}
+	}
+	if starterWinners != 1 || dailyWinners != 1 {
+		t.Fatalf("grant winners = starter:%d daily:%d, want 1/1", starterWinners, dailyWinners)
+	}
+	ledger.mu.Lock()
+	defer ledger.mu.Unlock()
+	if ledger.balance != StarterGrant+DailyGrant || len(ledger.applied) != 2 {
+		t.Fatalf("ledger = balance:%d keys:%d, want %d/2", ledger.balance, len(ledger.applied), StarterGrant+DailyGrant)
 	}
 }
 
@@ -125,5 +266,8 @@ func TestToday_IsUTCDate(t *testing.T) {
 	t.Cleanup(func() { now = origNow })
 	if today() != "2026-12-31" {
 		t.Errorf("today() = %q, want 2026-12-31 (UTC)", today())
+	}
+	if got := dayAt(time.Date(2027, 1, 1, 0, 30, 0, 0, time.FixedZone("UTC+1", 3600))); got != "2026-12-31" {
+		t.Errorf("dayAt() = %q, want 2026-12-31 (UTC)", got)
 	}
 }

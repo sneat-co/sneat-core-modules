@@ -38,6 +38,26 @@ const (
 // now is the clock (overridable in tests).
 var now = time.Now
 
+// AllowanceClaim reports which additive grants were applied by one call to
+// ClaimDailyAllowance. A false field means that durable wallet idempotency
+// already recorded that grant; it is not an error and no coins moved twice.
+type AllowanceClaim struct {
+	StarterGranted bool
+	DailyGranted   bool
+}
+
+// GrantedCoins returns the total number of coins newly credited by this claim.
+func (v AllowanceClaim) GrantedCoins() int {
+	var amount int
+	if v.StarterGranted {
+		amount += StarterGrant
+	}
+	if v.DailyGranted {
+		amount += DailyGrant
+	}
+	return amount
+}
+
 // creditFn / spendFn are seams over the wallet facade (overridable in tests).
 var (
 	creditFn = func(ctx context.Context, userID string, req facade4wallet.WalletMoveRequest) error {
@@ -55,10 +75,41 @@ var (
 // (keyed per user / per user+day), so it is safe — and intended — to call on
 // every game entry; a player who already has today's allowance gets nothing more.
 func EnsureDailyAllowance(ctx context.Context, userID string) error {
-	if err := doCredit(ctx, userID, StarterGrant, starterKey(userID), "coin_starter_grant"); err != nil {
-		return err
+	_, err := ClaimDailyAllowance(ctx, userID)
+	return err
+}
+
+// ClaimDailyAllowance applies the same additive grants as
+// EnsureDailyAllowance, but also reports whether this call newly credited the
+// one-time starter grant and today's UTC daily grant. The outcome lets a games
+// card distinguish a fresh loyalty reward from a same-day reopen without a
+// separate, racy "has claimed?" read.
+//
+// Both credits use the wallet's durable idempotency-key index. Calling this
+// concurrently, retrying after a timeout, or reopening the card later that day
+// cannot credit either grant twice.
+func ClaimDailyAllowance(ctx context.Context, userID string) (claim AllowanceClaim, err error) {
+	return claimDailyAllowanceAt(ctx, userID, now())
+}
+
+func claimDailyAllowanceAt(ctx context.Context, userID string, at time.Time) (claim AllowanceClaim, err error) {
+	if claim.StarterGranted, err = doCreditWithOutcome(
+		ctx,
+		userID,
+		StarterGrant,
+		starterKey(userID),
+		"coin_starter_grant",
+	); err != nil {
+		return claim, err
 	}
-	return doCredit(ctx, userID, DailyGrant, dailyKey(userID, today()), "coin_daily_grant")
+	claim.DailyGranted, err = doCreditWithOutcome(
+		ctx,
+		userID,
+		DailyGrant,
+		dailyKey(userID, dayAt(at)),
+		"coin_daily_grant",
+	)
+	return claim, err
 }
 
 // Stake debits amount coins from a player (a buy-in or a bid), idempotent by
@@ -87,7 +138,16 @@ func Balance(ctx context.Context, userID string) (int, error) {
 }
 
 func doCredit(ctx context.Context, userID string, amount int, idemKey, op string) error {
-	return idemOK(creditFn(ctx, userID, moveReq(amount, idemKey, op)))
+	_, err := doCreditWithOutcome(ctx, userID, amount, idemKey, op)
+	return err
+}
+
+func doCreditWithOutcome(ctx context.Context, userID string, amount int, idemKey, op string) (granted bool, err error) {
+	err = creditFn(ctx, userID, moveReq(amount, idemKey, op))
+	if errors.Is(err, facade4wallet.ErrAlreadyProcessed) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func moveReq(amount int, idemKey, op string) facade4wallet.WalletMoveRequest {
@@ -110,4 +170,5 @@ func idemOK(err error) error {
 
 func starterKey(userID string) string    { return "coin:starter:" + userID }
 func dailyKey(userID, day string) string { return "coin:daily:" + userID + ":" + day }
-func today() string                      { return now().UTC().Format("2006-01-02") }
+func today() string                      { return dayAt(now()) }
+func dayAt(at time.Time) string          { return at.UTC().Format("2006-01-02") }
