@@ -2,6 +2,7 @@ package facade4invitus
 
 import (
 	"context"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -14,6 +15,10 @@ type Service struct {
 	contactusAccess ContactusAccess
 	sendInviteEmail SendInviteEmailFunc
 	sendInviteSMS   SendInviteSmsFunc
+	spaceMembers    SpaceMembershipAuthorizer
+	targetLifecycle TargetLifecycleAuthorizer
+	now             func() time.Time
+	newInviteID     func() (string, error)
 }
 
 // ServiceOption configures an explicit invite service dependency.
@@ -43,6 +48,42 @@ func WithSendInviteSMS(send SendInviteSmsFunc) ServiceOption {
 	return func(service *Service) { service.sendInviteSMS = send }
 }
 
+// WithSpaceMembershipAuthorizer injects the space-membership boundary used by
+// canonical target invitations. The host owns the concrete membership lookup.
+func WithSpaceMembershipAuthorizer(authorizer SpaceMembershipAuthorizer) ServiceOption {
+	if authorizer == nil {
+		panic("facade4invitus.WithSpaceMembershipAuthorizer: nil authorizer")
+	}
+	return func(service *Service) { service.spaceMembers = authorizer }
+}
+
+// WithTargetLifecycleAuthorizer injects target-specific lifecycle validation.
+// Invitus invokes it inside the same transaction that creates an invitation or
+// records a response.
+func WithTargetLifecycleAuthorizer(authorizer TargetLifecycleAuthorizer) ServiceOption {
+	if authorizer == nil {
+		panic("facade4invitus.WithTargetLifecycleAuthorizer: nil authorizer")
+	}
+	return func(service *Service) { service.targetLifecycle = authorizer }
+}
+
+// WithClock makes mutation timestamps deterministic in tests.
+func WithClock(now func() time.Time) ServiceOption {
+	if now == nil {
+		panic("facade4invitus.WithClock: nil clock")
+	}
+	return func(service *Service) { service.now = now }
+}
+
+// WithInviteIDGenerator replaces the cryptographically random default. It is
+// primarily intended for deterministic tests.
+func WithInviteIDGenerator(generate func() (string, error)) ServiceOption {
+	if generate == nil {
+		panic("facade4invitus.WithInviteIDGenerator: nil generator")
+	}
+	return func(service *Service) { service.newInviteID = generate }
+}
+
 func NewService(db dal.DB, options ...ServiceOption) *Service {
 	if db == nil {
 		panic("facade4invitus.NewService: nil DB")
@@ -52,6 +93,8 @@ func NewService(db dal.DB, options ...ServiceOption) *Service {
 		contactusAccess: contactusAccess,
 		sendInviteEmail: SendInviteEmail,
 		sendInviteSMS:   SendInviteSms,
+		now:             time.Now,
+		newInviteID:     newInviteID,
 	}
 	for _, option := range options {
 		if option == nil {

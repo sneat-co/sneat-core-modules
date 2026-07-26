@@ -18,24 +18,39 @@ var _ core.Validatable = (*InviteDbo)(nil)
 // InviteDbo record - used in PersonalInviteDbo and MassInviteDbo
 type InviteDbo struct {
 	InviteBase
-	Status     InviteStatus         `json:"status" firestore:"status" `
-	Pin        string               `json:"pin,omitempty" firestore:"pin,omitempty"`
-	SpaceID    coretypes.SpaceID    `json:"spaceID,omitempty" firestore:"spaceID,omitempty"`
-	TargetType string               `json:"targetType,omitempty" firestore:"targetType,omitempty"`
-	TargetIDs  []string             `json:"targetIDs,omitempty" firestore:"targetIDs,omitempty"`
-	MessageID  string               `json:"messageID" firestore:"messageID"` // e.g. email message ContactID from AWS SES
-	CreatedAt  time.Time            `json:"createdAt" firestore:"createdAt"`
-	Created    dbmodels.CreatedInfo `json:"created" firestore:"created"`
-	Claimed    time.Time            `json:"claimed,omitempty" firestore:"claimed,omitempty"`
-	Revoked    time.Time            `json:"revoked,omitempty" firestore:"revoked,omitempty"`
-	Sending    time.Time            `json:"sending,omitempty" firestore:"sending,omitempty"`
-	Sent       time.Time            `json:"sent,omitempty" firestore:"sent,omitempty"`
-	Expires    time.Time            `json:"expires,omitempty" firestore:"expires,omitempty"`
-	Space      *InviteSpace         `json:"space,omitempty" firestore:"space,omitempty"`
-	Roles      []string             `json:"roles,omitempty" firestore:"roles,omitempty"`
-	FromUserID string               `json:"fromUserID" firestore:"fromUserID"`
-	ToUserID   string               `json:"toUserID,omitempty" firestore:"toUserID,omitempty"`
-	Message    string               `json:"message,omitempty" firestore:"message,omitempty"`
+	// SchemaVersion=UnifiedInviteSchemaVersion opts into the canonical Invite +
+	// InviteResponse model. The legacy fields remain during migration.
+	SchemaVersion int                  `json:"schemaVersion,omitempty" firestore:"schemaVersion,omitempty"`
+	Kind          InviteKind           `json:"kind,omitempty" firestore:"kind,omitempty"`
+	Target        *Target              `json:"target,omitempty" firestore:"target,omitempty"`
+	Visibility    InviteVisibility     `json:"visibility,omitempty" firestore:"visibility,omitempty"`
+	RsvpBy        *time.Time           `json:"rsvpBy,omitempty" firestore:"rsvpBy,omitempty"`
+	OperationID   string               `json:"operationID,omitempty" firestore:"operationID,omitempty"`
+	RequestID     string               `json:"requestID,omitempty" firestore:"requestID,omitempty"`
+	ResponseCount int                  `json:"responseCount,omitempty" firestore:"responseCount,omitempty"`
+	Going         int                  `json:"going,omitempty" firestore:"going,omitempty"`
+	Maybe         int                  `json:"maybe,omitempty" firestore:"maybe,omitempty"`
+	Declined      int                  `json:"declined,omitempty" firestore:"declined,omitempty"`
+	Adults        int                  `json:"adults,omitempty" firestore:"adults,omitempty"`
+	Children      int                  `json:"children,omitempty" firestore:"children,omitempty"`
+	Status        InviteStatus         `json:"status" firestore:"status" `
+	Pin           string               `json:"pin,omitempty" firestore:"pin,omitempty"`
+	SpaceID       coretypes.SpaceID    `json:"spaceID,omitempty" firestore:"spaceID,omitempty"`
+	TargetType    string               `json:"targetType,omitempty" firestore:"targetType,omitempty"`
+	TargetIDs     []string             `json:"targetIDs,omitempty" firestore:"targetIDs,omitempty"`
+	MessageID     string               `json:"messageID" firestore:"messageID"` // e.g. email message ContactID from AWS SES
+	CreatedAt     time.Time            `json:"createdAt" firestore:"createdAt"`
+	Created       dbmodels.CreatedInfo `json:"created" firestore:"created"`
+	Claimed       time.Time            `json:"claimed,omitempty" firestore:"claimed,omitempty"`
+	Revoked       time.Time            `json:"revoked,omitempty" firestore:"revoked,omitempty"`
+	Sending       time.Time            `json:"sending,omitempty" firestore:"sending,omitempty"`
+	Sent          time.Time            `json:"sent,omitempty" firestore:"sent,omitempty"`
+	Expires       time.Time            `json:"expires,omitempty" firestore:"expires,omitempty"`
+	Space         *InviteSpace         `json:"space,omitempty" firestore:"space,omitempty"`
+	Roles         []string             `json:"roles,omitempty" firestore:"roles,omitempty"`
+	FromUserID    string               `json:"fromUserID" firestore:"fromUserID"`
+	ToUserID      string               `json:"toUserID,omitempty" firestore:"toUserID,omitempty"`
+	Message       string               `json:"message,omitempty" firestore:"message,omitempty"`
 
 	AcceptedByUserIDs []string `json:"acceptedByUserIDs,omitempty" firestore:"acceptedByUserIDs,omitempty"`
 	DeclinedByUserIDs []string `json:"declinedByUserIDs,omitempty" firestore:"declinedByUserIDs,omitempty"`
@@ -73,6 +88,9 @@ func (v InviteDbo) validateType(expected InviteType) error {
 
 // Validate validates record
 func (v InviteDbo) Validate() error {
+	if v.SchemaVersion == UnifiedInviteSchemaVersion {
+		return v.validateUnified()
+	}
 	if err := v.InviteBase.Validate(); err != nil {
 		return err
 	}
@@ -182,6 +200,92 @@ func (v InviteDbo) Validate() error {
 	}
 	if v.Pin == "" {
 		return validation.NewErrRecordIsMissingRequiredField("pin")
+	}
+	return nil
+}
+
+func (v InviteDbo) validateUnified() error {
+	if err := v.Kind.Validate(); err != nil {
+		return err
+	}
+	if v.Target == nil {
+		return validation.NewErrRecordIsMissingRequiredField("target")
+	}
+	if err := v.Target.Validate(); err != nil {
+		return err
+	}
+	if err := ValidateChannel(v.Channel, true); err != nil {
+		return err
+	}
+	if v.Status == "" {
+		return validation.NewErrRecordIsMissingRequiredField("status")
+	}
+	if !IsKnownInviteStatus(v.Status) {
+		return validation.NewErrBadRecordFieldValue("status", "unknown value: "+string(v.Status))
+	}
+	if v.Status == InviteStatusAccepted || v.Status == InviteStatusDeclined {
+		return validation.NewErrBadRecordFieldValue("status", "accepted/declined are response states in the unified model")
+	}
+	if strings.TrimSpace(v.FromUserID) == "" {
+		return validation.NewErrRecordIsMissingRequiredField("fromUserID")
+	}
+	if v.From.UserID != v.FromUserID {
+		return validation.NewErrBadRecordFieldValue("fromUserID", "does not match from.userID")
+	}
+	switch v.Kind {
+	case InviteKindTargeted:
+		if strings.TrimSpace(v.ToUserID) == "" {
+			return validation.NewErrRecordIsMissingRequiredField("toUserID")
+		}
+		if v.To == nil || v.To.UserID != v.ToUserID {
+			return validation.NewErrBadRecordFieldValue("toUserID", "does not match to.userID")
+		}
+		if v.Limit != 0 {
+			return validation.NewErrBadRecordFieldValue("limit", "is only supported for open invites")
+		}
+	case InviteKindOpen:
+		if v.ToUserID != "" || v.To != nil {
+			return validation.NewErrBadRecordFieldValue("toUserID", "must be empty for an open invite")
+		}
+		if v.Limit < 0 {
+			return validation.NewErrBadRecordFieldValue("limit", "must not be negative")
+		}
+	}
+	if err := v.Visibility.Validate(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(v.OperationID) == "" {
+		return validation.NewErrRecordIsMissingRequiredField("operationID")
+	}
+	if strings.TrimSpace(v.RequestID) == "" {
+		return validation.NewErrRecordIsMissingRequiredField("requestID")
+	}
+	if v.CreatedAt.IsZero() {
+		return validation.NewErrRecordIsMissingRequiredField("createdAt")
+	}
+	if v.Expires.Before(v.CreatedAt) && !v.Expires.IsZero() {
+		return validation.NewErrBadRecordFieldValue("expires", "must be after createdAt")
+	}
+	if v.RsvpBy != nil && v.RsvpBy.Before(v.CreatedAt) {
+		return validation.NewErrBadRecordFieldValue("rsvpBy", "must be after createdAt")
+	}
+	for name, count := range map[string]int{
+		"responseCount": v.ResponseCount,
+		"going":         v.Going,
+		"maybe":         v.Maybe,
+		"declined":      v.Declined,
+		"adults":        v.Adults,
+		"children":      v.Children,
+	} {
+		if count < 0 {
+			return validation.NewErrBadRecordFieldValue(name, "must not be negative")
+		}
+	}
+	if v.ResponseCount != v.Going+v.Maybe+v.Declined {
+		return validation.NewErrBadRecordFieldValue("responseCount", "must equal going + maybe + declined")
+	}
+	if v.Kind == InviteKindOpen && v.Limit > 0 && v.ResponseCount > v.Limit {
+		return validation.NewErrBadRecordFieldValue("responseCount", "must not exceed limit")
 	}
 	return nil
 }
