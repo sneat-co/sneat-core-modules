@@ -3,6 +3,7 @@ package facade4wallet
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -234,6 +235,48 @@ func TestWalletMove_IdempotentReplay(t *testing.T) {
 	}
 	if params.User.Data.Wallet["EUR"].Balance != 700 {
 		t.Fatalf("balance = %d after replay, want 700 (no double move)", params.User.Data.Wallet["EUR"].Balance)
+	}
+}
+
+func TestWalletMove_ConcurrentCreditWithSameIdempotencyKeyCommitsOnce(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	req := WalletMoveRequest{
+		Currency:       dbo4wallet.GameCoinCurrency,
+		Amount:         100,
+		IdempotencyKey: "coin:daily:u1:2026-07-24",
+		Operation:      "coin_daily_grant",
+	}
+	const callers = 32
+
+	start := make(chan struct{})
+	errCh := make(chan error, callers)
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	for range callers {
+		go func() {
+			defer wg.Done()
+			<-start
+			_, err := runWorker(t, db, seedParams("u1", dbo4wallet.GameCoinCurrency, 0), req, moveCredit, nil)
+			errCh <- err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+
+	var committed int
+	for err := range errCh {
+		switch {
+		case err == nil:
+			committed++
+		case errors.Is(err, ErrAlreadyProcessed):
+			// Expected loser: the durable marker inserted by the winner exists.
+		default:
+			t.Errorf("concurrent credit returned unexpected error: %v", err)
+		}
+	}
+	if committed != 1 {
+		t.Fatalf("committed credits = %d, want exactly 1", committed)
 	}
 }
 
