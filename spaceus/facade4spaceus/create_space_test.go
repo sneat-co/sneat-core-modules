@@ -126,19 +126,29 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 
 }
 
-func TestCreateSpaceRejectsNonCanonicalTypeBeforePersistence(t *testing.T) {
-	for _, spaceType := range []coretypes.SpaceType{"unknown", "friends", "private"} {
-		t.Run(string(spaceType), func(t *testing.T) {
+func TestCreateSpaceRejectsInvalidRequestBeforePersistence(t *testing.T) {
+	tests := []struct {
+		name      string
+		request   dto4spaceus.CreateSpaceRequest
+		wantField string
+	}{
+		{name: "empty_type", request: dto4spaceus.CreateSpaceRequest{}, wantField: "type"},
+		{name: "system", request: dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeSystem, Title: "Games"}, wantField: "type"},
+		{name: "group_without_title", request: dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeGroup}, wantField: "title"},
+		{name: "unknown", request: dto4spaceus.CreateSpaceRequest{Type: "unknown", Title: "Friday regulars"}, wantField: "type"},
+		{name: "friends", request: dto4spaceus.CreateSpaceRequest{Type: "friends", Title: "Friday regulars"}, wantField: "type"},
+		{name: "private", request: dto4spaceus.CreateSpaceRequest{Type: "private", Title: "Friday regulars"}, wantField: "type"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			// Deliberately omit a datastore from the context. A validation failure must
 			// return before CreateSpace attempts to start its persistence transaction.
 			ctx := facade.NewContextWithUserID(context.Background(), "creator-1")
 
-			_, err := CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{
-				Type:  spaceType,
-				Title: "Friday regulars",
-			})
+			_, err := CreateSpace(ctx, tt.request)
 			require.Error(t, err)
 			require.True(t, validation.IsBadRequestError(err), "err = %v", err)
+			validation.MustBeFieldError(t, err, tt.wantField)
 		})
 	}
 }
