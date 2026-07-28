@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/strongo/validation"
 )
@@ -69,8 +70,14 @@ func (v SpaceLinkCommand) Validate() error {
 	if strings.TrimSpace(string(v.SourceSpaceID)) == "" {
 		return validation.NewErrRequestIsMissingRequiredField("sourceSpaceID")
 	}
+	if err := dbo4spaceus.ValidateSpaceID(v.SourceSpaceID); err != nil {
+		return validation.NewErrBadRequestFieldValue("sourceSpaceID", err.Error())
+	}
 	if strings.TrimSpace(string(v.TargetSpaceID)) == "" {
 		return validation.NewErrRequestIsMissingRequiredField("targetSpaceID")
+	}
+	if err := dbo4spaceus.ValidateSpaceID(v.TargetSpaceID); err != nil {
+		return validation.NewErrBadRequestFieldValue("targetSpaceID", err.Error())
 	}
 	if v.SourceSpaceID == v.TargetSpaceID {
 		return validation.NewErrBadRequestFieldValue("targetSpaceID", "must differ from sourceSpaceID")
