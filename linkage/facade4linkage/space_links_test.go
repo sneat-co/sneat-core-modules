@@ -331,7 +331,7 @@ func TestSpaceLinkFacade_RequiresDualDirectAuthority(t *testing.T) {
 	}
 }
 
-func TestSpaceLinkFacade_DirectedAddRemoveIsIdempotentAndPreservesOtherEdges(t *testing.T) {
+func TestSpaceLinkFacade_DirectedAddRemoveIsIdempotentAndRejectsDifferentPairs(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	command := testSpaceLinkCommand()
 	command.Proof = dto4linkage.SpaceLinkProof{}
@@ -350,19 +350,21 @@ func TestSpaceLinkFacade_DirectedAddRemoveIsIdempotentAndPreservesOtherEdges(t *
 	if err := linker.Apply(ctx, command); err != nil {
 		t.Fatalf("idempotent add: %v", err)
 	}
-	overlapping := command
-	overlapping.Roles.Target = "other-circle-role"
-	if err := linker.Apply(ctx, overlapping); err == nil || !strings.Contains(err.Error(), "overlaps") {
-		t.Fatalf("overlapping role-pair add error = %v, want overlap rejection", err)
+	different := command
+	different.Roles = dto4linkage.SpaceLinkRolePair{Source: "family-participant", Target: "circle-participant"}
+	if err := linker.Apply(ctx, different); err == nil || !strings.Contains(err.Error(), "different directed role pair") {
+		t.Fatalf("different role-pair add error = %v, want rejection", err)
+	}
+	crossed := command
+	crossed.Roles.Target = different.Roles.Target // (A,D) is never a valid pair for an (A,B) edge.
+	for _, action := range []dto4linkage.SpaceLinkAction{dto4linkage.SpaceLinkActionAdd, dto4linkage.SpaceLinkActionRemove} {
+		crossed.Action = action
+		if err := linker.Apply(ctx, crossed); err == nil || !strings.Contains(err.Error(), "different directed role pair") {
+			t.Fatalf("crossed role-pair %s error = %v, want rejection", action, err)
+		}
 	}
 
-	// Store an independent role pair on the same edge and an independent edge.
-	// A remove of the original pair must leave both intact.
-	auxiliary := command
-	auxiliary.Roles = dto4linkage.SpaceLinkRolePair{Source: "family-participant", Target: "circle-participant"}
-	if err := linker.Apply(ctx, auxiliary); err != nil {
-		t.Fatalf("add auxiliary role pair: %v", err)
-	}
+	// An independent edge remains valid and must survive removal of this one.
 	other := command
 	other.TargetSpaceID = "other_space"
 	other.Roles = dto4linkage.SpaceLinkRolePair{Source: "family-other", Target: "other-family"}
@@ -372,8 +374,8 @@ func TestSpaceLinkFacade_DirectedAddRemoveIsIdempotentAndPreservesOtherEdges(t *
 
 	source, _ := getSpaceLinkage(t, db, command.SourceSpaceID)
 	target, _ := getSpaceLinkage(t, db, command.TargetSpaceID)
-	assertDirectedSpaceRoles(t, source, command.SourceSpaceID, command.TargetSpaceID, command.Roles.Source, command.Roles.Target)
-	assertDirectedSpaceRoles(t, target, command.TargetSpaceID, command.SourceSpaceID, command.Roles.Target, command.Roles.Source)
+	assertExactDirectedSpaceRoles(t, source, command.SourceSpaceID, command.TargetSpaceID, command.Roles.Source, command.Roles.Target)
+	assertExactDirectedSpaceRoles(t, target, command.TargetSpaceID, command.SourceSpaceID, command.Roles.Target, command.Roles.Source)
 	assertNoInferredOppositeRole(t, source, command.TargetSpaceID, dbo4linkage.RelationshipRoleChild)
 	assertRelatedID(t, source, command.TargetSpaceID)
 	assertRelatedID(t, target, command.SourceSpaceID)
@@ -389,10 +391,12 @@ func TestSpaceLinkFacade_DirectedAddRemoveIsIdempotentAndPreservesOtherEdges(t *
 
 	source, _ = getSpaceLinkage(t, db, command.SourceSpaceID)
 	target, _ = getSpaceLinkage(t, db, command.TargetSpaceID)
-	assertDirectedSpaceRoles(t, source, command.SourceSpaceID, command.TargetSpaceID, auxiliary.Roles.Source, auxiliary.Roles.Target)
-	assertDirectedSpaceRoles(t, target, command.TargetSpaceID, command.SourceSpaceID, auxiliary.Roles.Target, auxiliary.Roles.Source)
 	assertDirectedSpaceRoles(t, source, command.SourceSpaceID, other.TargetSpaceID, other.Roles.Source, other.Roles.Target)
-	assertRelatedID(t, source, command.TargetSpaceID)
+	if edge := dbo4linkage.GetRelatedItemByRef(source.Related, NewLinkedSpaceItemRef(command.TargetSpaceID), false); edge != nil {
+		t.Fatalf("removed Space edge remains: %+v", edge)
+	}
+	assertNoRelatedID(t, source, command.TargetSpaceID)
+	assertNoRelatedID(t, target, command.SourceSpaceID)
 
 	// Removing a pair from absent Linkage records is also a no-op: it does not
 	// create invalid empty Linkage documents.
@@ -410,6 +414,64 @@ func TestSpaceLinkFacade_DirectedAddRemoveIsIdempotentAndPreservesOtherEdges(t *
 	if _, exists := getSpaceLinkage(t, emptyDB, command.TargetSpaceID); exists {
 		t.Fatal("remove of absent edge created target Linkage document")
 	}
+}
+
+func TestSpaceLinkFacade_RejectsCrossPairMutationOfLegacyRoleSets(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	command := testSpaceLinkCommand()
+	command.Proof = dto4linkage.SpaceLinkProof{}
+	command.Roles = dto4linkage.SpaceLinkRolePair{Source: "family-a", Target: "circle-b"}
+	otherPair := dto4linkage.SpaceLinkRolePair{Source: "family-c", Target: "circle-d"}
+	seedLegacySpaceLinkRoleSets(t, db, command, otherPair)
+
+	linker := newTestSpaceLinkFacade(&fakeSpaceLinkAuthorizer{directSpaceAuthority: map[coretypes.SpaceID]bool{
+		command.SourceSpaceID: true,
+		command.TargetSpaceID: true,
+	}})
+	ctx := newTestSpaceLinkContext(db, "representative")
+	crossed := command
+	crossed.Roles.Target = otherPair.Target // (A,D) is indistinguishable to legacy role-set storage.
+
+	for _, action := range []dto4linkage.SpaceLinkAction{dto4linkage.SpaceLinkActionAdd, dto4linkage.SpaceLinkActionRemove} {
+		t.Run(string(action), func(t *testing.T) {
+			crossed.Action = action
+			err := linker.Apply(ctx, crossed)
+			if err == nil || !strings.Contains(err.Error(), "different directed role pair") {
+				t.Fatalf("crossed legacy role-pair %s error = %v, want rejection", action, err)
+			}
+
+			source, _ := getSpaceLinkage(t, db, command.SourceSpaceID)
+			target, _ := getSpaceLinkage(t, db, command.TargetSpaceID)
+			assertDirectedSpaceRoleSets(t, source, command.TargetSpaceID, []dbo4linkage.RelationshipRoleID{"family-a", "family-c"}, []dbo4linkage.RelationshipRoleID{"circle-b", "circle-d"})
+			assertDirectedSpaceRoleSets(t, target, command.SourceSpaceID, []dbo4linkage.RelationshipRoleID{"circle-b", "circle-d"}, []dbo4linkage.RelationshipRoleID{"family-a", "family-c"})
+		})
+	}
+}
+
+func TestSpaceLinkFacade_RejectsDifferentPairAtEitherEndpoint(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	command := testSpaceLinkCommand()
+	command.Proof = dto4linkage.SpaceLinkProof{}
+	command.Roles = dto4linkage.SpaceLinkRolePair{Source: "family-a", Target: "circle-b"}
+	otherPair := dto4linkage.SpaceLinkRolePair{Source: "family-c", Target: "circle-d"}
+	seedSpaceLinkRoleSets(t, db, command,
+		[]dto4linkage.SpaceLinkRolePair{command.Roles},
+		[]dto4linkage.SpaceLinkRolePair{command.Roles, otherPair},
+	)
+
+	linker := newTestSpaceLinkFacade(&fakeSpaceLinkAuthorizer{directSpaceAuthority: map[coretypes.SpaceID]bool{
+		command.SourceSpaceID: true,
+		command.TargetSpaceID: true,
+	}})
+	err := linker.Apply(newTestSpaceLinkContext(db, "representative"), command)
+	if err == nil || !strings.Contains(err.Error(), "invalid target Space Linkage role pair") {
+		t.Fatalf("exact pair with legacy target error = %v, want target rejection", err)
+	}
+
+	source, _ := getSpaceLinkage(t, db, command.SourceSpaceID)
+	target, _ := getSpaceLinkage(t, db, command.TargetSpaceID)
+	assertExactDirectedSpaceRoles(t, source, command.SourceSpaceID, command.TargetSpaceID, command.Roles.Source, command.Roles.Target)
+	assertDirectedSpaceRoleSets(t, target, command.SourceSpaceID, []dbo4linkage.RelationshipRoleID{"circle-b", "circle-d"}, []dbo4linkage.RelationshipRoleID{"family-a", "family-c"})
 }
 
 func TestSpaceLinkFacade_DoesNotInferFamilyToFamilyEdges(t *testing.T) {
@@ -535,6 +597,72 @@ func getSpaceLinkage(t *testing.T, db dal.DB, spaceID coretypes.SpaceID) (*dbo4l
 	return data, true
 }
 
+// seedLegacySpaceLinkRoleSets writes the former, ambiguous representation of
+// two pairs on one edge. It exists only to prove that a later crossed pair
+// cannot mutate old data whose pair identity was already lost.
+func seedLegacySpaceLinkRoleSets(
+	t *testing.T,
+	db dal.DB,
+	command dto4linkage.SpaceLinkCommand,
+	otherPair dto4linkage.SpaceLinkRolePair,
+) {
+	seedSpaceLinkRoleSets(t, db, command,
+		[]dto4linkage.SpaceLinkRolePair{command.Roles, otherPair},
+		[]dto4linkage.SpaceLinkRolePair{command.Roles, otherPair},
+	)
+}
+
+func seedSpaceLinkRoleSets(
+	t *testing.T,
+	db dal.DB,
+	command dto4linkage.SpaceLinkCommand,
+	sourcePairs, targetPairs []dto4linkage.SpaceLinkRolePair,
+) {
+	t.Helper()
+	source := new(dbo4linkage.WithRelatedAndIDs)
+	target := new(dbo4linkage.WithRelatedAndIDs)
+	addPair := func(
+		data *dbo4linkage.WithRelatedAndIDs,
+		spaceID, relatedSpaceID coretypes.SpaceID,
+		thisRole, relatedRole dbo4linkage.RelationshipRoleID,
+	) {
+		t.Helper()
+		_, err := data.ApplyDirectedRelationshipAndID(spaceLinkTestNow, "representative", spaceID, dbo4linkage.RelationshipItemRolesCommand{
+			ItemRef: NewLinkedSpaceItemRef(relatedSpaceID),
+			Add: &dbo4linkage.RolesCommand{
+				RolesOfItem: []dbo4linkage.RelationshipRoleID{relatedRole},
+				RolesToItem: []dbo4linkage.RelationshipRoleID{thisRole},
+			},
+		})
+		if err != nil {
+			t.Fatalf("seed legacy role pair %q/%q: %v", thisRole, relatedRole, err)
+		}
+	}
+	for _, pair := range sourcePairs {
+		addPair(source, command.SourceSpaceID, command.TargetSpaceID, pair.Source, pair.Target)
+	}
+	for _, pair := range targetPairs {
+		addPair(target, command.TargetSpaceID, command.SourceSpaceID, pair.Target, pair.Source)
+	}
+	if err := source.Validate(); err != nil {
+		t.Fatalf("legacy source Linkage record is invalid: %v", err)
+	}
+	if err := target.Validate(); err != nil {
+		t.Fatalf("legacy target Linkage record is invalid: %v", err)
+	}
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Insert(ctx, dalrecord.NewRecordWithData(dbo4spaceus.NewSpaceModuleKey(command.SourceSpaceID, const4linkage.ExtensionID), source)); err != nil {
+			return fmt.Errorf("insert legacy source Linkage record: %w", err)
+		}
+		if err := tx.Insert(ctx, dalrecord.NewRecordWithData(dbo4spaceus.NewSpaceModuleKey(command.TargetSpaceID, const4linkage.ExtensionID), target)); err != nil {
+			return fmt.Errorf("insert legacy target Linkage record: %w", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed legacy Space Linkage records: %v", err)
+	}
+}
+
 func assertDirectedSpaceRoles(
 	t *testing.T,
 	data *dbo4linkage.WithRelatedAndIDs,
@@ -557,6 +685,43 @@ func assertDirectedSpaceRoles(
 	}
 }
 
+func assertExactDirectedSpaceRoles(
+	t *testing.T,
+	data *dbo4linkage.WithRelatedAndIDs,
+	from, to coretypes.SpaceID,
+	fromRole, toRole dbo4linkage.RelationshipRoleID,
+) {
+	t.Helper()
+	assertDirectedSpaceRoles(t, data, from, to, fromRole, toRole)
+	assertDirectedSpaceRoleSets(t, data, to, []dbo4linkage.RelationshipRoleID{fromRole}, []dbo4linkage.RelationshipRoleID{toRole})
+}
+
+func assertDirectedSpaceRoleSets(
+	t *testing.T,
+	data *dbo4linkage.WithRelatedAndIDs,
+	to coretypes.SpaceID,
+	wantRolesTo, wantRolesOf []dbo4linkage.RelationshipRoleID,
+) {
+	t.Helper()
+	edge := dbo4linkage.GetRelatedItemByRef(data.Related, NewLinkedSpaceItemRef(to), false)
+	if edge == nil {
+		t.Fatalf("Linkage edge to %s is missing", to)
+	}
+	if len(edge.RolesToItem) != len(wantRolesTo) || len(edge.RolesOfItem) != len(wantRolesOf) {
+		t.Fatalf("Linkage edge to %s has role sets to=%v of=%v, want to=%v of=%v", to, edge.RolesToItem, edge.RolesOfItem, wantRolesTo, wantRolesOf)
+	}
+	for _, role := range wantRolesTo {
+		if edge.RolesToItem[role] == nil {
+			t.Fatalf("Linkage edge to %s is missing own role %q: %+v", to, role, edge)
+		}
+	}
+	for _, role := range wantRolesOf {
+		if edge.RolesOfItem[role] == nil {
+			t.Fatalf("Linkage edge to %s is missing related role %q: %+v", to, role, edge)
+		}
+	}
+}
+
 func assertNoInferredOppositeRole(t *testing.T, data *dbo4linkage.WithRelatedAndIDs, to coretypes.SpaceID, role dbo4linkage.RelationshipRoleID) {
 	t.Helper()
 	edge := dbo4linkage.GetRelatedItemByRef(data.Related, NewLinkedSpaceItemRef(to), false)
@@ -574,6 +739,16 @@ func assertRelatedID(t *testing.T, data *dbo4linkage.WithRelatedAndIDs, relatedS
 		}
 	}
 	t.Fatalf("relatedIDs = %v, missing %q", data.RelatedIDs, want)
+}
+
+func assertNoRelatedID(t *testing.T, data *dbo4linkage.WithRelatedAndIDs, relatedSpaceID coretypes.SpaceID) {
+	t.Helper()
+	want := "m=spaceus&c=spaces&s=" + string(relatedSpaceID) + "&i=" + string(relatedSpaceID)
+	for _, relatedID := range data.RelatedIDs {
+		if relatedID == want {
+			t.Fatalf("relatedIDs = %v, unexpectedly contains %q", data.RelatedIDs, want)
+		}
+	}
 }
 
 type rejectSpaceDeleteTx struct {

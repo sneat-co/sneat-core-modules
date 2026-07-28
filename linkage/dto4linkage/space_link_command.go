@@ -24,8 +24,8 @@ const (
 //
 // The Linkage primitive persists exactly this pair; it does not infer an
 // opposite role from Linkage's person-relationship catalogue. A second pair on
-// the same Space edge must not overlap only one role: WithRelatedAndIDs stores
-// role sets rather than pair instances, so that shape cannot be removed safely.
+// the same Space edge is unsupported: WithRelatedAndIDs stores role sets rather
+// than pair instances, so multiple pairs cannot be removed safely.
 type SpaceLinkRolePair struct {
 	Source dbo4linkage.RelationshipRoleID `json:"sourceRole"`
 	Target dbo4linkage.RelationshipRoleID `json:"targetRole"`

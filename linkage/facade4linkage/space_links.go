@@ -153,11 +153,11 @@ type spaceLinkageRecord struct {
 	exists  bool
 }
 
-// validateRolePair rejects the ambiguous shape that WithRelatedAndIDs cannot
-// represent: two logical pairs sharing just one role on the same edge. The
-// stored model is two role sets, not a list of pair instances, so allowing that
-// overlap would make a later remove corrupt the pair that remains. Exact
-// replays (both roles already present) and disjoint pairs are safe.
+// validateRolePair permits only one exact directed role pair on an edge.
+// WithRelatedAndIDs stores independent role sets rather than pair instances,
+// so even disjoint pairs lose their identity: a later cross pair can appear to
+// exist and removal can corrupt both original pairs. Exact replays and removals
+// remain safe because each endpoint role set has exactly one matching role.
 func (v spaceLinkageRecord) validateRolePair(
 	thisRole, relatedRole dbo4linkage.RelationshipRoleID,
 	relatedSpaceID coretypes.SpaceID,
@@ -166,14 +166,13 @@ func (v spaceLinkageRecord) validateRolePair(
 	if edge == nil {
 		return nil
 	}
-	hasThisRole := edge.RolesToItem[thisRole] != nil
-	hasRelatedRole := edge.RolesOfItem[relatedRole] != nil
-	if hasThisRole != hasRelatedRole {
-		return fmt.Errorf(
-			"role pair %q/%q overlaps an existing directed Space edge; overlapping role pairs are not representable",
-			thisRole, relatedRole)
+	if len(edge.RolesToItem) == 1 && len(edge.RolesOfItem) == 1 &&
+		edge.RolesToItem[thisRole] != nil && edge.RolesOfItem[relatedRole] != nil {
+		return nil
 	}
-	return nil
+	return fmt.Errorf(
+		"role pair %q/%q is a different directed role pair; only one role pair per Space edge is representable",
+		thisRole, relatedRole)
 }
 
 func loadSpaceLinkageRecord(
