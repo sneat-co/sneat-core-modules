@@ -93,7 +93,7 @@ func (v SpaceLinkFacade) ApplyTx(
 		return fmt.Errorf("%w: Space link mutations require an actor", facade.ErrUnauthorized)
 	}
 	if tx == nil {
-		return fmt.Errorf("Space link transaction is nil")
+		return fmt.Errorf("space link transaction is nil")
 	}
 
 	source, err := loadSpaceLinkageRecord(ctx, tx, command.SourceSpaceID)
@@ -121,7 +121,7 @@ func (v SpaceLinkFacade) ApplyTx(
 		Proof:         command.Proof,
 		Now:           now,
 	}); err != nil {
-		return fmt.Errorf("Space link authorization denied: %w", err)
+		return fmt.Errorf("space link authorization denied: %w", err)
 	}
 
 	if err = source.apply(ctx, tx, now, ctx.User().GetUserID(), command.Action,
