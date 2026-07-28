@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
+	"github.com/strongo/validation"
 	"go.uber.org/mock/gomock"
 )
 
@@ -108,6 +109,38 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 		assert.Equal(t, result.Space.ID, fakeContributor.gotSpaceID)
 	})
 
+	t.Run("group space", func(t *testing.T) {
+		ctxWithUser := setupMockDb(1)
+		fakeContributor := &fakeContactusSpaceContributor{}
+		RegisterContactusSpaceContributor(fakeContributor)
+
+		result, err := CreateSpace(ctxWithUser, dto4spaceus.CreateSpaceRequest{
+			Type:  coretypes.SpaceTypeGroup,
+			Title: "Friday regulars",
+		})
+		require.NoError(t, err)
+		require.True(t, result.Created)
+		require.Equal(t, coretypes.SpaceType(coretypes.SpaceTypeGroup), result.Space.Data.Type)
+		require.True(t, fakeContributor.called)
+	})
+
+}
+
+func TestCreateSpaceRejectsNonCanonicalTypeBeforePersistence(t *testing.T) {
+	for _, spaceType := range []coretypes.SpaceType{"unknown", "friends", "private"} {
+		t.Run(string(spaceType), func(t *testing.T) {
+			// Deliberately omit a datastore from the context. A validation failure must
+			// return before CreateSpace attempts to start its persistence transaction.
+			ctx := facade.NewContextWithUserID(context.Background(), "creator-1")
+
+			_, err := CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{
+				Type:  spaceType,
+				Title: "Friday regulars",
+			})
+			require.Error(t, err)
+			require.True(t, validation.IsBadRequestError(err), "err = %v", err)
+		})
+	}
 }
 
 // fakeContactusSpaceContributor is a test double for ContactusSpaceContributor so that
