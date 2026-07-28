@@ -68,3 +68,24 @@ func TestNewSpaceKey(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateSpaceID(t *testing.T) {
+	for _, spaceID := range []coretypes.SpaceID{"TestSpace", "family_1", coretypes.SpotSpaceID("abc123")} {
+		if err := ValidateSpaceID(spaceID); err != nil {
+			t.Errorf("ValidateSpaceID(%q) = %v", spaceID, err)
+		}
+	}
+	for _, spaceID := range []coretypes.SpaceID{
+		"",
+		"family space",
+		" family",
+		"family@space",
+		"0123456789012345678901234567891",
+		coretypes.SpaceID(coretypes.SpotSpaceIDPrefix),
+		"foo~bar",
+	} {
+		if err := ValidateSpaceID(spaceID); err == nil {
+			t.Errorf("ValidateSpaceID(%q) = nil, want error", spaceID)
+		}
+	}
+}
