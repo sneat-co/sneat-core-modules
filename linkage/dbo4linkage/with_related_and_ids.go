@@ -266,6 +266,22 @@ func (v *WithRelatedAndIDs) AddRelationshipAndID(
 	return
 }
 
+// ApplyDirectedRelationshipAndID applies exactly the supplied directed roles
+// and refreshes relatedIDs. It intentionally does not infer role opposites:
+// callers that need both directions must persist each endpoint themselves.
+func (v *WithRelatedAndIDs) ApplyDirectedRelationshipAndID(
+	now time.Time,
+	userID string,
+	spaceID coretypes.SpaceID,
+	command RelationshipItemRolesCommand,
+) (
+	updates []update.Update, err error,
+) {
+	updates, err = v.ProcessDirectedRelatedCommand(now, userID, command)
+	updates = append(updates, UpdateRelatedIDs(spaceID, &v.WithRelated, &v.WithRelatedIDs)...)
+	return
+}
+
 func AddRelationshipAndID(
 	now time.Time,
 	userID string,

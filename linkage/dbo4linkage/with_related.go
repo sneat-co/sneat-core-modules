@@ -283,6 +283,10 @@ func (v *WithRelated) ValidateRelated(validateID func(itemKey ItemRef) error) er
 }
 
 func (v *WithRelated) removeRolesFromRelatedItem(itemRef ItemRef, remove RolesCommand) (updates []update.Update) {
+	return v.removeRolesFromRelatedItemWithOppositeRoles(itemRef, remove, true)
+}
+
+func (v *WithRelated) removeRolesFromRelatedItemWithOppositeRoles(itemRef ItemRef, remove RolesCommand, includeOppositeRoles bool) (updates []update.Update) {
 	if len(remove.RolesOfItem) == 0 && len(remove.RolesToItem) == 0 {
 		return
 	}
@@ -299,17 +303,19 @@ func (v *WithRelated) removeRolesFromRelatedItem(itemRef ItemRef, remove RolesCo
 		return
 	}
 
-	for _, role := range remove.RolesOfItem {
-		if oppositeRole := GetOppositeRole(role); oppositeRole != "" {
-			if !slices.Contains(remove.RolesToItem, oppositeRole) {
-				remove.RolesToItem = append(remove.RolesToItem, oppositeRole)
+	if includeOppositeRoles {
+		for _, role := range remove.RolesOfItem {
+			if oppositeRole := GetOppositeRole(role); oppositeRole != "" {
+				if !slices.Contains(remove.RolesToItem, oppositeRole) {
+					remove.RolesToItem = append(remove.RolesToItem, oppositeRole)
+				}
 			}
 		}
-	}
-	for _, role := range remove.RolesToItem {
-		if oppositeRole := GetOppositeRole(role); oppositeRole != "" {
-			if !slices.Contains(remove.RolesOfItem, oppositeRole) {
-				remove.RolesOfItem = append(remove.RolesOfItem, oppositeRole)
+		for _, role := range remove.RolesToItem {
+			if oppositeRole := GetOppositeRole(role); oppositeRole != "" {
+				if !slices.Contains(remove.RolesOfItem, oppositeRole) {
+					remove.RolesOfItem = append(remove.RolesOfItem, oppositeRole)
+				}
 			}
 		}
 	}
@@ -343,20 +349,22 @@ func (v *WithRelated) removeRolesFromRelatedItem(itemRef ItemRef, remove RolesCo
 	return
 }
 
-func (v *WithRelated) addRolesToRelatedItem(itemRef ItemRef, add RolesCommand, userID string, now time.Time) (updates []update.Update) {
+func (v *WithRelated) addRolesToRelatedItem(itemRef ItemRef, add RolesCommand, userID string, now time.Time, includeOppositeRoles bool) (updates []update.Update) {
 	if v.Related == nil {
 		v.Related = make(RelatedModules, 1)
 	}
-	addOppositeRoles := func(roles []RelationshipRoleID, oppositeRoles []RelationshipRoleID) []RelationshipRoleID {
-		for _, roleOfItem := range roles {
-			if oppositeRole := GetOppositeRole(roleOfItem); oppositeRole != "" && !slices.Contains(add.RolesToItem, oppositeRole) {
-				oppositeRoles = append(oppositeRoles, oppositeRole)
+	if includeOppositeRoles {
+		addOppositeRoles := func(roles []RelationshipRoleID, oppositeRoles []RelationshipRoleID) []RelationshipRoleID {
+			for _, roleOfItem := range roles {
+				if oppositeRole := GetOppositeRole(roleOfItem); oppositeRole != "" && !slices.Contains(add.RolesToItem, oppositeRole) {
+					oppositeRoles = append(oppositeRoles, oppositeRole)
+				}
 			}
+			return oppositeRoles
 		}
-		return oppositeRoles
+		add.RolesToItem = addOppositeRoles(add.RolesOfItem, add.RolesToItem)
+		add.RolesOfItem = addOppositeRoles(add.RolesToItem, add.RolesOfItem)
 	}
-	add.RolesToItem = addOppositeRoles(add.RolesOfItem, add.RolesToItem)
-	add.RolesOfItem = addOppositeRoles(add.RolesToItem, add.RolesOfItem)
 
 	relatedCollections := v.Related[string(itemRef.ExtID)]
 	if relatedCollections == nil {
@@ -420,16 +428,40 @@ func (v *WithRelated) ProcessRelatedCommand(
 ) (
 	updates []update.Update, err error,
 ) {
+	return v.processRelatedCommand(now, userID, command, true)
+}
+
+// ProcessDirectedRelatedCommand applies exactly the supplied roles. Unlike
+// ProcessRelatedCommand, it never expands roles through GetOppositeRole. It is
+// for callers that already persist both endpoints of a directed graph edge.
+func (v *WithRelated) ProcessDirectedRelatedCommand(
+	now time.Time,
+	userID string,
+	command RelationshipItemRolesCommand,
+) (
+	updates []update.Update, err error,
+) {
+	return v.processRelatedCommand(now, userID, command, false)
+}
+
+func (v *WithRelated) processRelatedCommand(
+	now time.Time,
+	userID string,
+	command RelationshipItemRolesCommand,
+	includeOppositeRoles bool,
+) (
+	updates []update.Update, err error,
+) {
 	if err = command.Validate(); err != nil {
 		return nil, err
 	}
 
 	if command.Remove != nil {
-		updates = append(updates, v.removeRolesFromRelatedItem(command.ItemRef, *command.Remove)...)
+		updates = append(updates, v.removeRolesFromRelatedItemWithOppositeRoles(command.ItemRef, *command.Remove, includeOppositeRoles)...)
 	}
 
 	if command.Add != nil {
-		updates = append(updates, v.addRolesToRelatedItem(command.ItemRef, *command.Add, userID, now)...)
+		updates = append(updates, v.addRolesToRelatedItem(command.ItemRef, *command.Add, userID, now, includeOppositeRoles)...)
 	}
 
 	return updates, nil
