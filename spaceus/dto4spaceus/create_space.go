@@ -20,15 +20,18 @@ type CreateSpaceRequest struct {
 // Validate validates request
 func (request *CreateSpaceRequest) Validate() error {
 	if strings.TrimSpace(string(request.Type)) == "" {
-		return validation.NewErrRecordIsMissingRequiredField("type")
+		return validation.NewErrRequestIsMissingRequiredField("type")
 	}
 	if request.Type == coretypes.SpaceTypeSystem {
 		return validation.NewErrBadRequestFieldValue("type", "system spaces are provisioned by the platform only")
 	}
+	if !coretypes.IsValidSpaceType(request.Type) {
+		return validation.NewErrBadRequestFieldValue("type", "unsupported space type")
+	}
 	if request.Type != coretypes.SpaceTypeFamily &&
 		request.Type != coretypes.SpaceTypePersonal &&
 		strings.TrimSpace(request.Title) == "" {
-		return validation.NewErrRecordIsMissingRequiredField("title")
+		return validation.NewErrRequestIsMissingRequiredField("title")
 	}
 	if request.RequestID != strings.TrimSpace(request.RequestID) {
 		return validation.NewErrBadRequestFieldValue("requestID", "must not have leading or trailing whitespace")

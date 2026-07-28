@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
+	"github.com/strongo/validation"
 	"go.uber.org/mock/gomock"
 )
 
@@ -108,6 +109,48 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 		assert.Equal(t, result.Space.ID, fakeContributor.gotSpaceID)
 	})
 
+	t.Run("group space", func(t *testing.T) {
+		ctxWithUser := setupMockDb(1)
+		fakeContributor := &fakeContactusSpaceContributor{}
+		RegisterContactusSpaceContributor(fakeContributor)
+
+		result, err := CreateSpace(ctxWithUser, dto4spaceus.CreateSpaceRequest{
+			Type:  coretypes.SpaceTypeGroup,
+			Title: "Friday regulars",
+		})
+		require.NoError(t, err)
+		require.True(t, result.Created)
+		require.Equal(t, coretypes.SpaceType(coretypes.SpaceTypeGroup), result.Space.Data.Type)
+		require.True(t, fakeContributor.called)
+	})
+
+}
+
+func TestCreateSpaceRejectsInvalidRequestBeforePersistence(t *testing.T) {
+	tests := []struct {
+		name      string
+		request   dto4spaceus.CreateSpaceRequest
+		wantField string
+	}{
+		{name: "empty_type", request: dto4spaceus.CreateSpaceRequest{}, wantField: "type"},
+		{name: "system", request: dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeSystem, Title: "Games"}, wantField: "type"},
+		{name: "group_without_title", request: dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeGroup}, wantField: "title"},
+		{name: "unknown", request: dto4spaceus.CreateSpaceRequest{Type: "unknown", Title: "Friday regulars"}, wantField: "type"},
+		{name: "friends", request: dto4spaceus.CreateSpaceRequest{Type: "friends", Title: "Friday regulars"}, wantField: "type"},
+		{name: "private", request: dto4spaceus.CreateSpaceRequest{Type: "private", Title: "Friday regulars"}, wantField: "type"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Deliberately omit a datastore from the context. A validation failure must
+			// return before CreateSpace attempts to start its persistence transaction.
+			ctx := facade.NewContextWithUserID(context.Background(), "creator-1")
+
+			_, err := CreateSpace(ctx, tt.request)
+			require.Error(t, err)
+			require.True(t, validation.IsBadRequestError(err), "err = %v", err)
+			validation.MustBeFieldError(t, err, tt.wantField)
+		})
+	}
 }
 
 // fakeContactusSpaceContributor is a test double for ContactusSpaceContributor so that
