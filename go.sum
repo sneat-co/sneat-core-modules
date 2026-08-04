@@ -53,10 +53,14 @@ github.com/sneat-co/sneat-go-core v0.60.4 h1:td5D1oFefxVbA5UVU68+fEQSBZ3C39jieec
 github.com/sneat-co/sneat-go-core v0.60.4/go.mod h1:iiU41fDzW+E51mhQKp1hH6lvw6eLWZC0Nve9SbmbEJo=
 github.com/sneat-co/sneat-go-core v0.61.3 h1:cImcPnh3dCSGateiSeDW+m25fo3/HtcXLBFarfk0iBA=
 github.com/sneat-co/sneat-go-core v0.61.3/go.mod h1:3+J9yzMhqYEmfovt35ycan18BqwqPod5PtciLGAKuNw=
+github.com/sneat-co/sneat-go-core v0.62.0 h1:UG3dJOT21eH177+Y4SDlcEiQJTmTE9eP/fu0CRqc9wg=
+github.com/sneat-co/sneat-go-core v0.62.0/go.mod h1:3+J9yzMhqYEmfovt35ycan18BqwqPod5PtciLGAKuNw=
 github.com/sneat-co/sneat-translations v0.9.0 h1:S15JibDkveOzDZ/maHstmJiI1uQsC/4L9cH9GgGLdjw=
 github.com/sneat-co/sneat-translations v0.9.0/go.mod h1:iH8ZVGWCGlWv5sIwnp1CEMp/+56pook6w/CNCgrrvXk=
 github.com/sneat-co/sneat-translations v0.9.7 h1:Jb2KxJWh3+Ee/tFOoOaxh6hWl6IKkbajLEbQZeIK8gs=
 github.com/sneat-co/sneat-translations v0.9.7/go.mod h1:iH8ZVGWCGlWv5sIwnp1CEMp/+56pook6w/CNCgrrvXk=
+github.com/sneat-co/sneat-translations v0.10.1 h1:1CdSaIzr9ZfnBxynWIVb4rROr/XIpp1ZYI7IoM6FC2k=
+github.com/sneat-co/sneat-translations v0.10.1/go.mod h1:iH8ZVGWCGlWv5sIwnp1CEMp/+56pook6w/CNCgrrvXk=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
 github.com/stretchr/testify v1.5.1/go.mod h1:5W2xD1RspED5o8YsWQXVCued0rvSQ+mT+I5cxcmMvtA=
 github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
