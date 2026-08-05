@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -57,6 +58,32 @@ type CapabilityAuthority interface {
 	// ValidateReservation resolves an opaque reservation for a trusted adapter.
 	// It fails closed if the reservation is unknown, expired, or malformed.
 	ValidateReservation(ctx context.Context, reservation Reservation) error
+}
+
+// TransactionalReservationValidator is the optional transaction-bound half of
+// the capability-authority contract. A trusted extension DAL adapter uses it
+// after it has opened the transaction that will commit its own record. This
+// closes the gap between a successful preflight validation and a later write:
+// the current Space membership, module marker, and private reservation
+// evidence are read in the same serializable transaction as that write.
+//
+// Implementations must not open another transaction from this method or make
+// external calls from the caller's transaction callback. observedAt must be
+// captured once before entering a retryable transaction callback; it is
+// intentionally explicit so expiry evaluation is deterministic across a
+// caller's retries. A zero time fails closed.
+//
+// This narrow interface is deliberately separate from CapabilityAuthority so
+// existing reservation issuers and fakes remain source-compatible. Production
+// extensions that require an atomic follow-on write should require both
+// interfaces at construction.
+type TransactionalReservationValidator interface {
+	ValidateReservationInTransaction(
+		ctx context.Context,
+		tx dal.ReadwriteTransaction,
+		reservation Reservation,
+		observedAt time.Time,
+	) error
 }
 
 // This contract proves only current ordinary-space membership plus a generic

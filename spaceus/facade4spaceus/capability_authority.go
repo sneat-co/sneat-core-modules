@@ -42,6 +42,7 @@ type CapabilityAuthority struct {
 }
 
 var _ contract4spaceus.CapabilityAuthority = (*CapabilityAuthority)(nil)
+var _ contract4spaceus.TransactionalReservationValidator = (*CapabilityAuthority)(nil)
 
 // NewCapabilityAuthority returns the production implementation. It uses the
 // DALgo transaction worker already used for space mutations; no external
@@ -158,40 +159,74 @@ func (a *CapabilityAuthority) ValidateReservation(ctx context.Context, reservati
 	if a == nil || a.now == nil {
 		return errors.New("capability authority is not configured")
 	}
-	if err := dbo4spaceus.ValidateSpaceID(reservation.SpaceID); err != nil ||
-		!isOpaqueReservationID(reservation.ID) || !isOpaqueReservationID(reservation.EvidenceID) || !isOpaqueReservationID(reservation.CommandDigest) {
-		return fmt.Errorf("%w: malformed reservation", ErrCapabilityReservationNotFound)
-	}
+	// Capture time once before entering DALgo's retryable callback. The same
+	// rule is exposed to callers of ValidateReservationInTransaction so expiry
+	// cannot vary between a caller-owned transaction's retry attempts.
 	observedAt := a.now().UTC()
 	// Read the mutable space authority and its private evidence in one
 	// serializable DAL transaction. The adapter never receives a mixed snapshot.
 	return facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		space := dbo4spaceus.NewSpaceEntry(reservation.SpaceID)
-		evidence := dbo4spaceus.NewCapabilityReservationEntry(reservation.SpaceID, reservation.CommandDigest)
-		if err := tx.GetMulti(txCtx, []dalrecord.Record{space.Record, evidence.Record}); err != nil || !space.Record.Exists() || !evidence.Record.Exists() {
-			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
-		}
-		if err := space.Data.Validate(); err != nil {
-			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
-		}
-		if err := evidence.Data.Validate(); err != nil {
-			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
-		}
-		if err := validateEvidenceIntegrity(reservation.SpaceID, evidence); err != nil {
-			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
-		}
-		if err := validateCurrentReservationAuthority(space.Data, reservation.ActorID, reservation.Capability); err != nil {
-			return err
-		}
-		expected := reservationFromDbo(reservation.SpaceID, *evidence.Data)
-		if expected != reservation {
-			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
-		}
-		if !observedAt.Before(evidence.Data.ExpiresAt) {
-			return fmt.Errorf("%w", ErrCapabilityReservationExpired)
-		}
-		return nil
+		return a.ValidateReservationInTransaction(txCtx, tx, reservation, observedAt)
 	})
+}
+
+// ValidateReservationInTransaction rechecks a reservation's immutable
+// evidence and current Space authority in a transaction opened by a trusted
+// extension DAL adapter. The caller must commit its own record only after this
+// returns nil, using this same transaction. This method never starts a nested
+// transaction and never performs external work.
+func (a *CapabilityAuthority) ValidateReservationInTransaction(
+	ctx context.Context,
+	tx dal.ReadwriteTransaction,
+	reservation contract4spaceus.Reservation,
+	observedAt time.Time,
+) error {
+	if a == nil || a.now == nil {
+		return errors.New("capability authority is not configured")
+	}
+	if tx == nil {
+		return errors.New("capability reservation transaction is nil")
+	}
+	if observedAt.IsZero() {
+		return fmt.Errorf("%w: validation time is required", ErrCapabilityReservationNotFound)
+	}
+	observedAt = observedAt.UTC()
+	if err := dbo4spaceus.ValidateSpaceID(reservation.SpaceID); err != nil ||
+		!isOpaqueReservationID(reservation.ID) || !isOpaqueReservationID(reservation.EvidenceID) || !isOpaqueReservationID(reservation.CommandDigest) {
+		return fmt.Errorf("%w: malformed reservation", ErrCapabilityReservationNotFound)
+	}
+	space := dbo4spaceus.NewSpaceEntry(reservation.SpaceID)
+	evidence := dbo4spaceus.NewCapabilityReservationEntry(reservation.SpaceID, reservation.CommandDigest)
+	if err := tx.GetMulti(ctx, []dalrecord.Record{space.Record, evidence.Record}); err != nil || !space.Record.Exists() || !evidence.Record.Exists() {
+		return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+	}
+	if err := space.Data.Validate(); err != nil {
+		return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+	}
+	if err := evidence.Data.Validate(); err != nil {
+		return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+	}
+	if err := validateEvidenceIntegrity(reservation.SpaceID, evidence); err != nil {
+		return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+	}
+	if err := validateCurrentReservationAuthority(space.Data, reservation.ActorID, reservation.Capability); err != nil {
+		return err
+	}
+	expected := reservationFromDbo(reservation.SpaceID, *evidence.Data)
+	if expected != reservation {
+		return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+	}
+	// A caller-owned transaction carries an explicit observed time so retries
+	// have deterministic expiry semantics. It must nevertheless be a possible
+	// use of this exact grant: accepting a time before issuance would let a
+	// trusted-adapter bug resurrect an already-issued reservation by time travel.
+	if observedAt.Before(evidence.Data.IssuedAt) {
+		return fmt.Errorf("%w: validation time predates reservation issuance", ErrCapabilityReservationNotFound)
+	}
+	if !observedAt.Before(evidence.Data.ExpiresAt) {
+		return fmt.Errorf("%w", ErrCapabilityReservationExpired)
+	}
+	return nil
 }
 
 func reservationFromDbo(spaceID coretypes.SpaceID, entry dbo4spaceus.CapabilityReservationDbo) contract4spaceus.Reservation {

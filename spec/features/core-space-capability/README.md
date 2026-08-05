@@ -38,7 +38,13 @@ produce a marker without authority, or authority without a marker.
 4. It returns a random opaque reservation ID bound to capability, purpose,
    stage, actor, and space. The default lifetime is two minutes; caller-supplied
    TTLs are capped at five minutes. Trusted adapters validate the exact returned
-   reservation through the same contract before acting.
+   reservation through the same contract before acting. An adapter that will
+   commit a follow-on record uses the optional
+   `contract4spaceus.TransactionalReservationValidator` in that same DALgo
+   read/write transaction; it captures one validation time before the
+   retryable callback and supplies it to the validator. That time is normalized
+   to UTC and must fall from the exact evidence's issue time (inclusive) until
+   its expiry (exclusive), so a pre-issue timestamp fails closed.
 5. Repeating the exact command and binding returns the original unexpired
    reservation. After expiry, the same immutable command receipt renews its
    short-lived opaque grant while retaining its conflict history. Reusing its
@@ -48,7 +54,10 @@ produce a marker without authority, or authority without a marker.
    performed inside that callback.
 6. Validation reads the space and child evidence in one serializable DAL
    transaction and rechecks that the target remains active/ordinary, the actor
-   remains a member, and the module marker remains present.
+   remains a member, and the module marker remains present. The normal method
+   owns that transaction; the transaction-bound method performs the identical
+   checks in the trusted extension's already-open transaction, starts no nested
+   transaction, and makes no external call from its callback.
 
 This is intentionally only a generic any-member enablement prerequisite for a
 non-official module marker. It does **not** confer official association,
@@ -70,15 +79,18 @@ marker or usable reservation.
   the capability once to `SpaceDbo.Modules`; a retry does not create another
   marker or reservation.
 - **End — observable good result:** the injected trusted adapter can validate
-  the exact reservation before its follow-on work, while forged and expired
-  reservations fail closed.
+  the exact reservation in the same transaction as its follow-on record, while
+  forged, revoked, corrupt, and expired reservations fail closed without that
+  record committing.
 - **Divergent epilogues:** a replay returns the same reservation; a changed
   purpose/stage/actor binding for the reused command is rejected without a
   mutation; personal/system/spot/deleted/archived and non-member targets are
   rejected.
 - **Verifies:** focused memory-DAL tests cover the complete journey, replay,
-  conflicts, lifecycle policy, and forged/expired evidence; module-wide Go
-  tests, race tests where practical, vet, and SpecScore lint remain green.
+  conflicts, lifecycle policy, forged/pre-issue/expired/corrupt evidence,
+  revocation, and a caller-owned transaction that commits an extension record
+  only after transaction-bound validation; module-wide Go tests, race tests
+  where practical, vet, and SpecScore lint remain green.
 
 ## Open Questions
 

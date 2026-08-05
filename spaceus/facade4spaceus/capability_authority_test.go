@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
@@ -201,6 +202,140 @@ func TestCapabilityAuthority_ValidationFailsWhenCurrentAuthorityIsRevoked(t *tes
 		})
 	}))
 	require.ErrorIs(t, authority.ValidateReservation(facade.WithSneatDB(context.Background(), db), reservation), facade.ErrUnauthorized)
+}
+
+func TestCapabilityAuthority_ValidateReservationInTransaction_CommitsWithCallerRecord(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("group_tx_1")
+		actorID = "member_1"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeGroup, dbmodels.StatusActive, actorID)
+	clock := time.Date(2026, time.August, 5, 12, 0, 0, 0, time.UTC)
+	authority := NewCapabilityAuthority()
+	authority.now = func() time.Time { return clock }
+	reservation, err := authority.Reserve(
+		facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), actorID),
+		capabilityRequest(spaceID),
+	)
+	require.NoError(t, err)
+
+	// This represents an extension-owned MatchUps bootstrap record. Core's
+	// validator receives only DAL's transaction, never that record's DBO.
+	callerRecord := dalrecord.NewRecordWithData(
+		dalrecord.NewKeyWithID("extensionBootstrap", "bootstrap_1"),
+		&transactionValidationCallerRecord{State: "committed"},
+	)
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := authority.ValidateReservationInTransaction(txCtx, tx, reservation, clock); err != nil {
+			return err
+		}
+		return tx.Insert(txCtx, callerRecord)
+	}))
+
+	stored := dalrecord.NewRecordWithData(callerRecord.Key(), new(transactionValidationCallerRecord))
+	require.NoError(t, db.Get(context.Background(), stored))
+	require.Equal(t, "committed", stored.Data().(*transactionValidationCallerRecord).State)
+}
+
+func TestCapabilityAuthority_ValidateReservationInTransaction_FailsClosed(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("group_tx_2")
+		actorID = "member_1"
+	)
+	clock := time.Date(2026, time.August, 5, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		mutate    func(t *testing.T, db dal.DB, reservation contract4spaceus.Reservation)
+		modify    func(reservation *contract4spaceus.Reservation)
+		observed  func(reservation contract4spaceus.Reservation) time.Time
+		wantError error
+	}{
+		{
+			name: "revoked_member",
+			mutate: func(t *testing.T, db dal.DB, _ contract4spaceus.Reservation) {
+				t.Helper()
+				require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					return tx.Update(ctx, dbo4spaceus.NewSpaceKey(spaceID), []update.Update{update.ByFieldName("userIDs", []string{})})
+				}))
+			},
+			wantError: facade.ErrUnauthorized,
+		},
+		{
+			name: "revoked_capability",
+			mutate: func(t *testing.T, db dal.DB, _ contract4spaceus.Reservation) {
+				t.Helper()
+				require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					return tx.Update(ctx, dbo4spaceus.NewSpaceKey(spaceID), []update.Update{update.ByFieldName("modules", []string{})})
+				}))
+			},
+			wantError: facade.ErrUnauthorized,
+		},
+		{
+			name:      "forged_binding",
+			modify:    func(reservation *contract4spaceus.Reservation) { reservation.Stage = "forged" },
+			wantError: ErrCapabilityReservationNotFound,
+		},
+		{
+			name: "corrupt_evidence",
+			mutate: func(t *testing.T, db dal.DB, reservation contract4spaceus.Reservation) {
+				t.Helper()
+				evidence := dbo4spaceus.NewCapabilityReservationEntry(spaceID, reservation.CommandDigest)
+				require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					return tx.Update(ctx, evidence.Key, []update.Update{update.ByFieldName("bindingDigest", "corrupt")})
+				}))
+			},
+			wantError: ErrCapabilityReservationNotFound,
+		},
+		{
+			name: "observed_before_issue",
+			observed: func(reservation contract4spaceus.Reservation) time.Time {
+				return reservation.IssuedAt.Add(-time.Nanosecond)
+			},
+			wantError: ErrCapabilityReservationNotFound,
+		},
+		{
+			name:      "expired",
+			observed:  func(reservation contract4spaceus.Reservation) time.Time { return reservation.ExpiresAt },
+			wantError: ErrCapabilityReservationExpired,
+		},
+		{
+			name:      "missing_observed_time",
+			observed:  func(contract4spaceus.Reservation) time.Time { return time.Time{} },
+			wantError: ErrCapabilityReservationNotFound,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := sneatcoretesting.NewMemoryDB()
+			insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeGroup, dbmodels.StatusActive, actorID)
+			authority := NewCapabilityAuthority()
+			authority.now = func() time.Time { return clock }
+			reservation, err := authority.Reserve(
+				facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), actorID),
+				capabilityRequest(spaceID),
+			)
+			require.NoError(t, err)
+			if tt.mutate != nil {
+				tt.mutate(t, db, reservation)
+			}
+			if tt.modify != nil {
+				tt.modify(&reservation)
+			}
+			observedAt := clock
+			if tt.observed != nil {
+				observedAt = tt.observed(reservation)
+			}
+			err = db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+				return authority.ValidateReservationInTransaction(txCtx, tx, reservation, observedAt)
+			})
+			require.ErrorIs(t, err, tt.wantError)
+		})
+	}
+}
+
+type transactionValidationCallerRecord struct {
+	State string `json:"state" firestore:"state"`
 }
 
 func TestCapabilityAuthority_ConcurrentValidationAndRevocationSeesOneSnapshot(t *testing.T) {
