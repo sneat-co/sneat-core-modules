@@ -32,7 +32,7 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 
 	setupMockDb := func(insertMultiTimes int) facade.ContextWithUser {
 		mockCtrl := gomock.NewController(t)
-		db := mock_dal.NewMockDB(mockCtrl)
+		db := mock_dal.NewMockBackend(mockCtrl)
 		tx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		assertContextWithDeadLine := gomock.Cond(func(x context.Context) bool {
 			_, ok := x.Deadline()
@@ -80,7 +80,7 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 			return worker(ctx, tx)
 		}).AnyTimes()
 
-		return facade.NewContextWithUser(facade.WithSneatDB(ctx, db), user)
+		return facade.NewContextWithUser(facade.WithSneatDB(ctx, dal.NewDB(db)), user)
 	}
 
 	t.Run("error on bad request", func(t *testing.T) {

@@ -45,7 +45,7 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 	}
 	provider := func(ctx context.Context) (dal.DB, error) {
 		ctrl := gomock.NewController(t)
-		db := mock_dal.NewMockDB(ctrl)
+		db := mock_dal.NewMockBackend(ctrl)
 		isContextWithUser := gomock.Cond(func(ctx context.Context) bool {
 			return facade.GetUserContext(ctx) != nil
 		})
@@ -113,7 +113,7 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 			})
 			return worker(ctx, tx)
 		})
-		return db, nil
+		return dal.NewDB(db), nil
 	}
 	ctxWithUser := facade.NewContextWithUserID(facade.WithSneatDBProvider(context.Background(), provider), userID)
 	err := RunModuleSpaceWorkerWithUserCtx(ctxWithUser, request.SpaceID, moduleID, new(fooModuleSpaceData), assertTxWorker)

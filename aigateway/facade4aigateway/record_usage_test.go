@@ -49,8 +49,8 @@ func TestRecordUsage_dbError(t *testing.T) {
 func TestRecordUsage_insertsRecord(t *testing.T) {
 	ctrl := gomock.NewController(t)
 
-	db := mock_dal.NewMockDB(ctrl)
-	ctx := facade.WithSneatDB(context.Background(), db)
+	db := mock_dal.NewMockBackend(ctrl)
+	ctx := facade.WithSneatDB(context.Background(), dal.NewDB(db))
 
 	db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, _ ...dal.TransactionOption) error {
