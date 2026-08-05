@@ -42,8 +42,8 @@ produce a marker without authority, or authority without a marker.
 5. Repeating the exact command and binding returns the original unexpired
    reservation. After expiry, the same immutable command receipt renews its
    short-lived opaque grant while retaining its conflict history. Reusing its
-   command ID with any changed capability, purpose, stage, actor, or space
-   fails closed. Reservation entropy and one observed time are captured before
+   command ID with any changed capability, purpose, stage, actor, space, or
+   normalized TTL fails closed. Reservation entropy and one observed time are captured before
    the retryable transaction callback; no external authority request is
    performed inside that callback.
 6. Validation reads the space and child evidence in one serializable DAL

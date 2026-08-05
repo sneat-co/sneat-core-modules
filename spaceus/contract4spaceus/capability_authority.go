@@ -41,6 +41,7 @@ type Reservation struct {
 	Stage         string
 	IssuedAt      time.Time
 	ExpiresAt     time.Time
+	TTL           time.Duration
 	SpaceRevision int
 }
 

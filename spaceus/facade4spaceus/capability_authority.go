@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,7 +78,7 @@ func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contra
 		return reservation, fmt.Errorf("create opaque reservation ID: %w", err)
 	}
 	commandDigest := digest(request.CommandID)
-	bindingDigest := digest(strings.Join([]string{string(request.SpaceID), actorID, request.Capability, request.Purpose, request.Stage, commandDigest}, "\x00"))
+	bindingDigest := reservationBindingDigest(request.SpaceID, actorID, request.Capability, request.Purpose, request.Stage, commandDigest, ttl)
 	evidenceID, err := a.newID() // Entropy is obtained before the retryable callback.
 	if err != nil {
 		return reservation, fmt.Errorf("create opaque evidence ID: %w", err)
@@ -101,6 +102,9 @@ func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contra
 				if err := evidence.Data.Validate(); err != nil {
 					return fmt.Errorf("stored capability evidence is invalid: %w", err)
 				}
+				if err := validateEvidenceIntegrity(request.SpaceID, evidence); err != nil {
+					return err
+				}
 				if evidence.Data.BindingDigest != bindingDigest {
 					return fmt.Errorf("%w", ErrCapabilityReservationConflict)
 				}
@@ -110,6 +114,7 @@ func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contra
 					evidence.Data.GrantID = newID
 					evidence.Data.IssuedAt = observedAt
 					evidence.Data.ExpiresAt = evidence.Data.IssuedAt.Add(ttl)
+					evidence.Data.TTLNanoseconds = int64(ttl)
 					evidence.Data.SpaceRevision = sourceRevision
 					if err := tx.Set(txCtx, evidence.Record); err != nil {
 						return fmt.Errorf("renew capability reservation: %w", err)
@@ -127,6 +132,7 @@ func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contra
 				evidence.Data.ActorID = actorID
 				evidence.Data.IssuedAt = observedAt
 				evidence.Data.ExpiresAt = evidence.Data.IssuedAt.Add(ttl)
+				evidence.Data.TTLNanoseconds = int64(ttl)
 				evidence.Data.SpaceRevision = sourceRevision
 				if err := tx.Insert(txCtx, evidence.Record); err != nil {
 					return fmt.Errorf("persist capability reservation: %w", err)
@@ -156,6 +162,7 @@ func (a *CapabilityAuthority) ValidateReservation(ctx context.Context, reservati
 		!isOpaqueReservationID(reservation.ID) || !isOpaqueReservationID(reservation.EvidenceID) || !isOpaqueReservationID(reservation.CommandDigest) {
 		return fmt.Errorf("%w: malformed reservation", ErrCapabilityReservationNotFound)
 	}
+	observedAt := a.now().UTC()
 	// Read the mutable space authority and its private evidence in one
 	// serializable DAL transaction. The adapter never receives a mixed snapshot.
 	return facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
@@ -170,6 +177,9 @@ func (a *CapabilityAuthority) ValidateReservation(ctx context.Context, reservati
 		if err := evidence.Data.Validate(); err != nil {
 			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
 		}
+		if err := validateEvidenceIntegrity(reservation.SpaceID, evidence); err != nil {
+			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+		}
 		if err := validateCurrentReservationAuthority(space.Data, reservation.ActorID, reservation.Capability); err != nil {
 			return err
 		}
@@ -177,7 +187,7 @@ func (a *CapabilityAuthority) ValidateReservation(ctx context.Context, reservati
 		if expected != reservation {
 			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
 		}
-		if !a.now().UTC().Before(evidence.Data.ExpiresAt) {
+		if !observedAt.Before(evidence.Data.ExpiresAt) {
 			return fmt.Errorf("%w", ErrCapabilityReservationExpired)
 		}
 		return nil
@@ -185,7 +195,22 @@ func (a *CapabilityAuthority) ValidateReservation(ctx context.Context, reservati
 }
 
 func reservationFromDbo(spaceID coretypes.SpaceID, entry dbo4spaceus.CapabilityReservationDbo) contract4spaceus.Reservation {
-	return contract4spaceus.Reservation{ID: entry.GrantID, EvidenceID: entry.EvidenceID, CommandDigest: entry.CommandDigest, SpaceID: spaceID, ActorID: entry.ActorID, Capability: entry.Capability, Purpose: entry.Purpose, Stage: entry.Stage, IssuedAt: entry.IssuedAt, ExpiresAt: entry.ExpiresAt, SpaceRevision: entry.SpaceRevision}
+	return contract4spaceus.Reservation{ID: entry.GrantID, EvidenceID: entry.EvidenceID, CommandDigest: entry.CommandDigest, SpaceID: spaceID, ActorID: entry.ActorID, Capability: entry.Capability, Purpose: entry.Purpose, Stage: entry.Stage, IssuedAt: entry.IssuedAt, ExpiresAt: entry.ExpiresAt, TTL: time.Duration(entry.TTLNanoseconds), SpaceRevision: entry.SpaceRevision}
+}
+
+func reservationBindingDigest(spaceID coretypes.SpaceID, actorID, capability, purpose, stage, commandDigest string, ttl time.Duration) string {
+	return digest(strings.Join([]string{string(spaceID), actorID, capability, purpose, stage, commandDigest, strconv.FormatInt(int64(ttl), 10)}, "\x00"))
+}
+
+func validateEvidenceIntegrity(spaceID coretypes.SpaceID, evidence dbo4spaceus.CapabilityReservationEntry) error {
+	if evidence.ID != evidence.Data.CommandDigest {
+		return errors.New("capability reservation evidence key does not match command digest")
+	}
+	want := reservationBindingDigest(spaceID, evidence.Data.ActorID, evidence.Data.Capability, evidence.Data.Purpose, evidence.Data.Stage, evidence.Data.CommandDigest, time.Duration(evidence.Data.TTLNanoseconds))
+	if evidence.Data.BindingDigest != want {
+		return errors.New("capability reservation evidence binding digest is invalid")
+	}
+	return nil
 }
 
 func authenticatedActorID(ctx facade.ContextWithUser) (string, error) {

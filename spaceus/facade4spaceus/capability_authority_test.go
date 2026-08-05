@@ -64,6 +64,7 @@ func TestCapabilityAuthority_ReservesAtomicallyAndIdempotently(t *testing.T) {
 		"capability": func(r *contract4spaceus.ReserveCapabilityRequest) { r.Capability = "other-games" },
 		"purpose":    func(r *contract4spaceus.ReserveCapabilityRequest) { r.Purpose = "other-purpose" },
 		"stage":      func(r *contract4spaceus.ReserveCapabilityRequest) { r.Stage = "other-stage" },
+		"ttl":        func(r *contract4spaceus.ReserveCapabilityRequest) { r.TTL = time.Minute },
 	} {
 		t.Run("conflict_"+name, func(t *testing.T) {
 			conflict := request
@@ -131,12 +132,55 @@ func TestCapabilityAuthority_FailsClosedForExpiredOrForgedReservation(t *testing
 	// command receipt; it does not lose the conflict history or the marker.
 	restarted := NewCapabilityAuthority()
 	restarted.now = func() time.Time { return clock }
+	changedTTL := capabilityRequest(spaceID)
+	changedTTL.TTL = time.Minute
+	_, err = restarted.Reserve(ctx, changedTTL)
+	require.ErrorIs(t, err, ErrCapabilityReservationConflict)
 	renewed, err := restarted.Reserve(ctx, capabilityRequest(spaceID))
 	require.NoError(t, err)
 	require.NotEqual(t, reservation.ID, renewed.ID)
 	require.Equal(t, reservation.EvidenceID, renewed.EvidenceID)
 	require.Equal(t, reservation.CommandDigest, renewed.CommandDigest)
 	require.NoError(t, restarted.ValidateReservation(facade.WithSneatDB(context.Background(), db), renewed))
+}
+
+func TestCapabilityAuthority_FailsClosedForCorruptEvidence(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("group_4")
+		actorID = "member_1"
+	)
+	tests := []struct {
+		name   string
+		update func(reservation contract4spaceus.Reservation) update.Update
+	}{
+		{name: "binding_digest", update: func(contract4spaceus.Reservation) update.Update {
+			return update.ByFieldName("bindingDigest", "corrupt")
+		}},
+		{name: "command_digest", update: func(contract4spaceus.Reservation) update.Update {
+			return update.ByFieldName("commandDigest", digest("other-command"))
+		}},
+		{name: "ttl", update: func(contract4spaceus.Reservation) update.Update {
+			return update.ByFieldName("ttlNanoseconds", int64(0))
+		}},
+		{name: "expiry", update: func(reservation contract4spaceus.Reservation) update.Update {
+			return update.ByFieldName("expiresAt", reservation.ExpiresAt.Add(time.Nanosecond))
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := sneatcoretesting.NewMemoryDB()
+			insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeGroup, dbmodels.StatusActive, actorID)
+			ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), actorID)
+			authority := NewCapabilityAuthority()
+			reservation, err := authority.Reserve(ctx, capabilityRequest(spaceID))
+			require.NoError(t, err)
+			evidence := dbo4spaceus.NewCapabilityReservationEntry(spaceID, reservation.CommandDigest)
+			require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Update(ctx, evidence.Key, []update.Update{tt.update(reservation)})
+			}))
+			require.ErrorIs(t, authority.ValidateReservation(facade.WithSneatDB(context.Background(), db), reservation), ErrCapabilityReservationNotFound)
+		})
+	}
 }
 
 func TestCapabilityAuthority_ValidationFailsWhenCurrentAuthorityIsRevoked(t *testing.T) {
