@@ -1,0 +1,283 @@
+package facade4spaceus
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+)
+
+var (
+	// ErrCapabilityReservationConflict means a command ID was already bound to
+	// different authority inputs. Retrying it with changed inputs is rejected.
+	ErrCapabilityReservationConflict = errors.New("capability reservation command conflicts with existing authority")
+	// ErrCapabilityReservationExpired means the adapter attempted to use a
+	// reservation after its bounded lifetime.
+	ErrCapabilityReservationExpired = errors.New("capability reservation has expired")
+	// ErrCapabilityReservationNotFound hides persistence detail from adapters.
+	ErrCapabilityReservationNotFound = errors.New("capability reservation not found")
+)
+
+// CapabilityAuthority is the production Core Spaces implementation of the
+// storage-neutral contract4spaceus.CapabilityAuthority interface.
+type CapabilityAuthority struct {
+	now   func() time.Time
+	newID func() (string, error)
+}
+
+var _ contract4spaceus.CapabilityAuthority = (*CapabilityAuthority)(nil)
+
+// NewCapabilityAuthority returns the production implementation. It uses the
+// DALgo transaction worker already used for space mutations; no external
+// authority request is made from a transaction callback.
+func NewCapabilityAuthority() *CapabilityAuthority {
+	return &CapabilityAuthority{
+		now:   time.Now,
+		newID: newOpaqueReservationID,
+	}
+}
+
+// Reserve validates current authority and atomically records both the module
+// marker and the command-bound reservation.
+func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contract4spaceus.ReserveCapabilityRequest) (reservation contract4spaceus.Reservation, err error) {
+	actorID, err := authenticatedActorID(ctx)
+	if err != nil {
+		return reservation, err
+	}
+	if err = validateCapabilityRequest(request); err != nil {
+		return reservation, err
+	}
+	if a == nil || a.now == nil || a.newID == nil {
+		return reservation, errors.New("capability authority is not configured")
+	}
+	ttl := normalizedTTL(request.TTL)
+	if ttl <= 0 || ttl > contract4spaceus.MaxReservationTTL {
+		return reservation, fmt.Errorf("reservation TTL must be between 1ns and %s", contract4spaceus.MaxReservationTTL)
+	}
+	// One observed time is carried through a retryable callback. No caller or
+	// external authority contributes time while the transaction is running.
+	observedAt := a.now().UTC()
+	newID, err := a.newID() // Entropy is obtained before the retryable callback.
+	if err != nil {
+		return reservation, fmt.Errorf("create opaque reservation ID: %w", err)
+	}
+	commandDigest := digest(request.CommandID)
+	bindingDigest := digest(strings.Join([]string{string(request.SpaceID), actorID, request.Capability, request.Purpose, request.Stage, commandDigest}, "\x00"))
+	evidenceID, err := a.newID() // Entropy is obtained before the retryable callback.
+	if err != nil {
+		return reservation, fmt.Errorf("create opaque evidence ID: %w", err)
+	}
+
+	err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, request.SpaceID,
+		func(txCtx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error {
+			evidence := dbo4spaceus.NewCapabilityReservationEntry(request.SpaceID, commandDigest)
+			if err := params.GetRecords(txCtx, tx, evidence.Record); err != nil {
+				return err
+			}
+			if err := validateOrdinarySpace(params.Space.Data); err != nil {
+				return err
+			}
+			markerMissing := !slices.Contains(params.Space.Data.Modules, request.Capability)
+			sourceRevision := params.Space.Data.Version
+			if markerMissing {
+				sourceRevision++
+			}
+			if evidence.Record.Exists() {
+				if err := evidence.Data.Validate(); err != nil {
+					return fmt.Errorf("stored capability evidence is invalid: %w", err)
+				}
+				if evidence.Data.BindingDigest != bindingDigest {
+					return fmt.Errorf("%w", ErrCapabilityReservationConflict)
+				}
+				if observedAt.Before(evidence.Data.ExpiresAt) {
+					reservation = reservationFromDbo(request.SpaceID, *evidence.Data)
+				} else {
+					evidence.Data.GrantID = newID
+					evidence.Data.IssuedAt = observedAt
+					evidence.Data.ExpiresAt = evidence.Data.IssuedAt.Add(ttl)
+					evidence.Data.SpaceRevision = sourceRevision
+					if err := tx.Set(txCtx, evidence.Record); err != nil {
+						return fmt.Errorf("renew capability reservation: %w", err)
+					}
+					reservation = reservationFromDbo(request.SpaceID, *evidence.Data)
+				}
+			} else {
+				evidence.Data.EvidenceID = evidenceID
+				evidence.Data.GrantID = newID
+				evidence.Data.CommandDigest = commandDigest
+				evidence.Data.BindingDigest = bindingDigest
+				evidence.Data.Capability = request.Capability
+				evidence.Data.Purpose = request.Purpose
+				evidence.Data.Stage = request.Stage
+				evidence.Data.ActorID = actorID
+				evidence.Data.IssuedAt = observedAt
+				evidence.Data.ExpiresAt = evidence.Data.IssuedAt.Add(ttl)
+				evidence.Data.SpaceRevision = sourceRevision
+				if err := tx.Insert(txCtx, evidence.Record); err != nil {
+					return fmt.Errorf("persist capability reservation: %w", err)
+				}
+				reservation = reservationFromDbo(request.SpaceID, *evidence.Data)
+			}
+			if markerMissing {
+				params.Space.Data.Modules = append(params.Space.Data.Modules, request.Capability)
+				params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("modules", params.Space.Data.Modules))
+				params.Space.Record.MarkAsChanged()
+			}
+			return nil
+		})
+	if err != nil {
+		return contract4spaceus.Reservation{}, fmt.Errorf("reserve space capability: %w", err)
+	}
+	return reservation, nil
+}
+
+// ValidateReservation resolves only opaque server-issued IDs. It is intended
+// for a trusted adapter wired by the host, never for an HTTP handler.
+func (a *CapabilityAuthority) ValidateReservation(ctx context.Context, reservation contract4spaceus.Reservation) (err error) {
+	if a == nil || a.now == nil {
+		return errors.New("capability authority is not configured")
+	}
+	if err := dbo4spaceus.ValidateSpaceID(reservation.SpaceID); err != nil ||
+		!isOpaqueReservationID(reservation.ID) || !isOpaqueReservationID(reservation.EvidenceID) || !isOpaqueReservationID(reservation.CommandDigest) {
+		return fmt.Errorf("%w: malformed reservation", ErrCapabilityReservationNotFound)
+	}
+	// Read the mutable space authority and its private evidence in one
+	// serializable DAL transaction. The adapter never receives a mixed snapshot.
+	return facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		space := dbo4spaceus.NewSpaceEntry(reservation.SpaceID)
+		evidence := dbo4spaceus.NewCapabilityReservationEntry(reservation.SpaceID, reservation.CommandDigest)
+		if err := tx.GetMulti(txCtx, []dalrecord.Record{space.Record, evidence.Record}); err != nil || !space.Record.Exists() || !evidence.Record.Exists() {
+			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+		}
+		if err := space.Data.Validate(); err != nil {
+			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+		}
+		if err := evidence.Data.Validate(); err != nil {
+			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+		}
+		if err := validateCurrentReservationAuthority(space.Data, reservation.ActorID, reservation.Capability); err != nil {
+			return err
+		}
+		expected := reservationFromDbo(reservation.SpaceID, *evidence.Data)
+		if expected != reservation {
+			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+		}
+		if !a.now().UTC().Before(evidence.Data.ExpiresAt) {
+			return fmt.Errorf("%w", ErrCapabilityReservationExpired)
+		}
+		return nil
+	})
+}
+
+func reservationFromDbo(spaceID coretypes.SpaceID, entry dbo4spaceus.CapabilityReservationDbo) contract4spaceus.Reservation {
+	return contract4spaceus.Reservation{ID: entry.GrantID, EvidenceID: entry.EvidenceID, CommandDigest: entry.CommandDigest, SpaceID: spaceID, ActorID: entry.ActorID, Capability: entry.Capability, Purpose: entry.Purpose, Stage: entry.Stage, IssuedAt: entry.IssuedAt, ExpiresAt: entry.ExpiresAt, SpaceRevision: entry.SpaceRevision}
+}
+
+func authenticatedActorID(ctx facade.ContextWithUser) (string, error) {
+	if ctx == nil || ctx.User() == nil {
+		return "", facade.ErrUnauthenticated
+	}
+	actorID := strings.TrimSpace(ctx.User().GetUserID())
+	if actorID == "" {
+		return "", facade.ErrUnauthenticated
+	}
+	return actorID, nil
+}
+
+func validateCapabilityRequest(request contract4spaceus.ReserveCapabilityRequest) error {
+	if strings.TrimSpace(string(request.SpaceID)) == "" {
+		return errors.New("space ID is required")
+	}
+	if err := dbo4spaceus.ValidateSpaceID(request.SpaceID); err != nil {
+		return fmt.Errorf("invalid space ID: %w", err)
+	}
+	for _, field := range []struct{ name, value string }{
+		{"capability", request.Capability}, {"purpose", request.Purpose}, {"stage", request.Stage}, {"command ID", request.CommandID},
+	} {
+		if !isSafeAuthorityLabel(field.value) {
+			return fmt.Errorf("%s must be 1-64 lowercase letters, digits, '.', '_' or '-'", field.name)
+		}
+	}
+	return nil
+}
+
+func validateOrdinarySpace(space *dbo4spaceus.SpaceDbo) error {
+	if space == nil {
+		return errors.New("space is required")
+	}
+	if space.Status != dbmodels.StatusActive {
+		return fmt.Errorf("%w: target space is not active", facade.ErrUnauthorized)
+	}
+	switch space.Type {
+	case coretypes.SpaceTypeFamily, coretypes.SpaceTypeGroup, coretypes.SpaceTypeCompany, coretypes.SpaceTypeSpace, coretypes.SpaceTypeClub:
+		return nil
+	default:
+		return fmt.Errorf("%w: target is not an ordinary shared space", facade.ErrUnauthorized)
+	}
+}
+
+func validateCurrentReservationAuthority(space *dbo4spaceus.SpaceDbo, actorID, capability string) error {
+	if err := validateOrdinarySpace(space); err != nil {
+		return err
+	}
+	if !slices.Contains(space.UserIDs, actorID) || !slices.Contains(space.Modules, capability) {
+		return fmt.Errorf("%w: current space authority was revoked", facade.ErrUnauthorized)
+	}
+	return nil
+}
+
+func normalizedTTL(ttl time.Duration) time.Duration {
+	if ttl == 0 {
+		return 2 * time.Minute
+	}
+	return ttl
+}
+
+func isSafeAuthorityLabel(v string) bool {
+	if len(v) == 0 || len(v) > 64 || strings.TrimSpace(v) != v {
+		return false
+	}
+	for _, r := range v {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func digest(v string) string {
+	sum := sha256.Sum256([]byte(v))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func newOpaqueReservationID() (string, error) {
+	bytes := make([]byte, 32)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(bytes), nil
+}
+
+func isOpaqueReservationID(v string) bool {
+	if len(v) != base64.RawURLEncoding.EncodedLen(32) {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.DecodeString(v)
+	return err == nil && len(decoded) == 32
+}
