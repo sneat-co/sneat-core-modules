@@ -82,7 +82,7 @@ func TestRunModuleSpaceWorkerWithUserCtx_SystemSpaceRejectsUnauthenticated(t *te
 	const moduleID = "test_module"
 	provider := func(ctx context.Context) (dal.DB, error) {
 		ctrl := gomock.NewController(t)
-		db := mock_dal.NewMockDB(ctrl)
+		db := mock_dal.NewMockBackend(ctrl)
 		// The space is loaded outside the transaction; mark it as a System space.
 		db.EXPECT().Get(gomock.Any(), gomock.Any()).Times(1).DoAndReturn(
 			func(ctx context.Context, record dalrecord.Record) error {
@@ -92,7 +92,7 @@ func TestRunModuleSpaceWorkerWithUserCtx_SystemSpaceRejectsUnauthenticated(t *te
 			})
 		// RunReadwriteTransaction must NOT be called: the unauthenticated write is
 		// rejected before any transaction starts (no EXPECT() registered for it).
-		return db, nil
+		return dal.NewDB(db), nil
 	}
 	ctxNoUser := facade.NewContextWithUser(facade.WithSneatDBProvider(context.Background(), provider), nil)
 

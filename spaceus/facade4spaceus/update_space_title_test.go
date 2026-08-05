@@ -4,17 +4,22 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/require"
+	"github.com/strongo/strongoapp/person"
+	"github.com/strongo/strongoapp/with"
 )
 
 func TestUpdateSpaceTitlePropagatesToUserBriefs(t *testing.T) {
@@ -89,7 +94,23 @@ func newUserForRename(
 	space dbo4spaceus.SpaceEntry,
 	role string,
 ) dbo4userus.UserEntry {
+	now := time.Now()
 	data := new(dbo4userus.UserDbo)
+	// A UserDbo must satisfy ContactBase.Validate(): type, status and a name.
+	// dalgo v0.64 runs record validation in the framework write pipeline, so
+	// an incomplete fixture is now rejected at insert instead of sailing
+	// through the in-memory adapter unchecked.
+	data.Type = briefs4contactus.ContactTypePerson
+	data.Status = dbmodels.StatusActive
+	data.Names = &person.NameFields{FirstName: "First" + userID, LastName: "Last"}
+	data.Gender = "unknown"
+	data.AgeGroup = "unknown"
+	data.CountryID = with.UnknownCountryID
+	data.CreatedAt = now
+	data.CreatedBy = userID
+	data.Created = dbmodels.CreatedInfo{
+		Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
+	}
 	data.SetSpaceBrief(space.ID, &dbo4userus.UserSpaceBrief{
 		SpaceBrief:    space.Data.SpaceBrief,
 		UserContactID: userID + "-contact",

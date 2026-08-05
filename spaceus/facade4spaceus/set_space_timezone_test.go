@@ -44,7 +44,7 @@ func setupMockDBForSetSpaceTimezone(
 ) dal.DB {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	mockDB := mock_dal.NewMockDB(ctrl)
+	mockDB := mock_dal.NewMockBackend(ctrl)
 
 	mockDB.EXPECT().
 		RunReadwriteTransaction(gomock.Any(), gomock.Any()).
@@ -68,7 +68,7 @@ func setupMockDBForSetSpaceTimezone(
 				}).AnyTimes()
 			return worker(ctx, tx)
 		})
-	return mockDB
+	return dal.NewDB(mockDB)
 }
 
 func TestSetSpaceTimezone_nil_ctx_panics(t *testing.T) {
@@ -105,7 +105,7 @@ func TestSetSpaceTimezone_member_sets_timezone(t *testing.T) {
 
 	spaceDbo := newValidSpaceDbo([]string{testUserID})
 	mockDB := setupMockDBForSetSpaceTimezone(t, spaceDbo)
-	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), mockDB), testUserID)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), dal.NewDB(mockDB)), testUserID)
 
 	space, err := SetSpaceTimezone(ctx, testSpaceID, loc)
 	require.NoError(t, err)
@@ -122,7 +122,7 @@ func TestSetSpaceTimezone_non_member_rejected(t *testing.T) {
 	// Space that has testUserID as member, not otherUserID
 	spaceDbo := newValidSpaceDbo([]string{testUserID})
 	ctrl := gomock.NewController(t)
-	mockDB := mock_dal.NewMockDB(ctrl)
+	mockDB := mock_dal.NewMockBackend(ctrl)
 	mockDB.EXPECT().
 		RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
@@ -141,7 +141,7 @@ func TestSetSpaceTimezone_non_member_rejected(t *testing.T) {
 			return worker(ctx, tx)
 		})
 
-	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), mockDB), otherUserID)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), dal.NewDB(mockDB)), otherUserID)
 	_, err = SetSpaceTimezone(ctx, testSpaceID, loc)
 	assert.Error(t, err)
 	assert.True(t, errors.Is(err, facade.ErrUnauthorized), "expected ErrUnauthorized, got: %v", err)

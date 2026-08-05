@@ -32,6 +32,10 @@ func TestNewTransactionID_SortableAndUnique(t *testing.T) {
 
 func TestNewTransactionEntry_RoundTrip(t *testing.T) {
 	dbo := &dbo4wallet.WalletTransactionDbo{Type: dbo4wallet.TransactionTypeDebit, Currency: "EUR", Amount: -10, Balance: 90}
+	// WalletTransactionDbo.Validate() requires createdAt. dalgo v0.64 runs
+	// record validation in the framework write pipeline, so the in-memory
+	// adapter no longer accepts an incomplete record on insert.
+	dbo.CreatedAt = time.Now()
 	id := "0001700000000000000-abcd1234"
 	entry := NewTransactionEntry("u1", id, dbo)
 	if entry.ID != id {
