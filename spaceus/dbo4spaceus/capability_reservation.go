@@ -2,6 +2,7 @@ package dbo4spaceus
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -16,14 +17,18 @@ const CapabilityReservationsCollection = "_capabilityReservations"
 // CapabilityReservationDbo is durable Core Spaces authority evidence. The
 // command is represented only by its digest; no raw command is persisted.
 type CapabilityReservationDbo struct {
-	EvidenceID     string    `json:"evidenceID" firestore:"evidenceID"`
-	GrantID        string    `json:"grantID" firestore:"grantID"`
-	CommandDigest  string    `json:"commandDigest" firestore:"commandDigest"`
-	BindingDigest  string    `json:"bindingDigest" firestore:"bindingDigest"`
-	Capability     string    `json:"capability" firestore:"capability"`
-	Purpose        string    `json:"purpose" firestore:"purpose"`
-	Stage          string    `json:"stage" firestore:"stage"`
-	ActorID        string    `json:"actorID" firestore:"actorID"`
+	EvidenceID    string `json:"evidenceID" firestore:"evidenceID"`
+	GrantID       string `json:"grantID" firestore:"grantID"`
+	CommandDigest string `json:"commandDigest" firestore:"commandDigest"`
+	BindingDigest string `json:"bindingDigest" firestore:"bindingDigest"`
+	Capability    string `json:"capability" firestore:"capability"`
+	Purpose       string `json:"purpose" firestore:"purpose"`
+	Stage         string `json:"stage" firestore:"stage"`
+	ActorID       string `json:"actorID" firestore:"actorID"`
+	// RequiredRoles is empty for the legacy membership-only capability
+	// reservation. A non-empty, sorted set is a role-aware reservation whose
+	// current role membership must be rechecked by the authority service.
+	RequiredRoles  []string  `json:"requiredRoles,omitempty" firestore:"requiredRoles,omitempty"`
 	IssuedAt       time.Time `json:"issuedAt" firestore:"issuedAt"`
 	ExpiresAt      time.Time `json:"expiresAt" firestore:"expiresAt"`
 	TTLNanoseconds int64     `json:"ttlNanoseconds" firestore:"ttlNanoseconds"`
@@ -48,6 +53,14 @@ func (v CapabilityReservationDbo) Validate() error {
 	}
 	if !v.ExpiresAt.Equal(v.IssuedAt.Add(time.Duration(v.TTLNanoseconds))) {
 		return fmt.Errorf("capability reservation expiry does not match its TTL")
+	}
+	for index, role := range v.RequiredRoles {
+		if strings.TrimSpace(role) == "" || (index > 0 && role <= v.RequiredRoles[index-1]) {
+			return fmt.Errorf("capability reservation has invalid required roles")
+		}
+	}
+	if len(v.RequiredRoles) != len(slices.Compact(append([]string(nil), v.RequiredRoles...))) {
+		return fmt.Errorf("capability reservation has duplicate required roles")
 	}
 	return nil
 }
