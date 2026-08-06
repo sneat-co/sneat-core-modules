@@ -15,9 +15,11 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -42,6 +44,7 @@ type CapabilityAuthority struct {
 }
 
 var _ contract4spaceus.CapabilityAuthority = (*CapabilityAuthority)(nil)
+var _ contract4spaceus.RoleCapabilityAuthority = (*CapabilityAuthority)(nil)
 var _ contract4spaceus.TransactionalReservationValidator = (*CapabilityAuthority)(nil)
 
 // NewCapabilityAuthority returns the production implementation. It uses the
@@ -57,6 +60,21 @@ func NewCapabilityAuthority() *CapabilityAuthority {
 // Reserve validates current authority and atomically records both the module
 // marker and the command-bound reservation.
 func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contract4spaceus.ReserveCapabilityRequest) (reservation contract4spaceus.Reservation, err error) {
+	return a.reserve(ctx, request, nil)
+}
+
+// ReserveRoleCapability creates a command-bound capability reservation that
+// carries an any-of standard Space-role requirement. Role evidence is private
+// and never copied into a public Space record or a browser response.
+func (a *CapabilityAuthority) ReserveRoleCapability(ctx facade.ContextWithUser, request contract4spaceus.ReserveRoleCapabilityRequest) (reservation contract4spaceus.Reservation, err error) {
+	requiredRoles, err := normalizedRequiredRoles(request.RequiredRoles)
+	if err != nil {
+		return reservation, err
+	}
+	return a.reserve(ctx, request.ReserveCapabilityRequest, requiredRoles)
+}
+
+func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contract4spaceus.ReserveCapabilityRequest, requiredRoles []string) (reservation contract4spaceus.Reservation, err error) {
 	actorID, err := authenticatedActorID(ctx)
 	if err != nil {
 		return reservation, err
@@ -79,7 +97,7 @@ func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contra
 		return reservation, fmt.Errorf("create opaque reservation ID: %w", err)
 	}
 	commandDigest := digest(request.CommandID)
-	bindingDigest := reservationBindingDigest(request.SpaceID, actorID, request.Capability, request.Purpose, request.Stage, commandDigest, ttl)
+	bindingDigest := reservationBindingDigest(request.SpaceID, actorID, request.Capability, request.Purpose, request.Stage, commandDigest, ttl, requiredRoles)
 	evidenceID, err := a.newID() // Entropy is obtained before the retryable callback.
 	if err != nil {
 		return reservation, fmt.Errorf("create opaque evidence ID: %w", err)
@@ -88,10 +106,19 @@ func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contra
 	err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, request.SpaceID,
 		func(txCtx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error {
 			evidence := dbo4spaceus.NewCapabilityReservationEntry(request.SpaceID, commandDigest)
-			if err := params.GetRecords(txCtx, tx, evidence.Record); err != nil {
+			records := []dalrecord.Record{evidence.Record}
+			var actor dbo4userus.UserEntry
+			if len(requiredRoles) > 0 {
+				actor = dbo4userus.NewUserEntry(actorID)
+				records = append(records, actor.Record)
+			}
+			if err := params.GetRecords(txCtx, tx, records...); err != nil {
 				return err
 			}
 			if err := validateOrdinarySpace(params.Space.Data); err != nil {
+				return err
+			}
+			if err := validateCurrentRoles(request.SpaceID, params.Space.Data, actor.Data, actorID, requiredRoles); err != nil {
 				return err
 			}
 			markerMissing := !slices.Contains(params.Space.Data.Modules, request.Capability)
@@ -131,6 +158,7 @@ func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contra
 				evidence.Data.Purpose = request.Purpose
 				evidence.Data.Stage = request.Stage
 				evidence.Data.ActorID = actorID
+				evidence.Data.RequiredRoles = append([]string(nil), requiredRoles...)
 				evidence.Data.IssuedAt = observedAt
 				evidence.Data.ExpiresAt = evidence.Data.IssuedAt.Add(ttl)
 				evidence.Data.TTLNanoseconds = int64(ttl)
@@ -197,7 +225,9 @@ func (a *CapabilityAuthority) ValidateReservationInTransaction(
 	}
 	space := dbo4spaceus.NewSpaceEntry(reservation.SpaceID)
 	evidence := dbo4spaceus.NewCapabilityReservationEntry(reservation.SpaceID, reservation.CommandDigest)
-	if err := tx.GetMulti(ctx, []dalrecord.Record{space.Record, evidence.Record}); err != nil || !space.Record.Exists() || !evidence.Record.Exists() {
+	records := []dalrecord.Record{space.Record, evidence.Record}
+	actor := dbo4userus.NewUserEntry(reservation.ActorID)
+	if err := tx.GetMulti(ctx, records); err != nil || !space.Record.Exists() || !evidence.Record.Exists() {
 		return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
 	}
 	if err := space.Data.Validate(); err != nil {
@@ -209,7 +239,12 @@ func (a *CapabilityAuthority) ValidateReservationInTransaction(
 	if err := validateEvidenceIntegrity(reservation.SpaceID, evidence); err != nil {
 		return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
 	}
-	if err := validateCurrentReservationAuthority(space.Data, reservation.ActorID, reservation.Capability); err != nil {
+	if len(evidence.Data.RequiredRoles) > 0 {
+		if err := tx.Get(ctx, actor.Record); err != nil || !actor.Record.Exists() {
+			return fmt.Errorf("%w", ErrCapabilityReservationNotFound)
+		}
+	}
+	if err := validateCurrentReservationAuthority(reservation.SpaceID, space.Data, actor.Data, reservation.ActorID, reservation.Capability, evidence.Data.RequiredRoles); err != nil {
 		return err
 	}
 	expected := reservationFromDbo(reservation.SpaceID, *evidence.Data)
@@ -233,15 +268,21 @@ func reservationFromDbo(spaceID coretypes.SpaceID, entry dbo4spaceus.CapabilityR
 	return contract4spaceus.Reservation{ID: entry.GrantID, EvidenceID: entry.EvidenceID, CommandDigest: entry.CommandDigest, SpaceID: spaceID, ActorID: entry.ActorID, Capability: entry.Capability, Purpose: entry.Purpose, Stage: entry.Stage, IssuedAt: entry.IssuedAt, ExpiresAt: entry.ExpiresAt, TTL: time.Duration(entry.TTLNanoseconds), SpaceRevision: entry.SpaceRevision}
 }
 
-func reservationBindingDigest(spaceID coretypes.SpaceID, actorID, capability, purpose, stage, commandDigest string, ttl time.Duration) string {
-	return digest(strings.Join([]string{string(spaceID), actorID, capability, purpose, stage, commandDigest, strconv.FormatInt(int64(ttl), 10)}, "\x00"))
+func reservationBindingDigest(spaceID coretypes.SpaceID, actorID, capability, purpose, stage, commandDigest string, ttl time.Duration, requiredRoles []string) string {
+	parts := []string{string(spaceID), actorID, capability, purpose, stage, commandDigest, strconv.FormatInt(int64(ttl), 10)}
+	// Preserve the v1 digest for existing membership-only reservation evidence.
+	// Role-aware reservations carry one extra canonical role-set component.
+	if len(requiredRoles) > 0 {
+		parts = append(parts, strings.Join(requiredRoles, ","))
+	}
+	return digest(strings.Join(parts, "\x00"))
 }
 
 func validateEvidenceIntegrity(spaceID coretypes.SpaceID, evidence dbo4spaceus.CapabilityReservationEntry) error {
 	if evidence.ID != evidence.Data.CommandDigest {
 		return errors.New("capability reservation evidence key does not match command digest")
 	}
-	want := reservationBindingDigest(spaceID, evidence.Data.ActorID, evidence.Data.Capability, evidence.Data.Purpose, evidence.Data.Stage, evidence.Data.CommandDigest, time.Duration(evidence.Data.TTLNanoseconds))
+	want := reservationBindingDigest(spaceID, evidence.Data.ActorID, evidence.Data.Capability, evidence.Data.Purpose, evidence.Data.Stage, evidence.Data.CommandDigest, time.Duration(evidence.Data.TTLNanoseconds), evidence.Data.RequiredRoles)
 	if evidence.Data.BindingDigest != want {
 		return errors.New("capability reservation evidence binding digest is invalid")
 	}
@@ -291,14 +332,66 @@ func validateOrdinarySpace(space *dbo4spaceus.SpaceDbo) error {
 	}
 }
 
-func validateCurrentReservationAuthority(space *dbo4spaceus.SpaceDbo, actorID, capability string) error {
+func validateCurrentReservationAuthority(spaceID coretypes.SpaceID, space *dbo4spaceus.SpaceDbo, actor *dbo4userus.UserDbo, actorID, capability string, requiredRoles []string) error {
 	if err := validateOrdinarySpace(space); err != nil {
 		return err
 	}
 	if !slices.Contains(space.UserIDs, actorID) || !slices.Contains(space.Modules, capability) {
 		return fmt.Errorf("%w: current space authority was revoked", facade.ErrUnauthorized)
 	}
-	return nil
+	return validateCurrentRoles(spaceID, space, actor, actorID, requiredRoles)
+}
+
+func validateCurrentRoles(spaceID coretypes.SpaceID, space *dbo4spaceus.SpaceDbo, actor *dbo4userus.UserDbo, actorID string, requiredRoles []string) error {
+	if len(requiredRoles) == 0 {
+		return nil
+	}
+	if actor == nil || actor.Spaces == nil {
+		return fmt.Errorf("%w: current space role authority was revoked", facade.ErrUnauthorized)
+	}
+	brief := actor.Spaces[string(spaceID)]
+	if brief == nil || !slices.Contains(space.UserIDs, actorID) {
+		return fmt.Errorf("%w: current space role authority was revoked", facade.ErrUnauthorized)
+	}
+	for _, role := range requiredRoles {
+		if brief.HasRole(role) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: current space role authority was revoked", facade.ErrUnauthorized)
+}
+
+func normalizedRequiredRoles(values []string) ([]string, error) {
+	if len(values) == 0 || len(values) > 10 {
+		return nil, errors.New("at least one required standard Space role is required")
+	}
+	roles := append([]string(nil), values...)
+	slices.Sort(roles)
+	roles = slices.Compact(roles)
+	for _, role := range roles {
+		if !isStandardSpaceRole(role) {
+			return nil, fmt.Errorf("unknown standard Space role %q", role)
+		}
+	}
+	return roles, nil
+}
+
+func isStandardSpaceRole(role string) bool {
+	switch role {
+	case const4contactus.SpaceMemberRoleMember,
+		const4contactus.SpaceMemberRoleExMember,
+		const4contactus.SpaceMemberRoleAdult,
+		const4contactus.SpaceMemberRoleChild,
+		const4contactus.SpaceMemberRoleCreator,
+		const4contactus.SpaceMemberRoleOwner,
+		const4contactus.SpaceMemberRoleAdmin,
+		const4contactus.SpaceMemberRoleContributor,
+		const4contactus.SpaceMemberRoleSpectator,
+		const4contactus.SpaceMemberRoleExcluded:
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizedTTL(ttl time.Duration) time.Duration {

@@ -27,6 +27,20 @@ type ReserveCapabilityRequest struct {
 	TTL        time.Duration
 }
 
+// ReserveRoleCapabilityRequest adds a current standard Space-role requirement
+// to a command-bound capability reservation. The generic capability remains
+// useful for membership-gated features; products that enable a Space module,
+// change its public configuration, or administer a competition should use
+// this stricter request instead.
+//
+// RequiredRoles is an any-of set of canonical Core Space roles. It is part of
+// the opaque durable reservation binding and is rechecked whenever a trusted
+// adapter validates the reservation, including inside a caller transaction.
+type ReserveRoleCapabilityRequest struct {
+	ReserveCapabilityRequest
+	RequiredRoles []string
+}
+
 // Reservation is an opaque, short-lived authority reference. It is an
 // internal server-to-server value; do not serialize it to an untrusted client.
 // Its binding fields are returned only so a trusted adapter can assert exactly
@@ -58,6 +72,17 @@ type CapabilityAuthority interface {
 	// ValidateReservation resolves an opaque reservation for a trusted adapter.
 	// It fails closed if the reservation is unknown, expired, or malformed.
 	ValidateReservation(ctx context.Context, reservation Reservation) error
+}
+
+// RoleCapabilityAuthority is the role-aware extension of CapabilityAuthority.
+// It deliberately returns the same opaque Reservation shape: consumers never
+// receive a mutable role assertion and must revalidate it before a protected
+// write. Implementations must require both current Space membership and at
+// least one configured RequiredRole.
+type RoleCapabilityAuthority interface {
+	CapabilityAuthority
+
+	ReserveRoleCapability(ctx facade.ContextWithUser, request ReserveRoleCapabilityRequest) (Reservation, error)
 }
 
 // TransactionalReservationValidator is the optional transaction-bound half of

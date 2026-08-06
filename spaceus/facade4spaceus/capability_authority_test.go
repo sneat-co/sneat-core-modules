@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -384,6 +385,58 @@ func TestCapabilityAuthority_RejectsInvalidSpaceIDBeforePersistence(t *testing.T
 		_, err := NewCapabilityAuthority().Reserve(facade.NewContextWithUserID(context.Background(), "member_1"), request)
 		require.Error(t, err)
 	})
+}
+
+func TestCapabilityAuthority_RoleCapabilityRechecksCurrentStandardRole(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("club_roles")
+		actorID = "organiser_1"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeClub, dbmodels.StatusActive, actorID)
+	space := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), space.Record))
+	user := newUserForRename(actorID, space, const4contactus.SpaceMemberRoleOwner)
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, user.Record)
+	}))
+
+	clock := time.Date(2026, time.August, 6, 15, 0, 0, 0, time.UTC)
+	authority := NewCapabilityAuthority()
+	authority.now = func() time.Time { return clock }
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), actorID)
+	request := contract4spaceus.ReserveRoleCapabilityRequest{
+		ReserveCapabilityRequest: capabilityRequest(spaceID),
+		RequiredRoles:            []string{const4contactus.SpaceMemberRoleContributor, const4contactus.SpaceMemberRoleOwner},
+	}
+	reservation, err := authority.ReserveRoleCapability(ctx, request)
+	require.NoError(t, err)
+	require.NoError(t, authority.ValidateReservation(facade.WithSneatDB(context.Background(), db), reservation))
+
+	// The command binding includes the role set, so retries cannot silently
+	// widen the source authority from an owner-only policy to any member role.
+	changed := request
+	changed.RequiredRoles = []string{const4contactus.SpaceMemberRoleAdmin, const4contactus.SpaceMemberRoleOwner}
+	_, err = authority.ReserveRoleCapability(ctx, changed)
+	require.ErrorIs(t, err, ErrCapabilityReservationConflict)
+
+	// Changing the user-side role revokes the reservation even though the
+	// public Space member list and module marker remain unchanged.
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(txCtx, user.Key, []update.Update{update.ByFieldPath([]string{"spaces", string(spaceID), "roles"}, []string{const4contactus.SpaceMemberRoleMember})})
+	}))
+	require.ErrorIs(t, authority.ValidateReservation(facade.WithSneatDB(context.Background(), db), reservation), facade.ErrUnauthorized)
+}
+
+func TestCapabilityAuthority_RoleCapabilityRejectsMissingOrUnknownRolePolicy(t *testing.T) {
+	authority := NewCapabilityAuthority()
+	ctx := facade.NewContextWithUserID(context.Background(), "organiser_1")
+	for _, roles := range [][]string{nil, {}, {"not-a-standard-role"}} {
+		_, err := authority.ReserveRoleCapability(ctx, contract4spaceus.ReserveRoleCapabilityRequest{
+			ReserveCapabilityRequest: capabilityRequest("club_roles"), RequiredRoles: roles,
+		})
+		require.Error(t, err)
+	}
 }
 
 func capabilityRequest(spaceID coretypes.SpaceID) contract4spaceus.ReserveCapabilityRequest {
