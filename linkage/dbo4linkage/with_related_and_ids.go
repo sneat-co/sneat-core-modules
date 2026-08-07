@@ -74,11 +74,11 @@ func ValidateRelatedAndRelatedIDs(withRelated WithRelated, relatedIDs []string) 
 		//	return validation.NewErrBadRecordFieldValue("relatedIDs",
 		//		fmt.Sprintf(`does not have relevant value in 'relatedIDs' field: relatedID="%s", relatedIDs=[%s]`, id, strings.Join(relatedIDs, ",")))
 		//}
-		//if id := itemKey.ExtensionCollectionID(); !slices.Contains(relatedIDs, id) {
+		//if id := ItemRefExtensionCollectionID(itemKey); !slices.Contains(relatedIDs, id) {
 		//	return validation.NewErrBadRecordFieldValue("relatedIDs",
 		//		fmt.Sprintf(`does not have relevant value in 'relatedIDs' field: relatedID="%s", relatedIDs=[%s]`, id, strings.Join(relatedIDs, ",")))
 		//}
-		//if id := itemKey.ExtensionID(); !slices.Contains(relatedIDs, id) {
+		//if id := ItemRefExtensionID(itemKey); !slices.Contains(relatedIDs, id) {
 		//	return validation.NewErrBadRecordFieldValue("relatedIDs",
 		//		fmt.Sprintf(`does not have relevant value in 'relatedIDs' field: relatedID="%s", relatedIDs=[%s]`, id, strings.Join(relatedIDs, ",")))
 		//}
