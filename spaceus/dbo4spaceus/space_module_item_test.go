@@ -50,15 +50,9 @@ func TestNewSpaceModuleItemKeyFromItemRef(t *testing.T) {
 	}
 }
 
-// TestNewSpaceModuleKey verifies the space-bound and spaceless module keys.
-func TestNewSpaceModuleKey(t *testing.T) {
-	if got := NewSpaceModuleKey("space1", "contactus").String(); got != "spaces/space1/ext/contactus" {
-		t.Errorf("NewSpaceModuleKey(space1) = %q", got)
-	}
-	if got := NewSpaceModuleKey("", "contactus").String(); got != "ext/contactus" {
-		t.Errorf("NewSpaceModuleKey(empty) = %q", got)
-	}
-}
+// TestNewSpaceModuleKey moved to sneat-go-core/coretypes (space_key_test.go)
+// along with NewSpaceModuleKey itself, as part of breaking the
+// sneat-core-modules <-> ext-contactus/backend import cycle.
 
 func TestNewSpaceModuleItemIncompleteKey(t *testing.T) {
 	type args struct {
