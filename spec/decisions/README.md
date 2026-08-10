@@ -1,0 +1,19 @@
+---
+format: https://specscore.md/decisions-index-specification
+---
+
+# Decisions
+
+## Decisions
+
+| # | Decision | Status | Date | Tags | Affected |
+|---|----------|--------|------|------|----------|
+| [0001](0001-extract-contactus-backend.md) | Extract the contactus backend without a module cycle | Approved | 2026-06-21 | architecture,modules,extraction | — |
+| [0002](0002-auth-identities-are-keyed-records.md) | Auth identities become keyed records at auth/{provider}/identities/{id} | Approved | 2026-08-10 | auth,firestore,identity,security | — |
+
+## Open Questions
+
+None at this time.
+
+---
+*This document follows the https://specscore.md/decisions-index-specification*

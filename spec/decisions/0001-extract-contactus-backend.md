@@ -1,8 +1,20 @@
-# ADR 0001 — Extract `contactus` backend into its own module
+---
+format: https://specscore.md/decision-specification
+status: Approved
+---
 
-**Status:** Accepted & implemented (2026-06-21)
+# Decision: Extract the contactus backend without a module cycle
+
+**Status:** Approved
+**Date:** 2026-06-21
+**Owner:** alex
+**Tags:** architecture,modules,extraction
+**Source Idea:** —
+**Supersedes:** —
+**Superseded By:** —
 **Scope:** Workstream B (backend) of decoupling `contactus` into the dedicated `github.com/sneat-co/contactus` repo. (Frontend = Workstream A, tracked separately.)
 **Related:** `spec/research/contactus-repo-extraction-plan.md`, `spec/research/B1-cycle-break-plan.md`.
+**Implementation:** Implemented (2026-06-21) — see Implementation Record below.
 
 ## Context
 
@@ -25,7 +37,37 @@ The back-edges were broken by **category**, because one tool did not fit all:
 
 The extracted module mirrors the `assetus`/`listus` dedicated-repo layout: packages flattened under `backend/` (`dal4contactus`, `dbo4contactus`, `dto4contactus`, `facade4contactus`, `api4contactus`, …) and the root package as **`contactusext`** (`Extension()` + the contributor registrations).
 
-## Resulting architecture
+## Rationale
+
+A single mechanical tool did not fit every coupling shape, so the fix was chosen per category rather than uniformly: shared data types (`briefs4contactus`, `const4contactus`) are relocated because they are foundational vocabulary, not behaviour, and cannot be inverted. Behavioural coupling is inverted via consumer-owned interfaces so each sibling module states its own contract. `invitus` specifically needed an accessor rather than decomposed calls, because its claim/join flows mutate contacts, invites, and user records inside one atomic transaction — breaking that into separate contactus method calls would have split the transaction and broken atomicity. Finally, the composition root (`CoreExtensions()`) had to stop returning `contactus.Extension()` because keeping it there would force core-modules to import the very module being extracted, recreating the cycle it was designed to remove.
+
+## Declined Alternatives
+
+### None recorded
+
+The source ADR documents only the chosen approach; no alternatives were captured as declined.
+
+## Consequences at Decision Time
+
+**Positive:** no module cycle; contactus versions and ships independently; core-modules is smaller; the inversion interfaces make the contactus coupling explicit and testable (consumer tests use fakes, staying contactus-free).
+
+**Costs / watch-items:**
+- Apps **must** register `contactusext.Extension()` — forgetting it silently drops contactus wiring.
+- The `contactusmodels` split is a permanent seam; new shared contact vocabulary belongs there, not in `contactus/backend`.
+- Invitus's accessor interface re-exposes a broad slice of the contactus DAL; keep it as narrow as the flows require.
+- B1 changed some invitus response shapes (`ClaimPersonalInviteResponse.ContactusSpace` removed; `ContactRequest` became a local mirror) — out-of-tree consumers may hit the same drift fixed in debtus/sneat-bots.
+
+## Observed Consequences
+
+Implemented per the release sequence recorded in **Implementation Record** below (v0.38.59 → `contactus/backend` v0.1.0 → v0.38.60 → consumer repoints → v0.38.61). No divergences from the decision have been reported since.
+
+## Affected Features
+
+None at this time.
+
+## Resulting Architecture
+
+*(No equivalent section exists in the Decision format; kept verbatim from the source ADR because the diagram and its explanation are load-bearing.)*
 
 ```
 github.com/sneat-co/contactus/backend
@@ -39,7 +81,11 @@ github.com/sneat-co/sneat-core-modules
 
 Consumer apps (sneat-go-backend, sneat-go, …) depend on **both** modules and wire `contactusext.Extension()` at their composition root.
 
-## Release map
+## Implementation Record
+
+*(No equivalent section exists in the Decision format; kept verbatim from the source ADR as the historical rollout log.)*
+
+### Release Map
 
 | Tag | Repo | What |
 |---|---|---|
@@ -51,7 +97,9 @@ Consumer apps (sneat-go-backend, sneat-go, …) depend on **both** modules and w
 
 Consumer release order was dependency-driven: **sneat-bots → debtus → sneat-go** (and the independents calendarius/logistus/sneat-go-backend), because each repo could only drop its local `replace` once its siblings' repointed versions were published.
 
-## Import migration (for any remaining/out-of-tree consumer)
+### Import Migration Guide
+
+For any remaining/out-of-tree consumer:
 
 - `sneat-core-modules/contactus/briefs4contactus` → `sneat-core-modules/contactusmodels/briefs4contactus`
 - `sneat-core-modules/contactus/const4contactus` → `sneat-core-modules/contactusmodels/const4contactus`
@@ -60,12 +108,5 @@ Consumer release order was dependency-driven: **sneat-bots → debtus → sneat-
 - Add `contactusext.Extension()` at the app composition root (core-modules no longer provides it).
 - Require `sneat-core-modules v0.38.60+` and `contactus/backend v0.1.0+`.
 
-## Consequences
-
-**Positive:** no module cycle; contactus versions and ships independently; core-modules is smaller; the inversion interfaces make the contactus coupling explicit and testable (consumer tests use fakes, staying contactus-free).
-
-**Costs / watch-items:**
-- Apps **must** register `contactusext.Extension()` — forgetting it silently drops contactus wiring.
-- The `contactusmodels` split is a permanent seam; new shared contact vocabulary belongs there, not in `contactus/backend`.
-- Invitus's accessor interface re-exposes a broad slice of the contactus DAL; keep it as narrow as the flows require.
-- B1 changed some invitus response shapes (`ClaimPersonalInviteResponse.ContactusSpace` removed; `ContactRequest` became a local mirror) — out-of-tree consumers may hit the same drift fixed in debtus/sneat-bots.
+---
+*This document follows the https://specscore.md/decision-specification*
