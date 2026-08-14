@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -22,6 +23,14 @@ type fakeExistsTx struct {
 	existsResults []bool
 	calls         int
 	err           error
+}
+
+type statelessExistsTx struct {
+	dal.ReadwriteTransaction
+}
+
+func (statelessExistsTx) Exists(context.Context, *record.Key) (bool, error) {
+	return false, nil
 }
 
 func (f *fakeExistsTx) Exists(context.Context, *record.Key) (bool, error) {
@@ -79,6 +88,59 @@ func TestGenerateNewSpaceModuleItemKey_ExistsError(t *testing.T) {
 	_, _, err := GenerateNewSpaceModuleItemKey(
 		context.Background(), tx, "space1", "eventus", "events", 5, 10)
 	assert.ErrorIs(t, err, wantErr)
+}
+
+func TestGenerateNewSpaceModuleItemKey_ConcurrentCallsAreRaceSafe(t *testing.T) {
+	const (
+		workers    = 32
+		idsPerTask = 32
+		idLength   = 12
+	)
+
+	tx := statelessExistsTx{}
+	ids := make(chan string, workers*idsPerTask)
+	errs := make(chan error, workers)
+	var waitGroup sync.WaitGroup
+	waitGroup.Add(workers)
+	for range workers {
+		go func() {
+			defer waitGroup.Done()
+			for range idsPerTask {
+				id, _, err := GenerateNewSpaceModuleItemKey(
+					context.Background(), tx, "space1", "eventius", "happenings", idLength, 1,
+				)
+				if err != nil {
+					errs <- err
+					return
+				}
+				ids <- id
+			}
+		}()
+	}
+	waitGroup.Wait()
+	close(ids)
+	close(errs)
+
+	for err := range errs {
+		t.Errorf("GenerateNewSpaceModuleItemKey: %v", err)
+	}
+	seen := make(map[string]struct{}, workers*idsPerTask)
+	for id := range ids {
+		assert.Len(t, id, idLength)
+		if _, duplicate := seen[id]; duplicate {
+			t.Errorf("duplicate generated ID: %q", id)
+		}
+		seen[id] = struct{}{}
+	}
+	assert.Len(t, seen, workers*idsPerTask)
+}
+
+func TestNewSpaceModuleItemID_RejectsNonPositiveLength(t *testing.T) {
+	for _, length := range []int{0, -1} {
+		if _, err := newSpaceModuleItemID(length); err == nil {
+			t.Errorf("newSpaceModuleItemID(%d) error = nil", length)
+		}
+	}
 }
 
 func TestGenerateNewSpaceModuleItemKey(t *testing.T) {
