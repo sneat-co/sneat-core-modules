@@ -340,6 +340,48 @@ func TestPublicAPI_SpendAndCredit(t *testing.T) {
 	}
 }
 
+func TestTestXTR_InternalStakeAndRefundMoveExactlyOnce(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", "", 0)
+	orig := dal4userus.RunUserWorker
+	defer func() { dal4userus.RunUserWorker = orig }()
+	dal4userus.RunUserWorker = func(ctx facade.ContextWithUser, mustExist bool, worker func(facade.ContextWithUser, dal.ReadwriteTransaction, *dal4userus.UserWorkerParams) error) error {
+		return db.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+			return worker(facade.NewContextWithUser(c, ctx.User()), tx, params)
+		})
+	}
+	fctx := facade.NewContextWithUserID(context.Background(), "u1")
+
+	credit := WalletMoveRequest{Currency: dbo4wallet.TestXTRCurrency, Amount: 100, IdempotencyKey: "test-stake-credit:c1", Operation: "test_stake_credit"}
+	if balance, err := CreditUserWallet(fctx, credit); err != nil || balance != 100 {
+		t.Fatalf("test credit: balance=%d err=%v", balance, err)
+	}
+	if _, err := CreditUserWallet(fctx, credit); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("test credit replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+
+	hold := WalletMoveRequest{Currency: dbo4wallet.TestXTRCurrency, Amount: 40, IdempotencyKey: "stake-hold:c1", Operation: "stake-hold"}
+	if balance, err := SpendFromUserWallet(fctx, hold); err != nil || balance != 60 {
+		t.Fatalf("stake hold: balance=%d err=%v", balance, err)
+	}
+	if _, err := SpendFromUserWallet(fctx, hold); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("stake hold replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+
+	refund := WalletMoveRequest{Currency: dbo4wallet.TestXTRCurrency, Amount: 40, IdempotencyKey: "stake-refund:c1", Operation: "stake-refund"}
+	if balance, err := CreditUserWallet(fctx, refund); err != nil || balance != 100 {
+		t.Fatalf("stake refund: balance=%d err=%v", balance, err)
+	}
+	if _, err := CreditUserWallet(fctx, refund); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("stake refund replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+
+	item := params.User.Data.Wallet[dbo4wallet.TestXTRCurrency]
+	if item.Balance != 100 || item.CashIn != 0 || item.CashOut != 0 {
+		t.Fatalf("TEST_XTR item = %+v, want balance=100 and no cash movement", item)
+	}
+}
+
 func TestPublicAPI_Withdraw(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000) // €10 spendable...
