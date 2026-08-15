@@ -6,8 +6,10 @@ import (
 )
 
 func TestIsGameCurrency(t *testing.T) {
-	if !IsGameCurrency(GameCoinCurrency) {
-		t.Errorf("IsGameCurrency(%q) = false, want true", GameCoinCurrency)
+	for _, currency := range []string{GameCoinCurrency, TestXTRCurrency} {
+		if !IsGameCurrency(currency) {
+			t.Errorf("IsGameCurrency(%q) = false, want true", currency)
+		}
 	}
 	for _, c := range []string{EUR, TelegramStarsCurrency, "USD", "", "coin", "GOLD"} {
 		if IsGameCurrency(c) {
@@ -16,15 +18,16 @@ func TestIsGameCurrency(t *testing.T) {
 	}
 }
 
-func TestWithWallet_Validate_AcceptsCoinAlongsideRealCurrencies(t *testing.T) {
+func TestWithWallet_Validate_AcceptsInternalCurrenciesAlongsideRealCurrencies(t *testing.T) {
 	w := WithWallet{Wallet: map[string]WalletItem{
 		GameCoinCurrency:      {Balance: 500},
+		TestXTRCurrency:       {Balance: 20},
 		EUR:                   {Balance: 100, CashIn: 100},
 		USD:                   {Balance: 200, CashIn: 200},
 		TelegramStarsCurrency: {Balance: 10},
 	}}
 	if err := w.Validate(); err != nil {
-		t.Fatalf("WithWallet.Validate() with coin+EUR+USD+XTR: %v", err)
+		t.Fatalf("WithWallet.Validate() with internal+EUR+USD+XTR: %v", err)
 	}
 }
 
@@ -39,11 +42,13 @@ func TestWithWallet_Validate_RejectsUnsupportedCurrencies(t *testing.T) {
 	}
 }
 
-func TestWalletTransactionDbo_Validate_AcceptsCoin(t *testing.T) {
-	dbo := &WalletTransactionDbo{Type: TransactionTypeCredit, Currency: GameCoinCurrency, Amount: 100, Balance: 100}
-	dbo.CreatedAt = time.Now()
-	if err := dbo.Validate(); err != nil {
-		t.Fatalf("WalletTransactionDbo.Validate() for a coin credit: %v", err)
+func TestWalletTransactionDbo_Validate_AcceptsInternalCurrencies(t *testing.T) {
+	for _, currency := range []string{GameCoinCurrency, TestXTRCurrency} {
+		dbo := &WalletTransactionDbo{Type: TransactionTypeCredit, Currency: currency, Amount: 100, Balance: 100}
+		dbo.CreatedAt = time.Now()
+		if err := dbo.Validate(); err != nil {
+			t.Fatalf("WalletTransactionDbo.Validate() for %s credit: %v", currency, err)
+		}
 	}
 	// A 4-letter non-game currency is still rejected.
 	bad := &WalletTransactionDbo{Type: TransactionTypeCredit, Currency: "GOLD", Amount: 100, Balance: 100}

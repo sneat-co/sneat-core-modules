@@ -12,11 +12,20 @@ const EUR = "EUR"
 const USD = "USD"
 const TelegramStarsCurrency = "XTR"
 
-// GameCoinCurrency ("coins") is a free, non-purchasable, non-cashable in-game
-// currency. It is deliberately NOT a 3-letter ISO code so it can never be
-// mistaken for real money (EUR / Telegram Stars), and it is hard-excluded from
-// every real-money seam — see IsGameCurrency and the guards in facade4wallet.
-const GameCoinCurrency = "COIN"
+const (
+	// GameCoinCurrency ("coins") is a free, non-purchasable, non-cashable in-game
+	// currency. It is deliberately NOT a 3-letter ISO code so it can never be
+	// mistaken for real money (EUR / Telegram Stars), and it is hard-excluded from
+	// every real-money seam — see IsGameCurrency and the guards in facade4wallet.
+	GameCoinCurrency = "COIN"
+
+	// TestXTRCurrency is an isolated, free commitment-test currency. It is not
+	// Telegram Stars despite its display-compatible unit: TEST_XTR can move only
+	// through internal wallet credits and spends, never through a payment rail,
+	// top-up, withdrawal, or direct-payment settlement. Real Telegram Stars remain
+	// TelegramStarsCurrency (XTR) and are deliberately not classified as game money.
+	TestXTRCurrency = "TEST_XTR"
+)
 
 // ErrGameCurrencyNotAllowed is returned when a real-money operation (top-up,
 // withdrawal, direct payment, or a payment-rail settlement) is attempted on a
@@ -31,7 +40,7 @@ var ErrGameCurrencyNotAllowed = errors.New("operation not allowed for a game cur
 // currencies.
 func IsGameCurrency(currency string) bool {
 	switch currency {
-	case GameCoinCurrency:
+	case GameCoinCurrency, TestXTRCurrency:
 		return true
 	default:
 		return false
