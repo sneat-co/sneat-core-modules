@@ -36,6 +36,16 @@ var (
 	ErrCapabilityReservationNotFound = errors.New("capability reservation not found")
 )
 
+// customerSpaceMemberRole mirrors the not-yet-released
+// const4contactus.SpaceMemberRoleCustomer ("customer", sneat-co/ext-contactus
+// PR #8). It is a paying/participating patron of a Space (e.g. a player
+// invited to a venue), distinct from const4contactus.SpaceMemberRoleMember,
+// which on a venue Space means an employee entitled to manage the venue's
+// content (founder ruling, 2026-08-19). Replace this local literal with the
+// real constant once this module's go.mod bumps past the ext-contactus
+// release that defines it.
+const customerSpaceMemberRole = "customer"
+
 // CapabilityAuthority is the production Core Spaces implementation of the
 // storage-neutral contract4spaceus.CapabilityAuthority interface.
 type CapabilityAuthority struct {
@@ -387,7 +397,16 @@ func isStandardSpaceRole(role string) bool {
 		const4contactus.SpaceMemberRoleAdmin,
 		const4contactus.SpaceMemberRoleContributor,
 		const4contactus.SpaceMemberRoleSpectator,
-		const4contactus.SpaceMemberRoleExcluded:
+		const4contactus.SpaceMemberRoleExcluded,
+		// customerSpaceMemberRole: sneat-co/ext-contactus PR #8 adds
+		// const4contactus.SpaceMemberRoleCustomer = "customer" but has not
+		// released yet, so go.mod here is deliberately still pinned to the
+		// pre-release version (bumping to a pseudo-version breaks CI under
+		// strongo/cicd's shallow checkout -- see memory
+		// strongo-cicd-pseudoversion-gotcha). Once ext-contactus releases and
+		// this module's go.mod bumps, replace this literal with
+		// const4contactus.SpaceMemberRoleCustomer.
+		customerSpaceMemberRole:
 		return true
 	default:
 		return false

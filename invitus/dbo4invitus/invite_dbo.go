@@ -51,6 +51,22 @@ type InviteDbo struct {
 	ToSpaceContactID string            `json:"toSpaceContactId" firestore:"toSpaceContactId"`   // in format "<SPACE_ID>:<MEMBER_ID>"
 	ToAvatar         *dbprofile.Avatar `json:"toAvatar,omitempty" firestore:"toAvatar,omitempty"`
 
+	// MemberRole is the const4contactus.SpaceMemberRole granted to the
+	// invitee's contact-in-space record when this personal invite is claimed
+	// (see facade4invitus.updateContactusSpaceRecord). It is distinct from
+	// Roles above, which seeds the invitee's own account-level Space roles
+	// (dbo4userus.UserSpaceBrief.Roles) and is unrelated to space-content
+	// authority.
+	//
+	// Empty means the invite predates this field (or intentionally omits it),
+	// and the claim path falls back to const4contactus.SpaceMemberRoleMember
+	// -- today's behaviour -- so every invite pending before this field
+	// existed keeps working unchanged. A caller creating a player invite sets
+	// this to "customer" so the invitee is added as a customer, never a
+	// member (founder ruling, 2026-08-19: on a venue Space, member means
+	// employee and can manage venue content).
+	MemberRole string `json:"memberRole,omitempty" firestore:"memberRole,omitempty"`
+
 	// Mass invite fields
 	Limit         int `json:"limit,omitempty" firestore:"limit,omitempty"`
 	AcceptedCount int `json:"acceptedCount,omitempty" firestore:"acceptedCount,omitempty"`
@@ -138,6 +154,13 @@ func (v InviteDbo) Validate() error {
 		if strings.TrimSpace(role) == "" {
 			return validation.NewErrRecordIsMissingRequiredField(fmt.Sprintf("roles[%d]", i))
 		}
+	}
+	// MemberRole is intentionally not checked against a well-known-role list
+	// here: this package must stay decoupled from const4contactus's exact
+	// release, matching how Roles above is validated. It is only ever
+	// rejected for being present-but-blank.
+	if v.MemberRole != "" && strings.TrimSpace(v.MemberRole) == "" {
+		return validation.NewErrBadRecordFieldValue("memberRole", "should not be blank")
 	}
 	if err := v.validateType(v.Type); err != nil {
 		return err

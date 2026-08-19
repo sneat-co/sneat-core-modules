@@ -106,7 +106,14 @@ func ClaimPersonalInvite(
 			case InviteClaimOperationAccept:
 				if newInviteStatus = dbo4invitus.InviteStatusAccepted; oldInviteStatus != newInviteStatus {
 					var spaceMember *briefs4contactus.ContactBase
-					if spaceMember, err = updateContactusSpaceRecord(uid, response.Invite.Data.ToSpaceContactID, session, member); err != nil {
+					grantedRole := response.Invite.Data.MemberRole
+					if grantedRole == "" {
+						// Every invite pending before InviteDbo.MemberRole existed --
+						// and any invite that intentionally omits it -- keeps
+						// granting exactly what it always granted.
+						grantedRole = const4contactus.SpaceMemberRoleMember
+					}
+					if spaceMember, err = updateContactusSpaceRecord(uid, response.Invite.Data.ToSpaceContactID, grantedRole, session, member); err != nil {
 						return fmt.Errorf("failed to update space record: %w", err)
 					}
 
@@ -179,13 +186,21 @@ func updateMemberRecord(
 	return err
 }
 
+// updateContactusSpaceRecord grants `role` to the invitee's contact-in-space
+// record. Callers MUST pass an explicit role -- there is no implicit default
+// here -- so the "unspecified invite still grants member" fallback stays a
+// single, visible decision at the call site (ClaimPersonalInvite) rather than
+// being duplicated or silently re-decided inside this function.
 func updateContactusSpaceRecord(
-	uid, memberID string,
+	uid, memberID, role string,
 	session SpaceContactsSession,
 	requestMember MemberContact,
 ) (spaceMember *briefs4contactus.ContactBase, err error) {
 	if uid == "" {
 		panic("required parameter `uid` is empty string")
+	}
+	if role == "" {
+		panic("required parameter `role` is empty string")
 	}
 
 	inviteToMemberID := memberID[strings.Index(memberID, ":")+1:]
@@ -203,7 +218,7 @@ func updateContactusSpaceRecord(
 			//space.Members[i] = m
 			updatePersonDetails(spaceMember, requestMember.ContactBase(), spaceMember, nil)
 			session.AppendSpaceModuleUpdates(session.AddSpaceModuleUserID(uid)...)
-			if m.AddRole(const4contactus.SpaceMemberRoleMember) {
+			if m.AddRole(role) {
 				session.AppendSpaceModuleUpdates(
 					update.ByFieldPath([]string{"contacts", contactID, "roles"}, m.Roles))
 			}

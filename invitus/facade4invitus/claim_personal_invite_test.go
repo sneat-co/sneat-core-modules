@@ -12,6 +12,7 @@ import (
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
@@ -591,7 +592,7 @@ func Test_updateSpaceRecord(t *testing.T) {
 			session := &fakeSpaceContactsSession{space: tt.args.space}
 			session.AddContact(tt.args.memberID, &tt.args.requestMember.Data.ContactBrief)
 			member := newFakeMemberContact("member1")
-			gotSpaceMember, err := updateContactusSpaceRecord(tt.args.uid, tt.args.memberID, session, member)
+			gotSpaceMember, err := updateContactusSpaceRecord(tt.args.uid, tt.args.memberID, const4contactus.SpaceMemberRoleMember, session, member)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("updateSpaceRecord() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -600,11 +601,57 @@ func Test_updateSpaceRecord(t *testing.T) {
 			assert.Equal(t, []string{tt.args.uid}, session.space.Data.UserIDs)
 			assert.Len(t, session.spaceUpdates, 1)
 			assert.Equal(t, "userIDs", session.spaceUpdates[0].FieldName())
+			// Regression: an invite that specifies no role (today's shape) must
+			// keep granting exactly the standard "member" role it always granted.
+			// The role is applied to the session's live contacts-map entry (what
+			// actually gets persisted), not the *ContactBase snapshot returned to
+			// the caller for name/gender merging.
+			persistedContact := session.Contacts()[tt.args.memberID]
+			require.NotNil(t, persistedContact)
+			assert.True(t, persistedContact.HasRole(const4contactus.SpaceMemberRoleMember), "default-role claim should grant member")
 
-			_, err = updateContactusSpaceRecord(tt.args.uid, tt.args.memberID, session, member)
+			_, err = updateContactusSpaceRecord(tt.args.uid, tt.args.memberID, const4contactus.SpaceMemberRoleMember, session, member)
 			assert.NoError(t, err)
 			assert.Equal(t, []string{tt.args.uid}, session.space.Data.UserIDs)
 			assert.Len(t, session.spaceUpdates, 1, "replay must not queue another root-space update")
 		})
 	}
+}
+
+// TestUpdateContactusSpaceRecordGrantsCustomerNotMember proves the founder's
+// 2026-08-19 invariant: a player invite that specifies MemberRole="customer"
+// grants the invitee's space contact the "customer" role and NOT "member".
+// This is the specific protection a sibling lane depends on when it makes
+// Competios' event-owner filter require "member" -- a customer must never be
+// returned by a roles query requiring "member".
+func TestUpdateContactusSpaceRecordGrantsCustomerNotMember(t *testing.T) {
+	const (
+		uid      = "test_user_id"
+		memberID = "test_member_id1"
+		customer = "customer" // mirrors const4contactus.SpaceMemberRoleCustomer once ext-contactus releases it
+	)
+	space := dbo4spaceus.NewSpaceEntryWithDbo("testspaceid", &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{Type: "family", Title: "Family"},
+	})
+	session := &fakeSpaceContactsSession{space: space}
+	session.AddContact(memberID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
+	member := newFakeMemberContact("member1")
+
+	gotSpaceMember, err := updateContactusSpaceRecord(uid, memberID, customer, session, member)
+	require.NoError(t, err)
+	require.NotNil(t, gotSpaceMember)
+
+	// The role lands on the session's live contacts-map entry -- the record
+	// that actually gets persisted (see AppendSpaceModuleUpdates below) -- not
+	// on the *ContactBase snapshot returned for name/gender merging.
+	persistedContact := session.Contacts()[memberID]
+	require.NotNil(t, persistedContact)
+	assert.True(t, persistedContact.HasRole(customer), "customer invite should grant customer")
+	assert.False(t, persistedContact.HasRole(const4contactus.SpaceMemberRoleMember), "customer invite must NOT grant member")
+	assert.False(t, persistedContact.IsSpaceMember(), "a customer must not be reported as a space member")
+
+	// And the role change is actually queued for persistence.
+	require.Len(t, session.spaceModuleUpdates, 2, "expect userIDs + contacts.<id>.roles updates")
+	assert.Equal(t, update.FieldPath{"contacts", memberID, "roles"}, session.spaceModuleUpdates[1].FieldPath())
+	assert.Equal(t, []string{customer}, session.spaceModuleUpdates[1].Value())
 }

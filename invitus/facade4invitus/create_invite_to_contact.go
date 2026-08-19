@@ -25,6 +25,14 @@ type InviteContactRequest struct {
 	//
 	Send    bool   `json:"send,omitempty"`
 	Message string `json:"message,omitempty"`
+
+	// MemberRole is the const4contactus.SpaceMemberRole the invitee's
+	// contact-in-space record is granted when this invite is claimed (see
+	// dbo4invitus.InviteDbo.MemberRole). Leave empty to keep today's
+	// behaviour (grants const4contactus.SpaceMemberRoleMember). A caller
+	// inviting a player sets this to "customer" so the invitee is added as a
+	// customer, never a member (founder ruling, 2026-08-19).
+	MemberRole string `json:"memberRole,omitempty"`
 }
 
 const maxMessageSize = 1000
@@ -312,6 +320,7 @@ func createPersonalInvite(
 		!request.Send,
 		request.Message,
 		toContactID.Avatar,
+		request.MemberRole,
 	)
 	if err != nil {
 		err = fmt.Errorf("failed to create an invite record for a member: %w", err)
