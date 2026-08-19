@@ -428,6 +428,26 @@ func TestCapabilityAuthority_RoleCapabilityRechecksCurrentStandardRole(t *testin
 	require.ErrorIs(t, authority.ValidateReservation(facade.WithSneatDB(context.Background(), db), reservation), facade.ErrUnauthorized)
 }
 
+// TestIsStandardSpaceRoleAcceptsCustomer proves "customer" (the founder's
+// 2026-08-19 player-invite role, mirroring the not-yet-released
+// const4contactus.SpaceMemberRoleCustomer) is treated as a standard Space
+// role wherever role validation runs, alongside the existing standard roles,
+// while an arbitrary unknown role is still rejected.
+func TestIsStandardSpaceRoleAcceptsCustomer(t *testing.T) {
+	require.True(t, isStandardSpaceRole(const4contactus.SpaceMemberRoleMember))
+	require.True(t, isStandardSpaceRole(customerSpaceMemberRole))
+	require.False(t, isStandardSpaceRole("not-a-standard-role"))
+}
+
+// TestNormalizedRequiredRolesAcceptsCustomer proves a capability reservation
+// can require the "customer" role without being rejected as an "unknown
+// standard Space role".
+func TestNormalizedRequiredRolesAcceptsCustomer(t *testing.T) {
+	roles, err := normalizedRequiredRoles([]string{customerSpaceMemberRole})
+	require.NoError(t, err)
+	require.Equal(t, []string{customerSpaceMemberRole}, roles)
+}
+
 func TestCapabilityAuthority_RoleCapabilityRejectsMissingOrUnknownRolePolicy(t *testing.T) {
 	authority := NewCapabilityAuthority()
 	ctx := facade.NewContextWithUserID(context.Background(), "organiser_1")

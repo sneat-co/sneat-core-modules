@@ -46,6 +46,13 @@ func createInviteToContactTx(
 	composeOnly bool,
 	message string,
 	toAvatar *dbprofile.Avatar,
+	// memberRole is the const4contactus.SpaceMemberRole granted to the
+	// invitee's contact-in-space record when this invite is claimed (see
+	// facade4invitus.updateContactusSpaceRecord). Empty preserves today's
+	// behaviour (a claim grants const4contactus.SpaceMemberRoleMember). A
+	// caller inviting a player passes "customer" so the invitee is added as
+	// a customer, never a member (founder ruling, 2026-08-19).
+	memberRole string,
 ) (invite InviteEntry, err error) {
 	if space != nil {
 		if err = space.Validate(); err != nil {
@@ -105,6 +112,7 @@ func createInviteToContactTx(
 		Roles:   []string{"contributor"}, Address: toAddressLower,
 		ToSpaceContactID: briefs4contactus.GetFullContactID(spaceID, to.ContactID),
 		ToAvatar:         toAvatar,
+		MemberRole:       memberRole,
 	}
 	if err = inviteDbo.Validate(); err != nil {
 		err = fmt.Errorf("personal invite record data are not valid: %w", err)
