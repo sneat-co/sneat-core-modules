@@ -22,8 +22,9 @@ func handleSignedWithFacebook(ctx context.Context, w http.ResponseWriter, r *htt
 		common4all.BadRequestMessage(ctx, w, "fbAppID is missed")
 		return
 	}
-	user, isNewUser, _, _, _, err := signInFbUser(ctx, fbAppID, fbUserID, r, authInfo)
-	if err != nil {
+	// SA4023: signInFbUser is an unfinished stub whose real branches all panic("not imlemented"), so every reachable return currently sets err; keep this check for when it's implemented.
+	user, isNewUser, _, _, _, err := signInFbUser(ctx, fbAppID, fbUserID, r, authInfo) //nolint:staticcheck
+	if err != nil {                                                                    //nolint:staticcheck
 		authWriteResponseForAuthFailed(ctx, w, err)
 		return
 	}
