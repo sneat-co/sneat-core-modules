@@ -9,6 +9,11 @@ import (
 // RegisterHttpRoutes registers space routes
 func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	handle(http.MethodPost, "/v0/spaces/create_space", httpPostCreateSpace)
+	// Unified space registration — see sneat-specs decision 0006. Every
+	// product's registration form posts to register_space; list_manageable
+	// answers "do I already have one of these?" before it does.
+	handle(http.MethodPost, "/v0/spaces/register_space", httpPostRegisterSpace)
+	handle(http.MethodPost, "/v0/spaces/list_manageable", httpPostListManageableSpaces)
 	//
 	handle(http.MethodPost, "/v0/space/join_info", httpPostGetSpaceJoinInfo)
 	handle(http.MethodPost, "/v0/space/join_space", httpPostJoinSpace)
