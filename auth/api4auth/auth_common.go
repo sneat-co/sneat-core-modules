@@ -19,6 +19,12 @@ import (
 	"github.com/strongo/strongoapp/appuser"
 )
 
+// ErrUnauthorized and ErrBadRequest are exported error sentinels used by
+// callers of this package to classify auth failures. They previously lived in
+// auth_fb_common.go, removed along with the dead Facebook sign-in stub.
+var ErrUnauthorized = errors.New("unauthorized")
+var ErrBadRequest = errors.New("bad request")
+
 type disconnectRequest struct{}
 
 func (disconnectRequest) Validate() error {

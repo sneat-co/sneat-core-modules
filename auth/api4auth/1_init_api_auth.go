@@ -8,9 +8,7 @@ import (
 
 func InitApiForAuth(handle strongoapp.HandleHttpWithContext) {
 	handle(http.MethodPost, "/api4debtus/auth/login-id", OptionalAuth(handleAuthLoginId))
-	handle(http.MethodPost, "/api4debtus/auth/sign-in-with-fbm", OptionalAuth(handleSignInWithFbm))
 	handle(http.MethodPost, "/api4debtus/auth/sign-in", OptionalAuth(handleSignInWithCode))
-	handle(http.MethodPost, "/api4debtus/auth/fb/signed", OptionalAuth(handleSignedWithFacebook))
 	handle(http.MethodPost, "/api4debtus/auth/google-plus/signed", OptionalAuth(handleSignedInWithGooglePlus))
 	handle(http.MethodPost, "/api4debtus/auth/vk/signed", OptionalAuth(handleSignedWithVK))
 	//handle(http.MethodPost, "/api4debtus/auth/email-sign-up", HandleSignUpWithEmail)

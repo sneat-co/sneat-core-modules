@@ -52,8 +52,6 @@ github.com/strongo/decimal v0.1.2 h1:/LHdX9zJTUPpEM2cuQhnwCWNWLCUwG0BJMyOetpryY8
 github.com/strongo/decimal v0.1.2/go.mod h1:uKFgetJbR2uT026stdbK54ELXTH9h0vZOPPOp7DAODk=
 github.com/strongo/delaying v0.2.3 h1:hoocochAXXaP7nfw9JpFSOBc60yB9euJmpqQuDsqpAU=
 github.com/strongo/delaying v0.2.3/go.mod h1:6PnWp2IL3UDo7tQyFVIOxBiIiHSj0eVZ6VfrleGNjzA=
-github.com/strongo/facebook v1.8.1 h1:1kR0YdkeuP3YS3t6fns57boPiarMZq92/M4S5PeUhMs=
-github.com/strongo/facebook v1.8.1/go.mod h1:dRSmmClIUzv5MRzeVvgVsnkBbqOdbCq3QkvAhx161/k=
 github.com/strongo/i18n v0.8.17 h1:Y3thZUP/uyNi8IUAURs6/qCbj/lYQfbUd1Z5cjogaTk=
 github.com/strongo/i18n v0.8.17/go.mod h1:RrQLhkiM7lh1ioYnHIjy8balMM9shNjtZs+Rg3f0wao=
 github.com/strongo/logus v0.4.1 h1:jEkcT5JzawDYjexRVHkCQiG4tv6Bm2a/c/ZdLk0IPqM=
