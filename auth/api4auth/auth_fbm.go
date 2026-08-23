@@ -38,8 +38,9 @@ func handleSignInWithFbm(ctx context.Context, w http.ResponseWriter, r *http.Req
 	// TODO: Log FbApp Code & FbPage Code (e.g. fbAppID=12345 => code=DebtsTracker)
 	logus.Debugf(ctx, "FbmContext: thread_type=%v, tid=%v, psid=%v", threadType, threadID, pageScopedID)
 
-	user, isNewUser, _, _, _, err := signInFbUser(ctx, fbAppID, pageScopedID, r, authInfo)
-	if err != nil {
+	// SA4023: signInFbUser is an unfinished stub whose real branches all panic("not imlemented"), so every reachable return currently sets err; keep this check for when it's implemented.
+	user, isNewUser, _, _, _, err := signInFbUser(ctx, fbAppID, pageScopedID, r, authInfo) //nolint:staticcheck
+	if err != nil {                                                                        //nolint:staticcheck
 		authWriteResponseForAuthFailed(ctx, w, err)
 		return
 	}

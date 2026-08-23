@@ -16,7 +16,7 @@ require (
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
 	github.com/sneat-co/ext-contactus/backend v0.1.7
-	github.com/sneat-co/sneat-go-core v0.63.1
+	github.com/sneat-co/sneat-go-core v0.65.0
 	github.com/sneat-co/sneat-translations v0.10.1
 	github.com/stretchr/testify v1.12.0
 	github.com/strongo/delaying v0.2.3
@@ -31,16 +31,16 @@ require (
 	golang.org/x/crypto v0.55.0
 )
 
+require golang.org/x/text v0.41.0 // indirect
+
 require (
 	github.com/RoaringBitmap/roaring/v2 v2.25.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
 	github.com/dal-go/record v0.1.2
-	github.com/davecgh/go-spew v1.1.1 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
-	github.com/pmezard/go-difflib v1.0.0 // indirect
 	github.com/rogpeppe/go-internal v1.14.1 // indirect
 	github.com/strongo/analytics v0.2.5 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect

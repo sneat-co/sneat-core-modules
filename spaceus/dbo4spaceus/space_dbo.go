@@ -170,6 +170,11 @@ type SpaceDbo struct {
 
 	//
 	Metrics []*SpaceMetric `json:"metrics,omitempty" firestore:"metrics,omitempty"`
+
+	// PublicSlug is set once the space has claimed a public slug via
+	// facade4spaceus.ClaimPublicSlug; nil (the default) means it has not.
+	// Claiming one is optional and purely additive — see PublicSlugInfo.
+	PublicSlug *PublicSlugInfo `json:"publicSlug,omitempty" firestore:"publicSlug,omitempty"`
 }
 
 //func (v *SpaceDbo) SetNumberOf(name string, value int) (update update.Update) {
