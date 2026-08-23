@@ -21,6 +21,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/extension"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
@@ -334,12 +335,38 @@ func validateOrdinarySpace(space *dbo4spaceus.SpaceDbo) error {
 	if space.Status != dbmodels.StatusActive {
 		return fmt.Errorf("%w: target space is not active", facade.ErrUnauthorized)
 	}
-	switch space.Type {
-	case coretypes.SpaceTypeFamily, coretypes.SpaceTypeGroup, coretypes.SpaceTypeCompany, coretypes.SpaceTypeSpace, coretypes.SpaceTypeClub:
+	if isOrdinarySpaceType(space.Type) {
 		return nil
-	default:
-		return fmt.Errorf("%w: target is not an ordinary shared space", facade.ErrUnauthorized)
 	}
+	return fmt.Errorf("%w: target is not an ordinary shared space", facade.ErrUnauthorized)
+}
+
+// baseOrdinarySpaceTypes are the shared, member-managed Space types that are
+// ordinary regardless of which extensions this process registered. `personal`,
+// `system` and `spot` are deliberately absent: the first is one user's own
+// space, the second is platform-owned, and the third has no members at all.
+var baseOrdinarySpaceTypes = []coretypes.SpaceType{
+	coretypes.SpaceTypeFamily,
+	coretypes.SpaceTypeGroup,
+	coretypes.SpaceTypeCompany,
+	coretypes.SpaceTypeSpace,
+	coretypes.SpaceTypeClub,
+}
+
+// isOrdinarySpaceType reports whether an extension may act on a Space of this
+// type.
+//
+// It is the union of the base types above and every type some extension
+// declares it registers, so shipping a product that registers a new kind of
+// Space no longer requires editing this file — which is what stranded
+// NoticeBoard: it minted `community-center`, and the hard-coded list here (in a
+// module NoticeBoard does not own) meant its Spaces could never obtain a
+// capability reservation. See sneat-specs decision 0006.
+func isOrdinarySpaceType(spaceType coretypes.SpaceType) bool {
+	if slices.Contains(baseOrdinarySpaceTypes, spaceType) {
+		return true
+	}
+	return slices.Contains(extension.RegisterableSpaceTypes(), spaceType)
 }
 
 func validateCurrentReservationAuthority(spaceID coretypes.SpaceID, space *dbo4spaceus.SpaceDbo, actor *dbo4userus.UserDbo, actorID, capability string, requiredRoles []string) error {
