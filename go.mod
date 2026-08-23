@@ -20,7 +20,6 @@ require (
 	github.com/sneat-co/sneat-translations v0.10.1
 	github.com/stretchr/testify v1.12.0
 	github.com/strongo/delaying v0.2.3
-	github.com/strongo/facebook v1.8.1
 	github.com/strongo/i18n v0.8.17
 	github.com/strongo/logus v0.4.1
 	github.com/strongo/random v0.0.1
