@@ -49,7 +49,11 @@ func (v UserSpaceBrief) Validate() error {
 	//if v.MemberType == "" {
 	//	return validation.NewErrRecordIsMissingRequiredField("memberType")
 	//}
-	if !coretypes.IsValidSpaceType(v.Type) {
+	// Stored data outlives enums: briefs written before a space-type rename
+	// (e.g. "private" -> "personal") must still validate on load, or every
+	// user-worker flow bricks for that account. Legacy values are
+	// canonicalized for the check only; request validation stays strict.
+	if !coretypes.IsValidSpaceType(coretypes.CanonicalSpaceType(v.Type)) {
 		return validation.NewErrBadRecordFieldValue("type", "unknown space type")
 	}
 	if len(v.Roles) == 0 {

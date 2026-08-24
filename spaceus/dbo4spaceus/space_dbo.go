@@ -118,7 +118,10 @@ func (v SpaceBrief) Validate() error {
 	if v.Type == "" {
 		return validation.NewErrRecordIsMissingRequiredField("type")
 	}
-	if !coretypes.IsValidSpaceType(v.Type) {
+	// Legacy stored values (e.g. "private", since renamed to "personal") are
+	// canonicalized for the validity check so records written before a rename
+	// still load. Request validation (dto4spaceus) stays strict.
+	if !coretypes.IsValidSpaceType(coretypes.CanonicalSpaceType(v.Type)) {
 		if v.Title == "" {
 			return validation.NewErrBadRecordFieldValue("type", "unknown value")
 		}
