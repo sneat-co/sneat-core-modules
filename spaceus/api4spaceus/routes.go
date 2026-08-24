@@ -14,6 +14,7 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	// answers "do I already have one of these?" before it does.
 	handle(http.MethodPost, "/v0/spaces/register_space", httpPostRegisterSpace)
 	handle(http.MethodPost, "/v0/spaces/list_manageable", httpPostListManageableSpaces)
+	handle(http.MethodPost, "/v0/spaces/list_child_spaces", httpPostListChildSpaces)
 	//
 	handle(http.MethodPost, "/v0/space/join_info", httpPostGetSpaceJoinInfo)
 	handle(http.MethodPost, "/v0/space/join_space", httpPostJoinSpace)
