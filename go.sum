@@ -26,8 +26,8 @@ github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7 h1:xoIK0ctDddBMnc74
 github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7/go.mod h1:YARuvh7BUWHNhzDq2OM5tzR2RiCcN2D7sapiKyCel/M=
 github.com/sneat-co/ext-contactus/backend v0.1.7 h1:dnXn+3BOpVBTNW2E9GUOZFgVmpnfuuVd8FsXfvZsKRE=
 github.com/sneat-co/ext-contactus/backend v0.1.7/go.mod h1:YFOGBI3FvOC/ZBFY9Du1BJbgu4EGK/nmZusBVDm2giA=
-github.com/sneat-co/sneat-go-core v0.66.2 h1:iEISmyYHYhPQvIw5uCOquamhF8Lkqn2b+I5dK+rk7r4=
-github.com/sneat-co/sneat-go-core v0.66.2/go.mod h1:FMF4JqcTTETssvYlHfTYo5lfQZTNGdDm0yaAqoeGrmE=
+github.com/sneat-co/sneat-go-core v0.66.3 h1:7B4oCabugaJzTk3kvuooVccL8TMGnt16PBXvsOplXhY=
+github.com/sneat-co/sneat-go-core v0.66.3/go.mod h1:FMF4JqcTTETssvYlHfTYo5lfQZTNGdDm0yaAqoeGrmE=
 github.com/sneat-co/sneat-translations v0.10.1 h1:1CdSaIzr9ZfnBxynWIVb4rROr/XIpp1ZYI7IoM6FC2k=
 github.com/sneat-co/sneat-translations v0.10.1/go.mod h1:iH8ZVGWCGlWv5sIwnp1CEMp/+56pook6w/CNCgrrvXk=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=

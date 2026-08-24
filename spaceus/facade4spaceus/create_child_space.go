@@ -8,13 +8,15 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/validation"
 )
 
 // CreateChildSpace creates a child Space under a parent the caller is a member
-// of — e.g. a club's team ("Girls U14"). The child inherits the parent's type
-// and module markers, so a team behaves as the same product's Space.
+// of — e.g. a club's team ("Girls U14"). The child is a Space of type "team" —
+// its own type, so URLs and user-record briefs say what it is — and inherits
+// the parent's module markers, so it behaves as the same product's Space.
 //
 // Like RegisterSpace, this is idempotently resumable rather than atomic:
 // CreateSpace owns its own transaction (it runs a user worker), and linking to
@@ -46,7 +48,7 @@ func CreateChildSpace(
 	}
 
 	created, err := CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{
-		Type:      parent.Data.Type,
+		Type:      coretypes.SpaceTypeTeam,
 		Title:     request.Title,
 		RequestID: request.RequestID,
 	})
