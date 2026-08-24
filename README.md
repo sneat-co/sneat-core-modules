@@ -1,7 +1,9 @@
-# sneat-core-modules
+# Sneat Core Modules
+
+Sneat Core Modules is an active Go repository of foundational backend modules—authentication, users, spaces, contacts, invitations, and shared infrastructure—for Sneat platform applications. Sneat-Go wires these modules into the deployable backend.
 
 [![Go CI](https://github.com/sneat-co/sneat-core-modules/actions/workflows/ci.yml/badge.svg)](https://github.com/sneat-co/sneat-core-modules/actions/workflows/ci.yml)
-[![Go Report Card](https://goreportcard.com/badge/github.com/sneat-co/sneat-core-modules)](https://goreportcard.com/report/github.com/sneat-core-modules/sneat-go-backend)
+[![Go Report Card](https://goreportcard.com/badge/github.com/sneat-co/sneat-core-modules)](https://goreportcard.com/report/github.com/sneat-co/sneat-core-modules)
 
 <!-- dev-approach:v1 -->
 ## Our approach to development
