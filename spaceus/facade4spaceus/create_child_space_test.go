@@ -79,13 +79,14 @@ func TestCreateChildSpace(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, got.Space.ID)
 		assert.Equal(t, "Girls U14", got.Space.Title)
-		assert.Equal(t, coretypes.SpaceTypeClub, got.Space.Type)
+		assert.Equal(t, coretypes.SpaceTypeTeam, got.Space.Type)
 
 		db, err := facade.GetSneatDB(ctx)
 		require.NoError(t, err)
 		child := dbo4spaceus.NewSpaceEntry(got.Space.ID)
 		require.NoError(t, db.Get(ctx, child.Record))
 		assert.Equal(t, "club1", child.Data.ParentSpaceID)
+		assert.Equal(t, coretypes.SpaceTypeTeam, child.Data.Type)
 		assert.Contains(t, child.Data.Modules, "sneatclub")
 
 		// And the listing sees it.
