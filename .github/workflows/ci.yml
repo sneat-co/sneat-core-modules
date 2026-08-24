@@ -14,6 +14,7 @@ on:
     branches:
       - '**'
     paths:
+      - 'README.md'
       - '.github/workflows/**.yml'
       - '**/go.*'
       - '**/*.go'
