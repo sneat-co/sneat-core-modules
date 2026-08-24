@@ -1,0 +1,99 @@
+package facade4spaceus
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
+	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/validation"
+)
+
+// CreateChildSpace creates a child Space under a parent the caller is a member
+// of — e.g. a club's team ("Girls U14"). The child inherits the parent's type
+// and module markers, so a team behaves as the same product's Space.
+//
+// Like RegisterSpace, this is idempotently resumable rather than atomic:
+// CreateSpace owns its own transaction (it runs a user worker), and linking to
+// the parent runs a space worker on the child. A retry with the same RequestID
+// replays onto the same child and re-applies the link, which is a no-op when
+// already set.
+//
+// Depth is capped at one: creating a child under a Space that itself has a
+// parent is rejected, so team hierarchies cannot nest unboundedly. Lift this
+// deliberately if sub-teams ever become a product need.
+func CreateChildSpace(
+	ctx facade.ContextWithUser,
+	request dto4spaceus.CreateChildSpaceRequest,
+) (
+	response dto4spaceus.CreateChildSpaceResponse,
+	err error,
+) {
+	if err = request.Validate(); err != nil {
+		return response, err
+	}
+
+	parent, err := GetSpace(ctx, request.SpaceID) // also verifies membership
+	if err != nil {
+		return response, err
+	}
+	if parent.Data.ParentSpaceID != "" {
+		return response, validation.NewErrBadRequestFieldValue("spaceID",
+			"cannot create a child space under a space that is itself a child")
+	}
+
+	created, err := CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{
+		Type:      parent.Data.Type,
+		Title:     request.Title,
+		RequestID: request.RequestID,
+	})
+	if err != nil {
+		return response, fmt.Errorf("failed to create child space: %w", err)
+	}
+	childID := created.Space.ID
+
+	parentID := string(request.SpaceID)
+	parentModules := parent.Data.Modules
+	err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, childID,
+		func(txCtx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error {
+			if err := params.GetRecords(txCtx, tx); err != nil {
+				return fmt.Errorf("failed to load the child space just created: %w", err)
+			}
+			space := params.Space
+
+			if space.Data.ParentSpaceID != parentID {
+				if space.Data.ParentSpaceID != "" {
+					// An idempotent replay resolved to a space that belongs to a
+					// DIFFERENT parent — never silently re-parent it.
+					return validation.NewErrBadRequestFieldValue("requestID",
+						"resolves to a space under a different parent")
+				}
+				space.Data.ParentSpaceID = parentID
+				params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("parentSpaceID", parentID))
+				space.Record.MarkAsChanged()
+			}
+
+			for _, moduleID := range parentModules {
+				if !slices.Contains(space.Data.Modules, moduleID) {
+					space.Data.Modules = append(space.Data.Modules, moduleID)
+					params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("modules", space.Data.Modules))
+					space.Record.MarkAsChanged()
+				}
+			}
+
+			response.Space = dto4spaceus.ChildSpaceBrief{
+				ID:    childID,
+				Title: space.Data.Title,
+				Type:  space.Data.Type,
+			}
+			return nil
+		})
+	if err != nil {
+		return response, fmt.Errorf("child space %s was created but could not be linked to parent %s: %w",
+			childID, parentID, err)
+	}
+	return response, nil
+}
