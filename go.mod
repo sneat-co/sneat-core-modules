@@ -2,7 +2,7 @@ module github.com/sneat-co/sneat-core-modules
 
 // https://github.com/sneat-co/sneat-core-modules/actions
 
-go 1.26
+go 1.27.0
 
 //replace github.com/sneat-co/sneat-go-core => ../sneat-go-core
 
