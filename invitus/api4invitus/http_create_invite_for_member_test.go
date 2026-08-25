@@ -39,7 +39,8 @@ func TestGetOrCreateInviteLink(t *testing.T) {
 	}
 	_ = got
 
-	req := httptest.NewRequest(http.MethodGet, "/v0/invites/invite_link_for_member?space=s1&contact=c1", nil)
+	// `member=` — the alias the published web client sends (contact= works too).
+	req := httptest.NewRequest(http.MethodGet, "/v0/invites/invite_link_for_member?space=s1&member=c1", nil)
 	req.Header.Set("Origin", "http://localhost:3000")
 	rr := httptest.NewRecorder()
 	http.HandlerFunc(httpGetOrCreateInviteLink).ServeHTTP(rr, req)

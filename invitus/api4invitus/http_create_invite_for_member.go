@@ -52,7 +52,12 @@ func httpGetOrCreateInviteLink(w http.ResponseWriter, r *http.Request) {
 		// TODO(deprecate): httpserver.HandleError(nil, validation.NewErrRequestIsMissingRequiredField("space"), "httpGetOrCreateInviteLink", w, r)
 		return
 	}
+	// The published web client sends the contact id as `member` (a member IS a
+	// contact-in-space); accept both spellings.
 	if request.To.ContactID = q.Get("contact"); request.To.ContactID == "" {
+		request.To.ContactID = q.Get("member")
+	}
+	if request.To.ContactID == "" {
 		apicore.ReturnError(r.Context(), w, r, validation.NewErrRequestIsMissingRequiredField("contact"))
 		return
 	}
