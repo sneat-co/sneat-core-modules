@@ -14,6 +14,10 @@ import (
 	"github.com/strongo/validation"
 )
 
+// createOrReuseInviteToContact is a seam for handler tests (same pattern as
+// createMassInviteFunc).
+var createOrReuseInviteToContact = facade4invitus.CreateOrReuseInviteToContact
+
 // httpPostCreateOrReuseInviteForMember supports both POST & GET methods
 func httpPostCreateOrReuseInviteForMember(w http.ResponseWriter, r *http.Request) {
 	var request facade4invitus.InviteContactRequest
@@ -24,10 +28,17 @@ func httpPostCreateOrReuseInviteForMember(w http.ResponseWriter, r *http.Request
 			}
 			var resp facade4invitus.CreateInviteResponse
 			var err error
-			resp, err = facade4invitus.CreateOrReuseInviteToContact(ctx, request, func() dbmodels.RemoteClientInfo {
+			resp, err = createOrReuseInviteToContact(ctx, request, func() dbmodels.RemoteClientInfo {
 				return apicore.GetRemoteClientInfo(r)
 			})
-			return resp.Invite.ID, err
+			if err != nil {
+				return nil, err
+			}
+			// Same {invite: {id, pin}} shape as the GET link endpoint — the
+			// published web client's ICreatePersonalInviteResponse.
+			return inviteIDAndPinResponse{
+				Invite: inviteIDAndPin{ID: resp.Invite.ID, Pin: resp.Invite.Data.Pin},
+			}, nil
 		})
 }
 
@@ -45,6 +56,10 @@ func httpGetOrCreateInviteLink(w http.ResponseWriter, r *http.Request) {
 		apicore.ReturnError(r.Context(), w, r, validation.NewErrRequestIsMissingRequiredField("contact"))
 		return
 	}
+	// InviteContactRequest.Validate requires the embedded ContactRequest's
+	// ContactID to be set and to MATCH To.ContactID — leaving it empty made
+	// every GET link request fail validation.
+	request.ContactID = request.To.ContactID
 
 	request.To.Channel = "link"
 	ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.Request(
@@ -56,12 +71,27 @@ func httpGetOrCreateInviteLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var resp facade4invitus.CreateInviteResponse
-	resp, err = facade4invitus.CreateOrReuseInviteToContact(ctx, request, func() dbmodels.RemoteClientInfo {
+	resp, err = createOrReuseInviteToContact(ctx, request, func() dbmodels.RemoteClientInfo {
 		return apicore.GetRemoteClientInfo(r)
 	})
 	if err != nil {
 		apicore.ReturnError(ctx, w, r, err)
 		return
 	}
-	apicore.ReturnJSON(ctx, w, r, http.StatusOK, err, resp.Invite.ID)
+	apicore.ReturnJSON(ctx, w, r, http.StatusOK, err, inviteIDAndPinResponse{
+		Invite: inviteIDAndPin{ID: resp.Invite.ID, Pin: resp.Invite.Data.Pin},
+	})
+}
+
+// inviteIDAndPinResponse is the shape the published web client
+// (ICreatePersonalInviteResponse) has always expected: {invite: {id, pin}}.
+// The pin is required to compose the join link (…/join/…?id=<id>#pin=<pin>);
+// returning a bare id string left the caller unable to build a working link.
+type inviteIDAndPinResponse struct {
+	Invite inviteIDAndPin `json:"invite"`
+}
+
+type inviteIDAndPin struct {
+	ID  string `json:"id"`
+	Pin string `json:"pin,omitempty"`
 }
