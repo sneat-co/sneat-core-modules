@@ -129,10 +129,16 @@ func (v *UserDbo) GetPersonalSpaceID() coretypes.SpaceID {
 	return id
 }
 
-// GetSpaceBriefsByType returns the all spaces matching a specific type
+// GetSpaceBriefsByType returns the all spaces matching a specific type.
+//
+// v.Spaces is stored data, so a legacy brief.Type (e.g. "private", since
+// renamed to "personal") is canonicalized before comparison. Callers always
+// pass a current, canonical t, so only the stored side needs it - see
+// coretypes.CanonicalSpaceType's doctrine: stored data canonicalizes, requests
+// stay strict.
 func (v *UserDbo) GetSpaceBriefsByType(t coretypes.SpaceType) (spaces map[string]*UserSpaceBrief) {
 	for id, brief := range v.Spaces {
-		if brief.Type == t {
+		if coretypes.CanonicalSpaceType(brief.Type) == t {
 			if spaces == nil {
 				spaces = make(map[string]*UserSpaceBrief)
 			}
@@ -142,9 +148,15 @@ func (v *UserDbo) GetSpaceBriefsByType(t coretypes.SpaceType) (spaces map[string
 	return
 }
 
+// GetFirstSpaceBriefBySpaceType returns the id/brief of the user's first space
+// of the given type. v.Spaces is stored data, so a legacy stored brief.Type
+// (e.g. "private", since renamed to "personal") is canonicalized before
+// comparison - otherwise a user with a legacy personal space brief would look
+// like they have none, and callers such as CreateSpaceTxWorker would create a
+// duplicate personal space instead of reusing the existing one.
 func (v *UserDbo) GetFirstSpaceBriefBySpaceType(spaceType coretypes.SpaceType) (spaceID coretypes.SpaceID, spaceBrief *UserSpaceBrief) {
 	for id, space := range v.Spaces {
-		if space.Type == spaceType {
+		if coretypes.CanonicalSpaceType(space.Type) == spaceType {
 			return coretypes.SpaceID(id), space
 		}
 	}
