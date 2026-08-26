@@ -144,7 +144,7 @@ func (s *Service) createOrReuseInviteToContact(
 			if err = session.GetRecords(ctx, tx); err != nil {
 				return
 			}
-			if session.Space().Data.Type == coretypes.SpaceTypePersonal {
+			if coretypes.CanonicalSpaceType(session.Space().Data.Type) == coretypes.SpaceTypePersonal {
 				return errors.New("personal space does not support invites")
 			}
 			_, fromContactBrief := session.GetContactBriefByUserID(userID)
