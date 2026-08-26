@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -20,17 +22,32 @@ import (
 // fakeContactusCountryUpdater is a test double for ContactusCountryUpdater so
 // that this test stays decoupled from the contactus module.
 type fakeContactusCountryUpdater struct {
-	calledForSpaceIDs []coretypes.SpaceID
+	collectedForSpaceIDs []coretypes.SpaceID
+	appliedCalls         int
 }
 
-func (f *fakeContactusCountryUpdater) UpdateUserContactCountryInSpace(
+func (f *fakeContactusCountryUpdater) CollectUserContactCountryUpdates(
 	_ facade.ContextWithUser,
 	_ dal.ReadwriteTransaction,
 	spaceID coretypes.SpaceID,
 	_ string,
-	_ string,
+	countryID string,
+) ([]ContactusCountryPendingUpdate, error) {
+	f.collectedForSpaceIDs = append(f.collectedForSpaceIDs, spaceID)
+	// Return a pending update so the test can also assert Apply is called
+	// exactly once, in a single batched write phase across all spaces.
+	return []ContactusCountryPendingUpdate{{
+		Key:     dalrecord.NewKeyWithID("fakeSpaceContacts", string(spaceID)),
+		Updates: []update.Update{update.ByFieldName("countryID", countryID)},
+	}}, nil
+}
+
+func (f *fakeContactusCountryUpdater) ApplyUserContactCountryUpdates(
+	_ facade.ContextWithUser,
+	_ dal.ReadwriteTransaction,
+	_ []ContactusCountryPendingUpdate,
 ) error {
-	f.calledForSpaceIDs = append(f.calledForSpaceIDs, spaceID)
+	f.appliedCalls++
 	return nil
 }
 
@@ -108,7 +125,9 @@ func TestSetUserCountry_LegacyPrivateSpaceGetsCountry(t *testing.T) {
 	require.NoError(t, err)
 
 	// Every space is visited regardless of type.
-	require.ElementsMatch(t, []coretypes.SpaceID{legacyPersonalSpaceID, familySpaceID, companySpaceID}, updater.calledForSpaceIDs)
+	require.ElementsMatch(t, []coretypes.SpaceID{legacyPersonalSpaceID, familySpaceID, companySpaceID}, updater.collectedForSpaceIDs)
+	// Updates are applied once, in a single batched write phase - not once per space.
+	require.Equal(t, 1, updater.appliedCalls)
 
 	updated := dbo4userus.NewUserEntry(userID)
 	require.NoError(t, db.RunReadwriteTransaction(
