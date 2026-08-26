@@ -72,8 +72,11 @@ func createInviteToContactTx(
 		err = validation.NewErrRecordIsMissingRequiredField("space.InviteID")
 		return
 	}
-	if space != nil && space.Title != "" && (space.Type == coretypes.SpaceTypeFamily || space.Type == coretypes.SpaceTypePersonal) {
-		space.Title = ""
+	if space != nil {
+		canonicalSpaceType := coretypes.CanonicalSpaceType(space.Type)
+		if space.Title != "" && (canonicalSpaceType == coretypes.SpaceTypeFamily || canonicalSpaceType == coretypes.SpaceTypePersonal) {
+			space.Title = ""
+		}
 	}
 
 	var toAddress *mail.Address

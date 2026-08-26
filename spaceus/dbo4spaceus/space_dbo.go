@@ -127,10 +127,11 @@ func (v SpaceBrief) Validate() error {
 		}
 		return validation.NewErrBadRecordFieldValue("type", "unknown value for space:"+v.Title)
 	}
+	canonicalType := coretypes.CanonicalSpaceType(v.Type)
 	if v.Title == "" &&
-		v.Type != coretypes.SpaceTypeFamily &&
-		v.Type != coretypes.SpaceTypePersonal &&
-		v.Type != coretypes.SpaceTypeGroup {
+		canonicalType != coretypes.SpaceTypeFamily &&
+		canonicalType != coretypes.SpaceTypePersonal &&
+		canonicalType != coretypes.SpaceTypeGroup {
 		return fmt.Errorf("space with type %s is required to have a title", v.Type)
 	}
 	if v.Status == "" {

@@ -90,6 +90,57 @@ func TestCreateInviteToContactTxCarriesMemberRole(t *testing.T) {
 	require.NoError(t, invite.Data.Validate())
 }
 
+// TestCreateInviteToContactTxCanonicalizesLegacyPersonalSpaceTitle proves the
+// title-clearing branch treats a legacy "private" space (renamed to
+// "personal", see coretypes.CanonicalSpaceType) the same as a modern
+// "personal" space, instead of comparing the raw stored value.
+//
+// NOTE: dbo4invitus.InviteSpace.Validate() only special-cases the literal
+// "family" type (not "personal"), a pre-existing and unrelated gap that makes
+// the final InviteDbo.Validate() call reject a titleless "private"/"personal"
+// space regardless of this fix. That branch is unreachable in production:
+// createOrReuseInviteToContact already refuses invites for ANY personal space
+// (canonical or legacy) before createInviteToContactTx is ever called (see
+// TestCreateOrReuseInviteToContact_RefusesLegacyPrivateSpace). This test
+// therefore asserts the one thing this fix controls -- that the title gets
+// cleared -- via the space pointer, which is mutated before that later,
+// unrelated validation error is returned.
+func TestCreateInviteToContactTxCanonicalizesLegacyPersonalSpaceTitle(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+	// No Insert() expected: validation fails before persistence is attempted.
+
+	previousRandomPinCode := randomPinCode
+	randomPinCode = func() string { return "1234" }
+	t.Cleanup(func() { randomPinCode = previousRandomPinCode })
+
+	space := &dbo4invitus.InviteSpace{Type: coretypes.SpaceType("private"), Title: "Legacy Personal Space"}
+	_, err := createInviteToContactTx(
+		context.Background(),
+		tx,
+		"inviter-user",
+		dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
+		coretypes.SpaceID("space-1"),
+		space,
+		dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{
+			Channel:   "link",
+			UserID:    "inviter-user",
+			ContactID: "inviter-contact",
+		}},
+		dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{
+			Channel:   "link",
+			ContactID: "invitee-contact",
+			Title:     "Invitee",
+		}},
+		true,
+		"",
+		nil,
+		"",
+	)
+	require.Empty(t, space.Title, "legacy 'private' space title must be cleared, same as a 'personal' space")
+	require.Error(t, err, "see NOTE above: a titleless non-family InviteSpace fails Validate(), a pre-existing and unrelated gap")
+}
+
 func TestIsReusablePersonalInviteStatus(t *testing.T) {
 	tests := []struct {
 		status dbo4invitus.InviteStatus
