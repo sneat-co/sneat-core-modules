@@ -50,14 +50,29 @@ func txSetUserCountry(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, r
 	}
 
 	userID := ctx.User().GetUserID()
+
+	// Firestore requires ALL reads in a transaction to happen before ANY
+	// write. Collect every space's pending contactus updates first (read
+	// phase only, no writes for any space), then apply everything collected
+	// in one write phase - never interleave a space's read with another
+	// space's write, or the transaction is rejected.
+	var pendingUpdates []ContactusCountryPendingUpdate
 	for spaceID, spaceBrief := range params.User.Data.Spaces {
 		canonicalSpaceType := coretypes.CanonicalSpaceType(spaceBrief.Type)
 		if IsUnknownCountryID(spaceBrief.CountryID) && (canonicalSpaceType == coretypes.SpaceTypeFamily || canonicalSpaceType == coretypes.SpaceTypePersonal) {
 			spaceBrief.CountryID = request.CountryID
 			params.UserUpdates = append(params.UserUpdates, update.ByFieldName(fmt.Sprintf("spaces.%s.countryID", spaceID), request.CountryID))
 		}
-		if err = contactusCountryUpdater.UpdateUserContactCountryInSpace(ctx, tx, coretypes.SpaceID(spaceID), userID, request.CountryID); err != nil {
-			return fmt.Errorf("failed to update space %s: %w", spaceID, err)
+		var spaceUpdates []ContactusCountryPendingUpdate
+		if spaceUpdates, err = contactusCountryUpdater.CollectUserContactCountryUpdates(ctx, tx, coretypes.SpaceID(spaceID), userID, request.CountryID); err != nil {
+			return fmt.Errorf("failed to collect contactus updates for space %s: %w", spaceID, err)
+		}
+		pendingUpdates = append(pendingUpdates, spaceUpdates...)
+	}
+
+	if len(pendingUpdates) > 0 {
+		if err = contactusCountryUpdater.ApplyUserContactCountryUpdates(ctx, tx, pendingUpdates); err != nil {
+			return fmt.Errorf("failed to apply contactus updates: %w", err)
 		}
 	}
 	return
