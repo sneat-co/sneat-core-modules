@@ -4,7 +4,7 @@ import (
 	"time"
 
 	"github.com/dal-go/record"
-	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 

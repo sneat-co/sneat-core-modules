@@ -24,8 +24,8 @@ github.com/mschoch/smat v0.2.0/go.mod h1:kc9mz7DoBKqDyiRL7VZN8KvXQMWeTaVnttLRXOl
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
 github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7 h1:xoIK0ctDddBMnc74udxJYBqlo9Ylnsp1waqjLsnef20=
 github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7/go.mod h1:YARuvh7BUWHNhzDq2OM5tzR2RiCcN2D7sapiKyCel/M=
-github.com/sneat-co/ext-contactus/backend v0.1.7 h1:dnXn+3BOpVBTNW2E9GUOZFgVmpnfuuVd8FsXfvZsKRE=
-github.com/sneat-co/ext-contactus/backend v0.1.7/go.mod h1:YFOGBI3FvOC/ZBFY9Du1BJbgu4EGK/nmZusBVDm2giA=
+github.com/sneat-co/sneat-ext-contracts/contactus v0.12.3 h1:8zAzyYVmcV0ojIIoTmf2HBkbAKM9v91GhIxXAGq9qsw=
+github.com/sneat-co/sneat-ext-contracts/contactus v0.12.3/go.mod h1:XVBZyG6/VU80XR5MTH8k4z3ItX00IyMDpvUOOcUhts4=
 github.com/sneat-co/sneat-go-core v0.66.3 h1:7B4oCabugaJzTk3kvuooVccL8TMGnt16PBXvsOplXhY=
 github.com/sneat-co/sneat-go-core v0.66.3/go.mod h1:FMF4JqcTTETssvYlHfTYo5lfQZTNGdDm0yaAqoeGrmE=
 github.com/sneat-co/sneat-translations v0.10.1 h1:1CdSaIzr9ZfnBxynWIVb4rROr/XIpp1ZYI7IoM6FC2k=
