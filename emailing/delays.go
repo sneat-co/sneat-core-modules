@@ -45,7 +45,7 @@ func (s *Service) delayedSendEmail(ctx context.Context, id int64) (err error) {
 		}
 		email.Data.Status = "sending"
 		return common4all.Email.UpdateEmail(ctx, tx, email)
-	}, nil); err != nil {
+	}); err != nil {
 		err = fmt.Errorf("failed to update email status to 'queued': %w", err)
 		if record.IsNotFound(err) {
 			logus.Warningf(ctx, err.Error())
