@@ -130,11 +130,16 @@ func TestSpaceWorkerParams_GetRecords_InvalidPersistedRecord_ReportsInsteadOfFai
 			for i := range records {
 				records[i].SetError(nil)
 			}
-			// Legacy stored value: "private" was renamed to "personal" but old
-			// records still carry the old value, and this particular record was
-			// never given a title (title is required for any type other than
-			// family/personal/group).
-			params.Space.Data.Type = "private"
+			// A genuinely invalid persisted record: an unrecognised space type.
+			//
+			// This deliberately does NOT use the legacy "private" value that
+			// motivated the original incident. PR #170 taught SpaceBrief.Validate()
+			// to canonicalize "private" -> "personal", so such a record is now
+			// VALID on read and no longer exercises this path at all — which is
+			// exactly why this test failed once #170 landed. The read-tolerance
+			// asserted here must outlive any single legacy value, so the fixture
+			// uses a type that is invalid outright.
+			params.Space.Data.Type = "no-such-space-type"
 			params.Space.Data.Title = ""
 			params.Space.Data.Status = dbmodels.StatusActive
 			params.Space.Data.UserIDs = []string{"user1"}
