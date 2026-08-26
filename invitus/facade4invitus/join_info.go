@@ -2,11 +2,11 @@ package facade4invitus
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -106,12 +106,16 @@ func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 
 	var inviteDbo *dbo4invitus.InviteDbo
 	inviteDbo, _, err = GetInviteByID(ctx, s.db, request.InviteID)
-	if err != nil {
-		err = fmt.Errorf("failed to get invite record by ID=%s: %w", request.InviteID, err)
+	// An unknown invite ID is a BAD REQUEST, not a server error: the ID comes
+	// from a link the caller pasted, so a withdrawn invite or a typo is normal
+	// user input. As a 500 it paged on-call and told the invitee nothing.
+	if dalrecord.IsNotFound(err) || (err == nil && inviteDbo == nil) {
+		err = validation.NewErrBadRequestFieldValue("id",
+			"invite not found by ID: "+request.InviteID)
 		return
 	}
-	if inviteDbo == nil {
-		err = errors.New("invite record not found by ContactID: " + request.InviteID)
+	if err != nil {
+		err = fmt.Errorf("failed to get invite record by ID=%s: %w", request.InviteID, err)
 		return
 	}
 
