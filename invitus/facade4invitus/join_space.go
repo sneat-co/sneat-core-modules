@@ -6,8 +6,8 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record/update"
-	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 
 	"strings"

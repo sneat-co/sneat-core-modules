@@ -1,7 +1,7 @@
 package dbo4userus
 
 import (
-	"github.com/sneat-co/ext-contactus/backend/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 )
 
 // UsersCollection a name of the user's db table

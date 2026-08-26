@@ -2,7 +2,7 @@ module github.com/sneat-co/sneat-core-modules
 
 // https://github.com/sneat-co/sneat-core-modules/actions
 
-go 1.26
+go 1.26.0
 
 //replace github.com/sneat-co/sneat-go-core => ../sneat-go-core
 
@@ -15,7 +15,7 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
-	github.com/sneat-co/ext-contactus/backend v0.1.7
+	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.3
 	github.com/sneat-co/sneat-go-core v0.66.3
 	github.com/sneat-co/sneat-translations v0.10.1
 	github.com/stretchr/testify v1.12.1

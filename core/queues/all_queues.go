@@ -1,8 +1,8 @@
 package queues
 
 import (
-	"github.com/sneat-co/ext-contactus/backend/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-core-modules/userus/const4userus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 )
 
 var KnownQueues = []string{
