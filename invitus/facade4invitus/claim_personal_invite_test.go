@@ -650,8 +650,11 @@ func TestUpdateContactusSpaceRecordGrantsCustomerNotMember(t *testing.T) {
 	assert.False(t, persistedContact.HasRole(const4contactus.SpaceMemberRoleMember), "customer invite must NOT grant member")
 	assert.False(t, persistedContact.IsSpaceMember(), "a customer must not be reported as a space member")
 
-	// And the role change is actually queued for persistence.
-	require.Len(t, session.spaceModuleUpdates, 2, "expect userIDs + contacts.<id>.roles updates")
-	assert.Equal(t, update.FieldPath{"contacts", memberID, "roles"}, session.spaceModuleUpdates[1].FieldPath())
-	assert.Equal(t, []string{customer}, session.spaceModuleUpdates[1].Value())
+	// And the changes are actually queued for persistence — including the
+	// brief's userID, which clients watch to show joined/pending state.
+	require.Len(t, session.spaceModuleUpdates, 3, "expect userIDs + contacts.<id>.userID + contacts.<id>.roles updates")
+	assert.Equal(t, update.FieldPath{"contacts", memberID, "userID"}, session.spaceModuleUpdates[1].FieldPath())
+	assert.Equal(t, uid, session.spaceModuleUpdates[1].Value())
+	assert.Equal(t, update.FieldPath{"contacts", memberID, "roles"}, session.spaceModuleUpdates[2].FieldPath())
+	assert.Equal(t, []string{customer}, session.spaceModuleUpdates[2].Value())
 }
