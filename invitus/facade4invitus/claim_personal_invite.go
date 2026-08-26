@@ -218,6 +218,12 @@ func updateContactusSpaceRecord(
 			//space.Members[i] = m
 			updatePersonDetails(spaceMember, requestMember.ContactBase(), spaceMember, nil)
 			session.AppendSpaceModuleUpdates(session.AddSpaceModuleUserID(uid)...)
+			// The brief in the module document is what clients watch: without
+			// this field update the invitee stayed "not joined yet" in every
+			// members list even though the claim succeeded (the contact DOC
+			// got its userID via updateMemberRecord, the BRIEF did not).
+			session.AppendSpaceModuleUpdates(
+				update.ByFieldPath([]string{"contacts", contactID, "userID"}, uid))
 			if m.AddRole(role) {
 				session.AppendSpaceModuleUpdates(
 					update.ByFieldPath([]string{"contacts", contactID, "roles"}, m.Roles))

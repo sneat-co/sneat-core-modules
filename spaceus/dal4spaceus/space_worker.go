@@ -15,6 +15,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/monitoring"
 )
 
 type spaceWorker = func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *SpaceWorkerParams) (err error)
@@ -73,8 +74,13 @@ func (v SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, r
 	}
 
 	if hasSpaceRecord {
-		if err = v.Space.Data.Validate(); err != nil {
-			return fmt.Errorf("space record loaded from DB is not valid: %w", err)
+		// A record already persisted in the DB is a fact: refusing to read it does
+		// not fix the data, it only turns an unrelated read into an outage (see
+		// the set_user_country 500 this guards against). Report the anomaly to
+		// monitoring and keep going. Validation stays strict for WRITES — see
+		// applySpaceUpdates below, which still hard-fails.
+		if validateErr := v.Space.Data.Validate(); validateErr != nil {
+			monitoring.CaptureError(ctx, fmt.Errorf("space record loaded from DB is not valid (key=%v): %w", v.Space.Key, validateErr))
 		}
 	}
 
