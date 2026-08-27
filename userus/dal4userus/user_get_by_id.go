@@ -41,6 +41,7 @@ func GetUsersByIDs(ctx context.Context, userIDs []string) (users []dbo4userus.Us
 	if err = db.GetMulti(ctx, records); err != nil {
 		return
 	}
+	users = appUsers
 	return
 }
 
