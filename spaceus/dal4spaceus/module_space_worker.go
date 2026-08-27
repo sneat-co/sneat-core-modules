@@ -3,7 +3,6 @@ package dal4spaceus
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
@@ -138,17 +137,8 @@ func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 	if err = db.Get(ctx, spaceWorkerParams.Space.Record); err != nil {
 		return fmt.Errorf("failed to get space record outside of transaction: %w", err)
 	}
-	if spaceWorkerParams.Space.Data.Type == coretypes.SpaceTypeSystem {
-		// System spaces accept writes from any authenticated user (membership is
-		// not required); per-record authorization is delegated to the owning
-		// extension. Unauthenticated writes are rejected.
-		if spaceWorkerParams.UserID() == "" {
-			return fmt.Errorf("%w: authentication is required to write to a system space", facade.ErrUnauthorized)
-		}
-	} else if userID := spaceWorkerParams.UserID(); userID != "" {
-		if !slices.Contains(spaceWorkerParams.Space.Data.UserIDs, userID) {
-			return fmt.Errorf("%w: user is not a member of the space", facade.ErrUnauthorized)
-		}
+	if err = authorizeSpaceAccess(spaceWorkerParams.Space, spaceWorkerParams.UserID()); err != nil {
+		return err
 	}
 	userCtx := ctx.User()
 	err = facade.RunReadwriteTransactionWithDB(ctx, db, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
@@ -171,6 +161,17 @@ func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 	return err
 }
 
+// RunModuleSpaceWorkerTx runs a module space worker inside a transaction the
+// caller already opened. Unlike RunModuleSpaceWorkerWithUserCtx (the non-tx
+// path), it used to run the worker with NO membership check at all unless the
+// worker itself happened to call params.GetRecords — a worker that never read
+// the space record ran fully unauthorized. This now loads the space record
+// transactionally and applies the same membership rule unconditionally,
+// before the worker (and therefore before any write the worker or
+// runModuleSpaceWorkerReadwriteTx's applySpaceModuleUpdates might queue) runs.
+// The load is done via loadSpaceRecord/spaceRecordLoaded so a worker that
+// subsequently calls params.GetRecords does not pay for a second read of the
+// same space document within this transaction.
 func RunModuleSpaceWorkerTx[D SpaceModuleDbo](
 	ctx facade.ContextWithUser,
 	tx dal.ReadwriteTransaction,
@@ -183,6 +184,12 @@ func RunModuleSpaceWorkerTx[D SpaceModuleDbo](
 		return err
 	}
 	spaceWorkerParams := NewSpaceWorkerParams(ctx.User(), spaceID)
+	if err = spaceWorkerParams.loadSpaceRecord(ctx, tx); err != nil {
+		return fmt.Errorf("failed to load space record for authorization: %w", err)
+	}
+	if err = authorizeSpaceAccess(spaceWorkerParams.Space, spaceWorkerParams.UserID()); err != nil {
+		return err
+	}
 	params := NewSpaceModuleWorkerParams(moduleID, spaceWorkerParams, data)
 	return runModuleSpaceWorkerReadwriteTx(ctx, tx, params, worker)
 }

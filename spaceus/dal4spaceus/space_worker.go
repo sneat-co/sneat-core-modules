@@ -36,6 +36,15 @@ type SpaceWorkerParams struct {
 	Space         dbo4spaceus.SpaceEntry
 	SpaceUpdates  []update.Update
 	RecordUpdates []dalrecord.Updates
+
+	// spaceRecordLoaded marks that Space.Record has already been read
+	// transactionally by loadSpaceRecord (e.g. via RunModuleSpaceWorkerTx's
+	// upfront authorization check). GetRecords consults it to avoid paying for
+	// a second read of the same document within one transaction. It is
+	// deliberately NOT set by any pre-transaction (non-tx) load, since that
+	// snapshot cannot substitute for a transactional read — see the comment
+	// on GetRecords below.
+	spaceRecordLoaded bool
 }
 
 func (v SpaceWorkerParams) UserID() string {
@@ -54,26 +63,78 @@ func (v SpaceWorkerParams) hasSpaceRecord(records []dalrecord.Record) bool {
 	return false
 }
 
+// loadSpaceRecord fetches Space.Record transactionally, unless it has already
+// been loaded transactionally earlier in this same SpaceWorkerParams (see
+// spaceRecordLoaded). It is used both by GetRecords and by the upfront
+// authorization check in RunModuleSpaceWorkerTx, so that check and a worker's
+// subsequent GetRecords call share one read of the space document instead of
+// paying for it twice in the same transaction.
+func (v *SpaceWorkerParams) loadSpaceRecord(ctx context.Context, tx dal.MultiGetter) error {
+	if v.spaceRecordLoaded {
+		return nil
+	}
+	if err := tx.GetMulti(ctx, []dalrecord.Record{v.Space.Record}); err != nil {
+		return fmt.Errorf("failed to load space record: %w", err)
+	}
+	v.spaceRecordLoaded = true
+	// A record already persisted in the DB is a fact: refusing to read it does
+	// not fix the data, it only turns an unrelated read into an outage (see
+	// the set_user_country 500 this guards against). Report the anomaly to
+	// monitoring and keep going. Validation stays strict for WRITES — see
+	// applySpaceUpdates below, which still hard-fails.
+	if validateErr := v.Space.Data.Validate(); validateErr != nil {
+		monitoring.CaptureError(ctx, fmt.Errorf("space record loaded from DB is not valid (key=%v): %w", v.Space.Key, validateErr))
+	}
+	return nil
+}
+
+// authorizeSpaceAccess enforces the space-membership rule against an
+// already-loaded Space.Record: a system space only requires an authenticated
+// user (any authenticated user may act on it; per-record authorization is
+// delegated to the owning extension), while any other space requires the
+// acting user to be listed in space.Data.UserIDs. An anonymous (empty)
+// userID is rejected only for a system space — a non-system space with an
+// empty userID is NOT rejected here; that mirrors the pre-existing behaviour
+// of this check (see RunModuleSpaceWorkerWithUserCtx's history) and is not
+// tightened by this function.
+func authorizeSpaceAccess(space dbo4spaceus.SpaceEntry, userID string) error {
+	if space.Data.Type == coretypes.SpaceTypeSystem {
+		if userID == "" {
+			return fmt.Errorf("%w: authentication is required to write to a system space", facade.ErrUnauthorized)
+		}
+		return nil
+	}
+	if userID != "" && !slices.Contains(space.Data.UserIDs, userID) {
+		return fmt.Errorf("%w: user is not a member of the space", facade.ErrUnauthorized)
+	}
+	return nil
+}
+
 // GetRecords loads records from DB. If userID is passed, it will check for user permissions
-func (v SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, records ...dalrecord.Record) (err error) {
+func (v *SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, records ...dalrecord.Record) (err error) {
 	userID := v.UserID()
 
-	hasSpaceRecord := v.hasSpaceRecord(records)
+	explicitSpaceRecord := v.hasSpaceRecord(records)
+	fetchSpaceRecord := !explicitSpaceRecord && !v.spaceRecordLoaded
 
 	// Always load the root space transactionally. Access-neutral flows such as
 	// invite claims and policy-authorised self-joins still mutate space.userIDs;
 	// relying on the worker's pre-transaction snapshot would make concurrent
-	// membership changes overwrite one another.
-	if !hasSpaceRecord {
+	// membership changes overwrite one another. If it was already loaded
+	// transactionally earlier in this same params (see loadSpaceRecord), reuse
+	// that read instead of fetching the same document again.
+	if fetchSpaceRecord {
 		records = append(records, v.Space.Record)
-		hasSpaceRecord = true
 	}
 
-	if err = tx.GetMulti(ctx, records); err != nil {
-		return fmt.Errorf("failed in SpaceWorkerParams.GetMulti(len(records)=%d): %w", len(records), err)
+	if len(records) > 0 {
+		if err = tx.GetMulti(ctx, records); err != nil {
+			return fmt.Errorf("failed in SpaceWorkerParams.GetMulti(len(records)=%d): %w", len(records), err)
+		}
 	}
 
-	if hasSpaceRecord {
+	if explicitSpaceRecord || fetchSpaceRecord {
+		v.spaceRecordLoaded = true
 		// A record already persisted in the DB is a fact: refusing to read it does
 		// not fix the data, it only turns an unrelated read into an outage (see
 		// the set_user_country 500 this guards against). Report the anomaly to
