@@ -14,6 +14,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/monitoring"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
@@ -86,6 +87,55 @@ func TestSpaceWorkerParams_GetRecords(t *testing.T) {
 				fmt.Sprintf("GetRecords(ctx, tx, %+v)", tt.args.records))
 		})
 	}
+}
+
+// TestSpaceWorkerParams_GetRecords_SpaceAccessAuthorizedByCaller_SkipsMembershipGate
+// pins the sneat-core-modules half of the facade.SpaceAccessAuthorizedByCaller
+// contract: this package's membership gate must not run for a context created
+// by that helper. The space here deliberately has a member list that does NOT
+// (and, since the caller's ID is "", cannot) include the caller -- the read
+// must still succeed, because the helper's contract is "the membership gate
+// will not run for this transaction", not "it happens to have permission".
+//
+// This is the production call site: invitus/facade4invitus/claim_personal_invite.go
+// uses facade.SpaceAccessAuthorizedByCaller for exactly this reason -- an
+// invitee is not yet a space member when their invite is claimed.
+func TestSpaceWorkerParams_GetRecords_SpaceAccessAuthorizedByCaller_SkipsMembershipGate(t *testing.T) {
+	const spaceID = "space1"
+	const existingMember = "user-who-is-not-the-caller"
+
+	ctx := context.Background()
+	mockController := gomock.NewController(t)
+	tx := mock_dal.NewMockReadTransaction(mockController)
+
+	params := SpaceWorkerParams{
+		Space:   dbo4spaceus.NewSpaceEntry(spaceID),
+		UserCtx: facade.SpaceAccessAuthorizedByCaller(ctx).User(),
+	}
+
+	require.Equal(t, "", params.UserID(), "sanity check: SpaceAccessAuthorizedByCaller's user ID must be empty")
+
+	tx.EXPECT().
+		GetMulti(ctx, gomock.Any()).
+		Times(1).
+		Do(func(_ context.Context, records []record.Record) error {
+			for i := range records {
+				records[i].SetError(nil)
+			}
+			params.Space.Data.Type = coretypes.SpaceTypeGroup
+			params.Space.Data.Status = dbmodels.StatusActive
+			params.Space.Data.UserIDs = []string{existingMember}
+			params.Space.Data.CreatedBy = existingMember
+			params.Space.Data.CreatedAt = time.Now()
+			params.Space.Data.UpdatedBy = existingMember
+			params.Space.Data.UpdatedAt = params.Space.Data.CreatedAt
+			params.Space.Data.Version = 1
+			return nil
+		})
+
+	err := params.GetRecords(ctx, tx)
+
+	assert.NoError(t, err, "facade.SpaceAccessAuthorizedByCaller's context must bypass the space-membership gate")
 }
 
 // TestSpaceWorkerParams_GetRecords_InvalidPersistedRecord_ReportsInsteadOfFailing
