@@ -25,10 +25,6 @@ import (
 
 type InviteClaimOperation string
 
-type inviteClaimAccessContext struct{}
-
-func (inviteClaimAccessContext) GetUserID() string { return "" }
-
 const (
 	InviteClaimOperationAccept  InviteClaimOperation = "accept"
 	InviteClaimOperationDecline InviteClaimOperation = "decline"
@@ -74,11 +70,12 @@ func ClaimPersonalInvite(
 	uid := ctx.User().GetUserID()
 
 	// The invitee is not a space member yet, so the ordinary contactus worker's
-	// membership gate must not run before the invite proof is checked. Use an
-	// access-neutral transaction context here and retain the authenticated UID
-	// above; this flow authorises the mutation by the invite ID + PIN inside the
-	// same transaction.
-	claimTxCtx := facade.NewContextWithUser(ctx, inviteClaimAccessContext{})
+	// membership gate must not run before the invite proof is checked (see
+	// facade.SpaceAccessAuthorizedByCaller for the general contract). The
+	// authenticated UID above is retained and still used for business logic;
+	// this flow authorises the mutation by the invite ID + PIN inside the same
+	// transaction.
+	claimTxCtx := facade.SpaceAccessAuthorizedByCaller(ctx)
 	err = contactusAccess.RunSpaceContactsTx(claimTxCtx, request.SpaceRequest,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session SpaceContactsSession) error {
 			response.Space = session.Space()

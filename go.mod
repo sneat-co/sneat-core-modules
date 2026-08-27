@@ -11,12 +11,12 @@ go 1.26.0
 require (
 	github.com/bots-go-framework/bots-fw-store v0.14.1
 	github.com/crediterra/money v0.3.5
-	github.com/dal-go/dalgo v0.66.0
+	github.com/dal-go/dalgo v0.74.1
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.3
-	github.com/sneat-co/sneat-go-core v0.66.3
+	github.com/sneat-co/sneat-go-core v0.67.0
 	github.com/sneat-co/sneat-translations v0.10.1
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/delaying v0.2.3
