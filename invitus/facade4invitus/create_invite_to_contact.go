@@ -140,6 +140,11 @@ func (s *Service) createOrReuseInviteToContact(
 
 	err = s.contactusAccess.RunContactTx(ctx, request.ContactRequest,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session ContactSession) (err error) {
+			// Reset per attempt: dalgo retries an aborted transaction by
+			// re-invoking this SAME closure, so `created` must not carry a
+			// value left over from a dead earlier attempt (see the doc comment
+			// on `created` above).
+			created = false
 			response.Space = session.Space()
 			if err = session.GetRecords(ctx, tx); err != nil {
 				return
