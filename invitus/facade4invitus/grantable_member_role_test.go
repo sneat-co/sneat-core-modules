@@ -348,7 +348,20 @@ func TestValidateClaimedMemberRoleStillGrantable(t *testing.T) {
 		}
 	})
 
-	t.Run("unaffected: non-elevated grants are decided before the inviter is consulted", func(t *testing.T) {
+	t.Run("refused: an authority-conferring grant, which includes contributor", func(t *testing.T) {
+		// contributor is NOT in ElevatedSpaceMemberRoles, but it IS in
+		// AuthorityConferringSpaceMemberRoles: it makes canManageMembership
+		// true and EnsureSpaceMember honours request.Owner, so conferring it
+		// confers the ability to mint owners. This check must read the same
+		// table as the direct-write gate or D4's drift reappears here.
+		session := newSession(const4contactus.SpaceMemberRoleMember)
+		err := validateClaimedMemberRoleStillGrantable(
+			session, inviterUID, const4contactus.SpaceMemberRoleContributor)
+		require.Error(t, err, "a non-elevated inviter must not confer contributor")
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+	})
+
+	t.Run("unaffected: grants that confer nothing are decided before the inviter is consulted", func(t *testing.T) {
 		// Deliberately NOT failed closed: these cannot escalate, and refusing
 		// them here would break pending invites for no security gain. Note the
 		// session has no contacts at all and the inviter uid is unknown to it.
@@ -356,7 +369,6 @@ func TestValidateClaimedMemberRoleStillGrantable(t *testing.T) {
 		for _, grantedRole := range []const4contactus.SpaceMemberRole{
 			const4contactus.SpaceMemberRoleMember,
 			const4contactus.SpaceMemberRoleCustomer,
-			const4contactus.SpaceMemberRoleContributor,
 			const4contactus.SpaceMemberRoleSpectator,
 			"some-product-specific-role",
 			"",

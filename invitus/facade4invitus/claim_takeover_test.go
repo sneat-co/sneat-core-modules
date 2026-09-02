@@ -266,3 +266,97 @@ func TestInviteDboValidateRejectsToSpaceContactIDOnMassInvite(t *testing.T) {
 }
 
 var _ = dal.ReadwriteTransaction(nil)
+
+// TestClaimMustNotInheritContributorFromUnboundContact is R2.4: D4's drift
+// reappearing on the CLAIM path.
+//
+// As of v0.67.0 `contributor` is authority-conferring for direct writes -- it
+// makes canManageMembership true, and EnsureSpaceMember honours request.Owner.
+// But validateClaimedMemberRoleStillGrantable short-circuited on
+// IsElevatedSpaceMemberRole, the NARROW table, and the union cap loops through
+// it. So a contributor sitting in the resulting role set was never checked
+// against the inviter's authority.
+//
+// The chain needs no elevated role anywhere and no memberRole at all:
+//
+//  1. an owner pre-creates an UNBOUND contact carrying `contributor` -- an
+//     entirely normal shape, a staff or coach contact made before that person
+//     joins;
+//  2. an ORDINARY member mints create_invite_for_member at it with memberRole
+//     omitted (the mint path still only requires the contact to exist);
+//  3. they claim from a second account: the bound-check passes because the
+//     contact is unbound, and the union cap passes because contributor is not
+//     "elevated";
+//  4. that account now holds contributor, i.e. membership management, and can
+//     mint owners through EnsureSpaceMember.
+//
+// The fix is to consult the same AuthorityConferringSpaceMemberRoles table the
+// direct-write gate uses, so the two surfaces cannot disagree about what
+// confers authority. An owner inviting onto a contributor contact still passes
+// (an owner is a grantor); a contributor inviting onto another contributor
+// contact is refused, which is correct -- ElevatedRoleGrantors deliberately
+// excludes contributor.
+func TestClaimMustNotInheritContributorFromUnboundContact(t *testing.T) {
+	session := newTakeoverSession(false) // target contact exists but is UNBOUND
+	// A staff contact carrying only `contributor` -- no elevated role anywhere.
+	session.Contacts()[takeoverOwnerContact].Roles = []string{const4contactus.SpaceMemberRoleContributor}
+	session.storedInvite = takeoverInvite() // minted by an ordinary member, memberRole ""
+
+	err := runTakeoverClaim(t, session, takeoverSecondAcctUID)
+
+	require.Error(t, err,
+		"BUG (R2.4): an ordinary member's invite conferred `contributor` -- membership management -- "+
+			"on a second account, because the claim-side union cap consulted the narrow elevated table")
+	assert.ErrorIs(t, err, facade.ErrForbidden)
+	assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID)
+}
+
+// TestClaimOntoAContributorContactIsAllowedForAnElevatedInviter is the
+// compatibility half of R2.4: tightening the union cap must not break a
+// legitimate owner staffing their space.
+func TestClaimOntoAContributorContactIsAllowedForAnElevatedInviter(t *testing.T) {
+	session := newTakeoverSession(false)
+	session.Contacts()[takeoverOwnerContact].Roles = []string{const4contactus.SpaceMemberRoleContributor}
+	// Same invite, but minted by someone who currently holds owner.
+	session.AddContact("ownerinvitercontact", &briefs4contactus.ContactBrief{
+		Title:      "Owner Inviter",
+		WithUserID: dbmodels.WithUserID{UserID: "owner-inviter-uid"},
+		RolesField: with.RolesField{Roles: []string{
+			const4contactus.SpaceMemberRoleMember, const4contactus.SpaceMemberRoleOwner}},
+	})
+	invite := takeoverInvite()
+	invite.FromUserID = "owner-inviter-uid"
+	invite.From.UserID = "owner-inviter-uid"
+	session.storedInvite = invite
+
+	require.NoError(t, runTakeoverClaim(t, session, takeoverSecondAcctUID),
+		"an owner may still invite someone onto a contributor contact")
+}
+
+// TestClaimMustNotTakeOverABoundOrdinaryContact tests the bound-check IN
+// ISOLATION (R2.4b).
+//
+// TestClaimMustNotTakeOverAnAlreadyBoundContact is over-determined: its target
+// contact is both BOUND and carries `owner`, so the role-set cap catches it too
+// and reverting either guard alone leaves that test green. This fixture can
+// only be caught by the bound-check -- a colleague's contact bound to them and
+// carrying nothing but ordinary roles. Taking it over is identity hijack with
+// no role escalation at all, and it must still be refused.
+func TestClaimMustNotTakeOverABoundOrdinaryContact(t *testing.T) {
+	session := newTakeoverSession(false)
+	// A colleague: bound to a real user, ordinary roles only.
+	colleague := session.Contacts()[takeoverOwnerContact]
+	colleague.UserID = "colleague-uid"
+	colleague.Roles = []string{const4contactus.SpaceMemberRoleMember}
+	session.storedInvite = takeoverInvite()
+
+	err := runTakeoverClaim(t, session, takeoverSecondAcctUID)
+
+	require.Error(t, err,
+		"BUG (R2.4b): a colleague's bound contact was taken over -- identity hijack, "+
+			"caught by the bound-check alone since no role here is elevated")
+	assert.ErrorIs(t, err, facade.ErrForbidden)
+	assert.Equal(t, "colleague-uid", session.Contacts()[takeoverOwnerContact].UserID,
+		"the colleague must still be bound to their own contact")
+	assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID)
+}

@@ -272,33 +272,40 @@ func isReusableForRequestedRole(
 // cannot reach them. An inviter demoted since minting is the same problem from
 // the other direction.
 //
-// So at claim time an ELEVATED stored grant is re-checked against the inviter's
-// CURRENT roles in the space. Non-elevated grants are deliberately left alone:
-// they cannot escalate, and failing them closed here would break pending
-// invites for no security gain (grantsSpaceUserID still applies its own
-// fail-safe to unrecognised roles).
+// So at claim time an AUTHORITY-CONFERRING stored grant is re-checked against
+// the inviter's CURRENT roles in the space. Roles that confer nothing are
+// deliberately left alone: they cannot escalate, and failing them closed here
+// would break pending invites for no security gain (grantsSpaceUserID still
+// applies its own fail-safe to unrecognised roles).
+//
+// The table consulted is AuthorityConferringSpaceMemberRoles, NOT the narrower
+// ElevatedSpaceMemberRoles. That difference is `contributor`, and getting it
+// wrong reopened D4 on this path: contributor makes canManageMembership true
+// and EnsureSpaceMember honours request.Owner, so a claim that silently confers
+// contributor confers the ability to mint owners. Every surface that decides
+// "does holding this role confer authority?" must read the same table.
 func validateClaimedMemberRoleStillGrantable(
 	session SpaceContactsSession,
 	inviterUserID string,
 	grantedRole const4contactus.SpaceMemberRole,
 ) error {
-	if !IsElevatedSpaceMemberRole(grantedRole) {
+	if !IsAuthorityConferringSpaceMemberRole(grantedRole) {
 		return nil
 	}
 	if inviterUserID == "" {
 		return fmt.Errorf(
-			"%w: invite grants elevated space member role %q but records no inviter",
+			"%w: invite grants authority-conferring space member role %q but records no inviter",
 			facade.ErrForbidden, grantedRole)
 	}
 	_, inviterBrief := session.GetContactBriefByUserID(inviterUserID)
 	if inviterBrief == nil {
 		return fmt.Errorf(
-			"%w: invite grants elevated space member role %q but its inviter is no longer a contact of this space",
+			"%w: invite grants authority-conferring space member role %q but its inviter is no longer a contact of this space",
 			facade.ErrForbidden, grantedRole)
 	}
 	if !HasElevatedSpaceMemberRole(inviterBrief.Roles) {
 		return fmt.Errorf(
-			"%w: invite grants elevated space member role %q but its inviter is not a space owner, admin or creator",
+			"%w: invite grants authority-conferring space member role %q but its inviter is not a space owner, admin or creator",
 			facade.ErrForbidden, grantedRole)
 	}
 	return nil
