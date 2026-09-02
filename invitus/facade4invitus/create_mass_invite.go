@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/strongo/validation"
 )
 
 // CreateMassInviteRequest parameters for creating a mass invite
@@ -15,46 +19,98 @@ type CreateMassInviteRequest struct {
 	Invite dbo4invitus.InviteDbo `json:"invite"`
 }
 
-// Validate validates parameters for creating a mass invite
+// Validate validates parameters for creating a mass invite.
+//
+// The type check is what keeps this endpoint a MASS-invite endpoint. The
+// request body is a whole dbo4invitus.InviteDbo, so without it a caller could
+// post a body shaped as a PERSONAL invite -- into any space, granting any role,
+// with any fromUserID -- and it would be written into the very same "invites"
+// collection that ClaimPersonalInvite reads from, becoming a claimable
+// capability. See CreateMassInvite for the rest of the server-owned fields.
 func (request *CreateMassInviteRequest) Validate() error {
+	if request.Invite.Type != dbo4invitus.InviteTypeMass {
+		return validation.NewErrBadRequestFieldValue("invite.type",
+			fmt.Sprintf("this endpoint creates mass invites only, got: %q", request.Invite.Type))
+	}
+	if request.Invite.SpaceID == "" {
+		return validation.NewErrRequestIsMissingRequiredField("invite.spaceID")
+	}
 	return request.Invite.Validate()
 }
 
 // CreateMassInvite creates a mass invite
-func CreateMassInvite(ctx facade.ContextWithUser, request CreateMassInviteRequest) (response CreateInviteResponse, err error) {
-	if err = request.Validate(); err != nil {
-		err = fmt.Errorf("invalid request: %w", err)
-		return
-	}
-	userCtx := ctx.User()
-	if userCtx == nil || userCtx.GetUserID() == "" {
-		err = errors.New("user context is required")
-		return
-	}
+func CreateMassInvite(
+	ctx facade.ContextWithUser,
+	request CreateMassInviteRequest,
+	getRemoteClientInfo func() dbmodels.RemoteClientInfo,
+) (response CreateInviteResponse, err error) {
 	service, err := serviceFromContext(ctx)
 	if err != nil {
 		return
 	}
-	return service.createMassInvite(ctx, request)
+	return service.CreateMassInvite(ctx, request, getRemoteClientInfo)
 }
 
-func (s *Service) CreateMassInvite(ctx facade.ContextWithUser, request CreateMassInviteRequest) (response CreateInviteResponse, err error) {
-	if err = request.Validate(); err != nil {
-		return response, fmt.Errorf("invalid request: %w", err)
-	}
+func (s *Service) CreateMassInvite(
+	ctx facade.ContextWithUser,
+	request CreateMassInviteRequest,
+	getRemoteClientInfo func() dbmodels.RemoteClientInfo,
+) (response CreateInviteResponse, err error) {
 	userCtx := ctx.User()
 	if userCtx == nil || userCtx.GetUserID() == "" {
 		return response, errors.New("user context is required")
 	}
-	return s.createMassInvite(ctx, request)
-}
+	if s.contactusAccess == nil {
+		return response, errors.New("facade4invitus: contactus access is not registered")
+	}
+	uid := userCtx.GetUserID()
 
-func (s *Service) createMassInvite(ctx facade.ContextWithUser, request CreateMassInviteRequest) (response CreateInviteResponse, err error) {
-	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
-		response, err = createMassInviteTx(ctx, tx, request)
-		return
-	})
-	return
+	// Server-owned identity fields are overwritten BEFORE validation, so a
+	// spoofed fromUserID cannot be attributed to another user and a forged
+	// client info cannot be stored. Validate() then runs over what will
+	// actually be written (it also cross-checks From.UserID == FromUserID).
+	request.Invite.FromUserID = uid
+	request.Invite.From.UserID = uid
+	if getRemoteClientInfo != nil {
+		request.Invite.Created.Client = getRemoteClientInfo()
+	} else {
+		request.Invite.Created.Client = dbmodels.RemoteClientInfo{}
+	}
+	if request.Invite.CreatedAt.IsZero() {
+		request.Invite.CreatedAt = time.Now()
+	}
+
+	if err = request.Validate(); err != nil {
+		return response, fmt.Errorf("invalid request: %w", err)
+	}
+
+	// Run inside a contactus SPACE transaction rather than a bare DB
+	// transaction. This is what enforces that the caller actually belongs to
+	// request.Invite.SpaceID (dal4spaceus.authorizeSpaceAccess) -- previously
+	// this endpoint wrote into ANY space with no membership check at all -- and
+	// it is also what makes the caller's own roles available for the role cap
+	// below.
+	err = s.contactusAccess.RunSpaceContactsTx(ctx, dto4spaceus.SpaceRequest{SpaceID: request.Invite.SpaceID},
+		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session SpaceContactsSession) error {
+			if err := session.GetRecords(ctx, tx); err != nil {
+				return err
+			}
+			_, callerBrief := session.GetContactBriefByUserID(uid)
+			if callerBrief == nil {
+				return fmt.Errorf(
+					"%w: current user does not belong to the space: user={id=%s}, space={id=%s}",
+					facade.ErrForbidden, uid, request.Invite.SpaceID)
+			}
+			// Same cap as the personal-invite route: a mass invite grants its
+			// MemberRole to every claimant, so it must not be a cheaper way to
+			// hand out an elevated role.
+			if err := validateGrantableMemberRole(callerBrief, request.Invite.MemberRole); err != nil {
+				return err
+			}
+			response, err = createMassInviteTx(ctx, tx, request)
+			return err
+		})
+	return response, err
 }
 
 func createMassInviteTx(

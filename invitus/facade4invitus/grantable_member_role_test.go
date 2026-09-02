@@ -19,6 +19,14 @@ import (
 	"github.com/strongo/strongoapp/with"
 )
 
+// briefWithUserAndRoles builds a contact brief that is linked to a user, so a
+// session double can resolve it via GetContactBriefByUserID.
+func briefWithUserAndRoles(userID string, roles ...const4contactus.SpaceMemberRole) *briefs4contactus.ContactBrief {
+	brief := briefWithRoles(roles...)
+	brief.UserID = userID
+	return brief
+}
+
 func briefWithRoles(roles ...const4contactus.SpaceMemberRole) *briefs4contactus.ContactBrief {
 	return &briefs4contactus.ContactBrief{
 		RolesField: with.RolesField{Roles: roles},
@@ -67,8 +75,8 @@ func TestValidateGrantableMemberRole(t *testing.T) {
 		} {
 			err := validateGrantableMemberRole(member, role)
 			require.Error(t, err, "an ordinary member must not be able to grant %q", role)
-			assert.ErrorIs(t, err, facade.ErrUnauthorized,
-				"refusal must be an authorization error, so the route answers 403 not 500")
+			assert.ErrorIs(t, err, facade.ErrForbidden,
+				"refusal must wrap ErrForbidden: sneat-go-core maps it to 403, while ErrUnauthorized maps to 401 and signs SPAs out")
 			assert.Contains(t, err.Error(), role, "the error should name the refused role")
 		}
 	})
@@ -185,7 +193,7 @@ func TestCreateOrReuseInviteToContactCapsGrantedRole(t *testing.T) {
 		service := newService(const4contactus.SpaceMemberRoleMember)
 		_, err := service.CreateOrReuseInviteToContact(ctx, newRequest(const4contactus.SpaceMemberRoleOwner), remoteClient)
 		require.Error(t, err)
-		require.ErrorIs(t, err, facade.ErrUnauthorized)
+		require.ErrorIs(t, err, facade.ErrForbidden)
 		require.Contains(t, err.Error(), const4contactus.SpaceMemberRoleOwner)
 	})
 
@@ -215,5 +223,253 @@ func TestCreateOrReuseInviteToContactCapsGrantedRole(t *testing.T) {
 		require.PanicsWithValue(t, "not implemented", func() {
 			_, _ = service.CreateOrReuseInviteToContact(ctx, newRequest(""), remoteClient)
 		}, "today's universal path (no memberRole) must be untouched by the cap")
+	})
+}
+
+// TestIsReusableForRequestedRole closes review finding 3.
+//
+// Capping the REQUESTED role is not enough on its own. The reuse branch of
+// createOrReuseInviteToContact looks an existing invite up by
+// (to-contact, channel, inviter userID) and, if reusable, returns it WHOLESALE:
+// request.MemberRole is discarded and the STORED grant is what the invitee will
+// receive on claim. So the value the cap validated is thrown away, and the
+// value actually handed out was never checked against this request at all.
+func TestIsReusableForRequestedRole(t *testing.T) {
+	owner := briefWithRoles(const4contactus.SpaceMemberRoleMember, const4contactus.SpaceMemberRoleOwner)
+	member := briefWithRoles(const4contactus.SpaceMemberRoleMember)
+
+	t.Run("refused: a demoted owner must not be handed back their stored owner invite", func(t *testing.T) {
+		// The time-of-check gap. This inviter minted memberRole="owner" while
+		// they WERE an owner; they have since been demoted to a plain member.
+		// Asking for an ordinary invite (memberRole unset -- today's universal
+		// request shape, which sails past the creation-side cap because an
+		// empty role is always grantable) must not hand back the stored
+		// owner-granting invite together with its pin.
+		assert.False(t, isReusableForRequestedRole(member, const4contactus.SpaceMemberRoleOwner, ""),
+			"a stored owner grant must never be reused for a request that did not ask for it")
+		assert.False(t, isReusableForRequestedRole(member, const4contactus.SpaceMemberRoleOwner, const4contactus.SpaceMemberRoleCustomer))
+		assert.False(t, isReusableForRequestedRole(member, const4contactus.SpaceMemberRoleAdmin, ""))
+	})
+
+	t.Run("refused: a customer request must not be satisfied by a member invite", func(t *testing.T) {
+		// The PR #186 regression, with no demotion involved at all. Once
+		// frontends start sending memberRole="customer" (which is what the pin
+		// bump enables), a pre-existing reusable link invite for the same
+		// contact would silently win and grant "member" + space.userIDs --
+		// exactly the founder ruling's "customer, never member".
+		assert.False(t, isReusableForRequestedRole(member, const4contactus.SpaceMemberRoleMember, const4contactus.SpaceMemberRoleCustomer),
+			"a stored member grant must not satisfy a customer request")
+		assert.False(t, isReusableForRequestedRole(member, "", const4contactus.SpaceMemberRoleCustomer),
+			"an unspecified stored grant resolves to member on claim, so it must not satisfy a customer request either")
+		// ...and symmetrically, a stored customer invite must not satisfy a
+		// request that asked for ordinary membership.
+		assert.False(t, isReusableForRequestedRole(member, const4contactus.SpaceMemberRoleCustomer, const4contactus.SpaceMemberRoleMember))
+	})
+
+	t.Run("allowed: the stored grant matches the request and still passes the cap", func(t *testing.T) {
+		assert.True(t, isReusableForRequestedRole(member, "", ""),
+			"today's universal path -- no memberRole stored, none requested -- must keep reusing invites")
+		assert.True(t, isReusableForRequestedRole(member, const4contactus.SpaceMemberRoleCustomer, const4contactus.SpaceMemberRoleCustomer))
+		assert.True(t, isReusableForRequestedRole(owner, const4contactus.SpaceMemberRoleOwner, const4contactus.SpaceMemberRoleOwner))
+	})
+
+	t.Run("defence in depth: an equal-but-no-longer-grantable stored role is refused", func(t *testing.T) {
+		// Unreachable through createOrReuseInviteToContact today, because the
+		// requested role is capped BEFORE reuse and an equal stored role would
+		// therefore have been refused there first. Asserted anyway so that the
+		// day the creation-side cap moves, weakens or is reordered, reuse does
+		// not silently become the escalation path.
+		assert.False(t, isReusableForRequestedRole(member, const4contactus.SpaceMemberRoleOwner, const4contactus.SpaceMemberRoleOwner),
+			"an ordinary member must not be handed back an owner-granting invite even when they ask for one")
+		assert.False(t, isReusableForRequestedRole(nil, const4contactus.SpaceMemberRoleCustomer, const4contactus.SpaceMemberRoleCustomer),
+			"a caller with no contact brief in the space must not reuse anything role-bearing")
+	})
+}
+
+// TestValidateClaimedMemberRoleStillGrantable closes review finding 4a.
+//
+// The creation-side cap cannot reach invites that already exist:
+// InviteContactRequest.MemberRole has been accepted verbatim since tag v0.63.0
+// and the deployed pin carries it, so the uncapped window is open in
+// production right now. ClaimPersonalInvite used the stored grant as-is
+// (grantedRole := response.Invite.Data.MemberRole), which made every
+// already-minted memberRole:"owner" invite a valid, claimable capability
+// forever. Demoting the inviter is the same problem from the other direction.
+func TestValidateClaimedMemberRoleStillGrantable(t *testing.T) {
+	const (
+		inviterUID = "inviter-uid"
+		otherUID   = "someone-else-uid"
+	)
+	newSession := func(inviterRoles ...const4contactus.SpaceMemberRole) *fakeSpaceContactsSession {
+		session := &fakeSpaceContactsSession{
+			space: dbo4spaceus.NewSpaceEntryWithDbo("space1", &dbo4spaceus.SpaceDbo{
+				SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeGroup, Title: "A venue"},
+			}),
+		}
+		if len(inviterRoles) > 0 {
+			session.AddContact("inviter-contact", briefWithUserAndRoles(inviterUID, inviterRoles...))
+		}
+		return session
+	}
+
+	t.Run("refused: a stored elevated grant from an inviter who is no longer elevated", func(t *testing.T) {
+		for _, grantedRole := range ElevatedSpaceMemberRoles {
+			session := newSession(const4contactus.SpaceMemberRoleMember)
+			err := validateClaimedMemberRoleStillGrantable(session, inviterUID, grantedRole)
+			require.Error(t, err, "a demoted inviter's stored %q grant must not be claimable", grantedRole)
+			assert.ErrorIs(t, err, facade.ErrForbidden,
+				"refusal must wrap ErrForbidden so the route answers 403, not 401 (which signs SPAs out) or 500")
+			assert.Contains(t, err.Error(), grantedRole, "the error should name the refused role")
+		}
+	})
+
+	t.Run("refused: the inviter is no longer a contact of the space at all", func(t *testing.T) {
+		session := newSession() // no contacts: the inviter was removed
+		err := validateClaimedMemberRoleStillGrantable(session, inviterUID, const4contactus.SpaceMemberRoleOwner)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+	})
+
+	t.Run("refused: an elevated grant that records no inviter", func(t *testing.T) {
+		// Nothing to re-derive the authority from, so it fails closed. This is
+		// also the shape the unhardened create_mass_invite could mint.
+		session := newSession(const4contactus.SpaceMemberRoleOwner)
+		err := validateClaimedMemberRoleStillGrantable(session, "", const4contactus.SpaceMemberRoleOwner)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+	})
+
+	t.Run("allowed: the inviter still holds an elevated role", func(t *testing.T) {
+		for _, inviterRole := range ElevatedRoleGrantors {
+			session := newSession(const4contactus.SpaceMemberRoleMember, inviterRole)
+			require.NoError(t,
+				validateClaimedMemberRoleStillGrantable(session, inviterUID, const4contactus.SpaceMemberRoleAdmin),
+				"an inviter holding %q may still hand out an elevated grant", inviterRole)
+		}
+	})
+
+	t.Run("unaffected: non-elevated grants are decided before the inviter is consulted", func(t *testing.T) {
+		// Deliberately NOT failed closed: these cannot escalate, and refusing
+		// them here would break pending invites for no security gain. Note the
+		// session has no contacts at all and the inviter uid is unknown to it.
+		session := newSession()
+		for _, grantedRole := range []const4contactus.SpaceMemberRole{
+			const4contactus.SpaceMemberRoleMember,
+			const4contactus.SpaceMemberRoleCustomer,
+			const4contactus.SpaceMemberRoleContributor,
+			const4contactus.SpaceMemberRoleSpectator,
+			"some-product-specific-role",
+			"",
+		} {
+			require.NoError(t, validateClaimedMemberRoleStillGrantable(session, otherUID, grantedRole),
+				"a non-elevated stored grant (%q) must keep claiming exactly as before", grantedRole)
+		}
+	})
+}
+
+// TestValidateSpaceMemberRoleWrite closes review finding 2's policy half: the
+// shared table that contactus's update_contact calls, so the invite cap and
+// the direct contact-role edit cannot drift apart.
+//
+// The cap reads the caller's roles from the contactus space-module brief
+// (contacts.<id>.roles). That exact field is writable by the caller through
+// POST /v0/contactus/update_contact, whose only authorisation is space
+// membership -- no allow-list, no authority check, no "is this my own
+// contact?" test. So before this gate the invite cap was one HTTP call deep:
+// add "owner" to your own contact, then mint an owner-granting invite.
+func TestValidateSpaceMemberRoleWrite(t *testing.T) {
+	var (
+		member = []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember}
+		owner  = []const4contactus.SpaceMemberRole{
+			const4contactus.SpaceMemberRoleMember, const4contactus.SpaceMemberRoleOwner}
+		contributor = []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleContributor}
+	)
+	const (
+		self  = true
+		other = false
+	)
+	add := func(roles ...const4contactus.SpaceMemberRole) []const4contactus.SpaceMemberRole { return roles }
+
+	t.Run("refused: self-elevation, for everyone including an owner", func(t *testing.T) {
+		// The escalation the review reproduced:
+		// {"contactID":"<own>","roles":{"add":["owner"]}}.
+		for _, role := range ElevatedSpaceMemberRoles {
+			err := ValidateSpaceMemberRoleWrite(member, self, add(role), nil)
+			require.Error(t, err, "a member must not add %q to their own contact", role)
+			assert.ErrorIs(t, err, facade.ErrForbidden)
+			assert.ErrorIs(t, err, ErrCannotElevateOwnContact)
+
+			// ...and an owner is refused too. They gain nothing from the write,
+			// and the rule stays one line of reasoning instead of two.
+			assert.ErrorIs(t, ValidateSpaceMemberRoleWrite(owner, self, add(role), nil),
+				ErrCannotElevateOwnContact,
+				"self-elevation is refused regardless of the caller's own authority")
+		}
+	})
+
+	t.Run("refused: a non-elevated caller writing an elevated role onto someone else", func(t *testing.T) {
+		for _, callerRoles := range [][]const4contactus.SpaceMemberRole{member, contributor, nil} {
+			err := ValidateSpaceMemberRoleWrite(callerRoles, other, add(const4contactus.SpaceMemberRoleAdmin), nil)
+			require.Error(t, err)
+			assert.ErrorIs(t, err, facade.ErrForbidden)
+			assert.NotErrorIs(t, err, ErrCannotElevateOwnContact,
+				"promoting someone else is a missing-authority refusal, not a self-elevation one")
+		}
+	})
+
+	t.Run("refused: a non-elevated caller REMOVING an elevated role", func(t *testing.T) {
+		// The same hole from the other side: an ordinary member stripping
+		// "owner" off the founder is a hostile takeover, not an edit.
+		err := ValidateSpaceMemberRoleWrite(member, other, nil, add(const4contactus.SpaceMemberRoleOwner))
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+	})
+
+	t.Run("allowed: an owner promotes someone else", func(t *testing.T) {
+		require.NoError(t, ValidateSpaceMemberRoleWrite(owner, other, add(const4contactus.SpaceMemberRoleAdmin), nil))
+		require.NoError(t, ValidateSpaceMemberRoleWrite(owner, other, add(const4contactus.SpaceMemberRoleOwner), nil))
+		require.NoError(t, ValidateSpaceMemberRoleWrite(owner, other, nil, add(const4contactus.SpaceMemberRoleOwner)),
+			"an owner may demote another owner")
+	})
+
+	t.Run("allowed: an owner steps down from their own contact", func(t *testing.T) {
+		require.NoError(t, ValidateSpaceMemberRoleWrite(owner, self, nil, add(const4contactus.SpaceMemberRoleOwner)),
+			"self-REMOVAL is not elevation and stays allowed for an already-elevated caller")
+	})
+
+	t.Run("unaffected: the ordinary vocabulary stays writable by any member", func(t *testing.T) {
+		// This is the compatibility contract. Failing closed here -- as the
+		// INVITE cap deliberately does -- would break live features, including
+		// the schoolus stream's group membership, which rides the same roles
+		// array under a reserved "group:" prefix.
+		for _, role := range []const4contactus.SpaceMemberRole{
+			const4contactus.SpaceMemberRoleMember,
+			const4contactus.SpaceMemberRoleCustomer,
+			const4contactus.SpaceMemberRoleContributor,
+			const4contactus.SpaceMemberRoleSpectator,
+			const4contactus.SpaceMemberRoleAdult,
+			const4contactus.SpaceMemberRoleChild,
+			const4contactus.SpaceMemberRoleExMember,
+			"group:7a",
+			"some-product-specific-role",
+		} {
+			require.NoError(t, ValidateSpaceMemberRoleWrite(member, other, add(role), nil),
+				"a member must still be able to write %q to another contact", role)
+			require.NoError(t, ValidateSpaceMemberRoleWrite(member, self, add(role), nil),
+				"a member must still be able to write %q to their OWN contact", role)
+			require.NoError(t, ValidateSpaceMemberRoleWrite(member, other, nil, add(role)),
+				"a member must still be able to remove %q", role)
+		}
+		require.NoError(t, ValidateSpaceMemberRoleWrite(nil, self, nil, nil),
+			"an empty request is decided before the caller is consulted")
+	})
+
+	t.Run("a mixed request is judged by its elevated part", func(t *testing.T) {
+		// Smuggling an elevated role in alongside ordinary ones must not slip
+		// past: the whole write is refused, not partially applied.
+		err := ValidateSpaceMemberRoleWrite(member, self,
+			add(const4contactus.SpaceMemberRoleMember, "group:7a", const4contactus.SpaceMemberRoleOwner), nil)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrCannotElevateOwnContact)
 	})
 }

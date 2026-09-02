@@ -14,11 +14,13 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/require"
+	"github.com/strongo/strongoapp/with"
 	"go.uber.org/mock/gomock"
 )
 
@@ -160,6 +162,9 @@ type fakeRetryingContactSession struct {
 	// create-new branch when empty, or the reuse-existing branch when set to
 	// an invite ID a concurrent request has (supposedly) already created.
 	existingInviteBriefID string
+	// deletedInviteBriefs records the invite briefs the flow revoked, so a
+	// test can tell "reused as-is" from "refused and replaced".
+	deletedInviteBriefs []string
 }
 
 func (f *fakeRetryingContactSession) Space() dbo4spaceus.SpaceEntry { return f.space }
@@ -208,7 +213,9 @@ func (f *fakeRetryingContactSession) GetContactInviteBriefByChannelAndInviterUse
 	return f.existingInviteBriefID
 }
 
-func (f *fakeRetryingContactSession) AppendContactDeleteInviteBrief(string) {}
+func (f *fakeRetryingContactSession) AppendContactDeleteInviteBrief(inviteID string) {
+	f.deletedInviteBriefs = append(f.deletedInviteBriefs, inviteID)
+}
 
 func (f *fakeRetryingContactSession) AppendContactAddInviteBrief(string, string, dbo4invitus.InviteChannel, time.Time) {
 }
@@ -378,4 +385,199 @@ func TestCreateOrReuseInviteToContact_ResetsCreatedFlagPerRetryAttempt(t *testin
 		"BUG: an invite notification was sent for an invite this attempt did not create -- "+
 			"the 'created' flag leaked across the retried transaction attempt")
 	require.NoError(t, err)
+}
+
+// fakeOneShotContactusAccess runs the createOrReuseInviteToContact worker
+// exactly once, against a caller-supplied transaction and session. Unlike
+// fakeRetryingContactusAccess above it simulates no retry: these tests are
+// about which BRANCH the worker takes, not about state leaking between
+// attempts.
+type fakeOneShotContactusAccess struct {
+	tx      dal.ReadwriteTransaction
+	session ContactSession
+}
+
+func (f *fakeOneShotContactusAccess) RunSpaceContactsTx(
+	facade.ContextWithUser, dto4spaceus.SpaceRequest,
+	func(facade.ContextWithUser, dal.ReadwriteTransaction, SpaceContactsSession) error,
+) error {
+	panic("not implemented: not exercised by TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole")
+}
+
+func (f *fakeOneShotContactusAccess) RunReadonlySpaceContactsTx(
+	context.Context, facade.UserContext, dto4spaceus.SpaceRequest,
+	func(context.Context, dal.ReadTransaction, SpaceContactsSession) error,
+) error {
+	panic("not implemented: not exercised by TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole")
+}
+
+func (f *fakeOneShotContactusAccess) RunContactTx(
+	ctx facade.ContextWithUser,
+	_ ContactRequest,
+	worker func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session ContactSession) error,
+) error {
+	return worker(ctx, f.tx, f.session)
+}
+
+func (f *fakeOneShotContactusAccess) GetSpaceMemberContactBrief(
+	context.Context, dal.ReadSession, coretypes.SpaceID, string,
+) (*briefs4contactus.ContactBrief, error) {
+	panic("not implemented: not exercised by TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole")
+}
+
+// TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole drives review
+// finding 3 through the LIVE request path, not just the helper.
+//
+// The reuse branch hands the caller an EXISTING invite wholesale -- id and pin
+// -- and discards request.MemberRole. The creation-side cap validated a value
+// that is then thrown away, so what the invitee actually gets on claim is the
+// STORED grant, which this request never saw. Reuse must therefore be refused
+// whenever the stored grant is not what this request asked for; the stale
+// invite is revoked (its contact brief deleted) and a fresh one minted.
+func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
+	const (
+		spaceID          = coretypes.SpaceID("venue1")
+		inviterUserID    = "inviteruser"
+		inviterContactID = "invitercontact"
+		inviteeContactID = "inviteecontact"
+		existingInviteID = "existinginvite1"
+	)
+
+	tests := []struct {
+		name string
+		// inviterRoles are the roles the inviter holds NOW.
+		inviterRoles []const4contactus.SpaceMemberRole
+		// storedRole is the memberRole on the invite already on file.
+		storedRole string
+		// requestedRole is what this request asks for.
+		requestedRole string
+		wantReuse     bool
+	}{
+		{
+			// The time-of-check gap: minted while an owner, demoted since. The
+			// request asks for nothing (today's universal shape), so the
+			// creation-side cap lets it through -- and the stored owner invite
+			// plus its pin used to come straight back.
+			name:          "demoted owner must not be handed back the stored owner invite",
+			inviterRoles:  []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember},
+			storedRole:    const4contactus.SpaceMemberRoleOwner,
+			requestedRole: "",
+		},
+		{
+			// The PR #186 regression with no demotion at all: a pre-existing
+			// reusable link invite silently wins and grants member +
+			// space.userIDs, against the founder ruling of 2026-08-19.
+			name:          "customer request must not be satisfied by a stored member invite",
+			inviterRoles:  []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember},
+			storedRole:    const4contactus.SpaceMemberRoleMember,
+			requestedRole: const4contactus.SpaceMemberRoleCustomer,
+		},
+		{
+			// Same regression, and the far likelier shape in production: every
+			// invite minted before MemberRole existed stores "", which
+			// ClaimPersonalInvite resolves to member.
+			name:          "customer request must not be satisfied by a legacy role-less invite",
+			inviterRoles:  []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember},
+			storedRole:    "",
+			requestedRole: const4contactus.SpaceMemberRoleCustomer,
+		},
+		{
+			name:          "today's universal path still reuses",
+			inviterRoles:  []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember},
+			storedRole:    "",
+			requestedRole: "",
+			wantReuse:     true,
+		},
+		{
+			name:          "a matching customer grant still reuses",
+			inviterRoles:  []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember},
+			storedRole:    const4contactus.SpaceMemberRoleCustomer,
+			requestedRole: const4contactus.SpaceMemberRoleCustomer,
+			wantReuse:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
+				SpaceBrief: dbo4spaceus.SpaceBrief{
+					Type:   coretypes.SpaceTypeGroup,
+					Title:  "A venue",
+					Status: dbmodels.StatusActive,
+				},
+			})
+			session := &fakeRetryingContactSession{
+				space: space,
+				contacts: map[string]*briefs4contactus.ContactBrief{
+					inviterContactID: {
+						Title:      "Inviter",
+						WithUserID: dbmodels.WithUserID{UserID: inviterUserID},
+						RolesField: with.RolesField{Roles: tt.inviterRoles},
+					},
+					inviteeContactID: {Title: "Invitee"},
+				},
+				existingInviteBriefID: existingInviteID,
+			}
+
+			ctrl := gomock.NewController(t)
+			tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+			// The reuse branch always LOADS the stored invite first.
+			tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, rec record.Record) error {
+					invite := rec.Data().(*dbo4invitus.InviteDbo)
+					invite.Status = dbo4invitus.InviteStatusPending
+					invite.MemberRole = tt.storedRole
+					rec.SetError(nil)
+					return nil
+				})
+			var inserted int
+			if !tt.wantReuse {
+				// Refusing reuse must MINT a replacement, not just fail.
+				tx.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(
+					func(context.Context, record.Record, ...dal.InsertOption) error {
+						inserted++
+						return nil
+					})
+			}
+
+			service := NewService(
+				sneatcoretesting.NewMemoryDB(),
+				WithContactusAccess(&fakeOneShotContactusAccess{tx: tx, session: session}),
+			)
+			ctx := facade.NewContextWithUserID(context.Background(), inviterUserID)
+			request := InviteContactRequest{
+				ContactRequest: ContactRequest{
+					SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+					ContactID:    inviteeContactID,
+				},
+				To: dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{
+					Channel:   "link",
+					ContactID: inviteeContactID,
+				}},
+				MemberRole: tt.requestedRole,
+			}
+
+			resp, err := service.CreateOrReuseInviteToContact(ctx, request, func() dbmodels.RemoteClientInfo {
+				return dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}
+			})
+			require.NoError(t, err)
+
+			if tt.wantReuse {
+				require.Equal(t, existingInviteID, resp.Invite.ID,
+					"an invite whose stored grant matches the request must still be reused")
+				require.Empty(t, session.deletedInviteBriefs, "nothing should have been revoked")
+				require.Zero(t, inserted, "no replacement invite should have been minted")
+				return
+			}
+
+			require.NotEqual(t, existingInviteID, resp.Invite.ID,
+				"BUG: the stored invite (memberRole=%q) was handed back for a request asking for %q",
+				tt.storedRole, tt.requestedRole)
+			require.Equal(t, 1, inserted, "a replacement invite must be minted")
+			require.Contains(t, session.deletedInviteBriefs, existingInviteID,
+				"the stale invite's contact brief must be revoked, not left claimable alongside the new one")
+			require.Equal(t, tt.requestedRole, resp.Invite.Data.MemberRole,
+				"the freshly minted invite must grant exactly what this request asked for")
+		})
+	}
 }
