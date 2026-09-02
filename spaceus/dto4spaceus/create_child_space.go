@@ -30,6 +30,12 @@ func (request *CreateChildSpaceRequest) Validate() error {
 	if strings.TrimSpace(string(request.SpaceID)) == "" {
 		return validation.NewErrRequestIsMissingRequiredField("spaceID")
 	}
+	// This DTO carries its own SpaceID instead of embedding SpaceRequest, so
+	// it does not inherit that type's charset check -- but it reaches the same
+	// panicking coretypes.NewSpaceKey. See validateSpaceIDField.
+	if err := validateSpaceIDField(request.SpaceID); err != nil {
+		return err
+	}
 	if strings.TrimSpace(request.Title) == "" {
 		return validation.NewErrRequestIsMissingRequiredField("title")
 	}
