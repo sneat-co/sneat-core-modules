@@ -89,6 +89,40 @@ see. Four rules, each of them a test:
 but nothing stores a fee or a document, so the port denies them — *before* any
 subject is resolved, so the refusal discloses nothing.
 
+## The mint
+
+`WindowMinter` is the one place a window comes into existence, and its
+`AccessAuthority` is a **required constructor parameter**, not a docstring. Two
+checks, both of them tests:
+
+1. **Host side** — the acting user must currently hold `owner` on the host Space.
+   The school grants the window, so the school must be asking.
+2. **Home side** — the *holder* must be a member of `homeSpaceID`, read inside the
+   mint's own transaction. This is what makes WINDOW-MODEL §3's *"the holder's
+   own Space"* true rather than aspirational. Without it, a holder naming an
+   arbitrary Space id gets a mirror written there, an edge written there, and —
+   once the projector ships — a child's timetable projected into a Space nobody
+   involved has any relationship with. `homeSpaceID` is destined to be
+   client-supplied on the claim path, so this is not hypothetical.
+
+**Record, mirror and edge commit in ONE transaction.** Every read is hoisted
+above every write, which works because `SpaceLinkFacade.ApplyTx` does all of its
+own reads before any of its own writes, so calling it before this module's writes
+keeps the whole transaction read-before-write:
+
+```
+R  window record · mirror · home Space record
+R  both linkage records   (inside ApplyTx)
+W  both linkage records   (inside ApplyTx)
+W  window record · mirror
+```
+
+The edge is authorized against the record the transaction already holds
+(`preparedWindowSpaceLinkAuthorizer`, unexported, constructed only by the mint) —
+the same read-is-a-precondition-of-the-write shape `GrantMirrorSync` uses. There
+is no partial state to converge: a role-pair collision on the two Spaces aborts
+the whole mint rather than leaving a live grant whose edge can never be applied.
+
 ## The Space edge
 
 The school-Space ↔ home-Space edge reuses `linkage`'s `SpaceLinkFacade`, which
@@ -99,3 +133,20 @@ and windowus constructs **its own facade instance** rather than swapping the
 authorizer on the shared one, because that instance backs the public route
 `POST /linkage/apply_space_link` and swapping it would hand the window path's
 rules to every caller of that route. `linkage/api4linkage` carries the test.
+
+**The `windowHost` / `windowHome` role pair is reserved in `linkage` itself**
+(`const4linkage.ReservedSpaceLinkRoles`), and the Core authorizer refuses it
+before it looks at owner roles. Otherwise a caller who happens to own two Spaces
+could mint a windowus-looking edge through the public route with no window record
+behind it.
+
+> **The edge is never authority. Only the record is.** The edge says two Spaces
+> are connected; every read path goes through the authority port, which consults
+> the window record. A consumer that treats the presence of a `windowHost` edge
+> as evidence of a grant has misread this module.
+
+**Known ceiling, inherited not invented:** `SpaceLinkFacade` stores every edge of
+a Space in the single document `spaces/{S}/ext/linkage` (~289 bytes per edge, so
+Firestore's 1 MiB limit lands at roughly 3,600 families), and every mint is a
+read-modify-write on it. That is a property of the ratified reuse decision, not
+of this module; it is recorded as a named follow-up in the plan.

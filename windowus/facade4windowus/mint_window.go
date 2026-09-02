@@ -9,13 +9,25 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-core-modules/linkage/facade4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/windowus/const4windowus"
 	"github.com/sneat-co/sneat-core-modules/windowus/dal4windowus"
 	"github.com/sneat-co/sneat-core-modules/windowus/dbo4windowus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/validation"
 )
+
+// ErrHomeSpaceIsNotTheHolders refuses a window whose projection target is not a
+// Space the holder actually belongs to. It is uniform: a home Space that does
+// not exist, one that is malformed on disk, and one that simply does not list
+// the holder all answer identically, so the refusal discloses nothing about
+// which Space ids exist.
+var ErrHomeSpaceIsNotTheHolders = fmt.Errorf(
+	"%w: the home space is not a space the holder belongs to", facade.ErrForbidden)
 
 // MintWindowRequest is a host-side decision to grant one window. It is a
 // SERVER-side command: every field is supplied by a flow that already has
@@ -71,18 +83,73 @@ type MintWindowResult struct {
 	Window *dbo4windowus.WindowDbo
 }
 
-// MintWindow is THE place a window comes into existence, and it is deliberately
-// RELATION-AGNOSTIC: every path that creates a window goes through here,
-// including the ones that arrive later with a parent or guardian relation.
+// windowGrantHostRoles is the canonical Core Space role a caller must hold on
+// the HOST Space to grant a window.
+//
+// "owner" is deliberately the narrowest choice available. Granting one adult the
+// right to see one child's school data is a disclosure decision about a minor --
+// closer to competios decision 0009's "membership changes and other critical
+// settings" than to day-to-day content -- and wave 1 has no caller at all, so
+// starting narrow costs nothing and widening it later is a deliberate,
+// reviewable act rather than a silent one.
+var windowGrantHostRoles = []string{const4contactus.SpaceMemberRoleOwner}
+
+// WindowMinter is THE place a window comes into existence, and it is
+// deliberately RELATION-AGNOSTIC: every path that creates a window goes through
+// here, including the ones that arrive later with a parent or guardian relation.
 // Resolving such a relation from contact edges is separate work; minting one is
 // not, and putting the mint downstream of that work produced a deadlock where
 // nothing could be built first.
 //
+// # AUTHORITY IS A CONSTRUCTOR PARAMETER, NOT A DOCSTRING
+//
+// An earlier revision of this file carried its whole authority guarantee as
+// prose -- "every field is supplied by a flow that already has host authority"
+// -- and checked only that SOME user was signed in. A review proved the
+// consequence by minting as a complete stranger and aiming the resulting mirror
+// and Space edge at an unrelated Space. `create_mass_invite` is this fleet's own
+// precedent for that exact shape.
+//
+// So the AccessAuthority is a REQUIRED constructor parameter: a call site
+// cannot omit the check, because it cannot build the minter without one.
+type WindowMinter struct {
+	access contract4spaceus.AccessAuthority
+}
+
+// NewWindowMinter wires the mint to Core's current-state Space access reader.
+// Callers should normally pass facade4spaceus.NewCurrentSpaceAccessAuthority().
+// It panics on nil for the same reason NewSpaceLinkOwnerAuthorizer does: a
+// missing authority must be a startup failure, never a silently unguarded write
+// path.
+func NewWindowMinter(access contract4spaceus.AccessAuthority) WindowMinter {
+	if access == nil {
+		panic("facade4windowus.NewWindowMinter: access authority is nil")
+	}
+	return WindowMinter{access: access}
+}
+
+// Mint creates (or idempotently re-confirms) one window.
+//
+// # THE TWO AUTHORITY CHECKS
+//
+//  1. HOST side: the acting user must currently hold an owner role on
+//     HostSpaceID. The school grants the window, so the school must be asking.
+//  2. HOME side: the HOLDER must be a member of HomeSpaceID. This is the check
+//     that makes WINDOW-MODEL §3's "the holder's own Space" true rather than
+//     aspirational. Without it, a holder naming an arbitrary Space id gets a
+//     mirror written there, an edge written there, and -- once the projector
+//     ships -- a child's timetable projected into a Space nobody involved has
+//     any relationship with. HomeSpaceID is destined to be client-supplied on
+//     the claim path, so this is not hypothetical.
+//
+// The home-side read is hoisted into the transaction with every other read, so
+// it sees the same snapshot as the write.
+//
 // # IDEMPOTENCE
 //
-// A double-claimed invite must yield ONE window. The deterministic windowID
-// does half of that; reading the record before inserting does the other half.
-// A re-claim returns the existing grant untouched -- the original audit is not
+// A double-claimed invite must yield ONE window. The deterministic windowID does
+// half of that; reading the record before inserting does the other half. A
+// re-claim returns the existing grant untouched -- the original audit is not
 // restamped -- and is reported with Created=false.
 //
 // A re-claim that CONTRADICTS the existing grant is refused rather than
@@ -91,21 +158,32 @@ type MintWindowResult struct {
 // host-side acts with their own surfaces; none of them may ride an idempotent
 // re-claim.
 //
-// # WHY TWO TRANSACTIONS
+// # ONE TRANSACTION: RECORD, MIRROR AND EDGE
 //
-// The Space edge is authorized BY the window record (see
-// WindowSpaceLinkAuthorizer), and Firestore forbids reading a document after
-// the first write in a transaction -- so the edge cannot be authorized in the
-// same transaction that creates the record it is authorized by. The record
-// therefore commits first, then the edge.
+// All three commit together, as plan Task 8 requires ("use ApplyTx, not Apply").
+// Every read is hoisted above every write, which is possible because
+// SpaceLinkFacade.ApplyTx itself does all of its reads before any of its writes,
+// so calling it before this function's own writes keeps the whole transaction
+// read-before-write:
 //
-// That ordering is not a compromise, it is the required direction: a failure
-// between the two leaves a grant with no edge, never an edge with no grant. The
-// system fails towards the authoritative grant. Re-running the mint converges
-// the missing edge, which is tested.
-func MintWindow(ctx facade.ContextWithUser, request MintWindowRequest) (MintWindowResult, error) {
+//	R  readWindowTx · LoadGrantMirrorTx · the home Space record
+//	R  both linkage records   (inside ApplyTx)
+//	W  both linkage records   (inside ApplyTx)
+//	W  the window record · the mirror
+//
+// An earlier revision used two transactions and justified it with the claim that
+// Firestore made one impossible. That claim was false, and the failure it
+// created was worse than eventual consistency: a role-pair collision on the two
+// Spaces wedges the edge permanently, `remove` is refused, and the caller was
+// told to "re-run the mint to converge" -- advice that never converges. With one
+// transaction that state cannot arise: the collision aborts the whole mint and
+// no record is written.
+func (m WindowMinter) Mint(ctx facade.ContextWithUser, request MintWindowRequest) (MintWindowResult, error) {
 	var result MintWindowResult
 
+	if m.access == nil {
+		return result, fmt.Errorf("WindowMinter has no AccessAuthority")
+	}
 	if ctx.User() == nil || ctx.User().GetUserID() == "" {
 		return result, fmt.Errorf("%w: minting a window requires an actor", facade.ErrUnauthorized)
 	}
@@ -121,17 +199,23 @@ func MintWindow(ctx facade.ContextWithUser, request MintWindowRequest) (MintWind
 	}
 	result.WindowID = windowID
 
-	// --- transaction 1: the authoritative record, then its mirror ----------
+	// Host authority first, and outside the transaction, exactly as every other
+	// Space role-authority adapter in this codebase does it.
+	if err = m.access.AuthorizeCurrentRoles(ctx, dbo.HostSpaceID, grantedBy, windowGrantHostRoles); err != nil {
+		return result, fmt.Errorf("%w: host Space authority is required to grant a window: %w", facade.ErrForbidden, err)
+	}
+
 	if err = facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		// Hoist EVERY read above the first write: the in-memory test database
-		// mirrors Firestore, which fails a transaction that reads after it
-		// writes.
+		// ---- every read, hoisted above every write -----------------------
 		existing, existed, readErr := readWindowTx(txCtx, tx, dbo.HostSpaceID, windowID)
 		if readErr != nil {
 			return readErr
 		}
 		mirrorSync, readErr := LoadGrantMirrorTx(txCtx, tx, dbo.HomeSpaceID, windowID)
 		if readErr != nil {
+			return readErr
+		}
+		if readErr = assertHolderIsInHomeSpaceTx(txCtx, tx, dbo.HomeSpaceID, dbo.HolderUserID); readErr != nil {
 			return readErr
 		}
 
@@ -147,6 +231,29 @@ func MintWindow(ctx facade.ContextWithUser, request MintWindowRequest) (MintWind
 		}
 		result.Window = stored
 
+		// The edge is applied against the record this transaction already
+		// holds -- the new dbo on a first mint, the persisted record on a
+		// re-claim -- so it needs no read of its own and cannot be stale.
+		//
+		// The actor stays the granting host-side user: the record is the
+		// authority for this edge, and pretending the holder made the call
+		// would put a fiction in the linkage audit fields.
+		linker := facade4linkage.NewSpaceLinkFacade(
+			preparedWindowSpaceLinkAuthorizer{windowID: windowID, window: stored})
+		if linkErr := linker.ApplyTx(facade.NewContextWithUserID(txCtx, grantedBy), tx, dto4linkage.SpaceLinkCommand{
+			SourceSpaceID: stored.HostSpaceID,
+			TargetSpaceID: stored.HomeSpaceID,
+			Action:        dto4linkage.SpaceLinkActionAdd,
+			Roles: dto4linkage.SpaceLinkRolePair{
+				Source: const4windowus.SpaceLinkRoleWindowHost,
+				Target: const4windowus.SpaceLinkRoleWindowHome,
+			},
+			Proof: dto4linkage.SpaceLinkProof{ID: windowID},
+		}); linkErr != nil {
+			return fmt.Errorf("failed to apply the window Space link: %w", linkErr)
+		}
+
+		// ---- writes -------------------------------------------------------
 		if !existed {
 			writeEntry, entryErr := dal4windowus.NewWindowEntry(dbo.HostSpaceID, windowID, dbo)
 			if entryErr != nil {
@@ -164,29 +271,42 @@ func MintWindow(ctx facade.ContextWithUser, request MintWindowRequest) (MintWind
 			Now:            time.Now().UTC(),
 		})
 	}); err != nil {
-		return result, err
-	}
-
-	// --- transaction 2: the Space edge, authorized by the record above ------
-	//
-	// The actor is the HOLDER, not the granting staff member: the edge's
-	// authorizer proves the family side by the actor being the window's holder.
-	// Applying it is idempotent, which is what lets a re-run converge.
-	holderCtx := facade.NewContextWithUserID(ctx, result.Window.HolderUserID)
-	if err = NewWindowSpaceLinkFacade().Apply(holderCtx, dto4linkage.SpaceLinkCommand{
-		SourceSpaceID: result.Window.HostSpaceID,
-		TargetSpaceID: result.Window.HomeSpaceID,
-		Action:        dto4linkage.SpaceLinkActionAdd,
-		Roles: dto4linkage.SpaceLinkRolePair{
-			Source: const4windowus.SpaceLinkRoleWindowHost,
-			Target: const4windowus.SpaceLinkRoleWindowHome,
-		},
-		Proof: dto4linkage.SpaceLinkProof{ID: windowID},
-	}); err != nil {
-		return result, fmt.Errorf(
-			"the window record is committed but its Space link was not applied (re-run the mint to converge): %w", err)
+		// Nothing was written: the transaction is all-or-nothing, so there is no
+		// partial state to describe and no "re-run to converge" advice to give.
+		return MintWindowResult{WindowID: windowID}, err
 	}
 	return result, nil
+}
+
+// assertHolderIsInHomeSpaceTx is the check that makes "the holder's own Space"
+// true rather than aspirational. It reads inside the caller's transaction so the
+// membership it sees is the membership the write commits against.
+//
+// A missing, invalid or unrelated home Space all answer the same way, so the
+// refusal discloses nothing about which Space ids exist.
+func assertHolderIsInHomeSpaceTx(
+	ctx context.Context,
+	tx dal.ReadSession,
+	homeSpaceID coretypes.SpaceID,
+	holderUserID string,
+) error {
+	if err := coretypes.ValidateSpaceID(homeSpaceID); err != nil {
+		return validation.NewErrBadRequestFieldValue("homeSpaceID", err.Error())
+	}
+	if strings.TrimSpace(holderUserID) == "" {
+		return validation.NewErrRequestIsMissingRequiredField("holderUserID")
+	}
+	space := dbo4spaceus.NewSpaceEntry(homeSpaceID)
+	if err := tx.Get(ctx, space.Record); err != nil {
+		if dalrecord.IsNotFound(err) {
+			return ErrHomeSpaceIsNotTheHolders
+		}
+		return fmt.Errorf("failed to read the home Space: %w", err)
+	}
+	if space.Data == nil || !space.Data.HasUser(holderUserID) {
+		return ErrHomeSpaceIsNotTheHolders
+	}
+	return nil
 }
 
 // readWindowTx reads the authoritative record, treating "not there" as a

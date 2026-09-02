@@ -85,17 +85,47 @@ func TestWindowusDoesNotSwapTheCoreSpaceLinkAuthorizer(t *testing.T) {
 		return facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), holderUID)
 	}
 
-	// Production wiring order: windowus builds its own facade.
+	// Production wiring order: windowus builds its own facade, which DOES
+	// authorize the reserved pair -- because it can see the record behind it.
 	if err = facade4windowus.NewWindowSpaceLinkFacade().Apply(newCtx(), command); err != nil {
 		t.Fatalf("windowus' own facade refused a window-backed edge: %v", err)
 	}
 
-	// The Core route must be completely unmoved by that. Its authorizer refuses
-	// every external claim proof outright, and this assertion pins the exact
-	// reason so a swap cannot hide behind a generic refusal.
+	// The Core route must be completely unmoved by that. TWO independent
+	// refusals now stand between a caller and a forged window edge, and the test
+	// pins both so a regression in either shows up here.
+	//
+	// 1. The role pair is RESERVED to windowus in Linkage's own constants, so the
+	//    Core authorizer refuses it before it ever looks at owner roles. Without
+	//    this, a caller who happens to own two Spaces could mint a
+	//    windowHost/windowHome edge through the public route with no window
+	//    record in existence -- which becomes a forged grant the moment any
+	//    consumer reads an edge as evidence.
 	err = coreSpaceLinkFacade().Apply(newCtx(), command)
 	if err == nil {
-		t.Fatal("the Core Space link route authorized a window proof: its authorizer has been swapped")
+		t.Fatal("the Core Space link route authorized a window edge")
+	}
+	if !errors.Is(err, facade.ErrForbidden) {
+		t.Fatalf("a reserved-role refusal must be a 403: %v", err)
+	}
+	if !strings.Contains(err.Error(), "reserved to the windowus module") {
+		t.Fatalf("the reserved-role guard is gone: %v", err)
+	}
+
+	// 2. The route is still backed by SpaceLinkOwnerAuthorizer, proved on a
+	//    command carrying ORDINARY roles so the reservation check does not mask
+	//    the fingerprint. That authorizer refuses every external claim proof
+	//    outright, and this pins the exact branch so a swap cannot hide behind a
+	//    generic refusal.
+	// Two untouched Spaces, so the windowus edge just written cannot collide
+	// with this probe's role pair before the authorizer is reached.
+	ordinary := command
+	ordinary.SourceSpaceID = "probe_a"
+	ordinary.TargetSpaceID = "probe_b"
+	ordinary.Roles = dto4linkage.SpaceLinkRolePair{Source: "someRole", Target: "otherRole"}
+	err = coreSpaceLinkFacade().Apply(newCtx(), ordinary)
+	if err == nil {
+		t.Fatal("the Core Space link route authorized an external claim proof: its authorizer has been swapped")
 	}
 	if !errors.Is(err, facade.ErrUnauthorized) {
 		t.Fatalf("Core route refusal is not SpaceLinkOwnerAuthorizer's: %v", err)

@@ -114,44 +114,6 @@ func TestAuthorizeSpaceLinkSurfacesACorruptedRecord(t *testing.T) {
 	}
 }
 
-// TestMintReportsARecordCommittedWithoutItsEdge is the failure mode the
-// two-transaction ordering deliberately produces: never an edge without a
-// grant. Here the edge cannot be applied because the two Spaces already carry a
-// DIFFERENT directed role pair, which Linkage refuses to merge.
-func TestMintReportsARecordCommittedWithoutItsEdge(t *testing.T) {
-	db := sneatcoretesting.NewMemoryDB()
-
-	// Somebody else's edge between the same two Spaces, with other roles.
-	foreign := dto4linkage.SpaceLinkCommand{
-		SourceSpaceID: testSchool,
-		TargetSpaceID: testFamily,
-		Action:        dto4linkage.SpaceLinkActionAdd,
-		Roles:         dto4linkage.SpaceLinkRolePair{Source: "someRole", Target: "otherRole"},
-	}
-	linker := facade4linkage.NewSpaceLinkFacade(alwaysAllowAuthorizer{})
-	if err := linker.Apply(mintCtx(db, "uid-admin"), foreign); err != nil {
-		t.Fatalf("seed foreign edge: %v", err)
-	}
-
-	_, err := MintWindow(mintCtx(db, "uid-staff"), selfMintRequest())
-	if err == nil {
-		t.Fatal("the mint reported success although the edge could not be applied")
-	}
-	// The record must be there: the system fails TOWARDS the authoritative
-	// grant, never towards a phantom one.
-	if got := countWindows(t, db, testSchool); got != 1 {
-		t.Fatalf("the record was not committed before the edge: %d windows", got)
-	}
-}
-
-type alwaysAllowAuthorizer struct{}
-
-func (alwaysAllowAuthorizer) AuthorizeSpaceLink(
-	context.Context, dal.ReadwriteTransaction, facade4linkage.SpaceLinkAuthorizationRequest,
-) error {
-	return nil
-}
-
 // TestWindowsForIgnoresAMisParentedRow is defence in depth: the query is
 // parent-scoped, but a row whose own hostSpaceID disagrees with the collection
 // it sits in is corrupt, and a corrupt row must not disclose.

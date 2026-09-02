@@ -2,11 +2,19 @@ package facade4windowus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/linkage/const4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/windowus/const4windowus"
 	"github.com/sneat-co/sneat-core-modules/windowus/dal4windowus"
 	"github.com/sneat-co/sneat-core-modules/windowus/dbo4windowus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -107,23 +115,134 @@ func TestOnlyTheHolderMaySuppress(t *testing.T) {
 // TestSuppressingNeverWritesIntoTheHostSpace is security-floor item 8: the
 // closed set of privileged cross-space writers stays unamended, so no
 // family-side actor ever writes into the host Space.
+//
+// It snapshots the WHOLE of windowus' host-side surface -- every document under
+// spaces/{S}/ext/windows/ plus the space's linkage record -- rather than four
+// fields of one record. A review pointed out the earlier version would have
+// passed unchanged if the code had written a DIFFERENT document in the host
+// Space: an audit row, a subject-state doc, a counter.
 func TestSuppressingNeverWritesIntoTheHostSpace(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	window := parentWindow("child-a", "mum", "uid-mum")
 	windowID := seedWindow(t, db, window)
 	syncMirror(t, db, windowID, window)
 
-	before := *loadHostWindow(t, db, windowID)
+	before := snapshotHostSpace(t, db, testSchool)
 
 	ctx := facade.NewContextWithUserID(ctxWithDB(db), "uid-mum")
 	if err := SetGrantSuppressed(ctx, testFamily, windowID, true); err != nil {
 		t.Fatalf("SetGrantSuppressed: %v", err)
 	}
 
-	after := *loadHostWindow(t, db, windowID)
-	if after.Status != before.Status || len(after.Scope) != len(before.Scope) ||
-		after.HolderUserID != before.HolderUserID || !after.GrantedAt.Equal(before.GrantedAt) {
-		t.Fatalf("suppressing changed the host record:\n before: %+v\n after:  %+v", before, after)
+	after := snapshotHostSpace(t, db, testSchool)
+	if before != after {
+		t.Fatalf("suppressing changed the host space:\n before: %s\n after:  %s", before, after)
+	}
+}
+
+// snapshotHostSpace serialises every document windowus can address inside one
+// host Space, plus that Space's linkage record (which the mint writes and which
+// a family-side actor must never touch). Any write anywhere in that surface
+// changes the string.
+func snapshotHostSpace(t *testing.T, db dal.DB, hostSpaceID coretypes.SpaceID) string {
+	t.Helper()
+	ctx := context.Background()
+	parent := dbo4spaceus.NewSpaceModuleKey(hostSpaceID, const4windowus.ExtensionID)
+
+	var parts []string
+	for _, collection := range []string{
+		const4windowus.WindowsCollection,
+		const4windowus.SubjectsCollection,
+		const4windowus.GrantsCollection, // never used host-side; here so an appearance is caught
+	} {
+		query := dal.From(dal.NewCollectionRef(collection, "", parent)).NewQuery().
+			SelectIntoRecord(func() dalrecord.Record {
+				return dalrecord.NewRecordWithData(
+					dalrecord.NewIncompleteKey(collection, reflect.String, parent),
+					new(map[string]any),
+				).SetError(nil)
+			})
+		records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, db)
+		if err != nil {
+			t.Fatalf("snapshot %s: %v", collection, err)
+		}
+		rows := make([]string, 0, len(records))
+		for _, rec := range records {
+			encoded, marshalErr := json.Marshal(rec.Data())
+			if marshalErr != nil {
+				t.Fatalf("marshal %v: %v", rec.Key(), marshalErr)
+			}
+			rows = append(rows, fmt.Sprintf("%v=%s", rec.Key().ID, encoded))
+		}
+		sort.Strings(rows)
+		parts = append(parts, fmt.Sprintf("%s[%s]", collection, strings.Join(rows, ",")))
+	}
+
+	// The windows space-module document itself.
+	moduleDoc := dalrecord.NewRecordWithData(parent, new(map[string]any))
+	switch err := db.Get(ctx, moduleDoc); {
+	case dalrecord.IsNotFound(err):
+		parts = append(parts, "module=<absent>")
+	case err != nil:
+		t.Fatalf("snapshot module doc: %v", err)
+	default:
+		encoded, _ := json.Marshal(moduleDoc.Data())
+		parts = append(parts, "module="+string(encoded))
+	}
+
+	// And the host Space's linkage record: the mint writes it, a family-side
+	// actor must not.
+	linkageDoc := dalrecord.NewRecordWithData(
+		dbo4spaceus.NewSpaceModuleKey(hostSpaceID, const4linkage.ExtensionID), new(map[string]any))
+	switch err := db.Get(ctx, linkageDoc); {
+	case dalrecord.IsNotFound(err):
+		parts = append(parts, "linkage=<absent>")
+	case err != nil:
+		t.Fatalf("snapshot linkage doc: %v", err)
+	default:
+		encoded, _ := json.Marshal(linkageDoc.Data())
+		parts = append(parts, "linkage="+string(encoded))
+	}
+
+	return strings.Join(parts, " | ")
+}
+
+// TestSnapshotHostSpaceIsNotVacuous proves the snapshot above actually
+// discriminates: a real host-side write must change it. Without this the
+// security assertion could pass by comparing two empty strings.
+func TestSnapshotHostSpaceIsNotVacuous(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	empty := snapshotHostSpace(t, db, testSchool)
+
+	window := parentWindow("child-a", "mum", "uid-mum")
+	seedWindow(t, db, window)
+	withRecord := snapshotHostSpace(t, db, testSchool)
+	if withRecord == empty {
+		t.Fatal("adding a window record did not change the host-space snapshot")
+	}
+
+	// A DIFFERENT document in the same space -- the shape the earlier
+	// four-field comparison would have missed entirely.
+	subjectStateID, err := dal4windowus.NewSubjectStateID()
+	if err != nil {
+		t.Fatalf("NewSubjectStateID: %v", err)
+	}
+	entry, err := dal4windowus.NewSubjectStateEntry(testSchool, subjectStateID, &dbo4windowus.SubjectStateDbo{
+		HostSpaceID:      testSchool,
+		SubjectContactID: "child-a",
+		CreatedAt:        testNow,
+		CreatedBy:        "uid-staff",
+	})
+	if err != nil {
+		t.Fatalf("NewSubjectStateEntry: %v", err)
+	}
+	if err = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, entry.Record)
+	}); err != nil {
+		t.Fatalf("insert subject state: %v", err)
+	}
+	if snapshotHostSpace(t, db, testSchool) == withRecord {
+		t.Fatal("adding a subject-state document did not change the host-space snapshot")
 	}
 }
 
@@ -325,17 +444,4 @@ func TestSaveTxRefusesWithoutLoad(t *testing.T) {
 	if err == nil {
 		t.Fatal("SaveTx succeeded without a preceding LoadGrantMirrorTx")
 	}
-}
-
-func loadHostWindow(t *testing.T, db dal.DB, windowID string) *dbo4windowus.WindowDbo {
-	t.Helper()
-	key, err := dal4windowus.NewWindowKey(testSchool, windowID)
-	if err != nil {
-		t.Fatalf("NewWindowKey: %v", err)
-	}
-	rec := dalrecord.NewRecordWithData(key, new(dbo4windowus.WindowDbo))
-	if err = db.Get(context.Background(), rec); err != nil {
-		t.Fatalf("get window: %v", err)
-	}
-	return rec.Data().(*dbo4windowus.WindowDbo)
 }

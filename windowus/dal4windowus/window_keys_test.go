@@ -1,6 +1,7 @@
 package dal4windowus
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -74,26 +75,70 @@ func TestNewWindowIDRefusesMalformedIDs(t *testing.T) {
 
 // TestNewSubjectStateIDIsUnguessable pins the placement decision: knowing a
 // child's contact id must NOT let anyone derive the path of that child's
-// safeguarding state, because a document's bare existence at a derivable path
-// is itself a disclosure.
+// safeguarding state, because a document's bare existence at a derivable path is
+// itself a disclosure.
+//
+// It pins the SHAPE, not just "two ids differ": exact length, the exact
+// alphabet, and enough distinct ids to fail a low-entropy generator. A review
+// noted the earlier version would have passed a math/rand implementation seeded
+// from the clock. The entropy source itself is crypto/rand and cannot be
+// asserted from outside the package, so
+// TestSubjectStateIDSourceIsCryptoRand reads the import.
 func TestNewSubjectStateIDIsUnguessable(t *testing.T) {
-	const subjectContactID = "child-42"
-	first, err := NewSubjectStateID()
+	const (
+		subjectContactID = "child-42"
+		// 20 random bytes, base32 without padding: ceil(20*8/5) = 32 chars.
+		wantLength = 32
+		samples    = 256
+	)
+	seen := make(map[string]bool, samples)
+	for i := 0; i < samples; i++ {
+		id, err := NewSubjectStateID()
+		if err != nil {
+			t.Fatalf("NewSubjectStateID: %v", err)
+		}
+		if len(id) != wantLength {
+			t.Fatalf("subject-state id %q has length %d, want %d", id, len(id), wantLength)
+		}
+		if strings.Trim(id, "abcdefghijklmnopqrstuvwxyz234567") != "" {
+			t.Fatalf("subject-state id %q is outside the lowercase base32 alphabet", id)
+		}
+		if strings.Contains(id, subjectContactID) {
+			t.Fatalf("subject-state id %q embeds the contact id", id)
+		}
+		if seen[id] {
+			t.Fatalf("subject-state id %q repeated within %d draws", id, samples)
+		}
+		seen[id] = true
+	}
+	// A generator with materially less entropy than advertised shows up as a
+	// narrow character distribution long before it shows up as a collision.
+	distinctChars := map[rune]bool{}
+	for id := range seen {
+		for _, r := range id {
+			distinctChars[r] = true
+		}
+	}
+	if len(distinctChars) < 30 {
+		t.Fatalf("only %d distinct characters across %d ids: the generator is not uniform", len(distinctChars), samples)
+	}
+}
+
+// TestSubjectStateIDSourceIsCryptoRand asserts the one property the black-box
+// test above cannot: the entropy comes from crypto/rand, not math/rand. An
+// unguessable id built on a clock-seeded PRNG is guessable, and every black-box
+// assertion would still pass.
+func TestSubjectStateIDSourceIsCryptoRand(t *testing.T) {
+	source, err := os.ReadFile("window_keys.go")
 	if err != nil {
-		t.Fatalf("NewSubjectStateID: %v", err)
+		t.Fatalf("read window_keys.go: %v", err)
 	}
-	second, err := NewSubjectStateID()
-	if err != nil {
-		t.Fatalf("NewSubjectStateID: %v", err)
+	text := string(source)
+	if !strings.Contains(text, `"crypto/rand"`) {
+		t.Fatal("dal4windowus no longer imports crypto/rand")
 	}
-	if first == second {
-		t.Fatal("subject-state ids are not random")
-	}
-	if strings.Contains(first, subjectContactID) {
-		t.Fatalf("subject-state id %q embeds the contact id", first)
-	}
-	if len(first) < 20 {
-		t.Fatalf("subject-state id %q is too short to be unguessable", first)
+	if strings.Contains(text, `"math/rand"`) || strings.Contains(text, `"math/rand/v2"`) {
+		t.Fatal("dal4windowus imports math/rand: an unguessable id must not come from a PRNG")
 	}
 }
 

@@ -183,7 +183,12 @@ func (a *windowAuthority) WindowsFor(
 // Order is load-bearing:
 //
 //  1. the scope vocabulary and the no-store deny-list are checked FIRST, so
-//     those refusals never depend on whether a subject or a window exists;
+//     those refusals never depend on whether a subject or a window exists.
+//     One consequence is deliberate: a request carrying BOTH a malformed
+//     hostSpaceID and a no-store scope answers 403 ErrScopeHasNoStore rather
+//     than a 400 about the space id. That is the safe direction -- it discloses
+//     strictly less -- and it keeps the no-store answer identical for every
+//     caller, which is the property the ordering exists for;
 //  2. the caller's windows are read from the AUTHORITATIVE records;
 //  3. the client-supplied filter is intersected with them, and anything outside
 //     is refused with the single uniform sentinel.
