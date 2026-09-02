@@ -27,12 +27,23 @@ type CreateMassInviteRequest struct {
 // with any fromUserID -- and it would be written into the very same "invites"
 // collection that ClaimPersonalInvite reads from, becoming a claimable
 // capability. See CreateMassInvite for the rest of the server-owned fields.
+//
+// SpaceID is required only when MemberRole is set. MemberRole is what a claim
+// turns into a granted space role (see updateContactusSpaceRecord); an invite
+// that grants none has nothing for the space-membership gate below to
+// protect, and requiring a space anyway would refuse the legitimate spaceless
+// mass invites several products mint today with no space concept at all: a
+// poker/preferans table or game link, a commitius referee grant (ADR 0009:
+// commitments are spaceless), and a togethered user-to-user profile share.
+// validateGrantableMemberRole already treats an empty MemberRole as
+// automatically grantable for the identical reason -- this mirrors that
+// existing risk model rather than inventing a new one.
 func (request *CreateMassInviteRequest) Validate() error {
 	if request.Invite.Type != dbo4invitus.InviteTypeMass {
 		return validation.NewErrBadRequestFieldValue("invite.type",
 			fmt.Sprintf("this endpoint creates mass invites only, got: %q", request.Invite.Type))
 	}
-	if request.Invite.SpaceID == "" {
+	if request.Invite.MemberRole != "" && request.Invite.SpaceID == "" {
 		return validation.NewErrRequestIsMissingRequiredField("invite.spaceID")
 	}
 	return request.Invite.Validate()
@@ -60,9 +71,6 @@ func (s *Service) CreateMassInvite(
 	if userCtx == nil || userCtx.GetUserID() == "" {
 		return response, errors.New("user context is required")
 	}
-	if s.contactusAccess == nil {
-		return response, errors.New("facade4invitus: contactus access is not registered")
-	}
 	uid := userCtx.GetUserID()
 
 	// Server-owned identity fields are overwritten BEFORE validation, so a
@@ -82,6 +90,27 @@ func (s *Service) CreateMassInvite(
 
 	if err = request.Validate(); err != nil {
 		return response, fmt.Errorf("invalid request: %w", err)
+	}
+
+	if request.Invite.SpaceID == "" {
+		// Spaceless mass invite: Validate() above already refused this unless
+		// MemberRole is also empty, so there is no space role this invite can
+		// grant and therefore no membership boundary to enforce. Write it the
+		// same way CreateMassInvite always did before the space-membership gate
+		// existed -- a bare DB transaction, no contactusAccess involved.
+		if s.db == nil {
+			return response, errors.New("facade4invitus: database is not registered")
+		}
+		err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			var txErr error
+			response, txErr = createMassInviteTx(ctx, tx, request)
+			return txErr
+		})
+		return response, err
+	}
+
+	if s.contactusAccess == nil {
+		return response, errors.New("facade4invitus: contactus access is not registered")
 	}
 
 	// Run inside a contactus SPACE transaction rather than a bare DB

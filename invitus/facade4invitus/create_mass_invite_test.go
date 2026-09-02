@@ -289,3 +289,85 @@ func TestCreateMassInviteAppliesRoleCap(t *testing.T) {
 		require.NoError(t, err)
 	})
 }
+
+// spacelessInvite builds the shape several real products mint today: a mass
+// invite with no SpaceID and no MemberRole at all (a poker/preferans table or
+// game link, a commitius referee grant -- ADR 0009: commitments are spaceless
+// -- or a togethered profile-share invite). None of these carry a space
+// concept and none grant a space role, so there is nothing for the
+// space-membership gate to protect.
+func spacelessInvite() dbo4invitus.InviteDbo {
+	var invite dbo4invitus.InviteDbo
+	invite.Type = dbo4invitus.InviteTypeMass
+	invite.Channel = "link"
+	invite.Status = dbo4invitus.InviteStatusPending
+	invite.Pin = "1234"
+	invite.TargetType = "commitment"
+	invite.TargetIDs = []string{"commitment-1", "assignment-1", "referee"}
+	invite.CreatedAt = time.Now()
+	invite.From = dbo4invitus.InviteFrom{
+		InviteContact: dbo4invitus.InviteContact{UserID: "inviter-uid"},
+	}
+	invite.FromUserID = "inviter-uid"
+	return invite
+}
+
+// TestCreateMassInviteAllowsSpacelessInviteWithNoMemberRole proves the
+// regression this pin-bump surfaced is fixed: a spaceless mass invite that
+// grants no MemberRole must still succeed, and must succeed WITHOUT ever
+// reaching contactusAccess.RunSpaceContactsTx -- there is no space to check
+// membership against, and requiring one would refuse invite flows several
+// products depend on (poker/preferans table links, commitius referee grants,
+// togethered profile shares) even though none of them present finding 1's
+// risk (none carry a MemberRole to escalate).
+func TestCreateMassInviteAllowsSpacelessInviteWithNoMemberRole(t *testing.T) {
+	access := &massInviteAccess{
+		db: sneatcoretesting.NewMemoryDB(),
+		// Deliberately configured so that IF the space-membership path were
+		// mistakenly taken, it would be refused rather than silently pass:
+		// spaceID is empty (never matches a real space) and there is no
+		// caller contact brief.
+	}
+	service := newMassInviteService(access)
+	ctx := facade.NewContextWithUserID(context.Background(), "inviter-uid")
+
+	response, err := service.CreateMassInvite(ctx, CreateMassInviteRequest{Invite: spacelessInvite()}, remoteClientInfo)
+	require.NoError(t, err)
+	require.NotNil(t, response.Invite.Data)
+	assert.False(t, access.ran, "a spaceless invite must never reach the space-contacts transaction")
+	assert.Empty(t, response.Invite.Data.SpaceID)
+}
+
+// TestCreateMassInviteWithNoContactusAccessStillAllowsSpacelessInvite proves
+// the spaceless path has no dependency on contactusAccess at all -- unlike
+// before this fix, where every CreateMassInvite call, spaceless or not,
+// returned "contactus access is not registered" the moment a host (or a
+// product's own test suite) had not wired one.
+func TestCreateMassInviteWithNoContactusAccessStillAllowsSpacelessInvite(t *testing.T) {
+	service := NewService(sneatcoretesting.NewMemoryDB()) // no WithContactusAccess option
+	ctx := facade.NewContextWithUserID(context.Background(), "inviter-uid")
+
+	response, err := service.CreateMassInvite(ctx, CreateMassInviteRequest{Invite: spacelessInvite()}, remoteClientInfo)
+	require.NoError(t, err)
+	require.NotNil(t, response.Invite.Data)
+}
+
+// TestCreateMassInviteRefusesSpacelessInviteWithMemberRole is the regression
+// guard for finding 1: the SpaceID requirement this fix narrows must still
+// fire whenever an invite actually grants a MemberRole, spaceless or not.
+// Without this, a spaceless invite would become a way to grant an elevated
+// role with no space, no membership check and no role cap at all -- strictly
+// worse than the hole finding 1 closed.
+func TestCreateMassInviteRefusesSpacelessInviteWithMemberRole(t *testing.T) {
+	invite := spacelessInvite()
+	invite.MemberRole = const4contactus.SpaceMemberRoleOwner
+
+	access := &massInviteAccess{db: sneatcoretesting.NewMemoryDB()}
+	service := newMassInviteService(access)
+	ctx := facade.NewContextWithUserID(context.Background(), "inviter-uid")
+
+	_, err := service.CreateMassInvite(ctx, CreateMassInviteRequest{Invite: invite}, remoteClientInfo)
+	require.Error(t, err, "a MemberRole-granting invite must still require a space")
+	assert.Contains(t, err.Error(), "invite.spaceID")
+	assert.False(t, access.ran, "the request must be refused before it reaches any transaction")
+}
