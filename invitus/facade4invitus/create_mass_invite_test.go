@@ -54,7 +54,7 @@ func (a *massInviteAccess) RunSpaceContactsTx(
 	})
 	session := &fakeSpaceContactsSession{space: space}
 	if a.callerUID != "" {
-		session.AddContact("caller-contact", &briefs4contactus.ContactBrief{
+		session.seedContact("caller-contact", &briefs4contactus.ContactBrief{
 			WithUserID: dbmodels.WithUserID{UserID: a.callerUID},
 			RolesField: with.RolesField{Roles: a.callerRoles},
 			Names:      &person.NameFields{FirstName: "Caller"},

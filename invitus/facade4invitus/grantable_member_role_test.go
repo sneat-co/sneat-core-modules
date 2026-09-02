@@ -307,7 +307,7 @@ func TestValidateClaimedMemberRoleStillGrantable(t *testing.T) {
 			}),
 		}
 		if len(inviterRoles) > 0 {
-			session.AddContact("inviter-contact", briefWithUserAndRoles(inviterUID, inviterRoles...))
+			session.seedContact("inviter-contact", briefWithUserAndRoles(inviterUID, inviterRoles...))
 		}
 		return session
 	}

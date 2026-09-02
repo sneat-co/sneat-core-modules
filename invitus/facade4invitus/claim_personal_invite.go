@@ -362,7 +362,6 @@ func updateContactusSpaceRecord(
 	for contactID, m := range session.Contacts() {
 		if contactID == inviteToMemberID {
 			m.UserID = uid
-			session.AddSpaceModuleUserID(uid)
 			session.AddContact(contactID, m)
 			//request.ContactID.Roles = m.Roles
 			//m = request.ContactID
@@ -372,6 +371,27 @@ func updateContactusSpaceRecord(
 			}
 			//space.Members[i] = m
 			updatePersonDetails(spaceMember, requestMember.ContactBase(), spaceMember, nil)
+			// EXACTLY ONE call, and its result is appended.
+			//
+			// AddSpaceModuleUserID is IDEMPOTENT: the adapter forwards to
+			// dbmodels.WithUserIDs.AddUserID (sneat-go-core@v0.67.4
+			// models/dbmodels/with_user_ids.go:39-45), which returns nil when the
+			// uid is ALREADY in the list and otherwise mutates the in-memory list
+			// and returns the one userIDs update.
+			//
+			// This used to be called twice: once above with the result thrown
+			// away, and once here with the result appended. The first call did the
+			// mutation and dropped the update; the second then saw HasUserID(uid)
+			// == true and returned nil. So the module document's userIDs field
+			// update was NEVER queued, and the claimant never landed in
+			// /spaces/{space}/ext/contactus.userIDs even though the brief's userID
+			// was written. Everything downstream that keys off that list -- the
+			// isUserListedOnDoc() read grant in firestore.rules, and
+			// remove_member.go's symmetric removal -- silently had nothing to work
+			// with.
+			//
+			// Keep it a single call: a second one is not a harmless retry, it is
+			// exactly how the update gets lost.
 			session.AppendSpaceModuleUpdates(session.AddSpaceModuleUserID(uid)...)
 			// The brief in the module document is what clients watch: without
 			// this field update the invitee stayed "not joined yet" in every

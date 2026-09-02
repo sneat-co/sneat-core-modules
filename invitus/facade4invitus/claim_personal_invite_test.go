@@ -80,17 +80,61 @@ func (s *fakeSpaceContactsSession) GetContactBriefByUserID(userID string) (id st
 	return "", nil
 }
 
-func (s *fakeSpaceContactsSession) AddContact(contactID string, brief *briefs4contactus.ContactBrief) {
+// seedContact puts a brief into the session's contacts map WITHOUT queueing any
+// update, the way loading the space module record does in production.
+//
+// Tests must use this for FIXTURE setup. AddContact is a production entry point
+// that now models the real adapter (see below), so using it to build a fixture
+// queues updates the real flow would never have queued.
+func (s *fakeSpaceContactsSession) seedContact(contactID string, brief *briefs4contactus.ContactBrief) {
 	if s.contacts == nil {
 		s.contacts = make(map[string]*briefs4contactus.ContactBrief)
 	}
 	s.contacts[contactID] = brief
 }
 
-func (s *fakeSpaceContactsSession) AddSpaceModuleUserID(userID string) []update.Update {
-	if !slices.Contains(s.moduleUserIDs, userID) {
-		s.moduleUserIDs = append(s.moduleUserIDs, userID)
+// AddContact models contactus's real adapter
+// (contactus/backend/contactusext/invitus_contributor.go, backend/v0.3.1
+// onwards): the underlying DBO helper returns a write of the WHOLE
+// contacts.<id> value, and the adapter queues it ONLY for a contact the briefs
+// map did not have yet.
+//
+// The "only when new" half is load-bearing and is why this double reproduces
+// it: for a contact that already exists the caller queues contacts.<id>.userID
+// and contacts.<id>.roles leaves, and queueing the parent contacts.<id> in the
+// same update set is refused by Firestore (checkNoDupOrPrefix) -- see
+// requireNoFieldPathPrefixOrDuplicate. A fake that never queued the parent
+// could not detect that class of regression at all.
+func (s *fakeSpaceContactsSession) AddContact(contactID string, brief *briefs4contactus.ContactBrief) {
+	_, isExistingContact := s.contacts[contactID]
+	s.seedContact(contactID, brief)
+	if !isExistingContact {
+		s.AppendSpaceModuleUpdates(update.ByFieldPath([]string{"contacts", contactID}, brief))
 	}
+}
+
+// AddSpaceModuleUserID models the REAL implementation, which is IDEMPOTENT.
+//
+// The adapter forwards to dbmodels.WithUserIDs.AddUserID (sneat-go-core@v0.67.4
+// models/dbmodels/with_user_ids.go:39-45):
+//
+//	func (v *WithUserIDs) AddUserID(uid string) (updates []update.Update) {
+//	    if v.HasUserID(uid) {
+//	        return nil
+//	    }
+//	    v.UserIDs = append(v.UserIDs, uid)
+//	    return []update.Update{update.ByFieldName("userIDs", v.UserIDs)}
+//	}
+//
+// This double used to return an update on EVERY call, which made the
+// call-twice-append-once defect in updateContactusSpaceRecord invisible to the
+// whole suite: the second call returned an update here where production
+// returned nil.
+func (s *fakeSpaceContactsSession) AddSpaceModuleUserID(userID string) []update.Update {
+	if slices.Contains(s.moduleUserIDs, userID) {
+		return nil
+	}
+	s.moduleUserIDs = append(s.moduleUserIDs, userID)
 	return []update.Update{update.ByFieldName("userIDs", s.moduleUserIDs)}
 }
 
@@ -591,7 +635,7 @@ func Test_updateSpaceRecord(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			session := &fakeSpaceContactsSession{space: tt.args.space}
-			session.AddContact(tt.args.memberID, &tt.args.requestMember.Data.ContactBrief)
+			session.seedContact(tt.args.memberID, &tt.args.requestMember.Data.ContactBrief)
 			member := newFakeMemberContact("member1")
 			gotSpaceMember, err := updateContactusSpaceRecord(context.Background(), tt.args.uid, tt.args.memberID, const4contactus.SpaceMemberRoleMember, session, member)
 			if (err != nil) != tt.wantErr {
@@ -635,7 +679,7 @@ func TestUpdateContactusSpaceRecordGrantsCustomerNotMember(t *testing.T) {
 		SpaceBrief: dbo4spaceus.SpaceBrief{Type: "family", Title: "Family"},
 	})
 	session := &fakeSpaceContactsSession{space: space}
-	session.AddContact(memberID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
+	session.seedContact(memberID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
 	member := newFakeMemberContact("member1")
 
 	gotSpaceMember, err := updateContactusSpaceRecord(context.Background(), uid, memberID, customer, session, member)
@@ -684,7 +728,7 @@ func TestUpdateContactusSpaceRecordDoesNotAddCustomerToSpaceUserIDs(t *testing.T
 		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeGroup, Title: "Venue"},
 	})
 	session := &fakeSpaceContactsSession{space: space}
-	session.AddContact(memberID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
+	session.seedContact(memberID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
 	member := newFakeMemberContact("member1")
 
 	spaceMember, err := updateContactusSpaceRecord(context.Background(), uid, memberID, const4contactus.SpaceMemberRoleCustomer, session, member)
@@ -768,7 +812,7 @@ func TestCustomerClaimLeavesNoTraceOnTheUserRecord(t *testing.T) {
 		},
 	})
 	session := &fakeSpaceContactsSession{space: space}
-	session.AddContact(contactID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
+	session.seedContact(contactID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
 	member := newFakeMemberContact(contactID)
 
 	spaceMember, err := updateContactusSpaceRecord(
@@ -935,7 +979,7 @@ func TestClaimPersonalInviteRechecksStoredElevatedGrant(t *testing.T) {
 			storedInvite:             newStoredInvite(storedRole),
 		}
 		if inviterRoles != nil {
-			session.AddContact(inviterContactID, &briefs4contactus.ContactBrief{
+			session.seedContact(inviterContactID, &briefs4contactus.ContactBrief{
 				Title:      "Inviter",
 				WithUserID: dbmodels.WithUserID{UserID: inviterUID},
 				RolesField: with.RolesField{Roles: inviterRoles},
