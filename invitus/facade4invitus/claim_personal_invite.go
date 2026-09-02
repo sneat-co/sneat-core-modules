@@ -112,13 +112,27 @@ func ClaimPersonalInvite(
 						// granting exactly what it always granted.
 						grantedRole = const4contactus.SpaceMemberRoleMember
 					}
+					// An invite may only be claimed onto a contact that is free to
+					// receive it. Without this the claim silently TAKES OVER an
+					// existing contact -- see validateClaimTargetIsClaimable.
+					if err = validateClaimTargetIsClaimable(
+						session, uid, response.Invite.Data.ToSpaceContactID); err != nil {
+						return err
+					}
 					// The creation-side cap cannot reach invites minted before it
 					// existed (MemberRole has been accepted verbatim since v0.63.0
 					// and the deployed pin carries it), nor an inviter demoted
-					// since minting. Re-check an elevated stored grant against the
-					// inviter's CURRENT roles.
-					if err = validateClaimedMemberRoleStillGrantable(
-						session, response.Invite.Data.FromUserID, grantedRole); err != nil {
+					// since minting. Re-check against the inviter's CURRENT roles.
+					//
+					// The role set checked is what the claimant will actually END
+					// UP with -- the target contact's existing roles plus the
+					// granted one -- not merely what the invite says it grants. An
+					// invite granting nothing still confers `owner` when it points
+					// at a contact that already carries `owner`.
+					if err = validateClaimedRoleSetStillGrantable(
+						session, response.Invite.Data.FromUserID,
+						claimTargetContactRoles(session, response.Invite.Data.ToSpaceContactID),
+						grantedRole); err != nil {
 						return err
 					}
 					if spaceMember, err = updateContactusSpaceRecord(ctx, uid, response.Invite.Data.ToSpaceContactID, grantedRole, session, member); err != nil {
@@ -167,9 +181,78 @@ func validatePersonalInviteClaimProof(
 	return nil
 }
 
+// contactIDFromSpaceContactID strips the "<spaceID>:" prefix that
+// briefs4contactus.GetFullContactID adds, yielding the id used to key the
+// space module's contacts map.
+func contactIDFromSpaceContactID(toSpaceContactID string) string {
+	return toSpaceContactID[strings.Index(toSpaceContactID, ":")+1:]
+}
+
+// claimTargetContactRoles returns the roles the invite's target contact ALREADY
+// carries, which the claimant inherits wholesale on a successful claim
+// (updateContactusSpaceRecord only ever adds to that set).
+func claimTargetContactRoles(session SpaceContactsSession, toSpaceContactID string) []const4contactus.SpaceMemberRole {
+	brief := session.Contacts()[contactIDFromSpaceContactID(toSpaceContactID)]
+	if brief == nil {
+		return nil
+	}
+	return brief.Roles
+}
+
+// validateClaimTargetIsClaimable refuses a claim that would TAKE OVER an
+// existing contact rather than fill an empty one.
+//
+// updateContactusSpaceRecord writes the claimant's uid onto whatever contact
+// the invite names, unconditionally, and keeps that contact's roles. Nothing
+// upstream required the target to be unbound: the mint path only checks the
+// contact EXISTS. So an ordinary member could mint a link invite naming the
+// space OWNER's contact, claim it from a second account, and inherit the
+// owner's contact -- roles and all -- while de-linking the real owner.
+//
+// contactus's own ensureSpaceMemberTx applies exactly these guards before
+// binding a user to a contact; the invite claim path had none of them. The
+// refusals here wrap ErrForbidden rather than ensureSpaceMemberTx's
+// ErrBadRequest, because on this path they are authorisation decisions and
+// should answer 403.
+func validateClaimTargetIsClaimable(session SpaceContactsSession, uid, toSpaceContactID string) error {
+	contactID := contactIDFromSpaceContactID(toSpaceContactID)
+	brief := session.Contacts()[contactID]
+	if brief == nil {
+		// Not this guard's business: updateContactusSpaceRecord reports a
+		// missing target contact with its own error.
+		return nil
+	}
+	if brief.UserID != "" && brief.UserID != uid {
+		return fmt.Errorf(
+			"%w: the invited contact is already bound to another user", facade.ErrForbidden)
+	}
+	if existingContactID, _ := session.GetContactBriefByUserID(uid); existingContactID != "" &&
+		existingContactID != contactID {
+		return fmt.Errorf(
+			"%w: the claiming user is already represented by another contact in this space",
+			facade.ErrForbidden)
+	}
+	return nil
+}
+
 func validatePersonalInviteClaimTarget(invite InviteEntry, spaceID coretypes.SpaceID) error {
 	if invite.Data == nil || invite.Data.To == nil || invite.Data.SpaceID != spaceID {
 		return ErrInviteSpaceDoesNotMatch
+	}
+	// The mass-invite type gate added on the CREATION side is not a gate at all
+	// unless the claim side agrees: this path never looked at the type, so a
+	// record of any type that happened to carry personal-claim proof was
+	// claimable here. sneat-go's sportius adapter already checks the type on its
+	// own claim path; this path was the outlier.
+	//
+	// "" is tolerated for records written before the field became mandatory.
+	switch invite.Data.Type {
+	case dbo4invitus.InviteTypePersonal, dbo4invitus.InviteTypePrivate, "":
+		// claimable here
+	default:
+		return fmt.Errorf(
+			"%w: invite of type %q cannot be claimed as a personal invite",
+			facade.ErrForbidden, invite.Data.Type)
 	}
 	expectedContactID := briefs4contactus.GetFullContactID(spaceID, invite.Data.To.ContactID)
 	if invite.Data.ToSpaceContactID != expectedContactID {

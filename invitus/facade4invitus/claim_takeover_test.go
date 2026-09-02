@@ -1,0 +1,268 @@
+package facade4invitus
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/dalgo/mocks/mock_dal"
+	dalrecord "github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/strongo/strongoapp/person"
+	"github.com/strongo/strongoapp/with"
+	"go.uber.org/mock/gomock"
+)
+
+// The B1 cast. An ordinary member of the space mints a link invite naming the
+// SPACE OWNER'S contact, then claims it from a second account.
+const (
+	takeoverSpaceID       = coretypes.SpaceID("venue1")
+	takeoverOwnerUID      = "legit-owner-uid"
+	takeoverOwnerContact  = "ownercontact"
+	takeoverAttackerUID   = "attacker-uid"
+	takeoverSecondAcctUID = "attacker-second-account-uid"
+	takeoverInviteID      = "takeoverinvite1"
+	takeoverPin           = "1234"
+)
+
+// newTakeoverSession builds a space whose owner contact is ALREADY BOUND to the
+// legitimate owner and carries the "owner" role.
+func newTakeoverSession(ownerBound bool) *fakeClaimSession {
+	space := dbo4spaceus.NewSpaceEntryWithDbo(takeoverSpaceID, &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{
+			Type:   coretypes.SpaceTypeGroup,
+			Title:  "A venue",
+			Status: dbmodels.StatusActive,
+		},
+	})
+	ownerBrief := &briefs4contactus.ContactBrief{
+		Title:      "Legit Owner",
+		Names:      &person.NameFields{FirstName: "Legit"},
+		RolesField: with.RolesField{Roles: []string{const4contactus.SpaceMemberRoleMember, const4contactus.SpaceMemberRoleOwner}},
+	}
+	if ownerBound {
+		ownerBrief.UserID = takeoverOwnerUID
+	}
+	session := &fakeClaimSession{
+		fakeSpaceContactsSession: fakeSpaceContactsSession{space: space},
+	}
+	session.AddContact(takeoverOwnerContact, ownerBrief)
+	// The attacker is an ordinary member; they are the invite's author.
+	session.AddContact("attackercontact", &briefs4contactus.ContactBrief{
+		Title:      "Attacker",
+		WithUserID: dbmodels.WithUserID{UserID: takeoverAttackerUID},
+		RolesField: with.RolesField{Roles: []string{const4contactus.SpaceMemberRoleMember}},
+	})
+	return session
+}
+
+func takeoverInvite() *dbo4invitus.InviteDbo {
+	invite := &dbo4invitus.InviteDbo{
+		Status:           dbo4invitus.InviteStatusPending,
+		Pin:              takeoverPin,
+		SpaceID:          takeoverSpaceID,
+		ToSpaceContactID: briefs4contactus.GetFullContactID(takeoverSpaceID, takeoverOwnerContact),
+		// NOTE: memberRole is deliberately EMPTY. Every guard #189 added keys
+		// off memberRole, so this exploit walks straight past all of them.
+		MemberRole: "",
+		FromUserID: takeoverAttackerUID,
+		Roles:      []string{"contributor"},
+	}
+	invite.Created.Client = dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}
+	invite.CreatedAt = time.Now()
+	invite.Type = dbo4invitus.InviteTypePersonal
+	invite.Channel = "link"
+	// A link invite is composed, not sent, so it carries no delivery address.
+	invite.ComposeOnly = true
+	invite.From = dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{
+		UserID: takeoverAttackerUID, ContactID: "attackercontact", Title: "Attacker",
+	}}
+	invite.To = &dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{
+		ContactID: takeoverOwnerContact, Channel: "link", Title: "Legit Owner",
+	}}
+	return invite
+}
+
+func runTakeoverClaim(t *testing.T, session *fakeClaimSession, claimantUID string) error {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+	// Serve a VALID pre-existing user record for the claimant, so the claim can
+	// run to completion and the test observes the authorisation outcome rather
+	// than tripping over user-record construction.
+	tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, rec dalrecord.Record) error {
+			if u, ok := rec.Data().(*dbo4userus.UserDbo); ok {
+				u.Type = briefs4contactus.ContactTypePerson
+				u.Gender = dbmodels.GenderUnknown
+				u.AgeGroup = dbmodels.AgeGroupAdult
+				u.Names = &person.NameFields{FirstName: "Claimant"}
+				u.Status = dbmodels.StatusActive
+				u.CountryID = with.UnknownCountryID
+				u.Created.Client = dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}
+				rec.SetError(nil)
+				return nil
+			}
+			rec.SetError(dalrecord.ErrRecordNotFound)
+			return dalrecord.ErrRecordNotFound
+		}).AnyTimes()
+	tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+	prevAccess := contactusAccess
+	t.Cleanup(func() { RegisterContactusAccess(prevAccess) })
+	RegisterContactusAccess(&fakeClaimContactusAccess{tx: tx, session: session})
+
+	ctx := facade.NewContextWithUserID(context.Background(), claimantUID)
+	_, err := ClaimPersonalInvite(ctx, ClaimPersonalInviteRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+		ClaimInviteRequest: ClaimInviteRequest{
+			Operation:    InviteClaimOperationAccept,
+			RemoteClient: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
+			InviteRequest: InviteRequest{
+				InviteID: takeoverInviteID,
+				Pin:      takeoverPin,
+			},
+		},
+	})
+	return err
+}
+
+// TestClaimMustNotTakeOverAnAlreadyBoundContact is B1 (CRITICAL).
+//
+// updateContactusSpaceRecord re-binds the claimant's uid onto whatever contact
+// the invite names, and PRESERVES that contact's existing roles. Nothing on the
+// path requires the target contact to be unbound, and neither the creation-side
+// cap nor the claim-side re-check looks at the target contact's roles -- both
+// only inspect the invite's MemberRole, which this exploit leaves EMPTY.
+//
+// So: an ordinary member mints a link invite naming the OWNER'S contact (the
+// mint path only requires that contact to exist), gets back the id and pin, and
+// claims it from a second account. That account inherits the owner contact --
+// roles and all -- and the legitimate owner is de-linked from their own contact.
+//
+// That is verbatim the escalation the role cap says it exists to prevent.
+// contactus's own ensureSpaceMemberTx:105-114 guards exactly these conditions.
+func TestClaimMustNotTakeOverAnAlreadyBoundContact(t *testing.T) {
+	session := newTakeoverSession(true)
+	session.storedInvite = takeoverInvite()
+
+	err := runTakeoverClaim(t, session, takeoverSecondAcctUID)
+
+	require.Error(t, err,
+		"BUG (B1): a claim took over the space owner's contact, which is already bound to another user")
+	assert.ErrorIs(t, err, facade.ErrForbidden)
+
+	ownerBrief := session.Contacts()[takeoverOwnerContact]
+	require.NotNil(t, ownerBrief)
+	assert.Equal(t, takeoverOwnerUID, ownerBrief.UserID,
+		"the legitimate owner must still be bound to their own contact")
+	assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID,
+		"the claimant must not have been added to the space module userIDs")
+}
+
+// TestClaimMustNotInheritElevatedRolesFromAnUnboundContact is the other half of
+// B1: the already-bound guard alone is not enough.
+//
+// If the target contact is elevated but NOT yet bound to anyone -- an owner
+// contact created for someone who has not joined yet -- the bound-check does not
+// fire, and the claimant still inherits `owner` because AddRole preserves the
+// contact's existing roles. The RESULTING role set must be capped by the
+// inviter's authority, not just the granted role.
+func TestClaimMustNotInheritElevatedRolesFromAnUnboundContact(t *testing.T) {
+	session := newTakeoverSession(false) // owner contact exists but is unbound
+	session.storedInvite = takeoverInvite()
+
+	err := runTakeoverClaim(t, session, takeoverSecondAcctUID)
+
+	require.Error(t, err,
+		"BUG (B1): a claim inherited the target contact's `owner` role from an invite that granted nothing")
+	assert.ErrorIs(t, err, facade.ErrForbidden)
+	assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID)
+}
+
+// TestClaimOntoAnOrdinaryUnboundContactStillWorks is the compatibility control:
+// the ordinary invite flow -- an unbound, non-elevated contact -- must keep
+// working exactly as before.
+func TestClaimOntoAnOrdinaryUnboundContactStillWorks(t *testing.T) {
+	session := newTakeoverSession(false)
+	// Downgrade the target contact to an ordinary invitee.
+	session.Contacts()[takeoverOwnerContact].Roles = nil
+	session.storedInvite = takeoverInvite()
+
+	err := runTakeoverClaim(t, session, takeoverSecondAcctUID)
+	require.NoError(t, err, "the ordinary invite flow must be unaffected")
+	assert.Equal(t, takeoverSecondAcctUID, session.Contacts()[takeoverOwnerContact].UserID,
+		"the invitee should be bound to the contact the invite named")
+}
+
+// TestClaimByTheSameUserIsIdempotent guards against the bound-check breaking a
+// legitimate re-claim by the user already bound to that contact.
+func TestClaimByTheSameUserIsIdempotent(t *testing.T) {
+	session := newTakeoverSession(true)
+	session.Contacts()[takeoverOwnerContact].Roles = nil
+	session.storedInvite = takeoverInvite()
+
+	err := runTakeoverClaim(t, session, takeoverOwnerUID) // same uid already bound
+	require.NoError(t, err, "the already-bound user re-claiming their own contact must not be refused")
+}
+
+// TestMassInviteIsNotClaimableAsPersonal is B2 (HIGH).
+//
+// The type gate added by #189 is CREATION-side only. ClaimPersonalInvite never
+// looks at invite.Data.Type, and validatePersonalInviteClaimTarget checks only
+// To != nil, SpaceID and the ToSpaceContactID consistency -- all attacker-chosen.
+// sneat-go's own sportius adapter checks the type on its claim path
+// (invitations.go:203); the core claim path is the outlier.
+func TestMassInviteIsNotClaimableAsPersonal(t *testing.T) {
+	session := newTakeoverSession(false)
+	session.Contacts()[takeoverOwnerContact].Roles = nil
+	invite := takeoverInvite()
+	invite.Type = dbo4invitus.InviteTypeMass // <- the only change
+	session.storedInvite = invite
+
+	err := runTakeoverClaim(t, session, takeoverSecondAcctUID)
+	require.Error(t, err,
+		"BUG (B2): a mass invite was claimed through the PERSONAL claim path")
+
+	// The refusal must be a TYPE refusal taken BEFORE the claim mutates
+	// anything. Pre-fix the claim ran to completion and was only stopped by
+	// InviteBase.Validate at write-back -- i.e. by transaction rollback, after
+	// updateContactusSpaceRecord had already bound the uid onto the contact.
+	// Relying on a late validation error is not a gate.
+	assert.ErrorIs(t, err, facade.ErrForbidden,
+		"a non-personal invite reaching the personal claim path is an authorisation refusal")
+	assert.Empty(t, session.Contacts()[takeoverOwnerContact].UserID,
+		"the claim must be refused before the target contact is bound")
+	assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID)
+}
+
+// TestInviteDboValidateRejectsToSpaceContactIDOnMassInvite probes the storage
+// side of B2 empirically. InviteBase.Validate already refuses `to` on a mass
+// invite; this asserts the sibling field is refused too, so a mass record can
+// never carry personal-claim proof.
+func TestInviteDboValidateRejectsToSpaceContactIDOnMassInvite(t *testing.T) {
+	invite := validMassInvite(takeoverSpaceID)
+	// Without this the fixture fails validation on an unrelated missing field
+	// and the test would pass for the wrong reason.
+	invite.Created.Client = remoteClientInfo()
+	require.NoError(t, invite.Validate(), "precondition: the fixture is otherwise valid")
+
+	invite.ToSpaceContactID = briefs4contactus.GetFullContactID(takeoverSpaceID, takeoverOwnerContact)
+	err := invite.Validate()
+	require.Error(t, err,
+		"BUG (B2): a mass invite was allowed to carry toSpaceContactID, the personal claim path's target proof")
+}
+
+var _ = dal.ReadwriteTransaction(nil)

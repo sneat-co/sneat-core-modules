@@ -168,6 +168,17 @@ func (v InviteDbo) Validate() error {
 	if v.Type == InviteTypePersonal && v.ToSpaceContactID == "" {
 		return validation.NewErrRecordIsMissingRequiredField("toSpaceContactID")
 	}
+	// A mass invite must not carry the PERSONAL claim path's target proof.
+	// InviteBase.Validate already refuses `to` on a mass invite, but
+	// toSpaceContactID lives on this struct and was permitted on any type --
+	// so a mass record could be stored carrying the very field
+	// validatePersonalInviteClaimTarget matches against. Refuse it at the
+	// source rather than relying on the sibling `to` rule, whose own comment
+	// contemplates being relaxed to store a distribution channel.
+	if v.Type == InviteTypeMass && v.ToSpaceContactID != "" {
+		return validation.NewErrBadRecordFieldValue("toSpaceContactID",
+			"mass invite can not have 'toSpaceContactID' value")
+	}
 	if v.ToSpaceContactID != "" {
 		if v.ToSpaceContactID[0] == ':' {
 			return validation.NewErrBadRecordFieldValue("toSpaceContactID", "starts with ':'")

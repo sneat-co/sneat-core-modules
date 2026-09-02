@@ -531,11 +531,25 @@ func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
 					return nil
 				})
 			var inserted int
+			var revokedTo []string
 			if !tt.wantReuse {
 				// Refusing reuse must MINT a replacement, not just fail.
 				tx.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(
 					func(context.Context, record.Record, ...dal.InsertOption) error {
 						inserted++
+						return nil
+					})
+				// ...and must actually REVOKE the one it replaces. Deleting the
+				// contact's invite brief does not: ClaimPersonalInvite loads the
+				// invite by ID, never via the brief, so without a status change
+				// the old link and pin stay claimable alongside the new invite.
+				tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+					func(_ context.Context, _ *record.Key, updates []update.Update, _ ...dal.Precondition) error {
+						for _, u := range updates {
+							if u.FieldName() == "status" {
+								revokedTo = append(revokedTo, string(u.Value().(dbo4invitus.InviteStatus)))
+							}
+						}
 						return nil
 					})
 			}
@@ -575,7 +589,12 @@ func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
 				tt.storedRole, tt.requestedRole)
 			require.Equal(t, 1, inserted, "a replacement invite must be minted")
 			require.Contains(t, session.deletedInviteBriefs, existingInviteID,
-				"the stale invite's contact brief must be revoked, not left claimable alongside the new one")
+				"the stale invite's contact brief must be removed")
+			require.Equal(t, []string{string(dbo4invitus.InviteStatusRevoked)}, revokedTo,
+				"BUG: the replaced invite was left claimable -- its status must become %q, "+
+					"since deleting the contact BRIEF does not touch the invite document that "+
+					"ClaimPersonalInvite loads by ID",
+				dbo4invitus.InviteStatusRevoked)
 			require.Equal(t, tt.requestedRole, resp.Invite.Data.MemberRole,
 				"the freshly minted invite must grant exactly what this request asked for")
 		})
