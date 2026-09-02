@@ -362,7 +362,7 @@ func Test_createOrUpdateUserRecord(t *testing.T) {
 			now := time.Now()
 			session := &fakeSpaceContactsSession{space: tt.args.space}
 			member := newFakeMemberContact("test_member_id")
-			if err := createOrUpdateUserRecord(ctx, tx, now, tt.args.user, tt.args.request, member, session, tt.args.spaceMember.Data, tt.args.invite); err != nil {
+			if err := createOrUpdateUserRecord(ctx, tx, now, tt.args.user, tt.args.request, member, session, tt.args.spaceMember.Data, tt.args.invite, const4contactus.SpaceMemberRoleMember); err != nil {
 				if !tt.wantErr {
 					t.Errorf("createOrUpdateUserRecord() error = %v, wantErr %v", err, tt.wantErr)
 				}
@@ -445,6 +445,7 @@ func TestCreateOrUpdateUserRecordPersistsRequiredContactID(t *testing.T) {
 		session,
 		&briefs4contactus.ContactBase{},
 		invite,
+		const4contactus.SpaceMemberRoleMember,
 	)
 	require.NoError(t, err)
 	brief := user.Data.GetUserSpaceInfoByID(spaceID)
@@ -738,25 +739,21 @@ func TestGrantsSpaceUserID(t *testing.T) {
 		"an empty role must default to the historical behaviour")
 }
 
-// TestCustomerClaimStillWritesUserSpaceBrief documents -- and deliberately pins
-// -- what a customer claim does to the CLAIMANT'S OWN user record after this
-// fix, so any later change to it is a conscious one.
+// TestCustomerClaimLeavesNoTraceOnTheUserRecord replaces
+// TestCustomerClaimStillWritesUserSpaceBrief, whose whole premise Option A
+// reverses.
 //
-// The user record is still created/updated and still gets a UserSpaceBrief for
-// the space. That is intentional and out of scope for this authorisation fix:
+// That test asserted the customer's user record "still carries the space
+// brief", and argued the brief was harmless because /users/{uid} is readable
+// only by its owner. The second half of that argument was wrong: the brief's
+// SIBLING write -- the spaceIDs append -- is the SUBJECT side of the deployed
+// catch-all rule, so it granted read of every org document carrying spaceIDs.
+// That is read gate 2, and closing it is exactly what this change does.
 //
-//   - createOrUpdateUserRecord is also what creates a first-time claimant's
-//     user record at all; skipping it would break the claim outright;
-//   - whether a customer sees the venue in their own app is a product
-//     decision, not something a security fix should decide silently.
-//
-// ⚠ CORRECTION. An earlier version of this comment claimed the brief "grants no
-// read of the space subtree by itself" because it lives on /users/{uid}, and
-// concluded that "the space-subtree read gate is closed for this user". BOTH
-// STATEMENTS WERE WRONG, and the second one is the dangerous one: it makes this
-// hole look covered. See TestCustomerClaimOpensTheSecondReadGate below for what
-// actually happens, and do not restore that reasoning.
-func TestCustomerClaimStillWritesUserSpaceBrief(t *testing.T) {
+// The claim still completes, and the claimant's user record is still created or
+// updated -- skipping that would break a first-time claimant outright. What is
+// gone is the space registration: no spaces.{S} brief and no spaceIDs entry.
+func TestCustomerClaimLeavesNoTraceOnTheUserRecord(t *testing.T) {
 	const (
 		uid       = "customer_user_id"
 		spaceID   = coretypes.SpaceID("venue1")
@@ -767,7 +764,7 @@ func TestCustomerClaimStillWritesUserSpaceBrief(t *testing.T) {
 		SpaceBrief: dbo4spaceus.SpaceBrief{
 			Type:   coretypes.SpaceTypeGroup,
 			Title:  "A venue",
-			Status: "active",
+			Status: dbmodels.StatusActive,
 		},
 	})
 	session := &fakeSpaceContactsSession{space: space}
@@ -778,17 +775,18 @@ func TestCustomerClaimStillWritesUserSpaceBrief(t *testing.T) {
 		context.Background(), uid, contactID, const4contactus.SpaceMemberRoleCustomer, session, member)
 	require.NoError(t, err)
 	require.NotNil(t, spaceMember)
-	require.NotContains(t, session.space.Data.UserIDs, uid, "precondition: the fix must keep the customer out of space.userIDs")
+	require.NotContains(t, session.space.Data.UserIDs, uid,
+		"precondition (gate 1): the customer stays out of space.userIDs")
 
 	userData := &dbo4userus.UserDbo{
 		ContactBase: briefs4contactus.ContactBase{
 			ContactBrief: briefs4contactus.ContactBrief{
 				Type:     briefs4contactus.ContactTypePerson,
-				Gender:   "unknown",
-				AgeGroup: "adult",
+				Gender:   dbmodels.GenderUnknown,
+				AgeGroup: dbmodels.AgeGroupAdult,
 				Names:    &person.NameFields{FirstName: "Player"},
 			},
-			Status: "active",
+			Status: dbmodels.StatusActive,
 		},
 		Created: dbmodels.CreatedInfo{
 			Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
@@ -800,7 +798,7 @@ func TestCustomerClaimStillWritesUserSpaceBrief(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
-	tx.EXPECT().Update(gomock.Any(), user.Key, gomock.Any()).Return(nil)
+	tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 	err = createOrUpdateUserRecord(
 		context.Background(),
@@ -815,12 +813,17 @@ func TestCustomerClaimStillWritesUserSpaceBrief(t *testing.T) {
 			Roles:      []string{"contributor"},
 			MemberRole: const4contactus.SpaceMemberRoleCustomer,
 		}),
+		const4contactus.SpaceMemberRoleCustomer,
 	)
-	require.NoError(t, err, "a customer claim must complete the user-record step normally")
-	require.NotNil(t, user.Data.GetUserSpaceInfoByID(spaceID),
-		"the claimant's own user record still carries the space brief")
+	require.NoError(t, err, "a customer claim must still complete the user-record step")
+	assert.Nil(t, user.Data.GetUserSpaceInfoByID(spaceID),
+		"gate 2: a non-member claim must leave no space brief on the user record")
+	assert.NotContains(t, user.Data.SpaceIDs, string(spaceID),
+		"gate 2: and no spaceIDs entry -- that is the field the catch-all rule reads")
 	assert.NotContains(t, session.space.Data.UserIDs, uid,
-		"...but the space itself still does not list the customer as a user")
+		"gate 1 remains closed too")
+	require.NoError(t, user.Data.Validate(),
+		"the record must stay valid: Spaces and SpaceIDs are still consistent")
 }
 
 // fakeClaimSession serves a stored invite record to getPersonalInviteRecords,
@@ -1006,91 +1009,125 @@ func TestClaimPersonalInviteRechecksStoredElevatedGrant(t *testing.T) {
 	})
 }
 
-// TestCustomerClaimOpensTheSecondReadGate pins an UNCLOSED hole. It asserts the
-// leaky behaviour on purpose, so that whoever closes the gate has to come here
-// and change this test deliberately rather than discovering the hole again.
+// TestCustomerClaimClosesTheSecondReadGate is the CLOSURE of the hole that
+// TestCustomerClaimOpensTheSecondReadGate used to pin open.
 //
-// ⚠ THE CUSTOMER CONTAINMENT OF PR #186 IS HALF A FIX. There are TWO read gates
-// into a space's data, and #186 closed only the first.
+// That test asserted the leak on purpose, so that whoever closed the gate had
+// to come here and change it deliberately. This is that moment: the founder
+// ratified Option A of WINDOW-MODEL delivery step 1.
 //
-// GATE 1 -- space.userIDs (CLOSED by #186).
+// There are TWO read gates into a space's data:
 //
-//	match /spaces/{space}/{document=**} {
-//	    allow list, read: if isSpaceItemGrantedToUser(database, space);
-//	}
+//   - GATE 1, spaces/{S}.userIDs -- closed by PR #186: grantsSpaceUserID keeps a
+//     customer out, so `match /spaces/{space}/{document=**}` does not open.
+//   - GATE 2, users/{uid}.spaceIDs -- the deployed rules end with a CATCH-ALL
+//     `match /{document=**} { allow list, read: if isGrantedToSpaceUser(db); }`
+//     which grants read whenever
+//     resource.data.spaceIDs.hasAny(users/{uid}.spaceIDs). Firestore evaluates
+//     EVERY matching rule and ORs the results, so gate 1 being shut is not
+//     sufficient.
 //
-// satisfied by `request.auth.uid in .../spaces/$(space).data.userIDs`.
-// grantsSpaceUserID keeps a customer out of space.userIDs, so this gate is shut.
+// createOrUpdateUserRecord used to call SetSpaceBrief unconditionally, and
+// SetSpaceBrief appends to spaceIDs (user_dbo.go:111-114) -- so a customer
+// claim put the org's spaceID on the claimant's user record and gate 2 opened
+// on every org document carrying spaceIDs (schoolus Enrolment/Class/
+// Attendance/Grade all embed dbmodels.WithSpaceIDs).
 //
-// GATE 2 -- users/{uid}.spaceIDs (STILL OPEN). The deployed rules
-// (sneat-firebase/firebase/firestore.rules) end with a CATCH-ALL:
+// Option A skips SetSpaceBrief ENTIRELY for a non-member role, rather than
+// suppressing only the spaceIDs append: SetSpaceBrief writes spaces.{S} and
+// spaceIDs together and validateSpaces() (user_dbo.go:249-262) requires their
+// cardinality to match, so a partial suppression would fail Validate() and
+// error the whole claim. Option B -- relaxing that invariant fleet-wide -- was
+// rejected: it is load-bearing in five other readers.
 //
-//	match /{document=**} {
-//	    allow list, read: if isGrantedToSpaceUser(database);
-//	}
-//
-// and isGrantedToSpaceUser grants read whenever
-// `resource.data.spaceIDs.hasAny(get(/databases/$(db)/documents/users/$(uid)).data.spaceIDs)`.
-//
-// Firestore evaluates EVERY matching rule and ORs the results -- a more
-// specific match does NOT override a broader one. So a document under
-// /spaces/{space}/... is readable if EITHER gate opens, and gate 1 being shut
-// is not sufficient.
-//
-// And this is what puts the claimant through gate 2: createOrUpdateUserRecord
-// calls UserDbo.SetSpaceBrief on EVERY accepted claim, which appends the space
-// id to users/{uid}.spaceIDs unconditionally (user_dbo.go:111-114) -- customer
-// role included.
-//
-// The two gates cover DIFFERENT halves of the data, so closing either alone
-// leaves the org exposed:
-//
-//   - carry their own spaceIDs, so gate 2 reaches them: schoolus's
-//     EnrolmentDbo, ClassDbo, AttendanceDbo, GradeDbo (all embed
-//     dbmodels.WithSpaceIDs);
-//   - do NOT carry spaceIDs, so only gate 1 ever reached them:
-//     contactus's ContactDbo.
-//
-// Closing gate 2 is NOT a rider on an invite fix: it means deciding whether a
-// non-member claimant gets a UserSpaceBrief at all, which is the cross-space
-// participant projection question the family-window design owns
-// (backstage#305 / schoolus#28). Narrowing the catch-all rule instead is a
-// fleet-wide Firestore change. Either way it is a deliberate decision, which is
-// exactly why this test pins the status quo instead of quietly "fixing" it.
-func TestCustomerClaimOpensTheSecondReadGate(t *testing.T) {
+// The gate uses the SAME predicate as gate 1 (grantsSpaceUserID, backed by
+// nonSpaceMemberRoles), so there is one table and the two gates cannot drift.
+func TestCustomerClaimClosesTheSecondReadGate(t *testing.T) {
 	const (
-		uid     = "customer_user_id"
-		spaceID = coretypes.SpaceID("venue1")
+		uid       = "customer_user_id"
+		spaceID   = coretypes.SpaceID("venue1")
+		contactID = "player-contact"
 	)
 
-	user := dbo4userus.NewUserEntry(uid)
-	brief := &dbo4userus.UserSpaceBrief{
+	newUser := func() dbo4userus.UserEntry {
+		userData := &dbo4userus.UserDbo{
+			ContactBase: briefs4contactus.ContactBase{
+				ContactBrief: briefs4contactus.ContactBrief{
+					Type:     briefs4contactus.ContactTypePerson,
+					Gender:   dbmodels.GenderUnknown,
+					AgeGroup: dbmodels.AgeGroupAdult,
+					Names:    &person.NameFields{FirstName: "Player"},
+				},
+				Status: dbmodels.StatusActive,
+			},
+			Created: dbmodels.CreatedInfo{
+				Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
+			},
+		}
+		userData.CountryID = with.UnknownCountryID
+		user := dbo4userus.NewUserEntryWithDbo(uid, userData)
+		user.Record.SetError(nil) // an EXISTING user record
+		return user
+	}
+
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
 		SpaceBrief: dbo4spaceus.SpaceBrief{
 			Type:   coretypes.SpaceTypeGroup,
 			Title:  "A venue",
 			Status: dbmodels.StatusActive,
 		},
-		UserContactID: "player-contact",
+	})
+	invite := NewInviteEntryWithDbo("invite1", &dbo4invitus.InviteDbo{Roles: []string{"contributor"}})
+	request := ClaimPersonalInviteRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID}}
+
+	runClaim := func(t *testing.T, grantedRole const4contactus.SpaceMemberRole) dbo4userus.UserEntry {
+		t.Helper()
+		ctrl := gomock.NewController(t)
+		tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+		tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+		user := newUser()
+		require.NoError(t, createOrUpdateUserRecord(
+			context.Background(), tx, time.Now(), user, request,
+			newFakeMemberContact(contactID), &fakeSpaceContactsSession{space: space},
+			&briefs4contactus.ContactBase{}, invite, grantedRole))
+		return user
 	}
 
-	// This is the single call createOrUpdateUserRecord makes for every claim,
-	// customer or not.
-	user.Data.SetSpaceBrief(spaceID, brief)
+	t.Run("a customer claim leaves NO spaceID on the user record", func(t *testing.T) {
+		user := runClaim(t, const4contactus.SpaceMemberRoleCustomer)
 
-	require.Contains(t, user.Data.SpaceIDs, string(spaceID),
-		"SetSpaceBrief appends to spaceIDs unconditionally -- the subject side of read gate 2")
+		assert.NotContains(t, user.Data.SpaceIDs, string(spaceID),
+			"BUG: read gate 2 is open -- this spaceID grants read of every org document"+
+				" carrying spaceIDs (schoolus Enrolment/Class/Attendance/Grade)")
+		assert.Nil(t, user.Data.GetUserSpaceInfoByID(spaceID),
+			"Option A leaves NO trace on the user record: the holder is not a member,"+
+				" so they must not appear in a member-space switcher."+
+				" The home-Space mirror is what tells them the window exists.")
+		require.NoError(t, user.Data.Validate(),
+			"the record must stay valid: validateSpaces() requires len(Spaces)==len(SpaceIDs),"+
+				" which is why suppressing only the spaceIDs append (Option B) was rejected")
+	})
 
-	// The claimant is NOT a space member: gate 1 is correctly shut...
-	assert.False(t, grantsSpaceUserID(context.Background(), const4contactus.SpaceMemberRoleCustomer),
-		"precondition: PR #186 keeps a customer out of space.userIDs (gate 1)")
+	t.Run("a member claim is unchanged", func(t *testing.T) {
+		user := runClaim(t, const4contactus.SpaceMemberRoleMember)
 
-	// ...and yet gate 2 is open, because the rules OR. Modelled here exactly as
-	// isGrantedToSpaceUser evaluates it: a document carrying this spaceID in
-	// its own spaceIDs field is readable by this user.
-	orgDocSpaceIDs := []string{string(spaceID)} // e.g. a schoolus EnrolmentDbo
-	assert.True(t, slices.ContainsFunc(orgDocSpaceIDs, func(id string) bool {
-		return slices.Contains(user.Data.SpaceIDs, id)
-	}), "KNOWN-OPEN: a customer-role claimant can still read every org document that carries spaceIDs"+
-		" (schoolus Enrolment/Class/Attendance/Grade). Closing this is the family-window lane's call --"+
-		" when it lands, update this test deliberately.")
+		require.Contains(t, user.Data.SpaceIDs, string(spaceID),
+			"an ordinary member claim must still register the space")
+		brief := user.Data.GetUserSpaceInfoByID(spaceID)
+		require.NotNil(t, brief, "a member must still get their user-space brief")
+		require.Equal(t, contactID, brief.UserContactID)
+		require.NoError(t, user.Data.Validate())
+	})
+
+	t.Run("gate 1 and gate 2 share one predicate", func(t *testing.T) {
+		// The two gates must never drift: a role that does not make you a user
+		// OF the space must not put the space on your user record either.
+		for _, role := range const4contactus.SpaceMemberWellKnownRoles {
+			user := runClaim(t, role)
+			assert.Equal(t, grantsSpaceUserID(context.Background(), role),
+				slices.Contains(user.Data.SpaceIDs, string(spaceID)),
+				"role %q: gate 2 must follow the same rule as gate 1", role)
+		}
+	})
 }
