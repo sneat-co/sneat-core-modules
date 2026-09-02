@@ -161,8 +161,7 @@ func (s *Service) createOrReuseInviteToContact(
 
 			// Belonging to the space is NOT enough to decide what an invite may
 			// grant: request.MemberRole arrives verbatim from the caller's JSON
-			// body. Cap it by the caller's own role before anything is written,
-			// including before an existing invite is reused below.
+			// body. Cap it by the caller's own role before anything is written.
 			if err = validateGrantableMemberRole(fromContactBrief, request.MemberRole); err != nil {
 				return err
 			}
@@ -176,7 +175,23 @@ func (s *Service) createOrReuseInviteToContact(
 				if err != nil {
 					return err
 				}
-				if isReusablePersonalInviteStatus(invite.Data.Status) {
+				// Capping the REQUESTED role is not enough: reuse hands back the
+				// STORED invite, whose MemberRole was capped against whatever the
+				// inviter's role was when it was minted, and which the current
+				// request never sees. Two live consequences if reused blindly:
+				//
+				//   - an inviter who minted memberRole="owner" while an owner and
+				//     was since demoted could request memberRole="" and be handed
+				//     that stored owner invite plus its pin (time-of-check gap);
+				//   - a caller asking for "customer" could be handed a stored
+				//     "member" invite, re-opening the founder ruling of 2026-08-19
+				//     with no demotion involved at all.
+				//
+				// So an invite is only reusable when its stored grant BOTH still
+				// passes the cap for the caller as they are now AND matches what
+				// this request asked for. Otherwise it is replaced.
+				if isReusablePersonalInviteStatus(invite.Data.Status) &&
+					isReusableForRequestedRole(fromContactBrief, invite.Data.MemberRole, request.MemberRole) {
 					response.Invite = invite
 					return
 				}

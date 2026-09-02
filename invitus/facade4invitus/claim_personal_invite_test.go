@@ -821,3 +821,186 @@ func TestCustomerClaimStillWritesUserSpaceBrief(t *testing.T) {
 	assert.NotContains(t, session.space.Data.UserIDs, uid,
 		"...but the space itself still does not list the customer as a user")
 }
+
+// fakeClaimSession serves a stored invite record to getPersonalInviteRecords,
+// so a test can drive the whole ClaimPersonalInvite flow against an invite
+// that already exists in the database.
+type fakeClaimSession struct {
+	fakeSpaceContactsSession
+	storedInvite *dbo4invitus.InviteDbo
+}
+
+func (s *fakeClaimSession) GetRecords(_ context.Context, _ dal.ReadSession, extraRecords ...dalrecord.Record) error {
+	for _, rec := range extraRecords {
+		if invite, ok := rec.Data().(*dbo4invitus.InviteDbo); ok {
+			*invite = *s.storedInvite
+			rec.SetError(nil)
+		}
+	}
+	return nil
+}
+
+func (s *fakeClaimSession) SpaceModuleRecordExists() bool { return true }
+
+// fakeClaimContactusAccess runs the ClaimPersonalInvite worker once against a
+// caller-supplied transaction and session.
+type fakeClaimContactusAccess struct {
+	fakeContactusAccess
+	tx      dal.ReadwriteTransaction
+	session SpaceContactsSession
+}
+
+func (a *fakeClaimContactusAccess) RunSpaceContactsTx(
+	ctx facade.ContextWithUser,
+	request dto4spaceus.SpaceRequest,
+	worker func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session SpaceContactsSession) error,
+) error {
+	if err := request.Validate(); err != nil {
+		return err
+	}
+	return worker(ctx, a.tx, a.session)
+}
+
+// TestClaimPersonalInviteRechecksStoredElevatedGrant drives review finding 4a
+// through the LIVE claim path.
+//
+// InviteContactRequest.MemberRole has been accepted verbatim since tag v0.63.0
+// and the deployed pin carries it, so elevated invites may already exist in
+// production. The creation-side cap cannot reach them, and ClaimPersonalInvite
+// used the stored grant as-is -- making every such invite a valid, claimable
+// capability forever (personal invites have no expiry check on this path). The
+// same hole covers an inviter demoted after minting.
+func TestClaimPersonalInviteRechecksStoredElevatedGrant(t *testing.T) {
+	const (
+		spaceID          = coretypes.SpaceID("venue1")
+		inviteID         = "elevatedinvite1"
+		pin              = "1234"
+		inviterUID       = "inviter-uid"
+		inviterContactID = "inviter-contact"
+		inviteeContactID = "invitee-contact"
+		claimantUID      = "claimant-uid"
+	)
+
+	newStoredInvite := func(memberRole const4contactus.SpaceMemberRole) *dbo4invitus.InviteDbo {
+		invite := &dbo4invitus.InviteDbo{
+			Status:           dbo4invitus.InviteStatusPending,
+			Pin:              pin,
+			SpaceID:          spaceID,
+			ToSpaceContactID: briefs4contactus.GetFullContactID(spaceID, inviteeContactID),
+			MemberRole:       string(memberRole),
+			FromUserID:       inviterUID,
+		}
+		invite.Type = dbo4invitus.InviteTypePersonal
+		invite.Channel = "link"
+		invite.From = dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{
+			UserID: inviterUID, ContactID: inviterContactID, Title: "Inviter",
+		}}
+		invite.To = &dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{
+			ContactID: inviteeContactID, Channel: "link", Title: "Invitee",
+		}}
+		return invite
+	}
+
+	newRequest := func() ClaimPersonalInviteRequest {
+		return ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:    InviteClaimOperationAccept,
+				RemoteClient: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
+				InviteRequest: InviteRequest{
+					InviteID: inviteID,
+					Pin:      pin,
+				},
+			},
+		}
+	}
+
+	// runClaim wires the package-global contactus access to a one-shot double,
+	// restores it afterwards, and returns whatever the claim produced.
+	runClaim := func(t *testing.T, storedRole const4contactus.SpaceMemberRole, inviterRoles []const4contactus.SpaceMemberRole, contacts map[string]*briefs4contactus.ContactBrief) error {
+		t.Helper()
+		space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
+			SpaceBrief: dbo4spaceus.SpaceBrief{
+				Type:   coretypes.SpaceTypeGroup,
+				Title:  "A venue",
+				Status: dbmodels.StatusActive,
+			},
+		})
+		session := &fakeClaimSession{
+			fakeSpaceContactsSession: fakeSpaceContactsSession{space: space, contacts: contacts},
+			storedInvite:             newStoredInvite(storedRole),
+		}
+		if inviterRoles != nil {
+			session.AddContact(inviterContactID, &briefs4contactus.ContactBrief{
+				Title:      "Inviter",
+				WithUserID: dbmodels.WithUserID{UserID: inviterUID},
+				RolesField: with.RolesField{Roles: inviterRoles},
+			})
+		}
+
+		ctrl := gomock.NewController(t)
+		tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		// The claimant has no user record yet. This is the only read the flow
+		// makes before reaching the guard -- and NO Update/Insert is expected,
+		// so gomock fails the test if the refusal happens after a write.
+		tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, rec dalrecord.Record) error {
+				rec.SetError(dalrecord.ErrRecordNotFound)
+				return dalrecord.ErrRecordNotFound
+			}).AnyTimes()
+
+		prevAccess := contactusAccess
+		t.Cleanup(func() { RegisterContactusAccess(prevAccess) })
+		RegisterContactusAccess(&fakeClaimContactusAccess{tx: tx, session: session})
+
+		ctx := facade.NewContextWithUserID(context.Background(), claimantUID)
+		_, err := ClaimPersonalInvite(ctx, newRequest())
+		return err
+	}
+
+	t.Run("refused: a stored owner grant whose inviter is now an ordinary member", func(t *testing.T) {
+		err := runClaim(t, const4contactus.SpaceMemberRoleOwner,
+			[]const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember}, nil)
+		require.Error(t, err,
+			"BUG: a pre-cap owner-granting invite is still claimable -- the deployed pin already accepts memberRole verbatim")
+		assert.ErrorIs(t, err, facade.ErrForbidden,
+			"the refusal must wrap ErrForbidden so the claim route answers 403, not 401 or 500")
+		assert.Contains(t, err.Error(), const4contactus.SpaceMemberRoleOwner)
+	})
+
+	t.Run("refused: the inviter is no longer a contact of the space", func(t *testing.T) {
+		err := runClaim(t, const4contactus.SpaceMemberRoleAdmin, nil, nil)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+	})
+
+	t.Run("allowed past the guard: the inviter still holds an elevated role", func(t *testing.T) {
+		// The guard is not what stops this one. Execution continues into
+		// updateContactusSpaceRecord and only stops there, because the space
+		// has no contact for the invitee -- which is itself the proof that the
+		// claim got PAST the re-check rather than being refused by it.
+		err := runClaim(t, const4contactus.SpaceMemberRoleOwner,
+			[]const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember, const4contactus.SpaceMemberRoleOwner}, nil)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, facade.ErrForbidden,
+			"a still-elevated inviter's grant must not be refused by the claim-side re-check")
+		assert.Contains(t, err.Error(), "space member is not found",
+			"expected the claim to proceed past the re-check and fail later, on the missing invitee contact")
+	})
+
+	t.Run("unaffected: a non-elevated stored grant is never re-checked", func(t *testing.T) {
+		// Pending member/customer invites must keep claiming exactly as
+		// before, even when the inviter has left the space entirely.
+		for _, storedRole := range []const4contactus.SpaceMemberRole{
+			const4contactus.SpaceMemberRoleMember,
+			const4contactus.SpaceMemberRoleCustomer,
+			"",
+		} {
+			err := runClaim(t, storedRole, nil, nil)
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, facade.ErrForbidden,
+				"a stored %q grant must not be refused by the elevated-grant re-check", storedRole)
+			assert.Contains(t, err.Error(), "space member is not found")
+		}
+	})
+}

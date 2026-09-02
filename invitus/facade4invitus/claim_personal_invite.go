@@ -112,6 +112,15 @@ func ClaimPersonalInvite(
 						// granting exactly what it always granted.
 						grantedRole = const4contactus.SpaceMemberRoleMember
 					}
+					// The creation-side cap cannot reach invites minted before it
+					// existed (MemberRole has been accepted verbatim since v0.63.0
+					// and the deployed pin carries it), nor an inviter demoted
+					// since minting. Re-check an elevated stored grant against the
+					// inviter's CURRENT roles.
+					if err = validateClaimedMemberRoleStillGrantable(
+						session, response.Invite.Data.FromUserID, grantedRole); err != nil {
+						return err
+					}
 					if spaceMember, err = updateContactusSpaceRecord(ctx, uid, response.Invite.Data.ToSpaceContactID, grantedRole, session, member); err != nil {
 						return fmt.Errorf("failed to update space record: %w", err)
 					}
