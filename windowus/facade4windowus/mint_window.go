@@ -18,8 +18,27 @@ import (
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/logus"
 	"github.com/strongo/validation"
 )
+
+// ErrHostAuthorityRequired refuses a caller who does not hold the granting role
+// on the host Space.
+//
+// It is a SENTINEL OF ITS OWN, and it deliberately does NOT wrap the upstream
+// authority error. contract4spaceus.AccessAuthority refuses with
+// facade.ErrUnauthorized, and Go's multi-%w would make a wrapped result satisfy
+// errors.Is for BOTH sentinels -- at which point apicore.ReturnJSON, which tests
+// ErrUnauthorized first, serves this policy refusal as a 401 and signs the SPA
+// out. Every other refusal in this module is a 403; this one has to agree with
+// them.
+//
+// It is also uniform, for the same reason ErrWindowAccessDenied is: the upstream
+// message names the actor, the required role and the space id, and none of that
+// belongs in a response to someone who has just been told they may not act. The
+// detail goes to the log instead.
+var ErrHostAuthorityRequired = fmt.Errorf(
+	"%w: host Space authority is required to grant a window", facade.ErrForbidden)
 
 // ErrHomeSpaceIsNotTheHolders refuses a window whose projection target is not a
 // Space the holder actually belongs to. It is uniform: a home Space that does
@@ -202,7 +221,11 @@ func (m WindowMinter) Mint(ctx facade.ContextWithUser, request MintWindowRequest
 	// Host authority first, and outside the transaction, exactly as every other
 	// Space role-authority adapter in this codebase does it.
 	if err = m.access.AuthorizeCurrentRoles(ctx, dbo.HostSpaceID, grantedBy, windowGrantHostRoles); err != nil {
-		return result, fmt.Errorf("%w: host Space authority is required to grant a window: %w", facade.ErrForbidden, err)
+		// The upstream detail is logged, not returned: it carries the actor id,
+		// the required role and the space id, and it carries ErrUnauthorized,
+		// which would turn this policy refusal into a 401.
+		logus.Warningf(ctx, "window mint refused for lack of host Space authority: %v", err)
+		return result, ErrHostAuthorityRequired
 	}
 
 	if err = facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {

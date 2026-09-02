@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -12,6 +15,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/windowus/dbo4windowus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
+	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -104,9 +108,7 @@ func TestMintRefusesACallerWithNoHostAuthority(t *testing.T) {
 	if err == nil {
 		t.Fatal("a caller with no authority in the host space minted a window")
 	}
-	if !errors.Is(err, facade.ErrForbidden) {
-		t.Fatalf("refusal is not a 403: %v", err)
-	}
+	assertHostAuthorityRefusalIsA403(t, err)
 	if got := countWindows(t, db, testSchool); got != 0 {
 		t.Fatalf("the refused mint wrote %d records", got)
 	}
@@ -127,6 +129,7 @@ func TestMintRefusesAHostRoleThatIsNotOwner(t *testing.T) {
 	if err == nil {
 		t.Fatal("a non-owner granted a window over a child's data")
 	}
+	assertHostAuthorityRefusalIsA403(t, err)
 	if countWindows(t, db, testSchool) != 0 {
 		t.Fatal("the refused mint wrote a record")
 	}
@@ -288,4 +291,73 @@ func TestAssertHolderIsInHomeSpaceAcceptsAMember(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("a real member of the home space was refused: %v", err)
 	}
+}
+
+// assertHostAuthorityRefusalIsA403 carries the property BOTH host-authority
+// tests exist to defend, and the negative half is the load-bearing one.
+//
+// contract4spaceus.AccessAuthority refuses with facade.ErrUnauthorized. An
+// earlier revision wrapped that error alongside facade.ErrForbidden, and Go's
+// multi-%w makes such a result satisfy errors.Is for BOTH -- so
+// apicore.ReturnJSON, which tests ErrUnauthorized FIRST, served this policy
+// refusal as a 401 and signed the SPA out. Asserting only the positive
+// (`errors.Is(err, ErrForbidden)`) passed the whole time.
+func assertHostAuthorityRefusalIsA403(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrHostAuthorityRequired) {
+		t.Fatalf("host-authority refusal does not carry its own sentinel: %v", err)
+	}
+	if !errors.Is(err, facade.ErrForbidden) {
+		t.Fatalf("host-authority refusal is not a 403: %v", err)
+	}
+	if errors.Is(err, facade.ErrUnauthorized) {
+		t.Fatalf("host-authority refusal also satisfies ErrUnauthorized, so it is served as 401: %v", err)
+	}
+	// The upstream detail names the actor, the required role and the space id.
+	// None of that belongs in a response to somebody who may not act.
+	for _, leaked := range []string{"uid-total-stranger", "uid-teaching-assistant", "owner", "school1"} {
+		if strings.Contains(err.Error(), leaked) {
+			t.Fatalf("the refusal echoes %q back to the caller: %v", leaked, err)
+		}
+	}
+}
+
+// TestHostAuthorityRefusalIsServedAs403 closes the loop through the REAL
+// response writer, because every errors.Is assertion above is about the error
+// value and the defect was about what the HTTP layer does with it.
+func TestHostAuthorityRefusalIsServedAs403(t *testing.T) {
+	db, minter := newAuthorizedMintWorld(t, "uid-student")
+	_, mintErr := minter.Mint(mintCtx(db, "uid-total-stranger"), selfMintRequest())
+	if mintErr == nil {
+		t.Fatal("expected a refusal")
+	}
+
+	status := statusFromReturnJSON(t, mintErr)
+	if status == http.StatusUnauthorized {
+		t.Fatalf("the host-authority refusal is served as 401, which signs the SPA out on a policy refusal")
+	}
+	if status != http.StatusForbidden {
+		t.Fatalf("host-authority refusal served as %d, want 403", status)
+	}
+
+	// Controls: the module's other refusals already behaved, and must keep to.
+	for name, err := range map[string]error{
+		"ErrHomeSpaceIsNotTheHolders":        ErrHomeSpaceIsNotTheHolders,
+		"ErrWindowAccessDenied":              ErrWindowAccessDenied,
+		"ErrGrantMirrorAccessDenied":         ErrGrantMirrorAccessDenied,
+		"ErrSpaceLinkNotAuthorizedByAWindow": ErrSpaceLinkNotAuthorizedByAWindow,
+		"ErrScopeHasNoStore":                 ErrScopeHasNoStore,
+	} {
+		if got := statusFromReturnJSON(t, err); got != http.StatusForbidden {
+			t.Fatalf("%s is served as %d, want 403", name, got)
+		}
+	}
+}
+
+func statusFromReturnJSON(t *testing.T, err error) int {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/windowus/mint", nil)
+	apicore.ReturnJSON(context.Background(), recorder, request, http.StatusOK, err, nil)
+	return recorder.Code
 }

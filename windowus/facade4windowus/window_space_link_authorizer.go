@@ -52,6 +52,12 @@ var ErrSpaceLinkNotAuthorizedByAWindow = fmt.Errorf(
 // caller who merely ASSERTS the link supplies no record and is refused -- which
 // is acceptance criterion `family-asserted-link-is-not-authority`.
 //
+// **That description covers THIS authorizer, the standalone path, only.** On the
+// mint path the actor is the granting host-side user by design, and the family
+// side is attested more strongly than by an actor's identity -- by
+// assertHolderIsInHomeSpaceTx, which requires the holder to be a member of the
+// home Space. See preparedWindowSpaceLinkAuthorizer below.
+//
 // # ORDERING
 //
 // The interface's contract is that the authorizer runs after Linkage has read
