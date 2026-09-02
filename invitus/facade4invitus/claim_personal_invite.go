@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/logus"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
 )
@@ -110,7 +112,7 @@ func ClaimPersonalInvite(
 						// granting exactly what it always granted.
 						grantedRole = const4contactus.SpaceMemberRoleMember
 					}
-					if spaceMember, err = updateContactusSpaceRecord(uid, response.Invite.Data.ToSpaceContactID, grantedRole, session, member); err != nil {
+					if spaceMember, err = updateContactusSpaceRecord(ctx, uid, response.Invite.Data.ToSpaceContactID, grantedRole, session, member); err != nil {
 						return fmt.Errorf("failed to update space record: %w", err)
 					}
 
@@ -183,12 +185,76 @@ func updateMemberRecord(
 	return err
 }
 
+// nonSpaceMemberRoles enumerates the const4contactus.SpaceMemberRole values a
+// personal invite may grant WITHOUT making the claimant a user OF THE SPACE --
+// that is, without appending their uid to space.userIDs.
+//
+// space.userIDs is not a display-only membership list, it is the fleet's
+// Firestore read gate. The deployed rule (sneat-firebase/firebase/firestore.rules)
+// is
+//
+//	match /spaces/{space}/{document=**} {
+//	    allow list, read: if isSpaceItemGrantedToUser(database, space);
+//	}
+//
+// and isSpaceItemGrantedToUser is satisfied by
+// `request.auth.uid in get(/databases/$(database)/documents/spaces/$(space)).data.userIDs`.
+// So every uid in space.userIDs can read the ENTIRE space subtree: every module
+// document, every contact, every child collection. The backend applies the same
+// list as its own authorisation gate (dal4spaceus.authorizeSpaceAccess).
+//
+// That is precisely what the founder ruling of 2026-08-19 forbids for a
+// customer: "the invitee is added as a customer, never a member" -- on a venue
+// Space, member means employee and can manage venue content, so a player
+// invited to a venue must not be handed read of the venue's whole subtree.
+//
+// This list is deliberately minimal. Every other role -- member, owner, admin,
+// creator, contributor, adult, child, ex-member, spectator, excluded -- keeps
+// today's behaviour, and so does any value not in const4contactus's well-known
+// set (see grantsSpaceUserID). Widening authorisation is a founder decision;
+// narrowing it by guessing at a role's semantics is not.
+var nonSpaceMemberRoles = []const4contactus.SpaceMemberRole{
+	const4contactus.SpaceMemberRoleCustomer,
+}
+
+// grantsSpaceUserID reports whether claiming an invite that grants `role`
+// should append the claimant to space.userIDs (see nonSpaceMemberRoles for
+// what that field actually authorises).
+//
+// It fails SAFE towards the historical behaviour: anything not explicitly
+// listed in nonSpaceMemberRoles is added exactly as it was before this
+// function existed. A role that is not even a well-known const4contactus role
+// is ambiguous by definition, so it too keeps the old behaviour -- but it is
+// logged, because silently widening OR silently narrowing access on a value
+// nobody has reasoned about is how this defect happened in the first place.
+func grantsSpaceUserID(ctx context.Context, role const4contactus.SpaceMemberRole) bool {
+	if slices.Contains(nonSpaceMemberRoles, role) {
+		return false
+	}
+	if !slices.Contains(const4contactus.SpaceMemberWellKnownRoles, role) {
+		logus.Warningf(ctx,
+			"invite grants space member role %q which is not a well-known const4contactus role;"+
+				" keeping the historical behaviour and adding the claimant to space.userIDs"+
+				" (which grants read of the whole space subtree)."+
+				" If this role must not grant that, add it to facade4invitus.nonSpaceMemberRoles.",
+			role)
+	}
+	return true
+}
+
 // updateContactusSpaceRecord grants `role` to the invitee's contact-in-space
 // record. Callers MUST pass an explicit role -- there is no implicit default
 // here -- so the "unspecified invite still grants member" fallback stays a
 // single, visible decision at the call site (ClaimPersonalInvite) rather than
 // being duplicated or silently re-decided inside this function.
+//
+// The role also decides whether the claimant joins space.userIDs at all: see
+// grantsSpaceUserID and nonSpaceMemberRoles. A non-member role still gets the
+// full contact linkage (contact.userID on both the document and the brief), so
+// the claim completes and clients show the invitee as joined rather than
+// pending -- it just does not get space-wide read.
 func updateContactusSpaceRecord(
+	ctx context.Context,
 	uid, memberID, role string,
 	session SpaceContactsSession,
 	requestMember MemberContact,
@@ -232,7 +298,7 @@ func updateContactusSpaceRecord(
 		return spaceMember, fmt.Errorf("space member is not found by inviteToMemberID=%s", inviteToMemberID)
 	}
 
-	if !session.Space().Data.HasUserID(uid) {
+	if grantsSpaceUserID(ctx, role) && !session.Space().Data.HasUserID(uid) {
 		session.AppendSpaceUpdates(session.Space().Data.AddUserID(uid)...)
 	}
 	return spaceMember, err

@@ -592,7 +592,7 @@ func Test_updateSpaceRecord(t *testing.T) {
 			session := &fakeSpaceContactsSession{space: tt.args.space}
 			session.AddContact(tt.args.memberID, &tt.args.requestMember.Data.ContactBrief)
 			member := newFakeMemberContact("member1")
-			gotSpaceMember, err := updateContactusSpaceRecord(tt.args.uid, tt.args.memberID, const4contactus.SpaceMemberRoleMember, session, member)
+			gotSpaceMember, err := updateContactusSpaceRecord(context.Background(), tt.args.uid, tt.args.memberID, const4contactus.SpaceMemberRoleMember, session, member)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("updateSpaceRecord() error = %v, wantErr %v", err, tt.wantErr)
 				return
@@ -610,7 +610,7 @@ func Test_updateSpaceRecord(t *testing.T) {
 			require.NotNil(t, persistedContact)
 			assert.True(t, persistedContact.HasRole(const4contactus.SpaceMemberRoleMember), "default-role claim should grant member")
 
-			_, err = updateContactusSpaceRecord(tt.args.uid, tt.args.memberID, const4contactus.SpaceMemberRoleMember, session, member)
+			_, err = updateContactusSpaceRecord(context.Background(), tt.args.uid, tt.args.memberID, const4contactus.SpaceMemberRoleMember, session, member)
 			assert.NoError(t, err)
 			assert.Equal(t, []string{tt.args.uid}, session.space.Data.UserIDs)
 			assert.Len(t, session.spaceUpdates, 1, "replay must not queue another root-space update")
@@ -637,7 +637,7 @@ func TestUpdateContactusSpaceRecordGrantsCustomerNotMember(t *testing.T) {
 	session.AddContact(memberID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
 	member := newFakeMemberContact("member1")
 
-	gotSpaceMember, err := updateContactusSpaceRecord(uid, memberID, customer, session, member)
+	gotSpaceMember, err := updateContactusSpaceRecord(context.Background(), uid, memberID, customer, session, member)
 	require.NoError(t, err)
 	require.NotNil(t, gotSpaceMember)
 
@@ -657,4 +657,167 @@ func TestUpdateContactusSpaceRecordGrantsCustomerNotMember(t *testing.T) {
 	assert.Equal(t, uid, session.spaceModuleUpdates[1].Value())
 	assert.Equal(t, update.FieldPath{"contacts", memberID, "roles"}, session.spaceModuleUpdates[2].FieldPath())
 	assert.Equal(t, []string{customer}, session.spaceModuleUpdates[2].Value())
+}
+
+// TestUpdateContactusSpaceRecordDoesNotAddCustomerToSpaceUserIDs completes the
+// founder's 2026-08-19 ruling on the AUTHORIZATION side.
+//
+// space.userIDs is not a membership list for display: it is the fleet's
+// Firestore read gate. The deployed rule is
+//
+//	match /spaces/{space}/{document=**} { allow read: if ... uid in userIDs }
+//
+// so any uid appended to space.userIDs can read the ENTIRE space subtree --
+// every module document, every contact, every child collection. Granting a
+// "customer" contact role while still appending the claimant to space.userIDs
+// therefore hands a non-member full read of the venue: exactly what the ruling
+// forbids ("the invitee is added as a customer, never a member").
+//
+// A member-role claim keeps today's behaviour; see Test_updateSpaceRecord.
+func TestUpdateContactusSpaceRecordDoesNotAddCustomerToSpaceUserIDs(t *testing.T) {
+	const (
+		uid      = "customer_user_id"
+		memberID = "test_member_id1"
+	)
+	space := dbo4spaceus.NewSpaceEntryWithDbo("testspaceid", &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeGroup, Title: "Venue"},
+	})
+	session := &fakeSpaceContactsSession{space: space}
+	session.AddContact(memberID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
+	member := newFakeMemberContact("member1")
+
+	spaceMember, err := updateContactusSpaceRecord(context.Background(), uid, memberID, const4contactus.SpaceMemberRoleCustomer, session, member)
+	require.NoError(t, err, "a customer claim must still complete normally")
+	require.NotNil(t, spaceMember)
+
+	assert.NotContains(t, session.space.Data.UserIDs, uid,
+		"a customer must NOT be added to space.userIDs - that grants read on the whole space subtree")
+	assert.Empty(t, session.spaceUpdates,
+		"a customer claim must queue no root-space update at all")
+
+	// The claim still completes: the contact brief is linked to the user so
+	// clients show the invite as joined rather than pending.
+	persistedContact := session.Contacts()[memberID]
+	require.NotNil(t, persistedContact)
+	assert.Equal(t, uid, persistedContact.UserID, "contact brief must still be linked to the claiming user")
+}
+
+// TestGrantsSpaceUserID pins the space.userIDs decision for EVERY role
+// const4contactus knows about, plus the two shapes that are not a well-known
+// role at all.
+//
+// Only const4contactus.SpaceMemberRoleCustomer is a non-space-member role
+// (founder ruling, 2026-08-19). Everything else -- including values whose
+// semantics are debatable, such as "spectator" and "excluded" -- keeps today's
+// behaviour on purpose: this change narrows authorisation only where a ruling
+// says it must, and never guesses.
+func TestGrantsSpaceUserID(t *testing.T) {
+	ctx := context.Background()
+
+	for _, role := range const4contactus.SpaceMemberWellKnownRoles {
+		t.Run("well-known/"+role, func(t *testing.T) {
+			want := role != const4contactus.SpaceMemberRoleCustomer
+			assert.Equal(t, want, grantsSpaceUserID(ctx, role))
+		})
+	}
+
+	// Belt and braces for the one value the ruling actually decided.
+	assert.False(t, grantsSpaceUserID(ctx, const4contactus.SpaceMemberRoleCustomer),
+		"customer must never be added to space.userIDs")
+
+	// Fail-safe: an unrecognised role is ambiguous, so it keeps the OLD
+	// behaviour (added) rather than silently losing access. The warning that
+	// accompanies it is the mechanism by which such a value gets reviewed.
+	assert.True(t, grantsSpaceUserID(ctx, "some-product-specific-role"),
+		"an unknown role must default to the historical behaviour, not be silently narrowed")
+
+	// An empty role never reaches here from ClaimPersonalInvite (it resolves
+	// "" to SpaceMemberRoleMember first), but if that fallback ever moved the
+	// safe answer is still "behave as before".
+	assert.True(t, grantsSpaceUserID(ctx, ""),
+		"an empty role must default to the historical behaviour")
+}
+
+// TestCustomerClaimStillWritesUserSpaceBrief documents -- and deliberately pins
+// -- what a customer claim does to the CLAIMANT'S OWN user record after this
+// fix, so any later change to it is a conscious one.
+//
+// The user record is still created/updated and still gets a UserSpaceBrief for
+// the space. That is intentional and out of scope for this authorisation fix:
+//
+//   - createOrUpdateUserRecord is also what creates a first-time claimant's
+//     user record at all; skipping it would break the claim outright;
+//   - the brief lives on /users/{uid}, which only that user can read
+//     (`match /users/{user}/{document=**} { allow read: if request.auth.uid == user }`),
+//     so it grants no read of the space subtree by itself;
+//   - whether a customer sees the venue in their own app is a product
+//     decision, not something a security fix should decide silently.
+//
+// What DOES change is the pair: the brief is present while space.userIDs is
+// not, so the space-subtree read gate is closed for this user.
+func TestCustomerClaimStillWritesUserSpaceBrief(t *testing.T) {
+	const (
+		uid       = "customer_user_id"
+		spaceID   = coretypes.SpaceID("venue1")
+		contactID = "player-contact"
+	)
+
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{
+			Type:   coretypes.SpaceTypeGroup,
+			Title:  "A venue",
+			Status: "active",
+		},
+	})
+	session := &fakeSpaceContactsSession{space: space}
+	session.AddContact(contactID, &briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Player"}})
+	member := newFakeMemberContact(contactID)
+
+	spaceMember, err := updateContactusSpaceRecord(
+		context.Background(), uid, contactID, const4contactus.SpaceMemberRoleCustomer, session, member)
+	require.NoError(t, err)
+	require.NotNil(t, spaceMember)
+	require.NotContains(t, session.space.Data.UserIDs, uid, "precondition: the fix must keep the customer out of space.userIDs")
+
+	userData := &dbo4userus.UserDbo{
+		ContactBase: briefs4contactus.ContactBase{
+			ContactBrief: briefs4contactus.ContactBrief{
+				Type:     briefs4contactus.ContactTypePerson,
+				Gender:   "unknown",
+				AgeGroup: "adult",
+				Names:    &person.NameFields{FirstName: "Player"},
+			},
+			Status: "active",
+		},
+		Created: dbmodels.CreatedInfo{
+			Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
+		},
+	}
+	userData.CountryID = with.UnknownCountryID
+	user := dbo4userus.NewUserEntryWithDbo(uid, userData)
+	user.Record.SetError(nil)
+
+	ctrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+	tx.EXPECT().Update(gomock.Any(), user.Key, gomock.Any()).Return(nil)
+
+	err = createOrUpdateUserRecord(
+		context.Background(),
+		tx,
+		time.Now(),
+		user,
+		ClaimPersonalInviteRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID}},
+		member,
+		session,
+		spaceMember,
+		NewInviteEntryWithDbo("invite1", &dbo4invitus.InviteDbo{
+			Roles:      []string{"contributor"},
+			MemberRole: const4contactus.SpaceMemberRoleCustomer,
+		}),
+	)
+	require.NoError(t, err, "a customer claim must complete the user-record step normally")
+	require.NotNil(t, user.Data.GetUserSpaceInfoByID(spaceID),
+		"the claimant's own user record still carries the space brief")
+	assert.NotContains(t, session.space.Data.UserIDs, uid,
+		"...but the space itself still does not list the customer as a user")
 }
