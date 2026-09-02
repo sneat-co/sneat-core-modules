@@ -145,7 +145,7 @@ func ClaimPersonalInvite(
 						return fmt.Errorf("failed to update space member record: %w", err)
 					}
 
-					if err = createOrUpdateUserRecord(ctx, tx, now, user, request, member, session, spaceMember, response.Invite); err != nil {
+					if err = createOrUpdateUserRecord(ctx, tx, now, user, request, member, session, spaceMember, response.Invite, grantedRole); err != nil {
 						return fmt.Errorf("failed to create or update user record: %w", err)
 					}
 				}
@@ -406,32 +406,77 @@ func createOrUpdateUserRecord(
 	session SpaceContactsSession,
 	spaceMember *briefs4contactus.ContactBase,
 	invite InviteEntry,
+	grantedRole const4contactus.SpaceMemberRole,
 ) (err error) {
 	if spaceMember == nil {
 		panic("spaceMember == nil")
 	}
+
+	// READ GATE 2. The claimant's user record is the SUBJECT side of the
+	// deployed Firestore catch-all rule
+	//
+	//	match /{document=**} { allow list, read: if isGrantedToSpaceUser(db); }
+	//
+	// which grants read whenever a document's own spaceIDs intersects
+	// users/{uid}.spaceIDs. Firestore ORs across every matching rule, so
+	// keeping a non-member out of spaces/{S}.userIDs (gate 1, PR #186) does NOT
+	// close this one -- and the two gates cover different data, since schoolus's
+	// Enrolment/Class/Attendance/Grade carry their own spaceIDs while
+	// contactus's ContactDbo does not.
+	//
+	// So a non-member role must leave NO trace on the user record.
+	// SetSpaceBrief is skipped ENTIRELY rather than suppressing just its
+	// spaceIDs append: it writes spaces.{S} and spaceIDs together and
+	// validateSpaces() requires their cardinality to match, so a partial
+	// suppression would fail Validate() and error the whole claim. (Relaxing
+	// that invariant fleet-wide was considered and rejected -- it is
+	// load-bearing in five other readers.)
+	//
+	// grantsSpaceUserID is deliberately the SAME predicate gate 1 uses, so the
+	// two cannot drift: a role that does not make you a user OF the space must
+	// not put the space on your user record either.
+	//
+	// Consequence, accepted by design: the holder does not get
+	// users/{uid}.spaces.{S}, so they do not appear in a member-space switcher
+	// -- correct, they are not a member -- and the home-Space mirror becomes the
+	// authoritative record that the grant exists.
+	registersSpaceOnUser := grantsSpaceUserID(ctx, grantedRole)
+
 	existingUser := user.Record.Exists()
-	if existingUser {
+	if existingUser && registersSpaceOnUser {
+		// Idempotence for a MEMBER re-claim. A non-member claim writes no
+		// brief, so this key does not exist for it; its idempotence comes from
+		// the invite's own status instead -- ClaimPersonalInvite skips this
+		// whole block once the invite is `accepted` -- and from every write
+		// below being individually idempotent.
 		spaceInfo := user.Data.GetUserSpaceInfoByID(request.SpaceID)
 		if spaceInfo != nil {
 			return nil
 		}
 	}
 
-	userSpaceInfo := dbo4userus.UserSpaceBrief{
-		SpaceBrief:    session.Space().Data.SpaceBrief,
-		UserContactID: member.ID(),
-		Roles:         invite.Data.Roles, // TODO: Validate roles?
+	var spaceBriefUpdates []update.Update
+	if registersSpaceOnUser {
+		userSpaceInfo := dbo4userus.UserSpaceBrief{
+			SpaceBrief:    session.Space().Data.SpaceBrief,
+			UserContactID: member.ID(),
+			Roles:         invite.Data.Roles, // TODO: Validate roles?
+		}
+		if err = userSpaceInfo.Validate(); err != nil {
+			return fmt.Errorf("invalid user space info: %w", err)
+		}
+		spaceBriefUpdates = user.Data.SetSpaceBrief(request.SpaceID, &userSpaceInfo)
 	}
-	if err = userSpaceInfo.Validate(); err != nil {
-		return fmt.Errorf("invalid user space info: %w", err)
-	}
-	spaceBriefUpdates := user.Data.SetSpaceBrief(request.SpaceID, &userSpaceInfo)
 	if existingUser {
 		userUpdates := spaceBriefUpdates
 		userUpdates = updatePersonDetails(&user.Data.ContactBase, member.ContactBase(), spaceMember, userUpdates)
 		if err = user.Data.Validate(); err != nil {
 			return fmt.Errorf("user record prepared for update is not valid: %w", err)
+		}
+		if len(userUpdates) == 0 {
+			// A non-member claim onto a user whose person details are already
+			// complete leaves nothing to write. dal rejects an empty update.
+			return nil
 		}
 		if err = tx.Update(ctx, user.Key, userUpdates); err != nil {
 			return fmt.Errorf("failed to update user record: %w", err)
