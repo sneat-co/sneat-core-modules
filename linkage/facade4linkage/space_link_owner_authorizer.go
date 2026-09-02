@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/sneat-core-modules/linkage/const4linkage"
+	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -72,6 +74,22 @@ func (a SpaceLinkOwnerAuthorizer) AuthorizeSpaceLink(
 	}
 	if strings.TrimSpace(request.ActorID) == "" {
 		return fmt.Errorf("%w: Space link authorization requires an actor", facade.ErrUnauthorized)
+	}
+	// Reserved roles are refused BEFORE the owner check, so holding "owner" on
+	// both endpoint Spaces buys nothing here. Without this, a caller who happens
+	// to own two Spaces could mint an edge carrying another module's role names
+	// through the public route with none of that module's preconditions met --
+	// a forged edge that becomes a forged grant the moment any consumer reads
+	// an edge as evidence.
+	for role, end := range map[dbo4linkage.RelationshipRoleID]string{
+		request.Roles.Source: "sourceRole",
+		request.Roles.Target: "targetRole",
+	} {
+		if owner, reserved := const4linkage.SpaceLinkRoleOwner(string(role)); reserved {
+			return fmt.Errorf(
+				"%w: %s %q is reserved to the %s module, which owns its own SpaceLinkAuthorizer",
+				facade.ErrForbidden, end, role, owner)
+		}
 	}
 	if request.Proof.ID != "" {
 		return fmt.Errorf(

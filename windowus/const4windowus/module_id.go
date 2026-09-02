@@ -3,7 +3,10 @@
 // about one other person (see backstage/WINDOW-MODEL.md).
 package const4windowus
 
-import "github.com/sneat-co/sneat-go-core/coretypes"
+import (
+	"github.com/sneat-co/sneat-core-modules/linkage/const4linkage"
+	"github.com/sneat-co/sneat-go-core/coretypes"
+)
 
 // ExtensionID is the per-space module id, so every windowus document lives
 // under spaces/{spaceID}/ext/windows/.
@@ -44,7 +47,19 @@ const SubjectsCollection = "subjects"
 // directed pair per edge is representable. Naming windowus's pair here, and
 // refusing anything else in the authorizer, keeps a window proof from
 // authorizing another module's edge semantics.
+//
+// They are ALIASES of Linkage's own reservation constants, deliberately. Linkage
+// refuses these two role strings on the Core route
+// POST /linkage/apply_space_link, so a caller who happens to hold "owner" on two
+// Spaces cannot mint a windowus-looking edge with no window record behind it.
+// Aliasing rather than repeating the literals makes a divergence a compile
+// error instead of a silent hole.
+//
+// **THE EDGE IS NEVER AUTHORITY. ONLY THE RECORD IS.** A consumer that treats
+// the presence of a windowHost edge as evidence of a grant has misread this
+// module; every read path goes through the authority port, which consults the
+// window record.
 const (
-	SpaceLinkRoleWindowHost = "windowHost"
-	SpaceLinkRoleWindowHome = "windowHome"
+	SpaceLinkRoleWindowHost = const4linkage.SpaceLinkRoleWindowHost
+	SpaceLinkRoleWindowHome = const4linkage.SpaceLinkRoleWindowHome
 )

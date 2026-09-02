@@ -91,7 +91,9 @@ func NewWindowSpaceLinkFacade() facade4linkage.SpaceLinkFacade {
 	return facade4linkage.NewSpaceLinkFacade(NewWindowSpaceLinkAuthorizer())
 }
 
-// AuthorizeSpaceLink implements facade4linkage.SpaceLinkAuthorizer.
+// AuthorizeSpaceLink implements facade4linkage.SpaceLinkAuthorizer for the
+// STANDALONE path: the record is read from storage inside the caller's
+// transaction, and the actor must be the window's own holder.
 func (WindowSpaceLinkAuthorizer) AuthorizeSpaceLink(
 	ctx context.Context,
 	tx dal.ReadwriteTransaction,
@@ -103,27 +105,11 @@ func (WindowSpaceLinkAuthorizer) AuthorizeSpaceLink(
 	if strings.TrimSpace(request.ActorID) == "" {
 		return fmt.Errorf("%w: window Space link authorization requires an actor", facade.ErrUnauthorized)
 	}
-
-	// Removal is not this authorizer's to grant yet -- see the type comment.
-	// Said out loud rather than folded into the uniform refusal, because it is
-	// a capability gap and not a policy decision about the caller.
-	if request.Action != dto4linkage.SpaceLinkActionAdd {
-		return fmt.Errorf(
-			"%w: window Space link action %q is not configured; removing the edge belongs with host-side revocation",
-			facade.ErrForbidden, request.Action)
+	if err := checkWindowLinkCommandShape(request); err != nil {
+		return err
 	}
 
-	// windowus owns exactly one role pair. Anything else is another module's
-	// edge semantics, and a window proof must not authorize those.
-	if request.Roles.Source != const4windowus.SpaceLinkRoleWindowHost ||
-		request.Roles.Target != const4windowus.SpaceLinkRoleWindowHome {
-		return ErrSpaceLinkNotAuthorizedByAWindow
-	}
-
-	windowID := strings.TrimSpace(request.Proof.ID)
-	if windowID == "" || windowID != request.Proof.ID {
-		return ErrSpaceLinkNotAuthorizedByAWindow
-	}
+	windowID := request.Proof.ID
 
 	// Validate the address before the key builder can panic on it.
 	entry, err := dal4windowus.NewWindowEntry(request.SourceSpaceID, windowID, nil)
@@ -143,13 +129,102 @@ func (WindowSpaceLinkAuthorizer) AuthorizeSpaceLink(
 	if err = window.Validate(); err != nil {
 		return fmt.Errorf("the window backing this Space link is invalid: %w", err)
 	}
-
-	if window.HolderUserID != request.ActorID ||
-		window.HostSpaceID != request.SourceSpaceID ||
-		window.HomeSpaceID != request.TargetSpaceID {
+	// On the standalone path the family side is attested by the actor BEING the
+	// holder. (The mint path attests it differently and more strongly -- see
+	// preparedWindowSpaceLinkAuthorizer.)
+	if window.HolderUserID != request.ActorID {
 		return ErrSpaceLinkNotAuthorizedByAWindow
 	}
+	return checkWindowAuthorizesLink(window, request)
+}
 
+// preparedWindowSpaceLinkAuthorizer authorizes the edge against a window record
+// the CALLER'S TRANSACTION ALREADY HOLDS, instead of re-reading it.
+//
+// This is what lets the whole mint -- record, mirror and edge -- commit in ONE
+// transaction. The record-reading authorizer above cannot: on a first mint the
+// record does not exist until the transaction writes it, and Firestore forbids
+// reading after the first write. That is a property of an authorizer that
+// re-reads its own record, NOT a property of Firestore, and the fix is the same
+// read-is-a-precondition-of-the-write shape GrantMirrorSync already uses.
+//
+// Security is not weakened. The window it is handed is either the dbo the mint
+// just built under a host-authority check, or the persisted record read by
+// readWindowTx earlier in the SAME transaction -- so it is exactly as
+// authoritative as a re-read, and it cannot be stale.
+//
+// It is deliberately UNEXPORTED and constructed only by WindowMinter.Mint, so
+// no route can reach it and no caller can hand it a record of their choosing.
+type preparedWindowSpaceLinkAuthorizer struct {
+	windowID string
+	window   *dbo4windowus.WindowDbo
+}
+
+var _ facade4linkage.SpaceLinkAuthorizer = preparedWindowSpaceLinkAuthorizer{}
+
+// AuthorizeSpaceLink implements facade4linkage.SpaceLinkAuthorizer.
+func (a preparedWindowSpaceLinkAuthorizer) AuthorizeSpaceLink(
+	_ context.Context,
+	tx dal.ReadwriteTransaction,
+	request facade4linkage.SpaceLinkAuthorizationRequest,
+) error {
+	if tx == nil {
+		return fmt.Errorf("window Space link authorization requires a transaction")
+	}
+	if strings.TrimSpace(request.ActorID) == "" {
+		return fmt.Errorf("%w: window Space link authorization requires an actor", facade.ErrUnauthorized)
+	}
+	if a.window == nil || a.windowID == "" {
+		return fmt.Errorf("prepared window Space link authorizer has no window")
+	}
+	if err := checkWindowLinkCommandShape(request); err != nil {
+		return err
+	}
+	// The command must be about the very record this authorizer was prepared
+	// with. Anything else means the mint built the command wrong.
+	if request.Proof.ID != a.windowID {
+		return ErrSpaceLinkNotAuthorizedByAWindow
+	}
+	if err := a.window.Validate(); err != nil {
+		return fmt.Errorf("the window backing this Space link is invalid: %w", err)
+	}
+	return checkWindowAuthorizesLink(a.window, request)
+}
+
+// checkWindowLinkCommandShape holds the checks that need no record: the action,
+// the role pair windowus owns, and a well-formed proof id.
+func checkWindowLinkCommandShape(request facade4linkage.SpaceLinkAuthorizationRequest) error {
+	// Removal is not this module's to grant yet -- see WindowSpaceLinkAuthorizer's
+	// type comment. Said out loud rather than folded into the uniform refusal,
+	// because it is a capability gap and not a policy decision about the caller.
+	if request.Action != dto4linkage.SpaceLinkActionAdd {
+		return fmt.Errorf(
+			"%w: window Space link action %q is not configured; removing the edge belongs with host-side revocation",
+			facade.ErrForbidden, request.Action)
+	}
+	// windowus owns exactly one role pair, and Linkage reserves both strings so
+	// the Core route cannot mint one. Anything else here is another module's edge
+	// semantics, and a window must not authorize those.
+	if request.Roles.Source != const4windowus.SpaceLinkRoleWindowHost ||
+		request.Roles.Target != const4windowus.SpaceLinkRoleWindowHome {
+		return ErrSpaceLinkNotAuthorizedByAWindow
+	}
+	windowID := strings.TrimSpace(request.Proof.ID)
+	if windowID == "" || windowID != request.Proof.ID {
+		return ErrSpaceLinkNotAuthorizedByAWindow
+	}
+	return nil
+}
+
+// checkWindowAuthorizesLink holds the checks that need the record: both
+// endpoints must be the record's own two Spaces, and the grant must be live.
+func checkWindowAuthorizesLink(
+	window *dbo4windowus.WindowDbo,
+	request facade4linkage.SpaceLinkAuthorizationRequest,
+) error {
+	if window.HostSpaceID != request.SourceSpaceID || window.HomeSpaceID != request.TargetSpaceID {
+		return ErrSpaceLinkNotAuthorizedByAWindow
+	}
 	// A `pending` grant may open the edge: the edge only says the two Spaces
 	// are connected, and per-subject disclosure stays governed by the record,
 	// which discloses nothing while pending. A suspended, revoked or expired

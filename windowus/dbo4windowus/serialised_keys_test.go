@@ -105,33 +105,50 @@ func TestWindowDboCarriesNeitherReadGateArray(t *testing.T) {
 	}
 }
 
-// TestWindowDboEmbedsNeitherReadGateMixin closes the same hole from the type
-// side: an embedded mixin that later gains a firestore name, or is renamed,
-// must still be refused.
-func TestWindowDboEmbedsNeitherReadGateMixin(t *testing.T) {
+// assertNoReadGateMixin closes the same hole from the TYPE side: an embedded
+// mixin that later gains a firestore name, or is renamed, must still be refused.
+// It is the belt to the enumeration's braces.
+func assertNoReadGateMixin(t *testing.T, typ reflect.Type) {
+	t.Helper()
 	forbidden := map[reflect.Type]string{
 		reflect.TypeOf(dbmodels.WithSpaceIDs{}): "dbmodels.WithSpaceIDs",
 		reflect.TypeOf(dbmodels.WithUserIDs{}):  "dbmodels.WithUserIDs",
 	}
-	var walk func(typ reflect.Type)
-	walk = func(typ reflect.Type) {
-		for typ.Kind() == reflect.Pointer {
-			typ = typ.Elem()
+	var walk func(reflect.Type)
+	walk = func(t2 reflect.Type) {
+		for t2.Kind() == reflect.Pointer {
+			t2 = t2.Elem()
 		}
-		if typ.Kind() != reflect.Struct {
+		if t2.Kind() != reflect.Struct {
 			return
 		}
-		for i := 0; i < typ.NumField(); i++ {
-			field := typ.Field(i)
+		for i := 0; i < t2.NumField(); i++ {
+			field := t2.Field(i)
 			if name, isForbidden := forbidden[field.Type]; isForbidden {
-				t.Fatalf("WindowDbo embeds %s", name)
+				t.Fatalf("%s embeds %s", typ, name)
 			}
 			if field.Anonymous {
 				walk(field.Type)
 			}
 		}
 	}
-	walk(reflect.TypeOf(WindowDbo{}))
+	walk(typ)
+}
+
+func TestWindowDboEmbedsNeitherReadGateMixin(t *testing.T) {
+	assertNoReadGateMixin(t, reflect.TypeOf(WindowDbo{}))
+}
+
+// The mixin walk applies to ALL THREE record types, not just the one the
+// invariant is named for. The per-subject document is the most sensitive
+// document this module defines, and the mirror is the one that lives in a Space
+// other people can read.
+func TestSubjectStateDboEmbedsNeitherReadGateMixin(t *testing.T) {
+	assertNoReadGateMixin(t, reflect.TypeOf(SubjectStateDbo{}))
+}
+
+func TestWindowGrantMirrorDboEmbedsNeitherReadGateMixin(t *testing.T) {
+	assertNoReadGateMixin(t, reflect.TypeOf(WindowGrantMirrorDbo{}))
 }
 
 // TestSubjectStateDboSerialisedKeys pins the per-subject document too: it is a
