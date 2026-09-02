@@ -159,6 +159,14 @@ func (s *Service) createOrReuseInviteToContact(
 					facade.ErrUnauthorized, userID, session.Space().ID, session.Space().Data.Type)
 			}
 
+			// Belonging to the space is NOT enough to decide what an invite may
+			// grant: request.MemberRole arrives verbatim from the caller's JSON
+			// body. Cap it by the caller's own role before anything is written,
+			// including before an existing invite is reused below.
+			if err = validateGrantableMemberRole(fromContactBrief, request.MemberRole); err != nil {
+				return err
+			}
+
 			var invite InviteEntry
 
 			//var inviteToContactBrief *dbo4contactus.InviteToContactBrief
