@@ -571,3 +571,32 @@ func updatePersonDetails(personContact *briefs4contactus.ContactBase, member *br
 	}
 	return updates
 }
+
+// validateInviteIsClaimableAsPersonal reports whether a loaded invite record may
+// be claimed through the PERSONAL claim path at all.
+//
+// It is deliberately cheap and total: it inspects only the record's own shape,
+// so it can run before any related record is loaded and before any field of
+// `To` is touched. See getPersonalInviteRecords for why that ordering is the
+// whole point.
+//
+// "" is tolerated for records written before the type field became mandatory.
+func validateInviteIsClaimableAsPersonal(invite InviteEntry) error {
+	if invite.Data == nil {
+		return ErrInviteSpaceDoesNotMatch
+	}
+	switch invite.Data.Type {
+	case dbo4invitus.InviteTypePersonal, dbo4invitus.InviteTypePrivate, "":
+		// claimable here
+	default:
+		return fmt.Errorf(
+			"%w: invite of type %q cannot be claimed as a personal invite",
+			facade.ErrForbidden, invite.Data.Type)
+	}
+	if invite.Data.To == nil {
+		// A personal invite always carries `to`; a record without it is not a
+		// claim target, and saying so is better than dereferencing it.
+		return ErrInviteSpaceDoesNotMatch
+	}
+	return nil
+}

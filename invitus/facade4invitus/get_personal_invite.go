@@ -69,6 +69,25 @@ func getPersonalInviteRecords(ctx context.Context, getter dal.ReadSession, sessi
 		return
 	}
 
+	// The invite must be one this path may claim BEFORE anything touches its
+	// `To`. A real mass invite has To == nil -- InviteBase.Validate refuses a
+	// mass record that carries `to` -- so dereferencing To.ContactID below
+	// panicked on every stored mass invite, and the route answered 500.
+	//
+	// The preconditions were close to nil: any authenticated user, any spaceID,
+	// and a mass-invite id, with no pin required, because this flow runs under
+	// facade.SpaceAccessAuthorizedByCaller so a not-yet-member can claim.
+	// Nothing was mutated -- the panic preceded every write -- but it was a
+	// reliable crash oracle.
+	//
+	// The type gate also exists in validatePersonalInviteClaimTarget, which the
+	// caller runs next; it is repeated here because ordering is the actual bug.
+	// A guard that runs after the dereference it is meant to protect is not a
+	// guard.
+	if err = validateInviteIsClaimableAsPersonal(invite); err != nil {
+		return
+	}
+
 	if member, err = session.LoadMemberContact(ctx, getter, invite.Data.To.ContactID); err != nil {
 		return
 	}

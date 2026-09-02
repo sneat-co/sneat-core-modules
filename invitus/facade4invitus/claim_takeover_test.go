@@ -225,12 +225,19 @@ func TestClaimByTheSameUserIsIdempotent(t *testing.T) {
 // To != nil, SpaceID and the ToSpaceContactID consistency -- all attacker-chosen.
 // sneat-go's own sportius adapter checks the type on its claim path
 // (invitations.go:203); the core claim path is the outlier.
+//
+// ⚠ FIXTURE CORRECTION. This test used to forge its mass invite by flipping Type
+// on the personal fixture while LEAVING `To` SET. InviteBase.Validate refuses
+// exactly that shape, so the record could never be stored -- meaning this test
+// asserted a gate against data that cannot exist, while the shape that CAN exist
+// (To == nil) panicked before ever reaching it. It now uses the storable shape;
+// TestClaimingAStoredMassInviteDoesNotPanic covers the ordering that made the
+// difference, and TestStorableMassInviteFixtureIsActuallyStorable stops the
+// unstorable shape coming back.
 func TestMassInviteIsNotClaimableAsPersonal(t *testing.T) {
 	session := newTakeoverSession(false)
 	session.Contacts()[takeoverOwnerContact].Roles = nil
-	invite := takeoverInvite()
-	invite.Type = dbo4invitus.InviteTypeMass // <- the only change
-	session.storedInvite = invite
+	session.storedInvite = storableMassInvite() // a shape the database would accept
 
 	err := runTakeoverClaim(t, session, takeoverSecondAcctUID)
 	require.Error(t, err,
@@ -359,4 +366,86 @@ func TestClaimMustNotTakeOverABoundOrdinaryContact(t *testing.T) {
 	assert.Equal(t, "colleague-uid", session.Contacts()[takeoverOwnerContact].UserID,
 		"the colleague must still be bound to their own contact")
 	assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID)
+}
+
+// storableMassInvite builds a mass invite in the ONLY shape that can actually
+// exist in the database.
+//
+// This distinction is the whole point of the test below.
+// TestMassInviteIsNotClaimableAsPersonal used to forge its mass invite by
+// flipping Type on a personal fixture while LEAVING To SET -- and
+// InviteBase.Validate refuses exactly that ("mass invite can not have 'to'
+// value for now"). So that record could never be written, and the type gate it
+// appeared to confirm never ran against real data. A real mass invite has
+// To == nil, and that is the shape that reached the nil dereference.
+func storableMassInvite() *dbo4invitus.InviteDbo {
+	invite := &dbo4invitus.InviteDbo{
+		Status:     dbo4invitus.InviteStatusPending,
+		Pin:        takeoverPin,
+		SpaceID:    takeoverSpaceID,
+		FromUserID: takeoverAttackerUID,
+		Roles:      []string{"contributor"},
+		Address:    "mass@example.com",
+	}
+	invite.Type = dbo4invitus.InviteTypeMass
+	invite.Channel = "email"
+	invite.To = nil // <- what makes it storable, and what made the claim panic
+	invite.From = dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{
+		UserID: takeoverAttackerUID, ContactID: "attackercontact", Title: "Attacker",
+	}}
+	invite.Created.Client = remoteClientInfo()
+	invite.CreatedAt = time.Now()
+	return invite
+}
+
+// TestStorableMassInviteFixtureIsActuallyStorable guards the fixture itself.
+//
+// Without this, a future edit could quietly reintroduce the unstorable shape and
+// the claim test would go back to certifying a gate against data that cannot
+// exist. It also pins the DTO rule that makes To == nil the only real mass
+// shape.
+func TestStorableMassInviteFixtureIsActuallyStorable(t *testing.T) {
+	require.NoError(t, storableMassInvite().Validate(),
+		"the mass fixture must be a shape the database would actually accept")
+
+	unstorable := storableMassInvite()
+	unstorable.To = &dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{
+		ContactID: takeoverOwnerContact, Channel: "email", Address: "x@example.com",
+	}}
+	require.Error(t, unstorable.Validate(),
+		"a mass invite carrying `to` is refused by InviteBase.Validate -- which is why a "+
+			"fixture in that shape certifies nothing about real stored data")
+}
+
+// TestClaimingAStoredMassInviteDoesNotPanic is the reviewer's round-3 finding.
+//
+// getPersonalInviteRecords dereferences invite.Data.To.ContactID
+// (get_personal_invite.go) and is called BEFORE the type gate that lives inside
+// validatePersonalInviteClaimProof. A real stored mass invite has To == nil, so
+// that dereference panics and the route answers 500.
+//
+// The preconditions are close to nil: any authenticated user, any spaceID, and
+// a mass-invite id. No pin is needed, because the claim runs under
+// facade.SpaceAccessAuthorizedByCaller, which deliberately bypasses the
+// membership gate so a not-yet-member can claim. Nothing is mutated -- the
+// panic happens before any write -- but it is a reliable crash oracle, and it
+// is reachable at the currently deployed pins.
+//
+// The fix is ordering: refuse a non-personal invite before anything touches To.
+func TestClaimingAStoredMassInviteDoesNotPanic(t *testing.T) {
+	session := newTakeoverSession(false)
+	session.Contacts()[takeoverOwnerContact].Roles = nil
+	session.storedInvite = storableMassInvite()
+
+	var err error
+	require.NotPanics(t, func() {
+		err = runTakeoverClaim(t, session, takeoverSecondAcctUID)
+	}, "BUG: claiming a REAL stored mass invite panicked -- To is nil on every mass "+
+		"invite, and it is dereferenced before the type gate runs")
+
+	require.Error(t, err, "a mass invite must not be claimable through the personal path")
+	assert.ErrorIs(t, err, facade.ErrForbidden,
+		"the refusal must be a clean 403, not a 500")
+	assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID,
+		"and nothing may be mutated")
 }
