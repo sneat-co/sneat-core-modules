@@ -67,8 +67,8 @@ func TestValidateGrantableMemberRole(t *testing.T) {
 		} {
 			err := validateGrantableMemberRole(member, role)
 			require.Error(t, err, "an ordinary member must not be able to grant %q", role)
-			assert.ErrorIs(t, err, facade.ErrUnauthorized,
-				"refusal must be an authorization error, so the route answers 403 not 500")
+			assert.ErrorIs(t, err, facade.ErrForbidden,
+				"refusal must wrap ErrForbidden: sneat-go-core maps it to 403, while ErrUnauthorized maps to 401 and signs SPAs out")
 			assert.Contains(t, err.Error(), role, "the error should name the refused role")
 		}
 	})
@@ -185,7 +185,7 @@ func TestCreateOrReuseInviteToContactCapsGrantedRole(t *testing.T) {
 		service := newService(const4contactus.SpaceMemberRoleMember)
 		_, err := service.CreateOrReuseInviteToContact(ctx, newRequest(const4contactus.SpaceMemberRoleOwner), remoteClient)
 		require.Error(t, err)
-		require.ErrorIs(t, err, facade.ErrUnauthorized)
+		require.ErrorIs(t, err, facade.ErrForbidden)
 		require.Contains(t, err.Error(), const4contactus.SpaceMemberRoleOwner)
 	})
 

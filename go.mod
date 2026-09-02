@@ -16,7 +16,7 @@ require (
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.4
-	github.com/sneat-co/sneat-go-core v0.67.2
+	github.com/sneat-co/sneat-go-core v0.67.4
 	github.com/sneat-co/sneat-translations v0.10.5
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/delaying v0.2.5

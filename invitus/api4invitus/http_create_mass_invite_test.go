@@ -13,6 +13,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
 )
 
@@ -66,7 +67,7 @@ func TestCreateMassInvite(t *testing.T) {
 	}
 	req.Header.Set("Origin", "http://localhost:3000")
 
-	createMassInviteFunc = func(ctx facade.ContextWithUser, request facade4invitus.CreateMassInviteRequest) (response facade4invitus.CreateInviteResponse, err error) {
+	createMassInviteFunc = func(ctx facade.ContextWithUser, request facade4invitus.CreateMassInviteRequest, _ func() dbmodels.RemoteClientInfo) (response facade4invitus.CreateInviteResponse, err error) {
 		response.Invite.ID = "test-id"
 		return
 	}
