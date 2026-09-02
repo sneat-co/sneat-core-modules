@@ -34,6 +34,47 @@ var ElevatedRoleGrantors = []const4contactus.SpaceMemberRole{
 	const4contactus.SpaceMemberRoleCreator,
 }
 
+// AuthorityConferringSpaceMemberRoles are the roles whose DIRECT WRITE onto a
+// contact requires an already-authorised caller, because holding one confers
+// authority over the space itself.
+//
+// It is ElevatedSpaceMemberRoles plus `contributor`, and the difference is the
+// point. `contributor` is not elevated for INVITES -- an invite may not grant
+// it at all -- but contactus's canManageMembership counts a contributor as
+// someone who may manage membership, and EnsureSpaceMember can mint owners. So
+// a member able to add `contributor` to their own contact could self-appoint
+// into membership management. That is precisely the "elevated for one surface,
+// ordinary for another" drift this file exists to prevent, so the write side
+// takes the union.
+//
+// HasSpaceManagementAuthority is the matching predicate; contactus's
+// canManageMembership consumes it, so there is ONE table.
+var AuthorityConferringSpaceMemberRoles = []const4contactus.SpaceMemberRole{
+	const4contactus.SpaceMemberRoleOwner,
+	const4contactus.SpaceMemberRoleAdmin,
+	const4contactus.SpaceMemberRoleCreator,
+	const4contactus.SpaceMemberRoleContributor,
+}
+
+// IsAuthorityConferringSpaceMemberRole reports whether writing role onto a
+// contact requires an already-authorised caller.
+func IsAuthorityConferringSpaceMemberRole(role const4contactus.SpaceMemberRole) bool {
+	return slices.Contains(AuthorityConferringSpaceMemberRoles, role)
+}
+
+// HasSpaceManagementAuthority reports whether any of roles lets its holder
+// manage a space's membership. It is the single source of truth for that
+// question: contactus's canManageMembership delegates here rather than keeping
+// its own copy of the list.
+func HasSpaceManagementAuthority(roles []const4contactus.SpaceMemberRole) bool {
+	for _, role := range AuthorityConferringSpaceMemberRoles {
+		if slices.Contains(roles, role) {
+			return true
+		}
+	}
+	return false
+}
+
 // OrdinaryGrantableRoles are the roles ANY contact of the space may grant:
 // ordinary membership, and the non-member "customer" of the founder ruling of
 // 2026-08-19. Neither confers authority over the space -- customer explicitly
@@ -151,8 +192,8 @@ func ValidateSpaceMemberRoleWrite(
 	targetIsCaller bool,
 	rolesToAdd, rolesToRemove []const4contactus.SpaceMemberRole,
 ) error {
-	addsElevated := containsElevatedSpaceMemberRole(rolesToAdd)
-	if !addsElevated && !containsElevatedSpaceMemberRole(rolesToRemove) {
+	addsElevated := containsAuthorityConferringRole(rolesToAdd)
+	if !addsElevated && !containsAuthorityConferringRole(rolesToRemove) {
 		// The ordinary vocabulary is decided before the caller is consulted.
 		return nil
 	}
@@ -167,11 +208,11 @@ func ValidateSpaceMemberRoleWrite(
 	return nil
 }
 
-// containsElevatedSpaceMemberRole reports whether any of roles confers
-// authority over the space.
-func containsElevatedSpaceMemberRole(roles []const4contactus.SpaceMemberRole) bool {
+// containsAuthorityConferringRole reports whether any of roles confers
+// authority over the space when written directly onto a contact.
+func containsAuthorityConferringRole(roles []const4contactus.SpaceMemberRole) bool {
 	for _, role := range roles {
-		if IsElevatedSpaceMemberRole(role) {
+		if IsAuthorityConferringSpaceMemberRole(role) {
 			return true
 		}
 	}
@@ -259,6 +300,39 @@ func validateClaimedMemberRoleStillGrantable(
 		return fmt.Errorf(
 			"%w: invite grants elevated space member role %q but its inviter is not a space owner, admin or creator",
 			facade.ErrForbidden, grantedRole)
+	}
+	return nil
+}
+
+// validateClaimedRoleSetStillGrantable is the second half of the claim-side cap
+// and the fix for the contact-takeover bypass.
+//
+// validateClaimedMemberRoleStillGrantable checks only what the INVITE grants.
+// That is not what the claimant ends up holding: updateContactusSpaceRecord
+// binds the claimant onto the contact the invite names and PRESERVES that
+// contact's existing roles, merely adding the granted one. So an invite that
+// grants nothing at all still confers `owner` if it points at a contact that
+// already carries `owner`.
+//
+// The role set that must be capped is therefore (target contact's existing
+// roles ∪ granted role), not the granted role alone. Each elevated member of
+// that union is re-checked against the inviter's CURRENT authority, reusing the
+// same rule and the same error shapes as the single-role check.
+func validateClaimedRoleSetStillGrantable(
+	session SpaceContactsSession,
+	inviterUserID string,
+	targetContactRoles []const4contactus.SpaceMemberRole,
+	grantedRole const4contactus.SpaceMemberRole,
+) error {
+	resulting := make([]const4contactus.SpaceMemberRole, 0, len(targetContactRoles)+1)
+	resulting = append(resulting, targetContactRoles...)
+	if grantedRole != "" && !slices.Contains(resulting, grantedRole) {
+		resulting = append(resulting, grantedRole)
+	}
+	for _, role := range resulting {
+		if err := validateClaimedMemberRoleStillGrantable(session, inviterUserID, role); err != nil {
+			return err
+		}
 	}
 	return nil
 }

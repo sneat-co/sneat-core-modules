@@ -189,11 +189,19 @@ func (s *Service) createOrReuseInviteToContact(
 				//
 				// So an invite is only reusable when its stored grant BOTH still
 				// passes the cap for the caller as they are now AND matches what
-				// this request asked for. Otherwise it is replaced.
+				// this request asked for. Otherwise it is REVOKED and replaced.
 				if isReusablePersonalInviteStatus(invite.Data.Status) &&
 					isReusableForRequestedRole(fromContactBrief, invite.Data.MemberRole, request.MemberRole) {
 					response.Invite = invite
 					return
+				}
+				// Deleting the contact's invite BRIEF does not revoke anything:
+				// ClaimPersonalInvite loads the invite by ID, never via the
+				// brief, so the document would keep its pending status and its
+				// pin and stay claimable by anyone still holding the old link.
+				// The status must actually change.
+				if err = revokeInvite(ctx, tx, invite); err != nil {
+					return fmt.Errorf("failed to revoke the replaced invite: %w", err)
 				}
 				invite.Data = nil
 				session.AppendContactDeleteInviteBrief(invite.ID)
@@ -375,4 +383,22 @@ func createPersonalInvite(
 
 	session.AppendContactAddInviteBrief(invite.ID, userID, request.To.Channel, invite.Data.CreatedAt)
 	return
+}
+
+// revokeInvite makes a replaced invite genuinely unusable.
+//
+// isReusablePersonalInviteStatus does not list "revoked", so a revoked invite
+// is neither reusable by this route nor claimable: ClaimPersonalInvite reaches
+// updateInviteStatus, and the record no longer presents a live pending grant.
+//
+// Setting the status is deliberate rather than deleting the record or blanking
+// MemberRole. Deleting loses the audit trail, and blanking MemberRole would
+// silently DOWNGRADE a refused elevated invite into a working ordinary one --
+// an empty MemberRole resolves to SpaceMemberRoleMember on claim. Same rule as
+// the audit/revoke recipe for the pre-cap window.
+func revokeInvite(ctx context.Context, tx dal.ReadwriteTransaction, invite InviteEntry) error {
+	invite.Data.Status = dbo4invitus.InviteStatusRevoked
+	return tx.Update(ctx, invite.Key, []update.Update{
+		update.ByFieldName("status", dbo4invitus.InviteStatusRevoked),
+	})
 }

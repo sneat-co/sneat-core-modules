@@ -445,7 +445,8 @@ func TestValidateSpaceMemberRoleWrite(t *testing.T) {
 		for _, role := range []const4contactus.SpaceMemberRole{
 			const4contactus.SpaceMemberRoleMember,
 			const4contactus.SpaceMemberRoleCustomer,
-			const4contactus.SpaceMemberRoleContributor,
+			// NB contributor is deliberately NOT here any more -- see
+			// TestContributorIsAuthorityConferringForDirectWrites below.
 			const4contactus.SpaceMemberRoleSpectator,
 			const4contactus.SpaceMemberRoleAdult,
 			const4contactus.SpaceMemberRoleChild,
@@ -471,5 +472,77 @@ func TestValidateSpaceMemberRoleWrite(t *testing.T) {
 			add(const4contactus.SpaceMemberRoleMember, "group:7a", const4contactus.SpaceMemberRoleOwner), nil)
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrCannotElevateOwnContact)
+	})
+}
+
+// TestContributorIsAuthorityConferringForDirectWrites pins a DELIBERATE
+// behaviour change: `contributor` used to be part of the ordinary, freely
+// writable vocabulary on this surface, and an earlier version of the test above
+// asserted exactly that.
+//
+// It was a policy-table drift, and an escalation path. contactus's
+// canManageMembership counts a contributor as someone who may manage
+// membership, and EnsureSpaceMember can mint owners -- so a member who could
+// add `contributor` to their OWN contact could self-appoint into membership
+// management, through a write the gate deliberately permitted. The round's own
+// doc comment calls that exact situation ("elevated for invites but ordinary
+// for direct contact edits") an escalation path.
+//
+// Resolution: ONE table. AuthorityConferringSpaceMemberRoles covers the direct
+// write surface, HasSpaceManagementAuthority is the predicate, and contactus's
+// canManageMembership consumes it instead of keeping its own list.
+//
+// Note the asymmetry is intentional and unchanged: for INVITES contributor is
+// still refused outright (it is in neither OrdinaryGrantableRoles nor
+// ElevatedSpaceMemberRoles), which is stricter than requiring authority.
+func TestContributorIsAuthorityConferringForDirectWrites(t *testing.T) {
+	member := []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember}
+	owner := []const4contactus.SpaceMemberRole{
+		const4contactus.SpaceMemberRoleMember, const4contactus.SpaceMemberRoleOwner}
+	contributor := []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleContributor}
+
+	t.Run("a member may not self-add contributor", func(t *testing.T) {
+		err := ValidateSpaceMemberRoleWrite(member, true,
+			[]const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleContributor}, nil)
+		require.Error(t, err, "self-appointing into membership management must be refused")
+		assert.ErrorIs(t, err, ErrCannotElevateOwnContact)
+	})
+
+	t.Run("a member may not grant contributor to anyone", func(t *testing.T) {
+		err := ValidateSpaceMemberRoleWrite(member, false,
+			[]const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleContributor}, nil)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+	})
+
+	t.Run("an owner may grant contributor", func(t *testing.T) {
+		require.NoError(t, ValidateSpaceMemberRoleWrite(owner, false,
+			[]const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleContributor}, nil))
+	})
+
+	t.Run("a contributor is not itself a grantor of authority", func(t *testing.T) {
+		// Holding contributor confers management, but NOT the right to hand
+		// authority to others -- ElevatedRoleGrantors stays owner/admin/creator,
+		// so a contributor cannot mint more contributors or any elevated role.
+		err := ValidateSpaceMemberRoleWrite(contributor, false,
+			[]const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleContributor}, nil)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+	})
+
+	t.Run("HasSpaceManagementAuthority is the one shared predicate", func(t *testing.T) {
+		assert.True(t, HasSpaceManagementAuthority(contributor))
+		assert.True(t, HasSpaceManagementAuthority(owner))
+		assert.True(t, HasSpaceManagementAuthority(
+			[]const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleAdmin}))
+		assert.True(t, HasSpaceManagementAuthority(
+			[]const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleCreator}))
+		assert.False(t, HasSpaceManagementAuthority(member))
+		assert.False(t, HasSpaceManagementAuthority(nil))
+	})
+
+	t.Run("the INVITE cap is unchanged: contributor stays refused outright", func(t *testing.T) {
+		require.Error(t, ValidateGrantableSpaceMemberRole(owner, const4contactus.SpaceMemberRoleContributor),
+			"an invite may not grant contributor even for an owner -- stricter than the write surface")
 	})
 }
