@@ -747,14 +747,15 @@ func TestGrantsSpaceUserID(t *testing.T) {
 //
 //   - createOrUpdateUserRecord is also what creates a first-time claimant's
 //     user record at all; skipping it would break the claim outright;
-//   - the brief lives on /users/{uid}, which only that user can read
-//     (`match /users/{user}/{document=**} { allow read: if request.auth.uid == user }`),
-//     so it grants no read of the space subtree by itself;
 //   - whether a customer sees the venue in their own app is a product
 //     decision, not something a security fix should decide silently.
 //
-// What DOES change is the pair: the brief is present while space.userIDs is
-// not, so the space-subtree read gate is closed for this user.
+// ⚠ CORRECTION. An earlier version of this comment claimed the brief "grants no
+// read of the space subtree by itself" because it lives on /users/{uid}, and
+// concluded that "the space-subtree read gate is closed for this user". BOTH
+// STATEMENTS WERE WRONG, and the second one is the dangerous one: it makes this
+// hole look covered. See TestCustomerClaimOpensTheSecondReadGate below for what
+// actually happens, and do not restore that reasoning.
 func TestCustomerClaimStillWritesUserSpaceBrief(t *testing.T) {
 	const (
 		uid       = "customer_user_id"
@@ -1003,4 +1004,93 @@ func TestClaimPersonalInviteRechecksStoredElevatedGrant(t *testing.T) {
 			assert.Contains(t, err.Error(), "space member is not found")
 		}
 	})
+}
+
+// TestCustomerClaimOpensTheSecondReadGate pins an UNCLOSED hole. It asserts the
+// leaky behaviour on purpose, so that whoever closes the gate has to come here
+// and change this test deliberately rather than discovering the hole again.
+//
+// ⚠ THE CUSTOMER CONTAINMENT OF PR #186 IS HALF A FIX. There are TWO read gates
+// into a space's data, and #186 closed only the first.
+//
+// GATE 1 -- space.userIDs (CLOSED by #186).
+//
+//	match /spaces/{space}/{document=**} {
+//	    allow list, read: if isSpaceItemGrantedToUser(database, space);
+//	}
+//
+// satisfied by `request.auth.uid in .../spaces/$(space).data.userIDs`.
+// grantsSpaceUserID keeps a customer out of space.userIDs, so this gate is shut.
+//
+// GATE 2 -- users/{uid}.spaceIDs (STILL OPEN). The deployed rules
+// (sneat-firebase/firebase/firestore.rules) end with a CATCH-ALL:
+//
+//	match /{document=**} {
+//	    allow list, read: if isGrantedToSpaceUser(database);
+//	}
+//
+// and isGrantedToSpaceUser grants read whenever
+// `resource.data.spaceIDs.hasAny(get(/databases/$(db)/documents/users/$(uid)).data.spaceIDs)`.
+//
+// Firestore evaluates EVERY matching rule and ORs the results -- a more
+// specific match does NOT override a broader one. So a document under
+// /spaces/{space}/... is readable if EITHER gate opens, and gate 1 being shut
+// is not sufficient.
+//
+// And this is what puts the claimant through gate 2: createOrUpdateUserRecord
+// calls UserDbo.SetSpaceBrief on EVERY accepted claim, which appends the space
+// id to users/{uid}.spaceIDs unconditionally (user_dbo.go:111-114) -- customer
+// role included.
+//
+// The two gates cover DIFFERENT halves of the data, so closing either alone
+// leaves the org exposed:
+//
+//   - carry their own spaceIDs, so gate 2 reaches them: schoolus's
+//     EnrolmentDbo, ClassDbo, AttendanceDbo, GradeDbo (all embed
+//     dbmodels.WithSpaceIDs);
+//   - do NOT carry spaceIDs, so only gate 1 ever reached them:
+//     contactus's ContactDbo.
+//
+// Closing gate 2 is NOT a rider on an invite fix: it means deciding whether a
+// non-member claimant gets a UserSpaceBrief at all, which is the cross-space
+// participant projection question the family-window design owns
+// (backstage#305 / schoolus#28). Narrowing the catch-all rule instead is a
+// fleet-wide Firestore change. Either way it is a deliberate decision, which is
+// exactly why this test pins the status quo instead of quietly "fixing" it.
+func TestCustomerClaimOpensTheSecondReadGate(t *testing.T) {
+	const (
+		uid     = "customer_user_id"
+		spaceID = coretypes.SpaceID("venue1")
+	)
+
+	user := dbo4userus.NewUserEntry(uid)
+	brief := &dbo4userus.UserSpaceBrief{
+		SpaceBrief: dbo4spaceus.SpaceBrief{
+			Type:   coretypes.SpaceTypeGroup,
+			Title:  "A venue",
+			Status: dbmodels.StatusActive,
+		},
+		UserContactID: "player-contact",
+	}
+
+	// This is the single call createOrUpdateUserRecord makes for every claim,
+	// customer or not.
+	user.Data.SetSpaceBrief(spaceID, brief)
+
+	require.Contains(t, user.Data.SpaceIDs, string(spaceID),
+		"SetSpaceBrief appends to spaceIDs unconditionally -- the subject side of read gate 2")
+
+	// The claimant is NOT a space member: gate 1 is correctly shut...
+	assert.False(t, grantsSpaceUserID(context.Background(), const4contactus.SpaceMemberRoleCustomer),
+		"precondition: PR #186 keeps a customer out of space.userIDs (gate 1)")
+
+	// ...and yet gate 2 is open, because the rules OR. Modelled here exactly as
+	// isGrantedToSpaceUser evaluates it: a document carrying this spaceID in
+	// its own spaceIDs field is readable by this user.
+	orgDocSpaceIDs := []string{string(spaceID)} // e.g. a schoolus EnrolmentDbo
+	assert.True(t, slices.ContainsFunc(orgDocSpaceIDs, func(id string) bool {
+		return slices.Contains(user.Data.SpaceIDs, id)
+	}), "KNOWN-OPEN: a customer-role claimant can still read every org document that carries spaceIDs"+
+		" (schoolus Enrolment/Class/Attendance/Grade). Closing this is the family-window lane's call --"+
+		" when it lands, update this test deliberately.")
 }
