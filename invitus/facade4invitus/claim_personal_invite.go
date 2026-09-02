@@ -226,11 +226,17 @@ func validateClaimTargetIsClaimable(session SpaceContactsSession, uid, toSpaceCo
 		return fmt.Errorf(
 			"%w: the invited contact is already bound to another user", facade.ErrForbidden)
 	}
-	if existingContactID, _ := session.GetContactBriefByUserID(uid); existingContactID != "" &&
-		existingContactID != contactID {
-		return fmt.Errorf(
-			"%w: the claiming user is already represented by another contact in this space",
-			facade.ErrForbidden)
+	// "ANOTHER contact" is a question about the whole set, so ask it of the whole
+	// set. session.GetContactBriefByUserID returns ONE map-random match, so a
+	// claimant already bound to two contacts -- one of them the target -- was
+	// admitted or refused by coin toss. Any binding other than the target is
+	// disqualifying, whichever order the map happens to yield.
+	for _, existingContactID := range contactIDsBoundToUserID(session, uid) {
+		if existingContactID != contactID {
+			return fmt.Errorf(
+				"%w: the claiming user is already represented by another contact in this space",
+				facade.ErrForbidden)
+		}
 	}
 	return nil
 }

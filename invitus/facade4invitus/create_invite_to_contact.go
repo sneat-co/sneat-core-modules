@@ -152,7 +152,10 @@ func (s *Service) createOrReuseInviteToContact(
 			if coretypes.CanonicalSpaceType(session.Space().Data.Type) == coretypes.SpaceTypePersonal {
 				return errors.New("personal space does not support invites")
 			}
-			_, fromContactBrief := session.GetContactBriefByUserID(userID)
+			// Deterministic, least-authority-first: the cap below is an
+			// authority check, and a caller with a stale elevated duplicate
+			// brief must not pass it by luck of map order.
+			_, fromContactBrief := contactBriefByUserID(session, userID)
 			if fromContactBrief == nil {
 				return fmt.Errorf(
 					"%w: current user does not belong to the space: user={id=%s}, space={id=%s,type=%s}",
@@ -319,7 +322,10 @@ func createPersonalInvite(
 	}
 	request.To.Title = toContactID.GetTitle()
 
-	fromContactID, fromBrief := session.GetContactBriefByUserID(userID)
+	// Deterministic: this pair is STAMPED onto the invite record
+	// (InviteFrom.ContactID/Title), so a coin toss here would mint invites whose
+	// recorded author differs between two otherwise identical requests.
+	fromContactID, fromBrief := contactBriefByUserID(session, userID)
 
 	from := dbo4invitus.InviteFrom{
 		InviteContact: dbo4invitus.InviteContact{

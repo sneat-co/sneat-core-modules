@@ -131,8 +131,20 @@ type fakeCallerRoleSession struct {
 	callerRoles []const4contactus.SpaceMemberRole
 }
 
-func (f *fakeCallerRoleSession) GetContactBriefByUserID(string) (string, *briefs4contactus.ContactBrief) {
-	return "caller-contact", briefWithRoles(f.callerRoles...)
+// newFakeCallerRoleSession seeds the caller's brief into the contacts MAP the
+// production lookup actually reads, rather than stubbing the lookup itself.
+func newFakeCallerRoleSession(
+	space dbo4spaceus.SpaceEntry, callerUserID string, callerRoles ...const4contactus.SpaceMemberRole,
+) *fakeCallerRoleSession {
+	return &fakeCallerRoleSession{
+		fakeContactSession: fakeContactSession{
+			space: space,
+			contacts: map[string]*briefs4contactus.ContactBrief{
+				"caller-contact": briefWithUserAndRoles(callerUserID, callerRoles...),
+			},
+		},
+		callerRoles: callerRoles,
+	}
 }
 
 // fakeCallerRoleAccess runs RunContactTx against a fakeCallerRoleSession on a
@@ -153,10 +165,7 @@ func (f *fakeCallerRoleAccess) RunContactTx(
 			Status: dbmodels.StatusActive,
 		},
 	})
-	return worker(ctx, nil, &fakeCallerRoleSession{
-		fakeContactSession: fakeContactSession{space: space},
-		callerRoles:        f.callerRoles,
-	})
+	return worker(ctx, nil, newFakeCallerRoleSession(space, ctx.User().GetUserID(), f.callerRoles...))
 }
 
 // TestCreateOrReuseInviteToContactCapsGrantedRole proves the cap is actually

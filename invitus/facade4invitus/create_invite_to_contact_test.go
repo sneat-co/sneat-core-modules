@@ -30,6 +30,11 @@ import (
 // rest panic because the tests here never reach them.
 type fakeContactSession struct {
 	space dbo4spaceus.SpaceEntry
+	// contacts is the space module's briefs map. It is the DATA the production
+	// lookup reads: facade4invitus resolves a user to a contact by ranging this
+	// map itself (contactBriefByUserID), so a double must populate it rather
+	// than stub out the lookup.
+	contacts map[string]*briefs4contactus.ContactBrief
 }
 
 func (f *fakeContactSession) Space() dbo4spaceus.SpaceEntry { return f.space }
@@ -37,10 +42,23 @@ func (f *fakeContactSession) GetRecords(_ context.Context, _ dal.ReadSession, _ 
 	return nil
 }
 func (f *fakeContactSession) Contacts() map[string]*briefs4contactus.ContactBrief {
-	panic("not implemented")
+	return f.contacts
 }
-func (f *fakeContactSession) GetContactBriefByUserID(string) (string, *briefs4contactus.ContactBrief) {
-	panic("not implemented")
+
+// GetContactBriefByUserID models the REAL interface implementation
+// (sneat-ext-contracts/contactus@v0.12.4
+// contactusmodels/briefs4contactus/with_contact_briefs.go:57-63): it ranges a
+// Go map and returns the first match, so with two briefs bound to one userID
+// the answer is map-iteration-random. Production no longer routes authority
+// decisions through it -- see contactBriefByUserID -- but the interface still
+// carries it, so the double still models it faithfully.
+func (f *fakeContactSession) GetContactBriefByUserID(userID string) (string, *briefs4contactus.ContactBrief) {
+	for id, brief := range f.contacts {
+		if brief != nil && brief.UserID == userID {
+			return id, brief
+		}
+	}
+	return "", nil
 }
 func (f *fakeContactSession) AddContact(string, *briefs4contactus.ContactBrief) {
 	panic("not implemented")
