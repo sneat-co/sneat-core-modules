@@ -81,6 +81,12 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 			//	}
 			//	return nil
 			//})
+			// AnyTimes, because the number of GetMulti CALLS is not the property
+			// under test and is no longer one: the runner now loads the space
+			// record transactionally up front (per attempt), and the worker's
+			// own GetRecords then fetches the module record. The property that
+			// matters — the space DOCUMENT is read at most once — is asserted by
+			// spaceGetCounter below, and still holds.
 			spaceGetCounter := 0
 			tx.EXPECT().GetMulti(isContextWithUser, gomock.Any()).DoAndReturn(func(ctx context.Context, records []dalrecord.Record) error {
 				for _, record := range records {
@@ -110,7 +116,7 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 					}
 				}
 				return nil
-			})
+			}).AnyTimes()
 			return worker(ctx, tx)
 		})
 		return dal.NewDB(db), nil

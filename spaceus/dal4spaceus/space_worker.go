@@ -44,6 +44,13 @@ type SpaceWorkerParams struct {
 	// deliberately NOT set by any pre-transaction (non-tx) load, since that
 	// snapshot cannot substitute for a transactional read — see the comment
 	// on GetRecords below.
+	//
+	// Its scope is ONE TRANSACTION ATTEMPT, not one request. A SpaceWorkerParams
+	// that outlives an attempt carries this flag into the retry, and the retry
+	// then skips the re-read and runs on the previous attempt's snapshot — with
+	// SpaceUpdates still holding what that stale snapshot computed. That was
+	// issue #202; every runner in this package now builds its params inside the
+	// transaction callback so an attempt cannot inherit either field.
 	spaceRecordLoaded bool
 }
 
@@ -61,6 +68,25 @@ func (v SpaceWorkerParams) hasSpaceRecord(records []dalrecord.Record) bool {
 		}
 	}
 	return false
+}
+
+// withoutRecord returns records with target removed. It allocates a new slice
+// rather than filtering in place: the backing array belongs to the caller of
+// GetRecords.
+//
+// The comparison is deliberately by RECORD IDENTITY, not by key. A caller may
+// legitimately pass a DIFFERENT space's record — trackus' share_tracker.go does
+// exactly that, handing GetRecords a `targetSpace` entry for another space —
+// and that read must still be issued. Comparing keys instead would silently
+// drop it and hand the worker an unpopulated foreign space record.
+func withoutRecord(records []dalrecord.Record, target dalrecord.Record) []dalrecord.Record {
+	filtered := make([]dalrecord.Record, 0, len(records))
+	for _, rec := range records {
+		if rec != target {
+			filtered = append(filtered, rec)
+		}
+	}
+	return filtered
 }
 
 // loadSpaceRecord fetches Space.Record transactionally, unless it has already
@@ -115,6 +141,18 @@ func (v *SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, 
 	userID := v.UserID()
 
 	explicitSpaceRecord := v.hasSpaceRecord(records)
+
+	// A caller that passes Space.Record explicitly after it has already been
+	// read transactionally in this attempt gets the read it already has: within
+	// one transaction both reads resolve against the same snapshot, so the
+	// second one costs a document read and returns identical data. Dropping it
+	// keeps "exactly one space read per attempt" true for every call shape now
+	// that the runners load the space record up front.
+	if explicitSpaceRecord && v.spaceRecordLoaded {
+		records = withoutRecord(records, v.Space.Record)
+		explicitSpaceRecord = false
+	}
+
 	fetchSpaceRecord := !explicitSpaceRecord && !v.spaceRecordLoaded
 
 	// Always load the root space transactionally. Access-neutral flows such as
@@ -133,6 +171,10 @@ func (v *SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, 
 		}
 	}
 
+	// When the drop above fired, this block is skipped on purpose: the up-front
+	// loadSpaceRecord that set spaceRecordLoaded already ran Validate and
+	// reported any anomaly to monitoring, so re-running it here would only
+	// duplicate the report.
 	if explicitSpaceRecord || fetchSpaceRecord {
 		v.spaceRecordLoaded = true
 		// A record already persisted in the DB is a fact: refusing to read it does
