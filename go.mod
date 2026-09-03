@@ -10,8 +10,10 @@ go 1.26.0
 
 require (
 	github.com/bots-go-framework/bots-fw-store v0.14.1
+	github.com/coreos/go-oidc/v3 v3.16.0
 	github.com/crediterra/money v0.3.8
 	github.com/dal-go/dalgo v0.74.4
+	github.com/go-jose/go-jose/v4 v4.1.3
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
@@ -28,6 +30,7 @@ require (
 	github.com/strongo/validation v0.0.12
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.55.0
+	golang.org/x/oauth2 v0.36.0
 )
 
 require (
