@@ -44,6 +44,13 @@ type SpaceWorkerParams struct {
 	// deliberately NOT set by any pre-transaction (non-tx) load, since that
 	// snapshot cannot substitute for a transactional read — see the comment
 	// on GetRecords below.
+	//
+	// Its scope is ONE TRANSACTION ATTEMPT, not one request. A SpaceWorkerParams
+	// that outlives an attempt carries this flag into the retry, and the retry
+	// then skips the re-read and runs on the previous attempt's snapshot — with
+	// SpaceUpdates still holding what that stale snapshot computed. That was
+	// issue #202; every runner in this package now builds its params inside the
+	// transaction callback so an attempt cannot inherit either field.
 	spaceRecordLoaded bool
 }
 
@@ -61,6 +68,19 @@ func (v SpaceWorkerParams) hasSpaceRecord(records []dalrecord.Record) bool {
 		}
 	}
 	return false
+}
+
+// withoutSpaceRecord returns records with Space.Record removed. It allocates a
+// new slice rather than filtering in place: the backing array belongs to the
+// caller of GetRecords.
+func (v SpaceWorkerParams) withoutSpaceRecord(records []dalrecord.Record) []dalrecord.Record {
+	filtered := make([]dalrecord.Record, 0, len(records))
+	for _, rec := range records {
+		if rec != v.Space.Record {
+			filtered = append(filtered, rec)
+		}
+	}
+	return filtered
 }
 
 // loadSpaceRecord fetches Space.Record transactionally, unless it has already
@@ -115,6 +135,18 @@ func (v *SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, 
 	userID := v.UserID()
 
 	explicitSpaceRecord := v.hasSpaceRecord(records)
+
+	// A caller that passes Space.Record explicitly after it has already been
+	// read transactionally in this attempt gets the read it already has: within
+	// one transaction both reads resolve against the same snapshot, so the
+	// second one costs a document read and returns identical data. Dropping it
+	// keeps "exactly one space read per attempt" true for every call shape now
+	// that the runners load the space record up front.
+	if explicitSpaceRecord && v.spaceRecordLoaded {
+		records = v.withoutSpaceRecord(records)
+		explicitSpaceRecord = false
+	}
+
 	fetchSpaceRecord := !explicitSpaceRecord && !v.spaceRecordLoaded
 
 	// Always load the root space transactionally. Access-neutral flows such as

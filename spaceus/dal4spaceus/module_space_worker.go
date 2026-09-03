@@ -108,14 +108,68 @@ func RunReadonlyModuleSpaceWorker[D SpaceModuleDbo](
 	data D,
 	worker func(ctx context.Context, tx dal.ReadTransaction, spaceWorkerParams *ModuleSpaceWorkerParams[D]) (err error),
 ) (err error) {
-	spaceWorkerParams := NewSpaceWorkerParams(userCtx, request.SpaceID)
-	params := NewSpaceModuleWorkerParams(moduleID, spaceWorkerParams, data)
-
 	return facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+		// Per ATTEMPT, not per call: see the comment in
+		// RunModuleSpaceWorkerWithUserCtx. A retried transaction whose params
+		// were built once outside the transaction keeps attempt 1's
+		// spaceRecordLoaded flag, so attempt 2 never re-reads and the worker
+		// runs on stale data.
+		spaceWorkerParams := NewSpaceWorkerParams(userCtx, request.SpaceID)
+		params := NewSpaceModuleWorkerParams(moduleID, spaceWorkerParams, data)
 		return runModuleSpaceWorkerReadonlyTx(ctx, tx, params, worker)
 	})
 }
 
+// RunModuleSpaceWorkerWithUserCtx opens a read-write transaction and runs
+// worker inside it.
+//
+// # Everything the worker mutates is built PER TRANSACTION ATTEMPT
+//
+// The transaction can run its callback more than once: dalgo retries a
+// read-write transaction that loses a write conflict, which on a hot space
+// document is routine rather than exotic. Anything the worker mutates must
+// therefore be created inside the callback, so every attempt starts from
+// stored state.
+//
+// This used to build SpaceWorkerParams ONCE, outside the transaction, and hand
+// the same pointer to every attempt (issue #202). Two things then leaked
+// across attempts:
+//
+//   - SpaceUpdates accumulated, so attempt 1's queued update was still in the
+//     list when attempt 2 committed;
+//   - spaceRecordLoaded stayed true, so GetRecords skipped the transactional
+//     re-read and attempt 2 ran against attempt 1's snapshot of the space
+//     document.
+//
+// Together those commit a stale space.userIDs and erase a concurrent
+// membership write: stored [A,B], claimant X, another transaction adds C
+// between the attempts, and the retry commits [A,B,X] rather than [A,B,C,X].
+// Since space.userIDs is the Firestore read gate, C silently loses access to
+// the whole space subtree. That is exactly what the transactional read in
+// GetRecords exists to prevent, and the retry was quietly opting out of it.
+//
+// The space record is loaded transactionally up front, once per attempt, for
+// two reasons: it re-establishes fresh state where the pre-transaction
+// snapshot used to be relied upon (a worker that never calls GetRecords still
+// sees populated Space.Data, as it did before), and it makes the staleness
+// impossible rather than merely unlikely. GetRecords reuses that read, so the
+// space document is still fetched exactly once per attempt.
+//
+// The pre-transaction read below is deliberately kept, and deliberately uses
+// its OWN params: it is a cheap early rejection for a caller who is not a
+// member at all, not a substitute for the transactional read.
+//
+// KNOWN REMAINING GAP: `data` is the caller's pointer, evaluated once, and
+// NewSpaceModuleWorkerParams rewraps that same pointer every attempt. So the
+// module DBO's in-memory mutations from attempt 1 do survive into attempt 2,
+// and the module record's re-read does not necessarily clear them (a Firestore
+// getter only sets fields present in the stored document, so a field written
+// with `omitempty` and absent from the document keeps its stale in-memory
+// value). Closing that requires `data D` to become a factory, which is a
+// breaking signature change for 65+ call sites across the fleet, so it is
+// deliberately NOT done here. Module facades must derive their queued writes
+// from state rather than from a mutation's change-indicator return value —
+// see facade4invitus.appendSpaceModuleUserID for the pattern.
 func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 	ctx facade.ContextWithUser,
 	spaceID coretypes.SpaceID,
@@ -129,19 +183,31 @@ func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 	//}
 	//ctx = context.WithValue(ctx, singleCall, true)
 
-	spaceWorkerParams := NewSpaceWorkerParams(ctx.User(), spaceID)
+	userCtx := ctx.User()
+
 	var db dal.DB
 	if db, err = facade.GetSneatDB(ctx); err != nil {
 		return fmt.Errorf("failed to get sneat db: %w", err)
 	}
-	if err = db.Get(ctx, spaceWorkerParams.Space.Record); err != nil {
+
+	// Early rejection only. These params are thrown away on purpose: reusing
+	// them for the transaction is what let a pre-transaction snapshot stand in
+	// for a transactional read across a retry.
+	authParams := NewSpaceWorkerParams(userCtx, spaceID)
+	if err = db.Get(ctx, authParams.Space.Record); err != nil {
 		return fmt.Errorf("failed to get space record outside of transaction: %w", err)
 	}
-	if err = authorizeSpaceAccess(spaceWorkerParams.Space, spaceWorkerParams.UserID()); err != nil {
+	if err = authorizeSpaceAccess(authParams.Space, authParams.UserID()); err != nil {
 		return err
 	}
-	userCtx := ctx.User()
+
 	err = facade.RunReadwriteTransactionWithDB(ctx, db, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+		// PER ATTEMPT. Fresh params means a fresh SpaceUpdates slice, a fresh
+		// SpaceDbo, and spaceRecordLoaded == false.
+		spaceWorkerParams := NewSpaceWorkerParams(userCtx, spaceID)
+		if err = spaceWorkerParams.loadSpaceRecord(ctx, tx); err != nil {
+			return fmt.Errorf("failed to load space record transactionally: %w", err)
+		}
 		txSpaceWorker := func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, spaceWorkerParams *SpaceWorkerParams) (err error) {
 			moduleWorkerParams := NewSpaceModuleWorkerParams(moduleID, spaceWorkerParams, data)
 			if err = runModuleSpaceWorkerReadwriteTx(ctx, tx, moduleWorkerParams, worker); err != nil {
