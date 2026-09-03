@@ -64,10 +64,18 @@ func isFieldPathPrefix(a, b []string) bool {
 // The claim path is the live example. updateContactusSpaceRecord queues the
 // leaves contacts.<id>.userID and contacts.<id>.roles, and also calls
 // session.AddContact, whose contactus adapter queues the WHOLE contacts.<id>
-// value -- but only for a contact the briefs map did not already have
-// (contactus backend/v0.3.1). Drop that guard, or add a second whole-brief
-// write anywhere in the facade, and the claim starts emitting a path together
-// with its own prefix.
+// value -- but only for a contact the briefs map did not already have. Drop
+// that guard, or add a second whole-brief write anywhere in the facade, and the
+// claim starts emitting a path together with its own prefix.
+//
+// CROSS-REPO INVARIANT, enforced nowhere. The guard lives in
+// contactus/backend/contactusext/invitus_contributor.go:62-101 and requires
+// contactus backend >= v0.3.1; sneat-go pins v0.3.2, so production is safe
+// today. But sneat-core-modules does not depend on contactus at all (the
+// dependency runs the other way), so no CI in THIS repo can catch a revert of
+// that guard -- every invite claim would then 500 on checkNoDupOrPrefix. This
+// assertion covers the invitus half: that the facade never emits a whole-entry
+// write of its own alongside the leaves.
 func findFieldPathPrefixOrDuplicate(updates []update.Update) error {
 	paths := make([][]string, 0, len(updates))
 	for _, u := range updates {

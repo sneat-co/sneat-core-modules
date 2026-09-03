@@ -140,6 +140,21 @@ func (s *fakeSpaceContactsSession) AddSpaceModuleUserID(userID string) []update.
 
 func (s *fakeSpaceContactsSession) SpaceModuleUserIDs() []string { return s.moduleUserIDs }
 
+// resetQueuedUpdatesForRetry models what dalgo does between transaction
+// attempts: dal4spaceus rebuilds ModuleSpaceWorkerParams inside the transaction
+// callback, so the QUEUED UPDATES start empty again -- but the DBO those params
+// wrap is the caller's `data` argument, evaluated once outside the transaction
+// and rewrapped unchanged, so the CONTACTS and USER IDS survive
+// (spaceus/dal4spaceus/module_space_worker.go:144-147 and :59-71).
+//
+// Getting that split right is the whole point: a double call that also reset
+// the DBO would hide the retry defect, and one that also kept the updates would
+// invent a duplicate-field-path failure production cannot reach.
+func (s *fakeSpaceContactsSession) resetQueuedUpdatesForRetry() {
+	s.spaceModuleUpdates = nil
+	s.spaceUpdates = nil
+}
+
 func (s *fakeSpaceContactsSession) SpaceModuleRecordExists() bool { return false }
 
 func (s *fakeSpaceContactsSession) SpaceModuleKey() *dalrecord.Key { return nil }
@@ -697,11 +712,19 @@ func TestUpdateContactusSpaceRecordGrantsCustomerNotMember(t *testing.T) {
 
 	// And the changes are actually queued for persistence — including the
 	// brief's userID, which clients watch to show joined/pending state.
-	require.Len(t, session.spaceModuleUpdates, 3, "expect userIDs + contacts.<id>.userID + contacts.<id>.roles updates")
-	assert.Equal(t, update.FieldPath{"contacts", memberID, "userID"}, session.spaceModuleUpdates[1].FieldPath())
-	assert.Equal(t, uid, session.spaceModuleUpdates[1].Value())
-	assert.Equal(t, update.FieldPath{"contacts", memberID, "roles"}, session.spaceModuleUpdates[2].FieldPath())
-	assert.Equal(t, []string{customer}, session.spaceModuleUpdates[2].Value())
+	//
+	// Exactly TWO updates, and the absent third is the point: a customer gets
+	// contacts.<id>.userID and contacts.<id>.roles but NO userIDs write, because
+	// the module document's own userIDs is a second read gate over the whole
+	// contact roster (see TestUpdateContactusSpaceRecordDoesNotAddCustomerToModuleUserIDs).
+	// A member-role claim does queue it — Test_updateSpaceRecord and
+	// TestUpdateContactusSpaceRecordPersistsClaimantIntoModuleUserIDs cover that.
+	require.Len(t, session.spaceModuleUpdates, 2, "expect contacts.<id>.userID + contacts.<id>.roles, and NO userIDs for a customer")
+	assert.Empty(t, moduleUserIDsUpdates(session.spaceModuleUpdates))
+	assert.Equal(t, update.FieldPath{"contacts", memberID, "userID"}, session.spaceModuleUpdates[0].FieldPath())
+	assert.Equal(t, uid, session.spaceModuleUpdates[0].Value())
+	assert.Equal(t, update.FieldPath{"contacts", memberID, "roles"}, session.spaceModuleUpdates[1].FieldPath())
+	assert.Equal(t, []string{customer}, session.spaceModuleUpdates[1].Value())
 }
 
 // TestUpdateContactusSpaceRecordDoesNotAddCustomerToSpaceUserIDs completes the

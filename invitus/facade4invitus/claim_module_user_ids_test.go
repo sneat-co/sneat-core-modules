@@ -86,40 +86,61 @@ func TestUpdateContactusSpaceRecordPersistsClaimantIntoModuleUserIDs(t *testing.
 
 	requireNoFieldPathPrefixOrDuplicate(t, session.spaceModuleUpdates)
 
-	t.Run("a second pass over the same session queues no second userIDs update", func(t *testing.T) {
-		// Two writes of "userIDs" in one update set is the duplicate case
-		// Firestore refuses, and it is the failure mode a naive "just call
-		// AddSpaceModuleUserID twice" fix would produce. Idempotency is what
-		// makes the single call safe, not an accident of call order.
+}
+
+// TestUpdateContactusSpaceRecordQueuesUserIDsOnTransactionRetry is the
+// regression test for the retry half of the same defect.
+//
+// Appending the first call's result fixes a single attempt but NOT a retried
+// transaction, because the DBO outlives the attempt while the updates slice
+// does not:
+//
+//   - dal4spaceus.RunModuleSpaceWorkerWithUserCtx builds fresh
+//     ModuleSpaceWorkerParams -- and so a fresh SpaceModuleUpdates slice --
+//     inside the transaction callback, once per attempt
+//     (spaceus/dal4spaceus/module_space_worker.go:144-147);
+//   - but the DBO those params wrap is the `data` argument, evaluated ONCE
+//     outside the transaction by the caller (dal4contactus.
+//     RunContactusSpaceWorker passes new(ContactusSpaceDbo)) and rewrapped
+//     unchanged every attempt (module_space_worker.go:59-71).
+//
+// So on attempt 2 the uid is still in the in-memory slice from attempt 1,
+// AddUserID returns nil, and a result-derived update is dropped -- the ORIGINAL
+// defect, reappearing under contention. The stored document does not rescue it
+// either: dalgo2firestore's getter is ds.DataTo(p), which sets only fields
+// PRESENT in the document, and UserIDs is `firestore:"userIDs,omitempty"`; the
+// documents missing the field are exactly the ones this repair is for.
+//
+// resetQueuedUpdatesForRetry models precisely that split: queued updates
+// cleared, DBO state kept.
+func TestUpdateContactusSpaceRecordQueuesUserIDsOnTransactionRetry(t *testing.T) {
+	const (
+		uid       = "claimant-uid"
+		contactID = "invitee-contact"
+	)
+	session := newVenueSessionWithContact(contactID,
+		&briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Invitee"}})
+
+	for attempt := 1; attempt <= 3; attempt++ {
+		// What dalgo does between attempts: fresh params, same DBO.
+		session.resetQueuedUpdatesForRetry()
+
 		_, err := updateContactusSpaceRecord(
 			context.Background(), uid, contactID, const4contactus.SpaceMemberRoleMember,
 			session, newFakeMemberContact(contactID))
-		require.NoError(t, err)
-		assert.Len(t, moduleUserIDsUpdates(session.spaceModuleUpdates), 1,
-			"the second pass adds nothing: the uid is already in the list, so AddUserID returns nil")
+		require.NoError(t, err, "attempt %d", attempt)
 
-		// NOT asserted here: requireNoFieldPathPrefixOrDuplicate. A second pass
-		// over the SAME session does duplicate contacts.<id>.userID, which is
-		// unconditional (unlike contacts.<id>.roles, guarded by m.AddRole).
-		//
-		// That is a latent hazard rather than a live defect, and the reason is
-		// worth writing down: the updates list is NOT shared across transaction
-		// attempts. dal4spaceus.RunModuleSpaceWorkerWithUserCtx builds fresh
-		// ModuleSpaceWorkerParams -- and therefore a fresh SpaceModuleUpdates
-		// slice -- inside the transaction callback, once per attempt
-		// (spaceus/dal4spaceus/module_space_worker.go:144-147), so a dalgo retry
-		// cannot accumulate. Nothing else calls updateContactusSpaceRecord twice
-		// against one session. Pinned so that if either of those facts changes,
-		// the reason this was safe is on record.
-		userIDLeaves := 0
-		for _, u := range session.spaceModuleUpdates {
-			if p := updateFieldPath(u); len(p) == 3 && p[0] == "contacts" && p[2] == "userID" {
-				userIDLeaves++
-			}
-		}
-		assert.Equal(t, 2, userIDLeaves,
-			"pinning today's behaviour: contacts.<id>.userID is queued unconditionally on every pass")
-	})
+		userIDsUpdates := moduleUserIDsUpdates(session.spaceModuleUpdates)
+		require.Len(t, userIDsUpdates, 1,
+			"attempt %d must queue the userIDs update even though the shared DBO already"+
+				" carries the uid from the previous attempt -- the write is derived from"+
+				" STATE, not from AddUserID's change indicator", attempt)
+		assert.Equal(t, []string{uid}, userIDsUpdates[0].Value(),
+			"attempt %d must write the resulting list, not a stale or empty one", attempt)
+		assert.Contains(t, session.SpaceModuleUserIDs(), uid, "attempt %d", attempt)
+
+		requireNoFieldPathPrefixOrDuplicate(t, session.spaceModuleUpdates)
+	}
 }
 
 // TestUpdateContactusSpaceRecordEmitsNoFieldPathPrefix applies the structural
@@ -177,36 +198,32 @@ func TestUpdateContactusSpaceRecordEmitsNoFieldPathPrefix(t *testing.T) {
 	})
 }
 
-// TestUpdateContactusSpaceRecordAddsCustomerToModuleUserIDs PINS a consequence
-// of fixing the discarded-update defect that the founder should rule on. It
-// asserts what the code does, not what it ought to do.
+// TestUpdateContactusSpaceRecordDoesNotAddCustomerToModuleUserIDs is the
+// AUTHORISATION half of this change, and the reason fixing the dropped update
+// does not widen anything.
 //
-// The founder ruling of 2026-08-19 keeps a "customer" OUT of space.userIDs,
-// because that list is the read gate on the whole space subtree
-// (grantsSpaceUserID / nonSpaceMemberRoles above). The MODULE document's own
-// userIDs list is a second, independent read gate: firestore.rules:95-96 is
+// The contactus module document's own userIDs is a SECOND read gate,
+// independent of the space's. firestore.rules:95-96 is
 //
 //	match /spaces/{space}/{document=**} {
 //	    allow list, read: if isUserListedOnDoc() || isSpaceMember(database, space);
 //	}
 //
 // and isUserListedOnDoc() is satisfied by "userIDs" in resource.data &&
-// request.auth.uid in resource.data.userIDs. So a uid in the contactus module
-// document's userIDs can read that document -- which holds EVERY contact brief
-// in the space.
+// request.auth.uid in resource.data.userIDs -- the userIDs of the document
+// BEING READ. So a uid listed on /spaces/{S}/ext/contactus can read that
+// document, which holds the space's whole contact roster: every member's names,
+// dates of birth, avatars, roles and Firebase UIDs.
 //
-// updateContactusSpaceRecord adds the claimant to the module list
-// UNCONDITIONALLY, without consulting grantsSpaceUserID. While the update was
-// being dropped this was inert. Now that it is persisted, a customer claim
-// grants module-level read that the space-level gate deliberately withholds.
+// That is exactly what the founder ruling of 2026-08-19 withholds from a
+// customer at the space level ("the invitee is added as a customer, never a
+// member"), so the same predicate decides both. Persisting the update WITHOUT
+// this gate would have handed every customer the venue's roster -- a widening
+// nobody ruled on, produced as a side effect of a bug fix.
 //
-// Narrowing it here would be guessing at policy, which this file explicitly
-// forbids ("Widening authorisation is a founder decision; narrowing it by
-// guessing at a role's semantics is not"), so the current answer is pinned
-// instead and raised for a ruling. If the ruling is "gate it", this test flips
-// to NotContains and the call site gains the same grantsSpaceUserID guard the
-// space-level write already has.
-func TestUpdateContactusSpaceRecordAddsCustomerToModuleUserIDs(t *testing.T) {
+// Net effect versus production: unchanged for customers (the update was being
+// dropped for every role, so they were never listed), repaired for members.
+func TestUpdateContactusSpaceRecordDoesNotAddCustomerToModuleUserIDs(t *testing.T) {
 	const (
 		uid       = "customer-uid"
 		contactID = "player-contact"
@@ -217,15 +234,49 @@ func TestUpdateContactusSpaceRecordAddsCustomerToModuleUserIDs(t *testing.T) {
 	_, err := updateContactusSpaceRecord(
 		context.Background(), uid, contactID, const4contactus.SpaceMemberRoleCustomer,
 		session, newFakeMemberContact(contactID))
-	require.NoError(t, err)
+	require.NoError(t, err, "a customer claim must still complete normally")
 
 	assert.NotContains(t, session.space.Data.UserIDs, uid,
-		"unchanged: a customer stays out of space.userIDs (founder ruling 2026-08-19)")
+		"read gate 1 unchanged: a customer stays out of space.userIDs (founder ruling 2026-08-19)")
 
-	assert.True(t, slices.Contains(session.SpaceModuleUserIDs(), uid),
-		"OPEN POLICY QUESTION: a customer IS added to the contactus module's userIDs,"+
-			" which firestore.rules isUserListedOnDoc() turns into read of the module"+
-			" document holding every contact brief in the space")
-	assert.Len(t, moduleUserIDsUpdates(session.spaceModuleUpdates), 1,
-		"and that is now actually persisted, where before the fix it was silently dropped")
+	assert.NotContains(t, session.SpaceModuleUserIDs(), uid,
+		"read gate 2: a customer must not be listed on the contactus module document either --"+
+			" isUserListedOnDoc() would turn that into read of the whole contact roster")
+	assert.Empty(t, moduleUserIDsUpdates(session.spaceModuleUpdates),
+		"and no userIDs write may be queued for a customer")
+
+	// The claim still completes and the contact is still linked, so clients show
+	// the invitee as joined rather than pending.
+	require.NotNil(t, session.Contacts()[contactID])
+	assert.Equal(t, uid, session.Contacts()[contactID].UserID)
+}
+
+// TestAppendSpaceModuleUserIDFollowsGrantsSpaceUserID pins the gate for EVERY
+// role, against the same table the space-level write uses. There must not be a
+// second, drifting answer to "is this role a space user?".
+func TestAppendSpaceModuleUserIDFollowsGrantsSpaceUserID(t *testing.T) {
+	const (
+		uid       = "claimant-uid"
+		contactID = "invitee-contact"
+	)
+	ctx := context.Background()
+	roles := append([]const4contactus.SpaceMemberRole{}, const4contactus.SpaceMemberWellKnownRoles...)
+	roles = append(roles, "some-product-specific-role")
+
+	for _, role := range roles {
+		t.Run(string(role), func(t *testing.T) {
+			session := newVenueSessionWithContact(contactID,
+				&briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Invitee"}})
+
+			_, err := updateContactusSpaceRecord(
+				ctx, uid, contactID, role, session, newFakeMemberContact(contactID))
+			require.NoError(t, err)
+
+			want := grantsSpaceUserID(ctx, role)
+			assert.Equal(t, want, slices.Contains(session.SpaceModuleUserIDs(), uid),
+				"module userIDs listing must follow grantsSpaceUserID exactly")
+			assert.Equal(t, want, len(moduleUserIDsUpdates(session.spaceModuleUpdates)) == 1,
+				"and the queued write must follow it too")
+		})
+	}
 }
