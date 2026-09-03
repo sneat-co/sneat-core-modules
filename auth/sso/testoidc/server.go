@@ -25,9 +25,12 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/api4sso"
+	"github.com/sneat-co/sneat-core-modules/auth/sso/const4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/facade4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/oidc4sso"
+	"github.com/sneat-co/sneat-core-modules/auth/sso/saml4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/secret4sso"
+	"github.com/sneat-co/sneat-core-modules/auth/sso/testsaml"
 )
 
 const (
@@ -39,16 +42,20 @@ const (
 	AliceEmail         = "alice@acme.test"
 	AlicePassword      = "alice-oidc-password"
 	AliceSubject       = "oidc-alice"
+	SAMLEntityID       = BaseURL + "/saml-idp/metadata"
+	KeycloakIssuer     = "http://127.0.0.1:8088/realms/acme"
+	KeycloakAlice      = "11111111-1111-4111-8111-111111111111"
 	DefaultSpaceID     = "space_acme"
 	defaultApplication = "http://127.0.0.1:4200"
 )
 
 type Server struct {
-	Handler  http.Handler
-	store    *facade4sso.MemoryStore
-	state    *state
-	key      *rsa.PrivateKey
-	provider *provider
+	Handler      http.Handler
+	store        *facade4sso.MemoryStore
+	state        *state
+	key          *rsa.PrivateKey
+	provider     *provider
+	samlMetadata string
 }
 
 type state struct {
@@ -91,9 +98,31 @@ func New(authEmulatorURL string) (*Server, error) {
 		admins: map[string]string{}, usersByEmail: map[string]string{},
 		sneatUsers: map[string]int{}, memberships: map[string]int{},
 	}
+	spKeyPEM, spCertificatePEM, _, _, err := testsaml.SigningMaterial("DataTug local SAML SP")
+	if err != nil {
+		return nil, err
+	}
+	samlFactory, err := saml4sso.NewLocalFactory(
+		spKeyPEM, spCertificatePEM, BaseURL+"/v0/sso/saml/metadata",
+		BaseURL+"/v0/sso/saml/metadata", BaseURL+"/v0/sso/saml/acs",
+	)
+	if err != nil {
+		return nil, err
+	}
+	spMetadata, err := samlFactory.Metadata()
+	if err != nil {
+		return nil, err
+	}
+	samlIDP, samlMetadata, err := testsaml.NewIDP(BaseURL+"/saml-idp", spMetadata)
+	if err != nil {
+		return nil, err
+	}
 	service, err := facade4sso.NewService(facade4sso.Options{
-		Store: store, Cipher: cipher, OIDC: oidc4sso.DiscoveryFactory{},
-		Trust:  oidc4sso.TrustedPairs{Issuer: {"acme.test"}},
+		Store: store, Cipher: cipher, OIDC: oidc4sso.DiscoveryFactory{AllowPrivateNetworks: true}, SAML: samlFactory,
+		Trust: oidc4sso.CompositeTrustVerifier{
+			Generic: oidc4sso.TrustedPairs{Issuer: {"acme.test"}},
+		},
+		DNS:    testDNSResolver{store: store},
 		Access: access{state: state}, Users: users{state: state, key: key},
 		SneatUsers: sneatUsers{state: state}, Memberships: memberships{state: state},
 		CallbackURL: BaseURL + "/v0/sso/callback", ApplicationBaseURL: defaultApplication,
@@ -110,13 +139,30 @@ func New(authEmulatorURL string) (*Server, error) {
 	p := &provider{key: key, authRequests: map[string]authorizationRequest{}, codes: map[string]authorizationRequest{}}
 	mux := http.NewServeMux()
 	mux.Handle("/v0/sso/", ssoHandler)
+	mux.Handle("/saml-idp/", http.StripPrefix("/saml-idp", samlIDP))
 	p.register(mux)
-	s := &Server{store: store, state: state, key: key, provider: p}
+	s := &Server{store: store, state: state, key: key, provider: p, samlMetadata: string(samlMetadata)}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]bool{"ok": true}) })
 	mux.HandleFunc("POST /__test/seed", s.seed)
 	mux.HandleFunc("GET /__test/state", s.testState)
+	mux.HandleFunc("GET /__test/saml-metadata", s.testSAMLMetadata)
 	s.Handler = withCORS(mux)
 	return s, nil
+}
+
+type testDNSResolver struct{ store *facade4sso.MemoryStore }
+
+func (r testDNSResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	config, err := r.store.GetConfig(ctx, DefaultSpaceID)
+	if err != nil || config.DomainVerification == nil || config.DomainVerification.RecordName != name {
+		return nil, errors.New("test DNS record not found")
+	}
+	return []string{config.DomainVerification.RecordValue}, nil
+}
+
+func (s *Server) testSAMLMetadata(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/samlmetadata+xml")
+	_, _ = w.Write([]byte(s.samlMetadata))
 }
 
 func (s *Server) seed(w http.ResponseWriter, r *http.Request) {
@@ -139,11 +185,18 @@ func (s *Server) seed(w http.ResponseWriter, r *http.Request) {
 func (s *Server) testState(w http.ResponseWriter, _ *http.Request) {
 	route, _ := s.store.GetDomainRoute(context.Background(), "acme.test")
 	host, _ := s.store.GetHostRoute(context.Background(), "acme.datatug.test")
-	identity, _ := s.store.GetExternalIdentity(context.Background(), externalIdentityKey(Issuer, AliceSubject))
+	identity, _ := s.store.GetExternalIdentity(context.Background(), externalIdentityKey(const4sso.ProtocolOIDC, Issuer, AliceSubject))
+	if identity.UserID == "" {
+		identity, _ = s.store.GetExternalIdentity(context.Background(), externalIdentityKey(const4sso.ProtocolOIDC, KeycloakIssuer, KeycloakAlice))
+	}
+	samlIdentity, _ := s.store.GetExternalIdentity(context.Background(), externalIdentityKey(const4sso.ProtocolSAML, SAMLEntityID, testsaml.AliceUsername))
+	audits := s.store.AuditEvents()
 	s.state.mu.Lock()
 	result := map[string]any{
 		"domainSpaceID": route.SpaceID, "hostSpaceID": host.SpaceID,
-		"linkedUserID": identity.UserID, "userCount": len(s.state.usersByEmail),
+		"routeProtocol": route.Protocol, "linkedUserID": identity.UserID,
+		"samlLinkedUserID": samlIdentity.UserID, "auditEventCount": len(audits),
+		"userCount":            len(s.state.usersByEmail),
 		"membershipCount":      s.state.memberships[identity.UserID+"/"+DefaultSpaceID],
 		"sneatUserEnsureCount": s.state.sneatUsers[identity.UserID], "lastTokenUID": s.state.lastTokenUID,
 	}
@@ -207,7 +260,7 @@ func (u users) CustomToken(_ context.Context, userID, issuer string) (string, er
 
 type sneatUsers struct{ state *state }
 
-func (u sneatUsers) Ensure(_ context.Context, userID string, _ oidc4sso.Identity) error {
+func (u sneatUsers) Ensure(_ context.Context, userID string, _ facade4sso.Identity) error {
 	u.state.mu.Lock()
 	u.state.sneatUsers[userID]++
 	u.state.mu.Unlock()
@@ -216,7 +269,7 @@ func (u sneatUsers) Ensure(_ context.Context, userID string, _ oidc4sso.Identity
 
 type memberships struct{ state *state }
 
-func (m memberships) EnsureMember(_ context.Context, userID, spaceID string, _ oidc4sso.Identity) error {
+func (m memberships) EnsureMember(_ context.Context, userID, spaceID string, _ facade4sso.Identity) error {
 	m.state.mu.Lock()
 	key := userID + "/" + spaceID
 	if m.state.memberships[key] == 0 {
@@ -261,7 +314,7 @@ func withCORS(next http.Handler) http.Handler {
 		if origin := r.Header.Get("Origin"); origin == defaultApplication {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Headers", "authorization,content-type")
-			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -271,8 +324,8 @@ func withCORS(next http.Handler) http.Handler {
 	})
 }
 
-func externalIdentityKey(issuer, subject string) string {
-	sum := sha256.Sum256([]byte(issuer + "\x00" + subject))
+func externalIdentityKey(protocol, issuer, subject string) string {
+	sum := sha256.Sum256([]byte(protocol + "\x00" + issuer + "\x00" + subject))
 	return hex.EncodeToString(sum[:])
 }
 

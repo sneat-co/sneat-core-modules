@@ -21,6 +21,7 @@ type MemoryStore struct {
 	flows      map[string]dbo4sso.Flow
 	identities map[string]dbo4sso.ExternalIdentity
 	exchanges  map[string]dbo4sso.Exchange
+	audits     []dbo4sso.AuditEvent
 }
 
 func NewMemoryStore() *MemoryStore {
@@ -31,6 +32,7 @@ func NewMemoryStore() *MemoryStore {
 		flows:      map[string]dbo4sso.Flow{},
 		identities: map[string]dbo4sso.ExternalIdentity{},
 		exchanges:  map[string]dbo4sso.Exchange{},
+		audits:     []dbo4sso.AuditEvent{},
 	}
 }
 
@@ -51,6 +53,9 @@ func (s *MemoryStore) SaveConfig(_ context.Context, config dbo4sso.Config) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if previous, ok := s.configs[config.SpaceID]; ok {
+		if config.Version != previous.Version+1 {
+			return ErrInvalidFlow
+		}
 		for _, domain := range previous.EmailDomains {
 			if route, exists := s.domains[domain]; exists && route.SpaceID == config.SpaceID {
 				delete(s.domains, domain)
@@ -61,9 +66,39 @@ func (s *MemoryStore) SaveConfig(_ context.Context, config dbo4sso.Config) error
 				delete(s.hosts, host)
 			}
 		}
+	} else if config.Version != 1 {
+		return ErrInvalidFlow
 	}
 	s.configs[config.SpaceID] = config
 	return nil
+}
+
+func (s *MemoryStore) DeleteConfig(_ context.Context, spaceID string, expectedVersion int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	config, ok := s.configs[spaceID]
+	if !ok {
+		return ErrNotFound
+	}
+	if config.Version != expectedVersion {
+		return ErrInvalidFlow
+	}
+	s.removeRoutes(config)
+	delete(s.configs, spaceID)
+	return nil
+}
+
+func (s *MemoryStore) removeRoutes(config dbo4sso.Config) {
+	for _, domain := range config.EmailDomains {
+		if route, exists := s.domains[domain]; exists && route.SpaceID == config.SpaceID {
+			delete(s.domains, domain)
+		}
+	}
+	for _, host := range config.LoginHosts {
+		if route, exists := s.hosts[host]; exists && route.SpaceID == config.SpaceID {
+			delete(s.hosts, host)
+		}
+	}
 }
 
 func (s *MemoryStore) GetHostRoute(_ context.Context, host string) (dbo4sso.HostRoute, error) {
@@ -194,4 +229,20 @@ func (s *MemoryStore) ConsumeExchange(_ context.Context, codeHash string) (dbo4s
 	}
 	delete(s.exchanges, codeHash)
 	return value, nil
+}
+
+func (s *MemoryStore) AppendAudit(_ context.Context, event dbo4sso.AuditEvent) error {
+	if err := event.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.audits = append(s.audits, event)
+	return nil
+}
+
+func (s *MemoryStore) AuditEvents() []dbo4sso.AuditEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]dbo4sso.AuditEvent(nil), s.audits...)
 }

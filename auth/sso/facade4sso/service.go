@@ -11,8 +11,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
+	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dbo4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dto4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/oidc4sso"
+	"github.com/sneat-co/sneat-core-modules/auth/sso/saml4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/secret4sso"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
@@ -33,7 +37,9 @@ type Options struct {
 	Store                      Store
 	Cipher                     secret4sso.Cipher
 	OIDC                       oidc4sso.Factory
+	SAML                       SAMLFactory
 	Trust                      oidc4sso.TrustVerifier
+	DNS                        DomainTXTResolver
 	Access                     SpaceAccess
 	Users                      UserDirectory
 	SneatUsers                 SneatUsers
@@ -75,6 +81,9 @@ func NewService(options Options) (*Service, error) {
 	}
 	if options.Random == nil {
 		options.Random = randomToken
+	}
+	if options.DNS == nil {
+		options.DNS = net.DefaultResolver
 	}
 	return &Service{options: options}, nil
 }
@@ -138,7 +147,8 @@ func (s *Service) DiscoverForHost(ctx context.Context, email, loginHost string) 
 		return dto4sso.DiscoverResponse{}, err
 	}
 	response.Configured = route.Status == const4sso.StatusActive && config.Status == const4sso.StatusActive &&
-		route.ConfigVersion == config.Version && route.Issuer == config.Issuer && containsDomain(config.EmailDomains, domain)
+		route.ConfigVersion == config.Version && route.Issuer == configProviderID(config) &&
+		(route.Protocol == "" || route.Protocol == config.Protocol) && containsDomain(config.EmailDomains, domain)
 	return response, nil
 }
 
@@ -167,22 +177,17 @@ func (s *Service) SaveConfig(ctx context.Context, actorUserID string, request dt
 	if err != nil {
 		return dto4sso.ConfigResponse{}, err
 	}
-	issuer, err := s.normalizeIssuer(request.Issuer)
+	protocol, providerPreset, err := normalizeProvider(request.Protocol, request.ProviderPreset)
 	if err != nil {
 		return dto4sso.ConfigResponse{}, err
-	}
-	clientID := strings.TrimSpace(request.ClientID)
-	if clientID == "" {
-		return dto4sso.ConfigResponse{}, fmt.Errorf("%w: client ID is required", ErrInvalidInput)
 	}
 	now := s.options.Now().UTC()
 	config := dbo4sso.Config{
 		SpaceID:         request.SpaceID,
-		Protocol:        const4sso.ProtocolOIDC,
+		Protocol:        protocol,
+		ProviderPreset:  providerPreset,
 		Status:          const4sso.StatusConfigured,
 		EmailDomains:    []string{domain},
-		Issuer:          issuer,
-		ClientID:        clientID,
 		Version:         1,
 		UpdatedAt:       now,
 		UpdatedByUserID: actorUserID,
@@ -196,23 +201,183 @@ func (s *Service) SaveConfig(ctx context.Context, actorUserID string, request dt
 	}
 	if existing, getErr := s.options.Store.GetConfig(ctx, request.SpaceID); getErr == nil {
 		config.Version = existing.Version + 1
-		config.EncryptedClientSecret = existing.EncryptedClientSecret
+		if existing.EmailDomains[0] == domain {
+			config.DomainVerification = existing.DomainVerification
+		}
+		if protocol == const4sso.ProtocolOIDC && existing.Protocol == protocol {
+			config.EncryptedClientSecret = existing.EncryptedClientSecret
+		}
+		if protocol == const4sso.ProtocolSAML && existing.Protocol == protocol {
+			config.SAMLIDPMetadataXML = existing.SAMLIDPMetadataXML
+			config.SAMLIDPEntityID = existing.SAMLIDPEntityID
+		}
 	} else if !errors.Is(getErr, ErrNotFound) {
 		return dto4sso.ConfigResponse{}, getErr
 	}
-	if request.ClientSecret != "" {
-		config.EncryptedClientSecret, err = s.options.Cipher.Encrypt(request.SpaceID, request.ClientSecret)
+	if config.DomainVerification == nil {
+		config.DomainVerification, err = s.newDomainChallenge(domain, now)
 		if err != nil {
 			return dto4sso.ConfigResponse{}, err
 		}
 	}
-	if config.EncryptedClientSecret == "" {
-		return dto4sso.ConfigResponse{}, fmt.Errorf("%w: client secret is required", ErrInvalidInput)
+	switch protocol {
+	case const4sso.ProtocolOIDC:
+		config.Issuer, err = s.normalizeIssuer(request.Issuer)
+		if err != nil {
+			return dto4sso.ConfigResponse{}, err
+		}
+		config.ClientID = strings.TrimSpace(request.ClientID)
+		if config.ClientID == "" {
+			return dto4sso.ConfigResponse{}, fmt.Errorf("%w: client ID is required", ErrInvalidInput)
+		}
+		if request.ClientSecret != "" {
+			config.EncryptedClientSecret, err = s.options.Cipher.Encrypt(request.SpaceID, request.ClientSecret)
+			if err != nil {
+				return dto4sso.ConfigResponse{}, err
+			}
+		}
+		if config.EncryptedClientSecret == "" {
+			return dto4sso.ConfigResponse{}, fmt.Errorf("%w: client secret is required", ErrInvalidInput)
+		}
+	case const4sso.ProtocolSAML:
+		if s.options.SAML == nil {
+			return dto4sso.ConfigResponse{}, fmt.Errorf("%w: SAML is not configured on this server", ErrInvalidInput)
+		}
+		if replacement := strings.TrimSpace(request.SAMLIDPMetadataXML); replacement != "" {
+			config.SAMLIDPMetadataXML = replacement
+			config.SAMLIDPEntityID, err = s.options.SAML.ValidateMetadata(config.SAMLIDPMetadataXML)
+			if err != nil {
+				return dto4sso.ConfigResponse{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+			}
+		}
+		if config.SAMLIDPMetadataXML == "" || config.SAMLIDPEntityID == "" {
+			return dto4sso.ConfigResponse{}, fmt.Errorf("%w: SAML IdP metadata is required", ErrInvalidInput)
+		}
 	}
 	if err = s.options.Store.SaveConfig(ctx, config); err != nil {
 		return dto4sso.ConfigResponse{}, err
 	}
+	s.audit(ctx, config, "config_saved", "success", actorUserID, "")
 	return configResponse(config), nil
+}
+
+func (s *Service) PrepareDomain(ctx context.Context, actorUserID string, request dto4sso.DomainChallengeRequest) (dto4sso.ConfigResponse, error) {
+	if err := validateSpaceID(request.SpaceID); err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	if err := s.authorize(ctx, actorUserID, request.SpaceID); err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	domain, err := NormalizeDomain(request.EmailDomain)
+	if err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	protocol, providerPreset, err := normalizeProvider(request.Protocol, request.ProviderPreset)
+	if err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	now := s.options.Now().UTC()
+	config := dbo4sso.Config{
+		SpaceID: request.SpaceID, Protocol: protocol, ProviderPreset: providerPreset,
+		Status: const4sso.StatusDraft, EmailDomains: []string{domain}, Version: 1,
+		UpdatedAt: now, UpdatedByUserID: actorUserID,
+	}
+	if existing, getErr := s.options.Store.GetConfig(ctx, request.SpaceID); getErr == nil {
+		if existing.EmailDomains[0] == domain && existing.Protocol == protocol && existing.ProviderPreset == providerPreset && existing.DomainVerification != nil {
+			return configResponse(existing), nil
+		}
+		config.Version = existing.Version + 1
+	} else if !errors.Is(getErr, ErrNotFound) {
+		return dto4sso.ConfigResponse{}, getErr
+	}
+	config.DomainVerification, err = s.newDomainChallenge(domain, now)
+	if err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	if err = s.options.Store.SaveConfig(ctx, config); err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	s.audit(ctx, config, "domain_challenge_created", "success", actorUserID, "")
+	return configResponse(config), nil
+}
+
+func (s *Service) VerifyDomain(ctx context.Context, actorUserID, spaceID string) (dto4sso.ConfigResponse, error) {
+	if err := validateSpaceID(spaceID); err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	if err := s.authorize(ctx, actorUserID, spaceID); err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	config, err := s.options.Store.GetConfig(ctx, spaceID)
+	if err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	domain := config.EmailDomains[0]
+	if config.DomainVerification == nil || !config.DomainVerification.ValidFor(domain) {
+		return dto4sso.ConfigResponse{}, fmt.Errorf("%w: create a DNS challenge first", ErrInvalidInput)
+	}
+	values, err := s.options.DNS.LookupTXT(ctx, config.DomainVerification.RecordName)
+	if err != nil || !slices.Contains(values, config.DomainVerification.RecordValue) {
+		s.audit(ctx, config, "domain_verification", "failed", actorUserID, "")
+		return dto4sso.ConfigResponse{}, fmt.Errorf("%w: expected DNS TXT record was not found", ErrInvalidInput)
+	}
+	now := s.options.Now().UTC()
+	config.DomainVerification.VerifiedAt = &now
+	config.DomainVerification.VerifiedByUserID = actorUserID
+	config.Version++
+	config.UpdatedAt = now
+	config.UpdatedByUserID = actorUserID
+	if err = s.options.Store.SaveConfig(ctx, config); err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	s.audit(ctx, config, "domain_verification", "success", actorUserID, "")
+	return configResponse(config), nil
+}
+
+func (s *Service) Disable(ctx context.Context, actorUserID, spaceID string) (dto4sso.ConfigResponse, error) {
+	if err := validateSpaceID(spaceID); err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	if err := s.authorize(ctx, actorUserID, spaceID); err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	config, err := s.options.Store.GetConfig(ctx, spaceID)
+	if err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	if config.Status == const4sso.StatusDisabled {
+		return configResponse(config), nil
+	}
+	now := s.options.Now().UTC()
+	config.Status = const4sso.StatusDisabled
+	config.DisabledAt = &now
+	config.DisabledByUserID = actorUserID
+	config.Version++
+	config.UpdatedAt = now
+	config.UpdatedByUserID = actorUserID
+	if err = s.options.Store.SaveConfig(ctx, config); err != nil {
+		return dto4sso.ConfigResponse{}, err
+	}
+	s.audit(ctx, config, "config_disabled", "success", actorUserID, "")
+	return configResponse(config), nil
+}
+
+func (s *Service) Delete(ctx context.Context, actorUserID, spaceID string) error {
+	if err := validateSpaceID(spaceID); err != nil {
+		return err
+	}
+	if err := s.authorize(ctx, actorUserID, spaceID); err != nil {
+		return err
+	}
+	config, err := s.options.Store.GetConfig(ctx, spaceID)
+	if err != nil {
+		return err
+	}
+	if err = s.options.Store.DeleteConfig(ctx, spaceID, config.Version); err != nil {
+		return err
+	}
+	s.audit(ctx, config, "config_deleted", "success", actorUserID, "")
+	return nil
 }
 
 func (s *Service) StartActivation(ctx context.Context, actorUserID, spaceID string) (dto4sso.StartResponse, error) {
@@ -230,11 +395,20 @@ func (s *Service) StartActivationForApplication(ctx context.Context, actorUserID
 	if err != nil {
 		return dto4sso.StartResponse{}, err
 	}
-	if config.Status != const4sso.StatusConfigured && config.Status != const4sso.StatusVerificationPending {
+	if config.Status != const4sso.StatusConfigured && config.Status != const4sso.StatusVerificationPending && config.Status != const4sso.StatusDisabled {
 		return dto4sso.StartResponse{}, fmt.Errorf("%w: SSO must be configured before activation", ErrInvalidInput)
 	}
-	if err = s.options.Trust.ValidateConfiguration(config, config.EmailDomains[0]); err != nil {
-		return dto4sso.StartResponse{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	switch config.Protocol {
+	case const4sso.ProtocolOIDC:
+		if err = s.options.Trust.ValidateConfiguration(config, config.EmailDomains[0]); err != nil {
+			return dto4sso.StartResponse{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+	case const4sso.ProtocolSAML:
+		if s.options.SAML == nil || !domainVerified(config) {
+			return dto4sso.StartResponse{}, fmt.Errorf("%w: verify the email domain by DNS before activating SAML", ErrInvalidInput)
+		}
+	default:
+		return dto4sso.StartResponse{}, ErrInvalidInput
 	}
 	return s.start(ctx, config, const4sso.FlowKindActivation, actorUserID, config.EmailDomains[0], applicationBaseURL)
 }
@@ -267,21 +441,7 @@ func (s *Service) start(ctx context.Context, config dbo4sso.Config, kind, actorU
 	if err != nil {
 		return dto4sso.StartResponse{}, err
 	}
-	secret, err := s.options.Cipher.Decrypt(config.SpaceID, config.EncryptedClientSecret)
-	if err != nil {
-		return dto4sso.StartResponse{}, err
-	}
-	client, err := s.options.OIDC.New(ctx, oidc4sso.ProviderConfig{
-		Issuer: config.Issuer, ClientID: config.ClientID, ClientSecret: secret, RedirectURL: s.options.CallbackURL,
-	})
-	if err != nil {
-		return dto4sso.StartResponse{}, err
-	}
 	state, err := s.options.Random()
-	if err != nil {
-		return dto4sso.StartResponse{}, err
-	}
-	nonce, err := s.options.Random()
 	if err != nil {
 		return dto4sso.StartResponse{}, err
 	}
@@ -289,29 +449,61 @@ func (s *Service) start(ctx context.Context, config dbo4sso.Config, kind, actorU
 	if err != nil {
 		return dto4sso.StartResponse{}, err
 	}
-	pkce := oidc4sso.GeneratePKCEVerifier()
 	now := s.options.Now().UTC()
 	flow := dbo4sso.Flow{
-		StateHash: hash(state), Kind: kind, SpaceID: config.SpaceID, ExpectedDomain: domain,
-		ActorUserID: actorUserID, BrowserBindingHash: hash(browserBinding), Nonce: nonce, PKCEVerifier: pkce, ConfigVersion: config.Version,
+		StateHash: hash(state), Kind: kind, Protocol: config.Protocol, SpaceID: config.SpaceID, ExpectedDomain: domain,
+		ActorUserID: actorUserID, BrowserBindingHash: hash(browserBinding), ConfigVersion: config.Version,
 		ApplicationBaseURL: applicationBaseURL, CreatedAt: now, ExpiresAt: now.Add(flowLifetime),
+	}
+	var authorizationURL string
+	switch config.Protocol {
+	case const4sso.ProtocolOIDC:
+		secret, decryptErr := s.options.Cipher.Decrypt(config.SpaceID, config.EncryptedClientSecret)
+		if decryptErr != nil {
+			return dto4sso.StartResponse{}, decryptErr
+		}
+		client, clientErr := s.options.OIDC.New(ctx, oidc4sso.ProviderConfig{
+			Issuer: config.Issuer, ClientID: config.ClientID, ClientSecret: secret, RedirectURL: s.options.CallbackURL,
+		})
+		if clientErr != nil {
+			return dto4sso.StartResponse{}, clientErr
+		}
+		flow.Nonce, err = s.options.Random()
+		if err != nil {
+			return dto4sso.StartResponse{}, err
+		}
+		flow.PKCEVerifier = oidc4sso.GeneratePKCEVerifier()
+		authorizationURL = client.AuthorizationURL(state, flow.Nonce, flow.PKCEVerifier)
+	case const4sso.ProtocolSAML:
+		if s.options.SAML == nil {
+			return dto4sso.StartResponse{}, errors.New("SAML is not configured")
+		}
+		client, clientErr := s.options.SAML.New(saml4sso.ProviderConfig{IDPMetadataXML: config.SAMLIDPMetadataXML})
+		if clientErr != nil {
+			return dto4sso.StartResponse{}, clientErr
+		}
+		authorizationURL, flow.ProviderRequestID, err = client.AuthorizationURL(state)
+		if err != nil {
+			return dto4sso.StartResponse{}, err
+		}
+	default:
+		return dto4sso.StartResponse{}, ErrInvalidInput
 	}
 	if err = s.options.Store.PutFlow(ctx, flow); err != nil {
 		return dto4sso.StartResponse{}, err
 	}
-	return dto4sso.StartResponse{AuthorizationURL: client.AuthorizationURL(state, nonce, pkce), BrowserBinding: browserBinding}, nil
+	if kind == const4sso.FlowKindActivation {
+		s.audit(ctx, config, "activation_started", "success", actorUserID, "")
+	}
+	return dto4sso.StartResponse{AuthorizationURL: authorizationURL, BrowserBinding: browserBinding}, nil
 }
 
 func (s *Service) CompleteCallback(ctx context.Context, state, code string) (CallbackResult, error) {
 	if state == "" || code == "" {
 		return CallbackResult{}, ErrInvalidFlow
 	}
-	flow, err := s.options.Store.ConsumeFlow(ctx, hash(state))
-	if err != nil || !flow.ExpiresAt.After(s.options.Now()) {
-		return CallbackResult{}, ErrInvalidFlow
-	}
-	config, err := s.options.Store.GetConfig(ctx, flow.SpaceID)
-	if err != nil || config.Version != flow.ConfigVersion || !containsDomain(config.EmailDomains, flow.ExpectedDomain) {
+	flow, config, err := s.consumeFlow(ctx, state, const4sso.ProtocolOIDC)
+	if err != nil {
 		return CallbackResult{}, ErrInvalidFlow
 	}
 	secret, err := s.options.Cipher.Decrypt(config.SpaceID, config.EncryptedClientSecret)
@@ -336,23 +528,95 @@ func (s *Service) CompleteCallback(ctx context.Context, state, code string) (Cal
 		return CallbackResult{}, errors.New("verified OIDC identity is outside the configured email domain")
 	}
 	if flow.Kind == const4sso.FlowKindActivation {
-		return s.completeActivation(ctx, config, flow, identity, secret)
+		evidence, trustErr := s.options.Trust.Verify(ctx, config, identity, flow.ExpectedDomain, secret)
+		if trustErr != nil || !evidence.EmailTrusted {
+			if trustErr == nil {
+				trustErr = errors.New("OIDC provider did not provide trusted domain evidence")
+			}
+			s.audit(ctx, config, "activation_completed", "failed", flow.ActorUserID, "")
+			return CallbackResult{}, trustErr
+		}
+		return s.completeActivation(ctx, config, flow, Identity{
+			Protocol: const4sso.ProtocolOIDC, Issuer: identity.Issuer, Subject: identity.Subject,
+			Email: identity.Email, Name: identity.Name,
+		}, evidence)
 	}
 	if flow.Kind != const4sso.FlowKindLogin || config.Status != const4sso.StatusActive {
+		return CallbackResult{}, ErrInvalidFlow
+	}
+	if err = validateActiveIdentity(config, identity); err != nil {
+		return CallbackResult{}, err
+	}
+	return s.completeLogin(ctx, config, Identity{
+		Protocol: const4sso.ProtocolOIDC, Issuer: identity.Issuer, Subject: identity.Subject,
+		Email: identity.Email, Name: identity.Name,
+	}, flow.ApplicationBaseURL, flow.BrowserBindingHash)
+}
+
+func (s *Service) CompleteSAMLCallback(ctx context.Context, request *http.Request) (CallbackResult, error) {
+	if s.options.SAML == nil {
+		return CallbackResult{}, ErrInvalidFlow
+	}
+	if err := request.ParseForm(); err != nil {
+		return CallbackResult{}, ErrInvalidFlow
+	}
+	state := request.PostForm.Get("RelayState")
+	flow, config, err := s.consumeFlow(ctx, state, const4sso.ProtocolSAML)
+	if err != nil {
+		return CallbackResult{}, ErrInvalidFlow
+	}
+	client, err := s.options.SAML.New(saml4sso.ProviderConfig{IDPMetadataXML: config.SAMLIDPMetadataXML})
+	if err != nil {
+		return CallbackResult{}, err
+	}
+	samlIdentity, err := client.VerifyResponse(request, flow.ProviderRequestID)
+	if err != nil || samlIdentity.Issuer != config.SAMLIDPEntityID || samlIdentity.Subject == "" {
+		s.audit(ctx, config, "saml_assertion", "failed", flow.ActorUserID, "")
+		return CallbackResult{}, errors.New("SAML assertion validation failed")
+	}
+	identityDomain, err := EmailDomain(samlIdentity.Email)
+	if err != nil || identityDomain != flow.ExpectedDomain || !domainVerified(config) {
+		return CallbackResult{}, errors.New("verified SAML identity is outside the DNS-verified email domain")
+	}
+	identity := Identity{
+		Protocol: const4sso.ProtocolSAML, Issuer: samlIdentity.Issuer, Subject: samlIdentity.Subject,
+		Email: samlIdentity.Email, Name: samlIdentity.Name,
+	}
+	if flow.Kind == const4sso.FlowKindActivation {
+		return s.completeActivation(ctx, config, flow, identity, oidc4sso.TrustEvidence{
+			ProviderKind: "saml", Evidence: "dns_txt_and_signed_saml_assertion", EmailTrusted: true,
+		})
+	}
+	if flow.Kind != const4sso.FlowKindLogin || config.Status != const4sso.StatusActive || config.TrustEvidence == "" {
 		return CallbackResult{}, ErrInvalidFlow
 	}
 	return s.completeLogin(ctx, config, identity, flow.ApplicationBaseURL, flow.BrowserBindingHash)
 }
 
-func (s *Service) completeActivation(ctx context.Context, config dbo4sso.Config, flow dbo4sso.Flow, identity oidc4sso.Identity, secret string) (CallbackResult, error) {
-	if err := s.authorize(ctx, flow.ActorUserID, flow.SpaceID); err != nil {
-		return CallbackResult{}, err
+func (s *Service) consumeFlow(ctx context.Context, state, protocol string) (dbo4sso.Flow, dbo4sso.Config, error) {
+	if state == "" {
+		return dbo4sso.Flow{}, dbo4sso.Config{}, ErrInvalidFlow
 	}
-	evidence, err := s.options.Trust.Verify(ctx, config, identity, flow.ExpectedDomain, secret)
-	if err != nil || !evidence.EmailTrusted {
-		if err == nil {
-			err = errors.New("OIDC provider did not provide trusted domain evidence")
-		}
+	flow, err := s.options.Store.ConsumeFlow(ctx, hash(state))
+	if err != nil || !flow.ExpiresAt.After(s.options.Now()) || flow.Protocol != protocol {
+		return dbo4sso.Flow{}, dbo4sso.Config{}, ErrInvalidFlow
+	}
+	config, err := s.options.Store.GetConfig(ctx, flow.SpaceID)
+	if err != nil || config.Version != flow.ConfigVersion || config.Protocol != protocol || !containsDomain(config.EmailDomains, flow.ExpectedDomain) {
+		return dbo4sso.Flow{}, dbo4sso.Config{}, ErrInvalidFlow
+	}
+	return flow, config, nil
+}
+
+func (s *Service) SAMLMetadata() ([]byte, error) {
+	if s.options.SAML == nil {
+		return nil, ErrNotFound
+	}
+	return s.options.SAML.Metadata()
+}
+
+func (s *Service) completeActivation(ctx context.Context, config dbo4sso.Config, flow dbo4sso.Flow, identity Identity, evidence oidc4sso.TrustEvidence) (CallbackResult, error) {
+	if err := s.authorize(ctx, flow.ActorUserID, flow.SpaceID); err != nil {
 		return CallbackResult{}, err
 	}
 	now := s.options.Now().UTC()
@@ -362,32 +626,38 @@ func (s *Service) completeActivation(ctx context.Context, config dbo4sso.Config,
 	config.TrustEvidence = evidence.Evidence
 	config.VerifiedAt = &now
 	config.VerifiedByUserID = flow.ActorUserID
+	config.DisabledAt = nil
+	config.DisabledByUserID = ""
+	providerID := configProviderID(config)
 	route := dbo4sso.DomainRoute{
 		Domain: flow.ExpectedDomain, SpaceID: config.SpaceID, Status: const4sso.StatusActive,
-		Issuer: config.Issuer, ConfigVersion: config.Version, ActivatedAt: now,
+		Issuer: providerID, Protocol: config.Protocol, ConfigVersion: config.Version, ActivatedAt: now,
 	}
 	var hostRoute *dbo4sso.HostRoute
 	if len(config.LoginHosts) == 1 {
 		hostRoute = &dbo4sso.HostRoute{
 			Host: config.LoginHosts[0], Domain: flow.ExpectedDomain, SpaceID: config.SpaceID,
-			Status: const4sso.StatusActive, Issuer: config.Issuer, ConfigVersion: config.Version, ActivatedAt: now,
+			Status: const4sso.StatusActive, Issuer: providerID, Protocol: config.Protocol, ConfigVersion: config.Version, ActivatedAt: now,
 		}
 	}
-	if err = s.options.Store.Activate(ctx, config, route, hostRoute); err != nil {
+	if err := s.options.Store.Activate(ctx, config, route, hostRoute); err != nil {
 		return CallbackResult{}, err
 	}
+	s.audit(ctx, config, "activation_completed", "success", flow.ActorUserID, "")
 	return CallbackResult{
 		RedirectURL: applicationURL(flow.ApplicationBaseURL, "/spaces/"+url.PathEscape(config.SpaceID)+"/settings/sso?activated=1"),
 		SpaceID:     config.SpaceID, Activated: true,
 	}, nil
 }
 
-func (s *Service) completeLogin(ctx context.Context, config dbo4sso.Config, identity oidc4sso.Identity, applicationBaseURL, browserBindingHash string) (CallbackResult, error) {
-	if err := validateActiveIdentity(config, identity); err != nil {
-		return CallbackResult{}, err
-	}
-	identityKey := externalIdentityKey(identity.Issuer, identity.Subject)
+func (s *Service) completeLogin(ctx context.Context, config dbo4sso.Config, identity Identity, applicationBaseURL, browserBindingHash string) (CallbackResult, error) {
+	identityKey := externalIdentityKey(identity.Protocol, identity.Issuer, identity.Subject)
 	linked, err := s.options.Store.GetExternalIdentity(ctx, identityKey)
+	if errors.Is(err, ErrNotFound) && identity.Protocol == const4sso.ProtocolOIDC {
+		// Read the pre-protocol-key MVP shape so an early deployment upgrades
+		// without duplicating users; successful login writes the new key below.
+		linked, err = s.options.Store.GetExternalIdentity(ctx, legacyExternalIdentityKey(identity.Issuer, identity.Subject))
+	}
 	userID := linked.UserID
 	if errors.Is(err, ErrNotFound) {
 		userID, _, err = s.options.Users.FindByEmail(ctx, strings.ToLower(identity.Email))
@@ -398,7 +668,7 @@ func (s *Service) completeLogin(ctx context.Context, config dbo4sso.Config, iden
 			return CallbackResult{}, err
 		}
 		linked = dbo4sso.ExternalIdentity{
-			Key: identityKey, Provider: const4sso.ProtocolOIDC, Issuer: identity.Issuer, Subject: identity.Subject,
+			Key: identityKey, Provider: identity.Protocol, Issuer: identity.Issuer, Subject: identity.Subject,
 			UserID: userID, SpaceIDs: []string{config.SpaceID}, EmailAtLinkTime: strings.ToLower(identity.Email), LinkedAt: s.options.Now().UTC(),
 		}
 		if err = s.options.Store.LinkExternalIdentity(ctx, linked); err != nil {
@@ -407,7 +677,7 @@ func (s *Service) completeLogin(ctx context.Context, config dbo4sso.Config, iden
 	} else if err != nil {
 		return CallbackResult{}, err
 	} else if err = s.options.Store.LinkExternalIdentity(ctx, dbo4sso.ExternalIdentity{
-		Key: linked.Key, Provider: linked.Provider, Issuer: linked.Issuer, Subject: linked.Subject, UserID: linked.UserID,
+		Key: identityKey, Provider: identity.Protocol, Issuer: identity.Issuer, Subject: identity.Subject, UserID: linked.UserID,
 		SpaceIDs: []string{config.SpaceID}, EmailAtLinkTime: linked.EmailAtLinkTime, LinkedAt: linked.LinkedAt,
 	}); err != nil {
 		return CallbackResult{}, err
@@ -424,12 +694,13 @@ func (s *Service) completeLogin(ctx context.Context, config dbo4sso.Config, iden
 	}
 	now := s.options.Now().UTC()
 	exchange := dbo4sso.Exchange{
-		CodeHash: hash(code), UserID: userID, SpaceID: config.SpaceID, Issuer: identity.Issuer,
+		CodeHash: hash(code), UserID: userID, SpaceID: config.SpaceID, Issuer: identity.Issuer, Protocol: identity.Protocol,
 		BrowserBindingHash: browserBindingHash, CreatedAt: now, ExpiresAt: now.Add(exchangeLifetime),
 	}
 	if err = s.options.Store.PutExchange(ctx, exchange); err != nil {
 		return CallbackResult{}, err
 	}
+	s.audit(ctx, config, "login_completed", "success", "", userID)
 	return CallbackResult{
 		RedirectURL: applicationURL(applicationBaseURL, "/sso/callback?code="+url.QueryEscape(code)),
 		UserID:      userID, SpaceID: config.SpaceID,
@@ -500,11 +771,20 @@ func validateActiveIdentity(config dbo4sso.Config, identity oidc4sso.Identity) e
 }
 
 func configResponse(config dbo4sso.Config) dto4sso.ConfigResponse {
-	return dto4sso.ConfigResponse{
+	response := dto4sso.ConfigResponse{
 		SpaceID: config.SpaceID, Protocol: config.Protocol, Status: config.Status, EmailDomains: config.EmailDomains,
-		Issuer: config.Issuer, ClientID: config.ClientID, HasClientSecret: config.EncryptedClientSecret != "",
+		ProviderPreset: config.ProviderPreset,
+		Issuer:         config.Issuer, ClientID: config.ClientID, HasClientSecret: config.EncryptedClientSecret != "",
 		VerifiedAt: config.VerifiedAt, VerifiedByUID: config.VerifiedByUserID, LoginHosts: config.LoginHosts,
+		SAMLIDPEntityID: config.SAMLIDPEntityID, HasSAMLMetadata: config.SAMLIDPMetadataXML != "", DisabledAt: config.DisabledAt,
 	}
+	if config.DomainVerification != nil {
+		response.DomainVerification = &dto4sso.DomainVerificationResponse{
+			RecordName: config.DomainVerification.RecordName, RecordValue: config.DomainVerification.RecordValue,
+			VerifiedAt: config.DomainVerification.VerifiedAt,
+		}
+	}
+	return response
 }
 
 func (s *Service) allowedApplicationBaseURL(value string) (string, error) {
@@ -567,7 +847,8 @@ func normalizeHost(value string) (string, error) {
 
 func validHostRoute(route dbo4sso.HostRoute, config dbo4sso.Config) bool {
 	return route.Status == const4sso.StatusActive && config.Status == const4sso.StatusActive &&
-		route.ConfigVersion == config.Version && route.Issuer == config.Issuer &&
+		route.ConfigVersion == config.Version && route.Issuer == configProviderID(config) &&
+		(route.Protocol == "" || route.Protocol == config.Protocol) &&
 		containsDomain(config.EmailDomains, route.Domain) && containsDomain(config.LoginHosts, route.Host)
 }
 
@@ -584,7 +865,76 @@ func containsDomain(domains []string, domain string) bool {
 	return false
 }
 
-func externalIdentityKey(issuer, subject string) string { return hash(issuer + "\x00" + subject) }
+func externalIdentityKey(protocol, issuer, subject string) string {
+	return hash(protocol + "\x00" + issuer + "\x00" + subject)
+}
+
+func legacyExternalIdentityKey(issuer, subject string) string { return hash(issuer + "\x00" + subject) }
+
+func configProviderID(config dbo4sso.Config) string {
+	if config.Protocol == const4sso.ProtocolSAML {
+		return config.SAMLIDPEntityID
+	}
+	return config.Issuer
+}
+
+func domainVerified(config dbo4sso.Config) bool {
+	return len(config.EmailDomains) == 1 && config.DomainVerification.IsVerifiedFor(config.EmailDomains[0])
+}
+
+func normalizeProvider(protocol, preset string) (string, string, error) {
+	protocol = strings.ToLower(strings.TrimSpace(protocol))
+	if protocol == "" {
+		protocol = const4sso.ProtocolOIDC
+	}
+	preset = strings.ToLower(strings.TrimSpace(preset))
+	if preset == "" {
+		if protocol == const4sso.ProtocolSAML {
+			preset = const4sso.ProviderGenericSAML
+		} else {
+			preset = const4sso.ProviderGenericOIDC
+		}
+	}
+	if protocol == const4sso.ProtocolOIDC && !slices.Contains([]string{
+		const4sso.ProviderEntra, const4sso.ProviderOkta, const4sso.ProviderKeycloak, const4sso.ProviderGenericOIDC,
+	}, preset) {
+		return "", "", fmt.Errorf("%w: invalid OIDC provider preset", ErrInvalidInput)
+	}
+	if protocol == const4sso.ProtocolSAML && preset != const4sso.ProviderGenericSAML {
+		return "", "", fmt.Errorf("%w: invalid SAML provider preset", ErrInvalidInput)
+	}
+	if protocol != const4sso.ProtocolOIDC && protocol != const4sso.ProtocolSAML {
+		return "", "", fmt.Errorf("%w: unsupported SSO protocol", ErrInvalidInput)
+	}
+	return protocol, preset, nil
+}
+
+func (s *Service) newDomainChallenge(domain string, now time.Time) (*dbo4sso.DomainVerification, error) {
+	token, err := s.options.Random()
+	if err != nil {
+		return nil, err
+	}
+	return &dbo4sso.DomainVerification{
+		RecordName: "_sneat-sso." + domain, RecordValue: "sneat-domain-verification=" + token, RequestedAt: now,
+	}, nil
+}
+
+func (s *Service) audit(ctx context.Context, config dbo4sso.Config, eventType, outcome, actorUserID, userID string) {
+	id, err := s.options.Random()
+	if err != nil {
+		slog.WarnContext(ctx, "failed to allocate enterprise SSO audit event", "eventType", eventType)
+		return
+	}
+	if err = s.options.Store.AppendAudit(ctx, dbo4sso.AuditEvent{
+		ID: id, SpaceID: config.SpaceID, Type: eventType, Outcome: outcome,
+		ActorUserID: actorUserID, UserID: userID, Protocol: config.Protocol,
+		Domain: config.EmailDomains[0], CreatedAt: s.options.Now().UTC(),
+	}); err != nil {
+		// Authentication remains available during an audit sink outage. Emit
+		// only non-sensitive routing data so operations can alert and recover.
+		slog.WarnContext(ctx, "failed to persist enterprise SSO audit event", "eventType", eventType, "spaceID", config.SpaceID)
+	}
+}
 
 func hash(value string) string {
 	sum := sha256.Sum256([]byte(value))

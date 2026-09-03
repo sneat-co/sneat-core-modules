@@ -6,6 +6,13 @@ const (
 	ExtensionID = "sso"
 
 	ProtocolOIDC = "oidc"
+	ProtocolSAML = "saml"
+
+	ProviderEntra       = "entra"
+	ProviderOkta        = "okta"
+	ProviderKeycloak    = "keycloak"
+	ProviderGenericOIDC = "generic_oidc"
+	ProviderGenericSAML = "generic_saml"
 
 	StatusDraft               = "draft"
 	StatusConfigured          = "configured"
@@ -21,4 +28,5 @@ const (
 	IdentityCollection = "sso-identities"
 	FlowCollection     = "sso-flows"
 	ExchangeCollection = "sso-exchanges"
+	AuditCollection    = "sso-audit"
 )

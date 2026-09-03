@@ -47,7 +47,7 @@ func TestStoreActivationAndSingleUseRecords(t *testing.T) {
 	}
 
 	flow := dbo4sso.Flow{
-		StateHash: "state-hash", Kind: const4sso.FlowKindLogin, SpaceID: "space_acme", ExpectedDomain: "acme.test",
+		StateHash: "state-hash", Kind: const4sso.FlowKindLogin, Protocol: const4sso.ProtocolOIDC, SpaceID: "space_acme", ExpectedDomain: "acme.test",
 		BrowserBindingHash: "binding-hash", Nonce: "nonce", PKCEVerifier: "pkce", ConfigVersion: 1,
 		ApplicationBaseURL: "https://datatug.test", CreatedAt: now, ExpiresAt: now.Add(time.Minute),
 	}

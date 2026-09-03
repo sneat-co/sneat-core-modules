@@ -78,6 +78,9 @@ func (v CompositeTrustVerifier) ValidateConfiguration(config dbo4sso.Config, dom
 		}
 		return nil
 	}
+	if config.DomainVerification.IsVerifiedFor(domain) {
+		return nil
+	}
 	return v.Generic.ValidateConfiguration(config, domain)
 }
 
@@ -90,6 +93,12 @@ func (v CompositeTrustVerifier) Verify(ctx context.Context, config dbo4sso.Confi
 			return TrustEvidence{}, errors.New("Microsoft Entra tenant claim does not match configured issuer")
 		}
 		return v.Entra.Verify(ctx, config, identity, domain, clientSecret)
+	}
+	if config.DomainVerification.IsVerifiedFor(domain) {
+		if !identity.EmailVerifiedPresent || !identity.EmailVerified {
+			return TrustEvidence{}, errors.New("DNS-verified generic OIDC login requires email_verified=true")
+		}
+		return TrustEvidence{ProviderKind: "generic_oidc", Evidence: "dns_txt_and_verified_email_claim", EmailTrusted: true}, nil
 	}
 	return v.Generic.Verify(ctx, config, identity, domain, clientSecret)
 }

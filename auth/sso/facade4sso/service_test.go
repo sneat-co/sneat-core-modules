@@ -15,6 +15,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dbo4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dto4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/oidc4sso"
+	"github.com/sneat-co/sneat-core-modules/auth/sso/saml4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/secret4sso"
 )
 
@@ -38,6 +39,21 @@ type fakeFactory struct{ client *fakeClient }
 func (f fakeFactory) New(context.Context, oidc4sso.ProviderConfig) (oidc4sso.Client, error) {
 	return f.client, nil
 }
+
+type fakeSAMLFactory struct{}
+
+func (fakeSAMLFactory) ValidateMetadata(metadataXML string) (string, error) {
+	if strings.TrimSpace(metadataXML) == "" {
+		return "", errors.New("metadata required")
+	}
+	return "https://idp.acme.test/" + metadataXML, nil
+}
+
+func (fakeSAMLFactory) New(saml4sso.ProviderConfig) (saml4sso.Client, error) {
+	return nil, errors.New("not used by this test")
+}
+
+func (fakeSAMLFactory) Metadata() ([]byte, error) { return []byte("<metadata/>"), nil }
 
 type fakeAccess struct{ admins map[string]string }
 
@@ -71,7 +87,7 @@ func (u *fakeUsers) CustomToken(_ context.Context, userID, _ string) (string, er
 
 type fakeSneatUsers struct{ ensured map[string]int }
 
-func (u *fakeSneatUsers) Ensure(_ context.Context, userID string, _ oidc4sso.Identity) error {
+func (u *fakeSneatUsers) Ensure(_ context.Context, userID string, _ Identity) error {
 	u.ensured[userID]++
 	return nil
 }
@@ -81,7 +97,17 @@ type fakeMemberships struct {
 	created int
 }
 
-func (m *fakeMemberships) EnsureMember(_ context.Context, userID, spaceID string, _ oidc4sso.Identity) error {
+type fakeDNS struct{ records map[string][]string }
+
+func (d *fakeDNS) LookupTXT(_ context.Context, name string) ([]string, error) {
+	values, found := d.records[name]
+	if !found {
+		return nil, errors.New("DNS record not found")
+	}
+	return values, nil
+}
+
+func (m *fakeMemberships) EnsureMember(_ context.Context, userID, spaceID string, _ Identity) error {
 	key := userID + "/" + spaceID
 	if !m.members[key] {
 		m.members[key] = true
@@ -97,6 +123,7 @@ type fixture struct {
 	users       *fakeUsers
 	sneatUsers  *fakeSneatUsers
 	memberships *fakeMemberships
+	dns         *fakeDNS
 	now         time.Time
 	next        int
 }
@@ -115,13 +142,17 @@ func newFixture(t *testing.T) *fixture {
 		users:       &fakeUsers{byEmail: map[string]string{"alice@acme.test": "uid-alice"}},
 		sneatUsers:  &fakeSneatUsers{ensured: map[string]int{}},
 		memberships: &fakeMemberships{members: map[string]bool{}},
+		dns:         &fakeDNS{records: map[string][]string{}},
 		now:         time.Date(2026, time.September, 3, 12, 0, 0, 0, time.UTC),
 	}
 	service, err := NewService(Options{
-		Store: f.store, Cipher: cipher, OIDC: fakeFactory{client: f.client},
-		Trust:  oidc4sso.TrustedPairs{testIssuer: {"acme.test"}},
+		Store: f.store, Cipher: cipher, OIDC: fakeFactory{client: f.client}, SAML: fakeSAMLFactory{},
+		Trust: oidc4sso.CompositeTrustVerifier{
+			Generic: oidc4sso.TrustedPairs{testIssuer: {"acme.test"}},
+		},
 		Access: fakeAccess{admins: map[string]string{"space_acme": "uid-owner", "space_other": "uid-other"}},
 		Users:  f.users, SneatUsers: f.sneatUsers, Memberships: f.memberships,
+		DNS:         f.dns,
 		CallbackURL: "https://api.datatug.test/v0/sso/callback", ApplicationBaseURL: "https://datatug.test",
 		AllowedApplicationBaseURLs: []string{"https://*.datatug.test"}, AllowedLoginHostSuffixes: []string{"datatug.test", "sneat.work"},
 		Now: func() time.Time { return f.now }, Random: func() (string, error) { f.next++; return fmt.Sprintf("random-%d", f.next), nil },
@@ -131,6 +162,38 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.service = service
 	return f
+}
+
+func TestSAMLMetadataCanBeKeptDuringLifecycleEdit(t *testing.T) {
+	f := newFixture(t)
+	prepared, err := f.service.PrepareDomain(context.Background(), "uid-owner", dto4sso.DomainChallengeRequest{
+		SpaceID: "space_acme", EmailDomain: "acme.test", Protocol: const4sso.ProtocolSAML,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.dns.records[prepared.DomainVerification.RecordName] = []string{prepared.DomainVerification.RecordValue}
+	if _, err = f.service.VerifyDomain(context.Background(), "uid-owner", "space_acme"); err != nil {
+		t.Fatal(err)
+	}
+	request := dto4sso.ConfigRequest{
+		SpaceID: "space_acme", EmailDomain: "acme.test", Protocol: const4sso.ProtocolSAML,
+		SAMLIDPMetadataXML: "metadata-v1",
+	}
+	if _, err = f.service.SaveConfig(context.Background(), "uid-owner", request); err != nil {
+		t.Fatal(err)
+	}
+	request.SAMLIDPMetadataXML = ""
+	if _, err = f.service.SaveConfig(context.Background(), "uid-owner", request); err != nil {
+		t.Fatalf("keeping stored SAML metadata failed: %v", err)
+	}
+	stored, err := f.store.GetConfig(context.Background(), "space_acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.SAMLIDPMetadataXML != "metadata-v1" || stored.SAMLIDPEntityID != "https://idp.acme.test/metadata-v1" {
+		t.Fatalf("stored SAML metadata changed unexpectedly: %+v", stored)
+	}
 }
 
 func (f *fixture) save(t *testing.T, actor, spaceID, domain string) {
@@ -284,10 +347,91 @@ func TestExchangeIsBoundToInitiatingBrowser(t *testing.T) {
 
 func TestActivationRejectsUntrustedGenericIssuerBeforeDiscovery(t *testing.T) {
 	f := newFixture(t)
-	f.service.options.Trust = oidc4sso.TrustedPairs{}
+	f.service.options.Trust = oidc4sso.CompositeTrustVerifier{Generic: oidc4sso.TrustedPairs{}}
 	f.save(t, "uid-owner", "space_acme", "acme.test")
 	if _, err := f.service.StartActivation(context.Background(), "uid-owner", "space_acme"); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("untrusted generic issuer reached activation: %v", err)
+	}
+}
+
+func TestDNSVerifiedGenericOIDCSelfService(t *testing.T) {
+	f := newFixture(t)
+	f.service.options.Trust = oidc4sso.CompositeTrustVerifier{Generic: oidc4sso.TrustedPairs{}}
+	prepared, err := f.service.PrepareDomain(context.Background(), "uid-owner", dto4sso.DomainChallengeRequest{
+		SpaceID: "space_acme", EmailDomain: "acme.test", Protocol: const4sso.ProtocolOIDC,
+		ProviderPreset: const4sso.ProviderGenericOIDC,
+	})
+	if err != nil || prepared.Status != const4sso.StatusDraft || prepared.DomainVerification == nil {
+		t.Fatalf("domain challenge was not prepared: %+v, %v", prepared, err)
+	}
+	if _, err = f.service.VerifyDomain(context.Background(), "uid-owner", "space_acme"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("missing DNS proof was accepted: %v", err)
+	}
+	f.dns.records[prepared.DomainVerification.RecordName] = []string{prepared.DomainVerification.RecordValue}
+	verified, err := f.service.VerifyDomain(context.Background(), "uid-owner", "space_acme")
+	if err != nil || verified.DomainVerification == nil || verified.DomainVerification.VerifiedAt == nil {
+		t.Fatalf("valid DNS proof was rejected: %+v, %v", verified, err)
+	}
+	if _, err = f.service.SaveConfig(context.Background(), "uid-owner", dto4sso.ConfigRequest{
+		SpaceID: "space_acme", Protocol: const4sso.ProtocolOIDC, ProviderPreset: const4sso.ProviderGenericOIDC,
+		EmailDomain: "acme.test", Issuer: testIssuer, ClientID: "client", ClientSecret: "secret",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.service.StartActivation(context.Background(), "uid-owner", "space_acme"); err != nil {
+		t.Fatalf("DNS-verified generic OIDC could not start activation: %v", err)
+	}
+}
+
+func TestDisableDeleteAndAuditLifecycle(t *testing.T) {
+	f := newFixture(t)
+	f.save(t, "uid-owner", "space_acme", "acme.test")
+	f.activate(t, "uid-owner", "space_acme")
+
+	disabled, err := f.service.Disable(context.Background(), "uid-owner", "space_acme")
+	if err != nil || disabled.Status != const4sso.StatusDisabled || disabled.DisabledAt == nil {
+		t.Fatalf("active profile was not disabled: %+v, %v", disabled, err)
+	}
+	discovery, err := f.service.Discover(context.Background(), "alice@acme.test")
+	if err != nil || discovery.Configured {
+		t.Fatalf("disabled profile remained discoverable: %+v, %v", discovery, err)
+	}
+	if _, err = f.store.GetDomainRoute(context.Background(), "acme.test"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("disable did not remove the routing index: %v", err)
+	}
+	if err = f.service.Delete(context.Background(), "uid-owner", "space_acme"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.store.GetConfig(context.Background(), "space_acme"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("configuration remained after delete: %v", err)
+	}
+	events := f.store.AuditEvents()
+	want := map[string]bool{"config_saved": false, "activation_completed": false, "config_disabled": false, "config_deleted": false}
+	for _, event := range events {
+		if _, tracked := want[event.Type]; tracked && event.Outcome == "success" {
+			want[event.Type] = true
+		}
+	}
+	for eventType, found := range want {
+		if !found {
+			t.Fatalf("missing sanitized audit event %q in %+v", eventType, events)
+		}
+	}
+}
+
+func TestUnauthorizedUserCannotManageDomainOrLifecycle(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.service.PrepareDomain(context.Background(), "uid-member", dto4sso.DomainChallengeRequest{
+		SpaceID: "space_acme", EmailDomain: "acme.test", Protocol: const4sso.ProtocolOIDC,
+	}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("member created a domain challenge: %v", err)
+	}
+	f.save(t, "uid-owner", "space_acme", "acme.test")
+	if _, err := f.service.Disable(context.Background(), "uid-member", "space_acme"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("member disabled SSO: %v", err)
+	}
+	if err := f.service.Delete(context.Background(), "uid-member", "space_acme"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("member deleted SSO: %v", err)
 	}
 }
 

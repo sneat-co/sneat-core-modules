@@ -58,3 +58,27 @@ func TestHTTPBoundaryRequiresJSONAndAuthentication(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicDiscoveryIsRateLimited(t *testing.T) {
+	server, err := testoidc.New("http://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 61; i++ {
+		request := httptest.NewRequest(http.MethodPost, "/v0/sso/discover", strings.NewReader(`{"email":"alice@unknown.test"}`))
+		request.Header.Set("Content-Type", "application/json")
+		request.RemoteAddr = "192.0.2.1:1234"
+		response := httptest.NewRecorder()
+		server.Handler.ServeHTTP(response, request)
+		want := http.StatusOK
+		if i == 60 {
+			want = http.StatusTooManyRequests
+		}
+		if response.Code != want {
+			t.Fatalf("request %d status=%d, want %d; body=%s", i+1, response.Code, want, response.Body.String())
+		}
+		if want == http.StatusTooManyRequests && response.Header().Get("Retry-After") == "" {
+			t.Fatal("rate-limit response omitted Retry-After")
+		}
+	}
+}

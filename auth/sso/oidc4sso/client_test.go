@@ -88,13 +88,34 @@ func (p *oidcTestProvider) idToken() string {
 
 func (p *oidcTestProvider) client(t *testing.T) Client {
 	t.Helper()
-	client, err := (DiscoveryFactory{}).New(context.Background(), ProviderConfig{
+	client, err := (DiscoveryFactory{AllowPrivateNetworks: true}).New(context.Background(), ProviderConfig{
 		Issuer: p.server.URL, ClientID: "datatug", ClientSecret: "secret", RedirectURL: "https://datatug.test/v0/sso/callback",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return client
+}
+
+func TestDiscoveryNetworkPolicy(t *testing.T) {
+	for _, value := range []string{
+		"https://127.0.0.1/authorize",
+		"https://localhost/authorize",
+		"https://169.254.169.254/metadata",
+		"https://10.1.2.3/authorize",
+		"https://100.64.0.1/authorize",
+		"http://idp.example.com/authorize",
+	} {
+		if err := validateDiscoveredEndpoint(value, false); err == nil {
+			t.Fatalf("unsafe OIDC endpoint accepted: %s", value)
+		}
+	}
+	if err := validateDiscoveredEndpoint("https://idp.example.com/authorize", false); err != nil {
+		t.Fatalf("public HTTPS OIDC endpoint rejected: %v", err)
+	}
+	if err := validateDiscoveredEndpoint("http://127.0.0.1:8080/authorize", true); err != nil {
+		t.Fatalf("local test OIDC endpoint rejected: %v", err)
+	}
 }
 
 func TestDiscoveryClientUsesPKCEAndValidatesToken(t *testing.T) {

@@ -7,12 +7,13 @@ import (
 	"net/http"
 
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dbo4sso"
-	"github.com/sneat-co/sneat-core-modules/auth/sso/oidc4sso"
+	"github.com/sneat-co/sneat-core-modules/auth/sso/saml4sso"
 )
 
 type Store interface {
 	GetConfig(ctx context.Context, spaceID string) (dbo4sso.Config, error)
 	SaveConfig(ctx context.Context, config dbo4sso.Config) error
+	DeleteConfig(ctx context.Context, spaceID string, expectedVersion int) error
 	GetDomainRoute(ctx context.Context, domain string) (dbo4sso.DomainRoute, error)
 	GetHostRoute(ctx context.Context, host string) (dbo4sso.HostRoute, error)
 	PutFlow(ctx context.Context, flow dbo4sso.Flow) error
@@ -22,6 +23,7 @@ type Store interface {
 	LinkExternalIdentity(ctx context.Context, identity dbo4sso.ExternalIdentity) error
 	PutExchange(ctx context.Context, exchange dbo4sso.Exchange) error
 	ConsumeExchange(ctx context.Context, codeHash string) (dbo4sso.Exchange, error)
+	AppendAudit(ctx context.Context, event dbo4sso.AuditEvent) error
 }
 
 type SpaceAccess interface {
@@ -35,11 +37,29 @@ type UserDirectory interface {
 }
 
 type SneatUsers interface {
-	Ensure(ctx context.Context, userID string, identity oidc4sso.Identity) error
+	Ensure(ctx context.Context, userID string, identity Identity) error
 }
 
 type Memberships interface {
-	EnsureMember(ctx context.Context, userID, spaceID string, identity oidc4sso.Identity) error
+	EnsureMember(ctx context.Context, userID, spaceID string, identity Identity) error
+}
+
+type Identity struct {
+	Protocol string
+	Issuer   string
+	Subject  string
+	Email    string
+	Name     string
+}
+
+type DomainTXTResolver interface {
+	LookupTXT(ctx context.Context, name string) ([]string, error)
+}
+
+type SAMLFactory interface {
+	ValidateMetadata(metadataXML string) (entityID string, err error)
+	New(config saml4sso.ProviderConfig) (saml4sso.Client, error)
+	Metadata() ([]byte, error)
 }
 
 type Authenticator interface {

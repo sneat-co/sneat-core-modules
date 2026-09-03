@@ -49,6 +49,10 @@ func exchangeKey(codeHash string) *record.Key {
 	return record.NewKeyWithID(const4sso.ExchangeCollection, codeHash)
 }
 
+func auditKey(id string) *record.Key {
+	return record.NewKeyWithID(const4sso.AuditCollection, id)
+}
+
 func (s *Store) GetConfig(ctx context.Context, spaceID string) (dbo4sso.Config, error) {
 	return get[dbo4sso.Config](ctx, s.db, configKey(spaceID))
 }
@@ -61,6 +65,9 @@ func (s *Store) SaveConfig(ctx context.Context, config dbo4sso.Config) error {
 		previous, previousFound, err := getOptional[dbo4sso.Config](ctx, tx, configKey(config.SpaceID))
 		if err != nil {
 			return err
+		}
+		if previousFound && config.Version != previous.Version+1 || !previousFound && config.Version != 1 {
+			return facade4sso.ErrInvalidFlow
 		}
 		type routeRead struct {
 			key   *record.Key
@@ -108,6 +115,41 @@ func (s *Store) SaveConfig(ctx context.Context, config dbo4sso.Config) error {
 			}
 		}
 		return tx.Set(ctx, newRecord(configKey(config.SpaceID), &config))
+	})
+}
+
+func (s *Store) DeleteConfig(ctx context.Context, spaceID string, expectedVersion int) error {
+	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		config, err := get[dbo4sso.Config](ctx, tx, configKey(spaceID))
+		if err != nil {
+			return err
+		}
+		if config.Version != expectedVersion {
+			return facade4sso.ErrInvalidFlow
+		}
+		for _, domain := range config.EmailDomains {
+			route, found, getErr := getOptional[dbo4sso.DomainRoute](ctx, tx, domainKey(domain))
+			if getErr != nil {
+				return getErr
+			}
+			if found && route.SpaceID == spaceID {
+				if err = tx.Delete(ctx, domainKey(domain)); err != nil {
+					return err
+				}
+			}
+		}
+		for _, host := range config.LoginHosts {
+			route, found, getErr := getOptional[dbo4sso.HostRoute](ctx, tx, hostKey(host))
+			if getErr != nil {
+				return getErr
+			}
+			if found && route.SpaceID == spaceID {
+				if err = tx.Delete(ctx, hostKey(host)); err != nil {
+					return err
+				}
+			}
+		}
+		return tx.Delete(ctx, configKey(spaceID))
 	})
 }
 
@@ -239,6 +281,13 @@ func (s *Store) ConsumeExchange(ctx context.Context, codeHash string) (dbo4sso.E
 		err = facade4sso.ErrInvalidFlow
 	}
 	return value, err
+}
+
+func (s *Store) AppendAudit(ctx context.Context, event dbo4sso.AuditEvent) error {
+	if err := event.Validate(); err != nil {
+		return err
+	}
+	return insertUnique(ctx, s.db, auditKey(event.ID), &event)
 }
 
 func get[T any](ctx context.Context, getter dal.Getter, key *record.Key) (T, error) {
