@@ -280,3 +280,85 @@ func TestAppendSpaceModuleUserIDFollowsGrantsSpaceUserID(t *testing.T) {
 		})
 	}
 }
+
+// TestAppendSpaceModuleUserIDIsOnceCallPerAttempt makes appendSpaceModuleUserID's
+// one-call-per-attempt invariant EXECUTABLE rather than merely documented.
+//
+// Retry-safety was bought by making the userIDs write unconditional: the value
+// is derived from state, not from AddUserID's change indicator, so it is queued
+// on every attempt even when the shared DBO already carries the uid. The trade
+// is that the call is no longer self-suppressing, so two calls in ONE attempt
+// queue "userIDs" twice -- and Firestore refuses a duplicate field path in one
+// update set (DocumentRef.Update -> checkNoDupOrPrefix), client-side, before
+// any RPC.
+//
+// That is the right trade: the old result-derived form suppressed the second
+// call, but it also suppressed the RETRY, which silently dropped the write
+// altogether. A loud client-side refusal beats a silent data loss. But the
+// invariant it depends on has to be enforced by something, and a sentence in a
+// doc comment is not enforcement -- so this test holds the other end.
+//
+// Production satisfies the invariant structurally: appendSpaceModuleUserID has
+// exactly one call site, inside the single `if contactID == inviteToMemberID`
+// branch of updateContactusSpaceRecord's loop, which `break`s immediately
+// after. Adding a second call, or removing that break, breaks this test.
+func TestAppendSpaceModuleUserIDIsOnceCallPerAttempt(t *testing.T) {
+	const (
+		uid       = "claimant-uid"
+		contactID = "invitee-contact"
+	)
+	ctx := context.Background()
+	newSession := func() *fakeSpaceContactsSession {
+		return newVenueSessionWithContact(contactID,
+			&briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "Invitee"}})
+	}
+
+	t.Run("one call per attempt is clean", func(t *testing.T) {
+		session := newSession()
+		appendSpaceModuleUserID(ctx, session, uid, const4contactus.SpaceMemberRoleMember)
+
+		require.Len(t, moduleUserIDsUpdates(session.spaceModuleUpdates), 1)
+		require.NoError(t, findFieldPathPrefixOrDuplicate(session.spaceModuleUpdates))
+	})
+
+	t.Run("a second call in the same attempt is a duplicate Firestore refuses", func(t *testing.T) {
+		session := newSession()
+		appendSpaceModuleUserID(ctx, session, uid, const4contactus.SpaceMemberRoleMember)
+		appendSpaceModuleUserID(ctx, session, uid, const4contactus.SpaceMemberRoleMember)
+
+		assert.Len(t, moduleUserIDsUpdates(session.spaceModuleUpdates), 2,
+			"the write is unconditional by design, so it does not self-suppress")
+
+		err := findFieldPathPrefixOrDuplicate(session.spaceModuleUpdates)
+		require.Error(t, err,
+			"the structural guard must catch a double call: Firestore refuses two writes"+
+				" of the same field path in one update set")
+		assert.Contains(t, err.Error(), "userIDs")
+		assert.Contains(t, err.Error(), "Firestore refuses duplicate field paths")
+	})
+
+	t.Run("the real claim path calls it exactly once", func(t *testing.T) {
+		// The invariant as production actually satisfies it: one call site, in a
+		// loop branch that breaks immediately after.
+		session := newSession()
+		_, err := updateContactusSpaceRecord(
+			ctx, uid, contactID, const4contactus.SpaceMemberRoleMember,
+			session, newFakeMemberContact(contactID))
+		require.NoError(t, err)
+
+		assert.Len(t, moduleUserIDsUpdates(session.spaceModuleUpdates), 1)
+		requireNoFieldPathPrefixOrDuplicate(t, session.spaceModuleUpdates)
+	})
+
+	t.Run("a gated role queues nothing, so two calls stay clean", func(t *testing.T) {
+		// The guard returns before queueing, so the invariant is vacuous for a
+		// customer -- worth pinning, because it means the duplicate hazard is
+		// scoped to roles that grantsSpaceUserID admits.
+		session := newSession()
+		appendSpaceModuleUserID(ctx, session, uid, const4contactus.SpaceMemberRoleCustomer)
+		appendSpaceModuleUserID(ctx, session, uid, const4contactus.SpaceMemberRoleCustomer)
+
+		assert.Empty(t, moduleUserIDsUpdates(session.spaceModuleUpdates))
+		require.NoError(t, findFieldPathPrefixOrDuplicate(session.spaceModuleUpdates))
+	})
+}
