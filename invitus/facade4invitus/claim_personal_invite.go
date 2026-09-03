@@ -402,6 +402,16 @@ func grantsSpaceUserID(ctx context.Context, role const4contactus.SpaceMemberRole
 // not depend on whether the change happened during this attempt or an earlier
 // one. Writing the whole array when it is already correct is a harmless
 // same-value write; not writing it is the bug.
+//
+// # Invariant: CALL THIS AT MOST ONCE PER TRANSACTION ATTEMPT
+//
+// The trade for retry-safety is that the write is now unconditional, so two
+// calls in one attempt queue "userIDs" twice, and Firestore refuses a duplicate
+// field path in one update set (DocumentRef.Update -> checkNoDupOrPrefix)
+// before any RPC. The old result-derived form was self-suppressing on a second
+// call and hid this; it also hid the retry drop, which is the worse of the two.
+// TestAppendSpaceModuleUserIDIsOnceCallPerAttempt makes the invariant
+// executable rather than merely stated.
 func appendSpaceModuleUserID(
 	ctx context.Context,
 	session SpaceContactsSession,
