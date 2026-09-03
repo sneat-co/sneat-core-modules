@@ -226,11 +226,17 @@ func validateClaimTargetIsClaimable(session SpaceContactsSession, uid, toSpaceCo
 		return fmt.Errorf(
 			"%w: the invited contact is already bound to another user", facade.ErrForbidden)
 	}
-	if existingContactID, _ := session.GetContactBriefByUserID(uid); existingContactID != "" &&
-		existingContactID != contactID {
-		return fmt.Errorf(
-			"%w: the claiming user is already represented by another contact in this space",
-			facade.ErrForbidden)
+	// "ANOTHER contact" is a question about the whole set, so ask it of the whole
+	// set. session.GetContactBriefByUserID returns ONE map-random match, so a
+	// claimant already bound to two contacts -- one of them the target -- was
+	// admitted or refused by coin toss. Any binding other than the target is
+	// disqualifying, whichever order the map happens to yield.
+	for _, existingContactID := range contactIDsBoundToUserID(session, uid) {
+		if existingContactID != contactID {
+			return fmt.Errorf(
+				"%w: the claiming user is already represented by another contact in this space",
+				facade.ErrForbidden)
+		}
 	}
 	return nil
 }
@@ -334,6 +340,82 @@ func grantsSpaceUserID(ctx context.Context, role const4contactus.SpaceMemberRole
 	return true
 }
 
+// appendSpaceModuleUserID lists the claimant on the contactus MODULE document's
+// own userIDs, when the granted role says they may be listed there.
+//
+// # Why this is gated
+//
+// The module document's userIDs is a SECOND read gate, independent of the
+// space's. firestore.rules:95-96 is
+//
+//	match /spaces/{space}/{document=**} {
+//	    allow list, read: if isUserListedOnDoc() || isSpaceMember(database, space);
+//	}
+//
+// and isUserListedOnDoc() is satisfied by `"userIDs" in resource.data &&
+// request.auth.uid in resource.data.userIDs` -- the userIDs of the document
+// BEING READ. So a uid listed on /spaces/{S}/ext/contactus can read that
+// document, which holds the space's entire contact roster: every member's
+// names, dates of birth, avatars, roles, and Firebase UIDs.
+//
+// That is the same exposure the founder ruling of 2026-08-19 withholds from a
+// customer at the space level, so it is decided by the same predicate. Using
+// grantsSpaceUserID here rather than a second table is the point: a role that
+// is "not a space user" for one read gate and "a space user" for the other is
+// the drift this package exists to prevent.
+//
+// Before the fix below, the update was silently dropped for EVERY role, so a
+// customer was never listed. Gating keeps that true for customers -- their
+// exposure is unchanged from production -- while members, the actual defect,
+// start being persisted.
+//
+// # Why the update is derived from STATE, not from the return value
+//
+// AddSpaceModuleUserID is IDEMPOTENT. The adapter forwards to
+// dbmodels.WithUserIDs.AddUserID (sneat-go-core@v0.67.4
+// models/dbmodels/with_user_ids.go:39-45), which returns nil when the uid is
+// ALREADY in the list and otherwise mutates the list and returns the update.
+//
+// The original defect was calling it twice and appending only the second
+// result: call 1 mutated and threw its update away, call 2 returned nil, and
+// the userIDs field update was NEVER queued.
+//
+// Appending the FIRST call's result fixes the single-attempt case but not a
+// retried transaction, because the DBO outlives the attempt. dal4spaceus
+// rebuilds ModuleSpaceWorkerParams -- and so a fresh SpaceModuleUpdates slice --
+// inside the transaction callback, but the DBO it wraps is the `data` argument,
+// evaluated ONCE outside the transaction by the caller
+// (dal4contactus.RunContactusSpaceWorker passes new(ContactusSpaceDbo)) and
+// reused for every attempt (spaceus/dal4spaceus/module_space_worker.go:144-147
+// and :59-71). So on attempt 2 the uid is still in the in-memory slice from
+// attempt 1, AddUserID returns nil, and the update is dropped again -- the
+// original defect, reappearing under contention.
+//
+// The re-read does not rescue it: dalgo2firestore's getter is ds.DataTo(p),
+// which only sets fields PRESENT in the stored document, and UserIDs carries
+// `firestore:"userIDs,omitempty"`. Documents missing the field are exactly the
+// population this repair exists for.
+//
+// So the mutation is taken from the call and the WRITE is taken from the
+// resulting state. Discarding the return value is deliberate here and is the
+// opposite of the original defect: it is a change INDICATOR, and this code must
+// not depend on whether the change happened during this attempt or an earlier
+// one. Writing the whole array when it is already correct is a harmless
+// same-value write; not writing it is the bug.
+func appendSpaceModuleUserID(
+	ctx context.Context,
+	session SpaceContactsSession,
+	uid string,
+	role const4contactus.SpaceMemberRole,
+) {
+	if !grantsSpaceUserID(ctx, role) {
+		return
+	}
+	session.AddSpaceModuleUserID(uid)
+	session.AppendSpaceModuleUpdates(
+		update.ByFieldName("userIDs", session.SpaceModuleUserIDs()))
+}
+
 // updateContactusSpaceRecord grants `role` to the invitee's contact-in-space
 // record. Callers MUST pass an explicit role -- there is no implicit default
 // here -- so the "unspecified invite still grants member" fallback stays a
@@ -362,7 +444,6 @@ func updateContactusSpaceRecord(
 	for contactID, m := range session.Contacts() {
 		if contactID == inviteToMemberID {
 			m.UserID = uid
-			session.AddSpaceModuleUserID(uid)
 			session.AddContact(contactID, m)
 			//request.ContactID.Roles = m.Roles
 			//m = request.ContactID
@@ -372,7 +453,7 @@ func updateContactusSpaceRecord(
 			}
 			//space.Members[i] = m
 			updatePersonDetails(spaceMember, requestMember.ContactBase(), spaceMember, nil)
-			session.AppendSpaceModuleUpdates(session.AddSpaceModuleUserID(uid)...)
+			appendSpaceModuleUserID(ctx, session, uid, role)
 			// The brief in the module document is what clients watch: without
 			// this field update the invitee stayed "not joined yet" in every
 			// members list even though the claim succeeded (the contact DOC

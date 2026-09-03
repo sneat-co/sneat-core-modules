@@ -57,9 +57,9 @@ func newTakeoverSession(ownerBound bool) *fakeClaimSession {
 	session := &fakeClaimSession{
 		fakeSpaceContactsSession: fakeSpaceContactsSession{space: space},
 	}
-	session.AddContact(takeoverOwnerContact, ownerBrief)
+	session.seedContact(takeoverOwnerContact, ownerBrief)
 	// The attacker is an ordinary member; they are the invite's author.
-	session.AddContact("attackercontact", &briefs4contactus.ContactBrief{
+	session.seedContact("attackercontact", &briefs4contactus.ContactBrief{
 		Title:      "Attacker",
 		WithUserID: dbmodels.WithUserID{UserID: takeoverAttackerUID},
 		RolesField: with.RolesField{Roles: []string{const4contactus.SpaceMemberRoleMember}},
@@ -325,7 +325,7 @@ func TestClaimOntoAContributorContactIsAllowedForAnElevatedInviter(t *testing.T)
 	session := newTakeoverSession(false)
 	session.Contacts()[takeoverOwnerContact].Roles = []string{const4contactus.SpaceMemberRoleContributor}
 	// Same invite, but minted by someone who currently holds owner.
-	session.AddContact("ownerinvitercontact", &briefs4contactus.ContactBrief{
+	session.seedContact("ownerinvitercontact", &briefs4contactus.ContactBrief{
 		Title:      "Owner Inviter",
 		WithUserID: dbmodels.WithUserID{UserID: "owner-inviter-uid"},
 		RolesField: with.RolesField{Roles: []string{

@@ -297,7 +297,12 @@ func validateClaimedMemberRoleStillGrantable(
 			"%w: invite grants authority-conferring space member role %q but records no inviter",
 			facade.ErrForbidden, grantedRole)
 	}
-	_, inviterBrief := session.GetContactBriefByUserID(inviterUserID)
+	// contactBriefByUserID, NOT session.GetContactBriefByUserID: the interface
+	// method ranges over a Go map, so with two briefs bound to one userID it
+	// answers this authority question at random. The deterministic lookup
+	// returns the LEAST-authority brief, which makes the check below equivalent
+	// to requiring EVERY brief bound to the inviter to still be elevated.
+	_, inviterBrief := contactBriefByUserID(session, inviterUserID)
 	if inviterBrief == nil {
 		return fmt.Errorf(
 			"%w: invite grants authority-conferring space member role %q but its inviter is no longer a contact of this space",

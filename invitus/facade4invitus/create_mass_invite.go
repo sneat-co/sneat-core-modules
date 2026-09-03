@@ -124,7 +124,9 @@ func (s *Service) CreateMassInvite(
 			if err := session.GetRecords(ctx, tx); err != nil {
 				return err
 			}
-			_, callerBrief := session.GetContactBriefByUserID(uid)
+			// Deterministic, least-authority-first: same authority cap as the
+			// personal-invite route, so it must resolve the caller the same way.
+			_, callerBrief := contactBriefByUserID(session, uid)
 			if callerBrief == nil {
 				return fmt.Errorf(
 					"%w: current user does not belong to the space: user={id=%s}, space={id=%s}",
