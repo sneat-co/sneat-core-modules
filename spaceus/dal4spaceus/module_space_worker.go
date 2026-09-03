@@ -11,6 +11,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/monitoring"
 )
 
 // ModuleSpaceWorkerParams passes data to a space worker
@@ -18,6 +19,55 @@ type ModuleSpaceWorkerParams[D SpaceModuleDbo] struct {
 	*SpaceWorkerParams
 	SpaceModuleEntry   dalrecord.DataWithID[coretypes.ExtID, D]
 	SpaceModuleUpdates []update.Update
+
+	// spaceModuleRecordLoaded marks that SpaceModuleEntry.Record has already
+	// been read transactionally in THIS attempt, by loadSpaceAndModuleRecords.
+	// GetRecords consults it so the module document is fetched once per
+	// attempt, exactly as spaceRecordLoaded does for the space document.
+	spaceModuleRecordLoaded bool
+}
+
+// loadSpaceAndModuleRecords reads the space document and this module's document
+// in ONE GetMulti, before the worker runs.
+//
+// One call, not two, is the point. Reading them separately costs a second
+// serialized read RPC inside the transaction and lengthens the read window,
+// which raises the conflict probability on exactly the hot space document this
+// machinery exists to protect. Batching keeps the common worker shape at ONE
+// in-transaction read round trip — the same as before per-attempt params
+// existed, and one fewer than loading the space record on its own.
+//
+// Both records are then marked as loaded so GetRecords reuses this read instead
+// of issuing its own.
+func (v *ModuleSpaceWorkerParams[D]) loadSpaceAndModuleRecords(ctx context.Context, tx dal.MultiGetter) error {
+	records := make([]dalrecord.Record, 0, 2)
+	if !v.spaceRecordLoaded {
+		records = append(records, v.Space.Record)
+	}
+	if !v.spaceModuleRecordLoaded {
+		records = append(records, v.SpaceModuleEntry.Record)
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	if err := tx.GetMulti(ctx, records); err != nil {
+		return fmt.Errorf("failed to load space and space module records: %w", err)
+	}
+	v.spaceRecordLoaded = true
+	v.spaceModuleRecordLoaded = true
+
+	// A record already persisted in the DB is a fact: refusing to read it does
+	// not fix the data, it only turns an unrelated read into an outage. Report
+	// the anomaly and keep going; writes stay strictly validated in
+	// applySpaceUpdates / applySpaceModuleUpdates.
+	//
+	// The MODULE record is deliberately not validated here: it legitimately does
+	// not exist yet for a space whose module has never been written, and
+	// applySpaceModuleUpdates already tolerates that (it checks IsNotFound).
+	if validateErr := v.Space.Data.Validate(); validateErr != nil {
+		monitoring.CaptureError(ctx, fmt.Errorf("space record loaded from DB is not valid (key=%v): %w", v.Space.Key, validateErr))
+	}
+	return nil
 }
 
 func (v *ModuleSpaceWorkerParams[D]) AddSpaceModuleUpdates(updates ...update.Update) {
@@ -28,7 +78,16 @@ func (v *ModuleSpaceWorkerParams[D]) AddSpaceModuleUpdates(updates ...update.Upd
 }
 
 func (v *ModuleSpaceWorkerParams[D]) GetRecords(ctx context.Context, tx dal.ReadSession, records ...dalrecord.Record) error {
-	records = append(records, v.SpaceModuleEntry.Record)
+	if v.spaceModuleRecordLoaded {
+		// Already read transactionally in this attempt by
+		// loadSpaceAndModuleRecords. Within one transaction a second read
+		// resolves against the same snapshot, so it would return identical data
+		// for the price of another document read. Drop it whether the caller
+		// passed it explicitly or not.
+		records = withoutRecord(records, v.SpaceModuleEntry.Record)
+	} else {
+		records = append(records, v.SpaceModuleEntry.Record)
+	}
 	return v.SpaceWorkerParams.GetRecords(ctx, tx, records...)
 }
 
@@ -152,8 +211,22 @@ func RunReadonlyModuleSpaceWorker[D SpaceModuleDbo](
 // two reasons: it re-establishes fresh state where the pre-transaction
 // snapshot used to be relied upon (a worker that never calls GetRecords still
 // sees populated Space.Data, as it did before), and it makes the staleness
-// impossible rather than merely unlikely. GetRecords reuses that read, so the
-// space document is still fetched exactly once per attempt.
+// impossible rather than merely unlikely.
+//
+// # Read cost: ONE in-transaction round trip per attempt
+//
+// That up-front load batches the space document and this module's document
+// into a SINGLE GetMulti (loadSpaceAndModuleRecords), and GetRecords then
+// reuses both. So the common worker shape does ONE in-transaction read round
+// trip per attempt — the same count as before this change, not two.
+//
+// The distinction matters and is easy to get wrong: counting DOCUMENTS read
+// per attempt was already one-each, but an earlier revision of this change
+// issued them as two separate GetMulti calls. In Firestore each is its own
+// serialized read RPC, so that would have added a round trip to every module
+// space worker in the fleet AND lengthened the transaction's read window —
+// raising conflict probability on precisely the hot space document this
+// machinery protects.
 //
 // The pre-transaction read below is deliberately kept, and deliberately uses
 // its OWN params: it is a cheap early rejection for a caller who is not a
@@ -167,9 +240,18 @@ func RunReadonlyModuleSpaceWorker[D SpaceModuleDbo](
 // with `omitempty` and absent from the document keeps its stale in-memory
 // value). Closing that requires `data D` to become a factory, which is a
 // breaking signature change for 65+ call sites across the fleet, so it is
-// deliberately NOT done here. Module facades must derive their queued writes
-// from state rather than from a mutation's change-indicator return value —
-// see facade4invitus.appendSpaceModuleUserID for the pattern.
+// deliberately NOT done here.
+//
+// The mitigation module facades must apply meanwhile is to derive queued writes
+// from state rather than from a mutation's change-indicator return value — see
+// facade4invitus.appendSpaceModuleUserID. Be precise about what that buys:
+// it prevents a write from being DROPPED on a retry, it does NOT guarantee the
+// state it derives from is FRESH. A state-derived write over a stale in-memory
+// DBO still commits the stale value — the #202 shape, one level down. It is
+// narrow in practice (the omitempty trap only bites while the field is absent
+// from the stored document, and a concurrent writer that sets it makes the
+// re-read overwrite), but freshness for the module DBO genuinely waits on the
+// factory-signature wave.
 func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 	ctx facade.ContextWithUser,
 	spaceID coretypes.SpaceID,
@@ -205,11 +287,14 @@ func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 		// PER ATTEMPT. Fresh params means a fresh SpaceUpdates slice, a fresh
 		// SpaceDbo, and spaceRecordLoaded == false.
 		spaceWorkerParams := NewSpaceWorkerParams(userCtx, spaceID)
-		if err = spaceWorkerParams.loadSpaceRecord(ctx, tx); err != nil {
-			return fmt.Errorf("failed to load space record transactionally: %w", err)
+		moduleWorkerParams := NewSpaceModuleWorkerParams(moduleID, spaceWorkerParams, data)
+
+		// ONE read round trip for both documents. Building the module params
+		// here rather than inside txSpaceWorker is what makes that possible.
+		if err = moduleWorkerParams.loadSpaceAndModuleRecords(ctx, tx); err != nil {
+			return fmt.Errorf("failed to load space records transactionally: %w", err)
 		}
-		txSpaceWorker := func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, spaceWorkerParams *SpaceWorkerParams) (err error) {
-			moduleWorkerParams := NewSpaceModuleWorkerParams(moduleID, spaceWorkerParams, data)
+		txSpaceWorker := func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, _ *SpaceWorkerParams) (err error) {
 			if err = runModuleSpaceWorkerReadwriteTx(ctx, tx, moduleWorkerParams, worker); err != nil {
 				return fmt.Errorf("failed in runModuleSpaceWorkerReadwriteTx(): %w", err)
 			}

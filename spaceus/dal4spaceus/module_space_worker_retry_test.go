@@ -9,6 +9,7 @@ import (
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -300,10 +301,18 @@ func TestRunModuleSpaceWorkerWithUserCtx_ReadsSpaceRecordOncePerAttempt(t *testi
 	}
 }
 
-// spaceReadCountingDB counts transactional reads of the space document.
+// spaceReadCountingDB counts transactional reads: both the number of space
+// DOCUMENTS read and the number of read CALLS (round trips) issued.
+//
+// Both numbers matter and they are not the same. Documents-per-attempt was
+// already one before this change; the number of read ROUND TRIPS is what an
+// earlier revision of it silently doubled, because each GetMulti is its own
+// serialized RPC inside a Firestore transaction. txReadCalls exists so that
+// regression is pinned rather than argued about.
 type spaceReadCountingDB struct {
 	dal.DB
 	txSpaceReads int
+	txReadCalls  int
 }
 
 func (d *spaceReadCountingDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
@@ -318,6 +327,7 @@ type spaceReadCountingRWTx struct {
 }
 
 func (c *spaceReadCountingRWTx) Get(ctx context.Context, rec dalrecord.Record) error {
+	c.db.txReadCalls++
 	if rec.Key().Collection() == dbo4spaceus.SpacesCollection {
 		c.db.txSpaceReads++
 	}
@@ -325,10 +335,201 @@ func (c *spaceReadCountingRWTx) Get(ctx context.Context, rec dalrecord.Record) e
 }
 
 func (c *spaceReadCountingRWTx) GetMulti(ctx context.Context, records []dalrecord.Record) error {
+	c.db.txReadCalls++
 	for _, rec := range records {
 		if rec.Key().Collection() == dbo4spaceus.SpacesCollection {
 			c.db.txSpaceReads++
 		}
 	}
 	return c.ReadwriteTransaction.GetMulti(ctx, records)
+}
+
+// TestRunModuleSpaceWorkerWithUserCtx_OneReadRoundTripPerAttempt pins the read
+// COST of the per-attempt transactional load, which is a different measurement
+// from "how many documents are read".
+//
+// Documents per attempt were already one each. What matters here is the number
+// of read CALLS: in Firestore every GetMulti is its own serialized read RPC
+// inside the transaction, so issuing the space read and the module read
+// separately would add a round trip to every module space worker in the fleet
+// AND lengthen the transaction's read window — raising the conflict probability
+// on exactly the hot space document this machinery protects.
+//
+// An earlier revision of this change did precisely that (measured: 2 calls on
+// the branch vs 1 on main, same fixture). loadSpaceAndModuleRecords batches
+// both documents into one GetMulti, and GetRecords reuses it, so the common
+// shapes stay at ONE. This test is what stops that regressing again.
+func TestRunModuleSpaceWorkerWithUserCtx_OneReadRoundTripPerAttempt(t *testing.T) {
+	const (
+		spaceID  = coretypes.SpaceID("space1")
+		memberA  = "userA"
+		moduleID = coretypes.ExtID("retry_test_module")
+	)
+
+	for name, worker := range map[string]func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *ModuleSpaceWorkerParams[*authzTestSpaceDbo]) error{
+		"worker never calls GetRecords": func(facade.ContextWithUser, dal.ReadwriteTransaction, *ModuleSpaceWorkerParams[*authzTestSpaceDbo]) error {
+			return nil
+		},
+		"worker calls GetRecords implicitly": func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *ModuleSpaceWorkerParams[*authzTestSpaceDbo]) error {
+			return params.GetRecords(ctx, tx)
+		},
+		"worker passes Space.Record explicitly": func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *ModuleSpaceWorkerParams[*authzTestSpaceDbo]) error {
+			return params.GetRecords(ctx, tx, params.Space.Record)
+		},
+		"worker passes the module record explicitly": func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *ModuleSpaceWorkerParams[*authzTestSpaceDbo]) error {
+			return params.GetRecords(ctx, tx, params.SpaceModuleEntry.Record)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := sneatcoretesting.NewMemoryDB()
+			seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeFamily, []string{memberA})
+			counting := &spaceReadCountingDB{DB: db}
+
+			ctx := facade.NewContextWithUserID(
+				facade.WithSneatDB(context.Background(), counting), memberA)
+
+			require.NoError(t, RunModuleSpaceWorkerWithUserCtx(ctx, spaceID, moduleID, new(authzTestSpaceDbo), worker))
+
+			assert.Equal(t, 1, counting.txReadCalls,
+				"expected exactly ONE in-transaction read round trip per attempt;"+
+					" the space and module documents must be batched into a single GetMulti")
+			assert.Equal(t, 1, counting.txSpaceReads,
+				"and the space document must still be read exactly once")
+		})
+	}
+}
+
+// TestRunModuleSpaceWorkerWithUserCtx_ModuleRecordLoadedUpFront covers the
+// consequence of batching: the module record is now read even by a worker that
+// never asks for it, so it arrives carrying a not-found error for a space whose
+// module document has never been written.
+//
+// That must remain harmless — applySpaceModuleUpdates tolerates IsNotFound —
+// otherwise batching would have traded a round trip for a broken first write.
+func TestRunModuleSpaceWorkerWithUserCtx_ModuleRecordLoadedUpFront(t *testing.T) {
+	const (
+		spaceID  = coretypes.SpaceID("space1")
+		memberA  = "userA"
+		moduleID = coretypes.ExtID("retry_test_module")
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeFamily, []string{memberA})
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), memberA)
+
+	var (
+		moduleRecordErr    error
+		moduleRecordExists bool
+		moduleRecordSeen   bool
+	)
+	err := RunModuleSpaceWorkerWithUserCtx(ctx, spaceID, moduleID, new(authzTestSpaceDbo),
+		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *ModuleSpaceWorkerParams[*authzTestSpaceDbo]) error {
+			// No GetRecords call at all: the record must already be loaded.
+			moduleRecordSeen = true
+			moduleRecordErr = params.SpaceModuleEntry.Record.Error()
+			moduleRecordExists = params.SpaceModuleEntry.Record.Exists()
+			params.SpaceModuleEntry.Data.Touched = true
+			params.AddSpaceModuleUpdates(update.ByFieldName("touched", true))
+			return nil
+		})
+	require.NoError(t, err, "an absent module record must not fail the worker or the write")
+	require.True(t, moduleRecordSeen, "the worker did not run")
+	// dalgo2memory reports an absent document as Exists()==false with a NIL
+	// error, so that — not IsNotFound — is the contract the batched load has to
+	// leave intact for a worker that never calls GetRecords.
+	assert.False(t, moduleRecordExists,
+		"a module document that has never been written must arrive as not-existing")
+	assert.NoError(t, moduleRecordErr,
+		"an absent module record must not carry an error that would trip applySpaceModuleUpdates")
+
+	// And the write landed despite the record having been read as not-found.
+	stored := dalrecord.NewRecordWithData(
+		dalrecord.NewKeyWithParentAndID(dbo4spaceus.NewSpaceKey(spaceID), dbo4spaceus.SpaceModulesCollection, moduleID),
+		new(authzTestSpaceDbo))
+	require.NoError(t, db.Get(context.Background(), stored), "module record was not persisted")
+}
+
+// TestGetRecords_ForeignSpaceRecordIsStillFetched pins the shape that makes the
+// already-read drop safe, and that a plausible "simplification" would break.
+//
+// withoutRecord compares by RECORD IDENTITY, not by key. trackus'
+// share_tracker.go passes GetRecords a SpaceEntry for a DIFFERENT space
+// (`targetSpace`), and that read must still be issued. Switching the comparison
+// to keys would keep every existing test green while silently handing that
+// worker an unpopulated foreign space record — so this test exists to fail if
+// anyone does.
+func TestGetRecords_ForeignSpaceRecordIsStillFetched(t *testing.T) {
+	const (
+		spaceID      = coretypes.SpaceID("space1")
+		otherSpaceID = coretypes.SpaceID("space2")
+		memberA      = "userA"
+		moduleID     = coretypes.ExtID("retry_test_module")
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeFamily, []string{memberA})
+	seedAuthzTestSpace(t, db, otherSpaceID, coretypes.SpaceTypeFamily, []string{memberA})
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), memberA)
+
+	var foreign dbo4spaceus.SpaceEntry
+	err := RunModuleSpaceWorkerWithUserCtx(ctx, spaceID, moduleID, new(authzTestSpaceDbo),
+		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *ModuleSpaceWorkerParams[*authzTestSpaceDbo]) error {
+			foreign = dbo4spaceus.NewSpaceEntry(otherSpaceID)
+			return params.GetRecords(ctx, tx, foreign.Record)
+		})
+	require.NoError(t, err)
+
+	require.NotNil(t, foreign.Data)
+	assert.Equal(t, "Test space", foreign.Data.Title,
+		"the foreign space record was dropped instead of being fetched:"+
+			" the already-read drop must compare by record identity, not by key")
+	assert.True(t, foreign.Record.Exists(), "foreign space record should have been loaded")
+}
+
+// TestRunReadonlyModuleSpaceWorker_RetryStartsFromStoredState covers the
+// read-only runner, which this change also moved to per-attempt params and
+// which had no test of its own at all.
+//
+// Same hazard as the read-write runner: params built once outside the
+// transaction carry attempt 1's spaceRecordLoaded flag into attempt 2, so the
+// retry never re-reads and the worker answers from a stale snapshot. A
+// read-only worker returning stale data is quieter than a lost write, but it is
+// the same defect.
+func TestRunReadonlyModuleSpaceWorker_RetryStartsFromStoredState(t *testing.T) {
+	const (
+		spaceID     = coretypes.SpaceID("space1")
+		memberA     = "userA"
+		concurrentC = "userC"
+		moduleID    = coretypes.ExtID("retry_test_module")
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeFamily, []string{memberA})
+	ctx := facade.WithSneatDB(context.Background(), db)
+	userCtx := facade.NewUserContext(memberA)
+
+	var (
+		attempts  int
+		seenPerTx [][]string
+	)
+	err := RunReadonlyModuleSpaceWorker(ctx, userCtx,
+		dto4spaceus.SpaceRequest{SpaceID: spaceID}, moduleID, new(authzTestSpaceDbo),
+		func(ctx context.Context, tx dal.ReadTransaction, params *ModuleSpaceWorkerParams[*authzTestSpaceDbo]) error {
+			attempts++
+			if err := params.GetRecords(ctx, tx); err != nil {
+				return err
+			}
+			seenPerTx = append(seenPerTx, append([]string(nil), params.Space.Data.UserIDs...))
+			if attempts == 1 {
+				// A concurrent client commits mid-attempt, forcing a retry.
+				addUserToStoredSpace(t, db, spaceID, concurrentC)
+			}
+			// A read-only worker still has to mark the transaction as writing
+			// nothing; returning nil is enough.
+			return nil
+		})
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, attempts, 2, "the concurrent write must have forced a retry")
+
+	require.NotEmpty(t, seenPerTx)
+	assert.Contains(t, seenPerTx[len(seenPerTx)-1], concurrentC,
+		"the final attempt must have re-read the space record rather than reusing"+
+			" the previous attempt's snapshot")
 }

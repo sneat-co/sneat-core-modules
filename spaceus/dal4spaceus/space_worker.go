@@ -70,13 +70,19 @@ func (v SpaceWorkerParams) hasSpaceRecord(records []dalrecord.Record) bool {
 	return false
 }
 
-// withoutSpaceRecord returns records with Space.Record removed. It allocates a
-// new slice rather than filtering in place: the backing array belongs to the
-// caller of GetRecords.
-func (v SpaceWorkerParams) withoutSpaceRecord(records []dalrecord.Record) []dalrecord.Record {
+// withoutRecord returns records with target removed. It allocates a new slice
+// rather than filtering in place: the backing array belongs to the caller of
+// GetRecords.
+//
+// The comparison is deliberately by RECORD IDENTITY, not by key. A caller may
+// legitimately pass a DIFFERENT space's record — trackus' share_tracker.go does
+// exactly that, handing GetRecords a `targetSpace` entry for another space —
+// and that read must still be issued. Comparing keys instead would silently
+// drop it and hand the worker an unpopulated foreign space record.
+func withoutRecord(records []dalrecord.Record, target dalrecord.Record) []dalrecord.Record {
 	filtered := make([]dalrecord.Record, 0, len(records))
 	for _, rec := range records {
-		if rec != v.Space.Record {
+		if rec != target {
 			filtered = append(filtered, rec)
 		}
 	}
@@ -143,7 +149,7 @@ func (v *SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, 
 	// keeps "exactly one space read per attempt" true for every call shape now
 	// that the runners load the space record up front.
 	if explicitSpaceRecord && v.spaceRecordLoaded {
-		records = v.withoutSpaceRecord(records)
+		records = withoutRecord(records, v.Space.Record)
 		explicitSpaceRecord = false
 	}
 
@@ -165,6 +171,10 @@ func (v *SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, 
 		}
 	}
 
+	// When the drop above fired, this block is skipped on purpose: the up-front
+	// loadSpaceRecord that set spaceRecordLoaded already ran Validate and
+	// reported any anomaly to monitoring, so re-running it here would only
+	// duplicate the report.
 	if explicitSpaceRecord || fetchSpaceRecord {
 		v.spaceRecordLoaded = true
 		// A record already persisted in the DB is a fact: refusing to read it does
