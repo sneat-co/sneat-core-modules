@@ -36,6 +36,8 @@ github.com/sneat-co/sneat-ext-contracts/contactus v0.12.8 h1:3K5YSRoy1fNyN4snyFY
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.8/go.mod h1:XVBZyG6/VU80XR5MTH8k4z3ItX00IyMDpvUOOcUhts4=
 github.com/sneat-co/sneat-go-core v0.67.4 h1:8sQX7NP1VrLMo8o+xuxWE2yt9z/NQKWZNULFwa9ED1w=
 github.com/sneat-co/sneat-go-core v0.67.4/go.mod h1:bIt8bPBj6aVn1kCgP4VvaV9hFHmx8NzExjywlSrYOMA=
+github.com/sneat-co/sneat-go-core v0.67.5 h1:UnUJXyModuW6vO2vI5z9wn7b4tMMLA/hBV2TG2sOzPo=
+github.com/sneat-co/sneat-go-core v0.67.5/go.mod h1:3iU1/czJsF7hoeocCA/bjoFe7oPQUvAcF8WgrEV5rFY=
 github.com/sneat-co/sneat-translations v0.10.5 h1:xk0OWTBCPrge3YId7ABTPTzvCzoywuanmIwlwU8Oxic=
 github.com/sneat-co/sneat-translations v0.10.5/go.mod h1:8d5RllSAaYG1C212J0FXN9KEmt2Oc9wqNOCeJhNN0kk=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
