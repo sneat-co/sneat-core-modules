@@ -54,6 +54,8 @@ github.com/strongo/delaying v0.2.6 h1:7JHbs/T3DdPFqTkY1SucofY+Oyff0uo/5dwxSr3Iva
 github.com/strongo/delaying v0.2.6/go.mod h1:8Oyv0h5T8F3dsxDP86nDou2duPNwPvLIgQBWAv6JM08=
 github.com/strongo/i18n v0.8.19 h1:mpR2w/QjXCwQNj14rk6GRkNZ1H9rKsGSU8hxnnkr0aE=
 github.com/strongo/i18n v0.8.19/go.mod h1:ikU0VndIhxp6xQ0Cz0CtQ7gmtkAFMYocQiD+1PzTBdo=
+github.com/strongo/i18n v0.8.20 h1:3mScLMeVP1qfiYyi05u6dFJ3zL3/GCte8ytCV2S+1Dk=
+github.com/strongo/i18n v0.8.20/go.mod h1:7BRe5UVQUIpBaATr/qvSbHVf/gH8iW0hAZSc4WO3maU=
 github.com/strongo/logus v0.4.3 h1:hAT2VNAj41SXta7A2bRPmk/RgWXAO930faHga5Fc58w=
 github.com/strongo/logus v0.4.3/go.mod h1:seJ+rxoeqfq1mS8LHlVfmS3ZfO+aTzeX0eW+zvpkH8U=
 github.com/strongo/random v0.0.1 h1:OZHJBb/3uEa7OX8L2Dv2pLnSeewRmXMyTACoeto6O8I=
@@ -68,6 +70,8 @@ github.com/strongo/strongoapp v0.31.57 h1:xSCspRraD1t305vVR99wZAzM6YdXdUetpYB2uF
 github.com/strongo/strongoapp v0.31.57/go.mod h1:Y6EaIa/wAwVDxe5OXHMbBpiqc+KOkuwHFuIECnUsZok=
 github.com/strongo/validation v0.0.12 h1:HdJjY+RyjkdCKUILRo+Esbv0oGonGkDbaBiDD2TuBLs=
 github.com/strongo/validation v0.0.12/go.mod h1:lAa/j9pnW2Bi5CRAr+6FYX3hocN6YjekWILa8wLOT/Y=
+github.com/strongo/validation v0.0.13 h1:EgRfP5XBZSVoiOd4805OGCOVqZndeqFONpSmdSerEE8=
+github.com/strongo/validation v0.0.13/go.mod h1:EY+//fgQhn6rr0rOvWRJuUCTSk5BIETZL2bL9CIDhbs=
 go.uber.org/mock v0.6.0 h1:hyF9dfmbgIX5EfOdasqLsWD6xqpNZlXblLB/Dbnwv3Y=
 go.uber.org/mock v0.6.0/go.mod h1:KiVJ4BqZJaMj4svdfmHM0AUx4NJYO8ZNpPnZn1Z+BBU=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
