@@ -2,68 +2,16 @@ package token4auth
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/strongo/logus"
+	"github.com/sneat-co/sneat-go-core/apicore"
+	"github.com/sneat-co/sneat-go-core/sneatauth"
 )
 
-//func getTokenSecret() []byte { // TODO: implement getting token that is good for Firebase auth
-//	return []byte("very-secret-abc")
-//}
+const SecretPrefix = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
 
-const SecretPrefix = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." // TODO: Document purpose / intended usage
-
-func IssueTokenLegacy(userID string, issuer string) string {
-	panic("legacy code")
-	//switch userID {
-	//case "":
-	//	panic("IssueAuthToken(userID - empty)")
-	//case "0":
-	//	panic("IssueAuthToken(userID == 0)")
-	//}
-	//
-	//// Create a new token object, specifying signing method and the claims
-	//// you would like it to contain.
-	//token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-	//	"foo": "bar",
-	//	"nbf": time.Date(2015, 10, 10, 12, 0, 0, 0, time.UTC).Unix(),
-	//})
-	//
-	//// Sign and get the complete encoded token as a string using the secret
-	//secret := getTokenSecret()
-	//tokenString, err := token.SignedString(secret)
-	//if err != nil {
-	//	panic(fmt.Sprintf("faield to sign: %v", err))
-	//}
-	////claims.SetIssuedAt(time.Now())
-	////claims.SetSubject(strconv.FormatInt(userID, 10))
-	////if isAdmin {
-	////	claims.Set("admin", true)
-	////}
-	//
-	//if issuer != "" {
-	//	if len(issuer) > 100 {
-	//		if len(issuer) <= 1000 {
-	//			panic("IssueAuthToken() => len(issuer) > 20, issuer: " + issuer)
-	//		} else {
-	//			panic("IssueAuthToken() => len(issuer) > 20, issuer[:1000]: " + issuer[:1000])
-	//		}
-	//
-	//	}
-	//	//claims.SetIssuer(issuer)
-	//}
-	//
-	////token := jws.NewJWT(claims, crypto.SigningMethodHS256)
-	////signature, err := token.Serialize(secret)
-	////if err != nil {
-	////	panic(err.Error())
-	////}
-	//return tokenString[len(SecretPrefix):]
-	////return string(signature[len(SECRET_PREFIX):])
-}
+func IssueTokenLegacy(string, string) string { panic("legacy code") }
 
 type AuthInfo struct {
 	UserID  string
@@ -73,56 +21,35 @@ type AuthInfo struct {
 
 var ErrNoToken = errors.New("no authorization token")
 
-func Authenticate(w http.ResponseWriter, r *http.Request, required bool) (authInfo AuthInfo, token *jwt.Token, err error) {
-	c := r.Context()
-	s := r.URL.Query().Get("secret")
-	if s == "" {
-		if a := r.Header.Get("Authorization"); strings.HasPrefix(a, "Bearer ") {
-			s = a[7:]
+var getVerifiedAuthToken = func(r *http.Request, required bool) (*sneatauth.Token, error) {
+	if apicore.GetAuthTokenFromHttpRequest == nil {
+		return nil, errors.New("authentication verifier is not configured")
+	}
+	return apicore.GetAuthTokenFromHttpRequest(r, required)
+}
+
+// Authenticate delegates signature and claim verification to the host's
+// configured apicore boundary. Sneat Go wires that boundary to Firebase Admin.
+// The jwt.Token result remains only for source compatibility with old callers.
+func Authenticate(w http.ResponseWriter, r *http.Request, required bool) (AuthInfo, *jwt.Token, error) {
+	verified, err := getVerifiedAuthToken(r, required)
+	if err != nil {
+		writeUnauthorized(w, err)
+		return AuthInfo{}, nil, err
+	}
+	if verified == nil || verified.UID == "" {
+		if !required && verified == nil {
+			return AuthInfo{}, nil, nil
 		}
+		writeUnauthorized(w, ErrNoToken)
+		return AuthInfo{}, nil, ErrNoToken
 	}
+	return AuthInfo{UserID: verified.UID, Issuer: verified.Issuer, IsAdmin: verified.IsAdmin}, nil, nil
+}
 
-	defer func() {
-		if err != nil && required {
-			w.WriteHeader(http.StatusUnauthorized)
-			w.Header().Add("Access-Control-Allow-Origin", "*")
-			_, _ = w.Write([]byte(err.Error()))
-		}
-	}()
-
-	if s == "" {
-		err = ErrNoToken
-		return
-	}
-
-	if strings.Count(s, ".") == 1 {
-		s = SecretPrefix + s
-	}
-
-	logus.Debugf(r.Context(), "JWT token: [%v]", s)
-
-	if token, err = jwt.Parse(s, func(token *jwt.Token) (any, error) {
-		return nil, nil
-	}); err != nil {
-		logus.Debugf(c, "Tried to parse: [%v]", s)
-		return
-	}
-
-	if !token.Valid {
-		err = fmt.Errorf("invalid token: %v", token)
-		return
-	}
-	if claims, ok := token.Claims.(SneatClaims); ok {
-		if claims.Issuer != "" {
-			authInfo.Issuer = claims.Issuer
-		} else {
-			err = errors.New("token is missing 'issuer' claim")
-			return
-		}
-		authInfo.UserID = claims.Subject
-		authInfo.IsAdmin = claims.Admin
-	}
-	return
+func writeUnauthorized(w http.ResponseWriter, err error) {
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write([]byte(err.Error()))
 }
 
 type SneatClaims struct {
