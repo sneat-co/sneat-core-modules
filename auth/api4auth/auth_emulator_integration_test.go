@@ -40,7 +40,6 @@ func TestAuthOnlyWithUserAcceptsFirebaseEmulatorTokenAndLoadsFirestoreUser(t *te
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	uid, idToken := createEmulatorUser(t, ctx, authHost, projectID)
 	app, err := firebase.NewApp(ctx, &firebase.Config{ProjectID: projectID})
 	if err != nil {
 		t.Fatal(err)
@@ -49,10 +48,13 @@ func TestAuthOnlyWithUserAcceptsFirebaseEmulatorTokenAndLoadsFirestoreUser(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	uid, idToken := createEmulatorUser(t, ctx, authHost, projectID)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()
-		_ = authClient.DeleteUser(cleanupCtx, uid)
+		if cleanupErr := authClient.DeleteUser(cleanupCtx, uid); cleanupErr != nil {
+			t.Errorf("delete Auth Emulator user: %v", cleanupErr)
+		}
 	})
 	fsClient, err := firestore.NewClient(ctx, projectID, option.WithoutAuthentication())
 	if err != nil {
@@ -61,8 +63,12 @@ func TestAuthOnlyWithUserAcceptsFirebaseEmulatorTokenAndLoadsFirestoreUser(t *te
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanupCancel()
-		_, _ = fsClient.Collection("users").Doc(uid).Delete(cleanupCtx)
-		_ = fsClient.Close()
+		if _, cleanupErr := fsClient.Collection("users").Doc(uid).Delete(cleanupCtx); cleanupErr != nil {
+			t.Errorf("delete Firestore Emulator user: %v", cleanupErr)
+		}
+		if cleanupErr := fsClient.Close(); cleanupErr != nil {
+			t.Errorf("close Firestore Emulator client: %v", cleanupErr)
+		}
 	})
 	if _, err = fsClient.Collection("users").Doc(uid).Set(ctx, map[string]any{"names": map[string]any{"firstName": "Emulator"}}); err != nil {
 		t.Fatal(err)
