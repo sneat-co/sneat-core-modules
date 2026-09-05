@@ -3,6 +3,7 @@ package dto4spaceus
 import (
 	"testing"
 
+	"github.com/sneat-co/sneat-core-modules/spaceus/const4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/strongo/validation"
 )
@@ -16,6 +17,12 @@ func TestCreateSpaceRequest_Validate(t *testing.T) {
 	}{
 		{name: "family_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeFamily}, wantErr: false},
 		{name: "group_with_title_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, Title: "Friday regulars"}, wantErr: false},
+		{name: "group_general_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, GroupKind: const4spaceus.GroupKindGeneral, Title: "General"}},
+		{name: "group_friends_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, GroupKind: const4spaceus.GroupKindFriends, Title: "Friends"}},
+		{name: "group_event_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, GroupKind: const4spaceus.GroupKindEvent, Title: "Event"}},
+		{name: "group_housemates_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, GroupKind: const4spaceus.GroupKindHousemates, Title: "Our home"}},
+		{name: "unknown_group_kind_rejected", request: CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, GroupKind: "house", Title: "Our home"}, wantErr: true, wantField: "groupKind"},
+		{name: "group_kind_on_family_rejected", request: CreateSpaceRequest{Type: coretypes.SpaceTypeFamily, GroupKind: const4spaceus.GroupKindHousemates}, wantErr: true, wantField: "groupKind"},
 		{name: "company_with_title_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeCompany, Title: "Acme"}, wantErr: false},
 		{name: "request_id_ok", request: CreateSpaceRequest{Type: coretypes.SpaceTypeCompany, Title: "Acme", RequestID: "telegram:chat-1:wizard-2"}, wantErr: false},
 		{name: "request_id_with_whitespace_rejected", request: CreateSpaceRequest{Type: coretypes.SpaceTypeCompany, Title: "Acme", RequestID: " retry "}, wantErr: true, wantField: "requestID"},
