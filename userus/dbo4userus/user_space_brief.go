@@ -56,6 +56,9 @@ func (v UserSpaceBrief) Validate() error {
 	if !coretypes.IsValidSpaceType(coretypes.CanonicalSpaceType(v.Type)) {
 		return validation.NewErrBadRecordFieldValue("type", "unknown space type")
 	}
+	if err := dbo4spaceus.ValidateGroupKind(coretypes.CanonicalSpaceType(v.Type), v.GroupKind); err != nil {
+		return err
+	}
 	if len(v.Roles) == 0 {
 		return validation.NewErrRecordIsMissingRequiredField("roles")
 	}

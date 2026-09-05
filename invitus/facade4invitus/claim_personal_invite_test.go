@@ -12,6 +12,7 @@ import (
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/const4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -465,9 +466,10 @@ func TestCreateOrUpdateUserRecordPersistsRequiredContactID(t *testing.T) {
 
 	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
 		SpaceBrief: dbo4spaceus.SpaceBrief{
-			Type:   coretypes.SpaceTypeGroup,
-			Title:  "A group",
-			Status: "active",
+			Type:      coretypes.SpaceTypeGroup,
+			GroupKind: const4spaceus.GroupKindHousemates,
+			Title:     "A group",
+			Status:    "active",
 		},
 	})
 	session := &fakeSpaceContactsSession{space: space}
@@ -510,6 +512,7 @@ func TestCreateOrUpdateUserRecordPersistsRequiredContactID(t *testing.T) {
 	brief := user.Data.GetUserSpaceInfoByID(spaceID)
 	require.NotNil(t, brief)
 	require.Equal(t, contactID, brief.UserContactID)
+	require.Equal(t, const4spaceus.GroupKindHousemates, brief.GroupKind)
 	require.Contains(t, user.Data.SpaceIDs, string(spaceID))
 	require.Contains(t, persistedFields, "spaces."+string(spaceID))
 	require.Contains(t, persistedFields, "spaceIDs")

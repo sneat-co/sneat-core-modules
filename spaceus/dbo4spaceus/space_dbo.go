@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sneat-co/sneat-core-modules/spaceus/const4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/strongo/slice"
@@ -101,9 +102,10 @@ type SpaceMeetings struct {
 
 // SpaceBrief is a base class for SpaceDbo
 type SpaceBrief struct {
-	Type   coretypes.SpaceType `json:"type" firestore:"type"`
-	Title  string              `json:"title" firestore:"title"`
-	Status dbmodels.Status     `json:"status" firestore:"status"`
+	Type      coretypes.SpaceType     `json:"type" firestore:"type"`
+	GroupKind const4spaceus.GroupKind `json:"groupKind,omitempty" firestore:"groupKind,omitempty"`
+	Title     string                  `json:"title" firestore:"title"`
+	Status    dbmodels.Status         `json:"status" firestore:"status"`
 
 	Modules []string `json:"modules,omitempty" firestore:"modules,omitempty"`
 
@@ -128,6 +130,9 @@ func (v SpaceBrief) Validate() error {
 		return validation.NewErrBadRecordFieldValue("type", "unknown value for space:"+v.Title)
 	}
 	canonicalType := coretypes.CanonicalSpaceType(v.Type)
+	if err := ValidateGroupKind(canonicalType, v.GroupKind); err != nil {
+		return err
+	}
 	if v.Title == "" &&
 		canonicalType != coretypes.SpaceTypeFamily &&
 		canonicalType != coretypes.SpaceTypePersonal &&
@@ -141,6 +146,19 @@ func (v SpaceBrief) Validate() error {
 	}
 	if err := v.OptionalCountryID.Validate(); err != nil {
 		return err
+	}
+	return nil
+}
+
+func ValidateGroupKind(spaceType coretypes.SpaceType, groupKind const4spaceus.GroupKind) error {
+	if groupKind == "" {
+		return nil
+	}
+	if spaceType != coretypes.SpaceTypeGroup {
+		return validation.NewErrBadRecordFieldValue("groupKind", "is only valid for group spaces")
+	}
+	if !const4spaceus.IsKnownGroupKind(groupKind) {
+		return validation.NewErrBadRecordFieldValue("groupKind", "unknown value")
 	}
 	return nil
 }
