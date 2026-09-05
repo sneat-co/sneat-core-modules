@@ -56,6 +56,7 @@ type CapabilityAuthority struct {
 
 var _ contract4spaceus.CapabilityAuthority = (*CapabilityAuthority)(nil)
 var _ contract4spaceus.RoleCapabilityAuthority = (*CapabilityAuthority)(nil)
+var _ contract4spaceus.ExistingRoleCapabilityAuthority = (*CapabilityAuthority)(nil)
 var _ contract4spaceus.TransactionalReservationValidator = (*CapabilityAuthority)(nil)
 
 // NewCapabilityAuthority returns the production implementation. It uses the
@@ -71,7 +72,14 @@ func NewCapabilityAuthority() *CapabilityAuthority {
 // Reserve validates current authority and atomically records both the module
 // marker and the command-bound reservation.
 func (a *CapabilityAuthority) Reserve(ctx facade.ContextWithUser, request contract4spaceus.ReserveCapabilityRequest) (reservation contract4spaceus.Reservation, err error) {
-	return a.reserve(ctx, request, nil)
+	return a.reserve(ctx, request, nil, false)
+}
+
+// ReserveExistingCapability requires the capability marker to exist at the
+// transaction snapshot used to persist the reservation. It never adds the
+// marker when it is absent.
+func (a *CapabilityAuthority) ReserveExistingCapability(ctx facade.ContextWithUser, request contract4spaceus.ReserveCapabilityRequest) (reservation contract4spaceus.Reservation, err error) {
+	return a.reserve(ctx, request, nil, true)
 }
 
 // ReserveRoleCapability creates a command-bound capability reservation that
@@ -82,10 +90,19 @@ func (a *CapabilityAuthority) ReserveRoleCapability(ctx facade.ContextWithUser, 
 	if err != nil {
 		return reservation, err
 	}
-	return a.reserve(ctx, request.ReserveCapabilityRequest, requiredRoles)
+	return a.reserve(ctx, request.ReserveCapabilityRequest, requiredRoles, false)
 }
 
-func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contract4spaceus.ReserveCapabilityRequest, requiredRoles []string) (reservation contract4spaceus.Reservation, err error) {
+// ReserveExistingRoleCapability is the role-aware require-existing variant.
+func (a *CapabilityAuthority) ReserveExistingRoleCapability(ctx facade.ContextWithUser, request contract4spaceus.ReserveRoleCapabilityRequest) (reservation contract4spaceus.Reservation, err error) {
+	requiredRoles, err := normalizedRequiredRoles(request.RequiredRoles)
+	if err != nil {
+		return reservation, err
+	}
+	return a.reserve(ctx, request.ReserveCapabilityRequest, requiredRoles, true)
+}
+
+func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contract4spaceus.ReserveCapabilityRequest, requiredRoles []string, requiresExistingCapability bool) (reservation contract4spaceus.Reservation, err error) {
 	actorID, err := authenticatedActorID(ctx)
 	if err != nil {
 		return reservation, err
@@ -108,7 +125,7 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 		return reservation, fmt.Errorf("create opaque reservation ID: %w", err)
 	}
 	commandDigest := digest(request.CommandID)
-	bindingDigest := reservationBindingDigest(request.SpaceID, actorID, request.Capability, request.Purpose, request.Stage, commandDigest, ttl, requiredRoles)
+	bindingDigest := reservationBindingDigest(request.SpaceID, actorID, request.Capability, request.Purpose, request.Stage, commandDigest, ttl, requiredRoles, requiresExistingCapability)
 	evidenceID, err := a.newID() // Entropy is obtained before the retryable callback.
 	if err != nil {
 		return reservation, fmt.Errorf("create opaque evidence ID: %w", err)
@@ -133,6 +150,9 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 				return err
 			}
 			markerMissing := !slices.Contains(params.Space.Data.Modules, request.Capability)
+			if requiresExistingCapability && markerMissing {
+				return fmt.Errorf("%w: required space capability is not enabled", facade.ErrUnauthorized)
+			}
 			sourceRevision := params.Space.Data.Version
 			if markerMissing {
 				sourceRevision++
@@ -170,6 +190,7 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 				evidence.Data.Stage = request.Stage
 				evidence.Data.ActorID = actorID
 				evidence.Data.RequiredRoles = append([]string(nil), requiredRoles...)
+				evidence.Data.RequiresExistingCapability = requiresExistingCapability
 				evidence.Data.IssuedAt = observedAt
 				evidence.Data.ExpiresAt = evidence.Data.IssuedAt.Add(ttl)
 				evidence.Data.TTLNanoseconds = int64(ttl)
@@ -279,12 +300,15 @@ func reservationFromDbo(spaceID coretypes.SpaceID, entry dbo4spaceus.CapabilityR
 	return contract4spaceus.Reservation{ID: entry.GrantID, EvidenceID: entry.EvidenceID, CommandDigest: entry.CommandDigest, SpaceID: spaceID, ActorID: entry.ActorID, Capability: entry.Capability, Purpose: entry.Purpose, Stage: entry.Stage, IssuedAt: entry.IssuedAt, ExpiresAt: entry.ExpiresAt, TTL: time.Duration(entry.TTLNanoseconds), SpaceRevision: entry.SpaceRevision}
 }
 
-func reservationBindingDigest(spaceID coretypes.SpaceID, actorID, capability, purpose, stage, commandDigest string, ttl time.Duration, requiredRoles []string) string {
+func reservationBindingDigest(spaceID coretypes.SpaceID, actorID, capability, purpose, stage, commandDigest string, ttl time.Duration, requiredRoles []string, requiresExistingCapability bool) string {
 	parts := []string{string(spaceID), actorID, capability, purpose, stage, commandDigest, strconv.FormatInt(int64(ttl), 10)}
-	// Preserve the v1 digest for existing membership-only reservation evidence.
+	// Preserve the legacy digest for existing membership-only reservation evidence.
 	// Role-aware reservations carry one extra canonical role-set component.
 	if len(requiredRoles) > 0 {
 		parts = append(parts, strings.Join(requiredRoles, ","))
+	}
+	if requiresExistingCapability {
+		parts = append(parts, "require-existing-capability")
 	}
 	return digest(strings.Join(parts, "\x00"))
 }
@@ -293,7 +317,7 @@ func validateEvidenceIntegrity(spaceID coretypes.SpaceID, evidence dbo4spaceus.C
 	if evidence.ID != evidence.Data.CommandDigest {
 		return errors.New("capability reservation evidence key does not match command digest")
 	}
-	want := reservationBindingDigest(spaceID, evidence.Data.ActorID, evidence.Data.Capability, evidence.Data.Purpose, evidence.Data.Stage, evidence.Data.CommandDigest, time.Duration(evidence.Data.TTLNanoseconds), evidence.Data.RequiredRoles)
+	want := reservationBindingDigest(spaceID, evidence.Data.ActorID, evidence.Data.Capability, evidence.Data.Purpose, evidence.Data.Stage, evidence.Data.CommandDigest, time.Duration(evidence.Data.TTLNanoseconds), evidence.Data.RequiredRoles, evidence.Data.RequiresExistingCapability)
 	if evidence.Data.BindingDigest != want {
 		return errors.New("capability reservation evidence binding digest is invalid")
 	}

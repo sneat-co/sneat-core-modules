@@ -28,11 +28,15 @@ type CapabilityReservationDbo struct {
 	// RequiredRoles is empty for the legacy membership-only capability
 	// reservation. A non-empty, sorted set is a role-aware reservation whose
 	// current role membership must be rechecked by the authority service.
-	RequiredRoles  []string  `json:"requiredRoles,omitempty" firestore:"requiredRoles,omitempty"`
-	IssuedAt       time.Time `json:"issuedAt" firestore:"issuedAt"`
-	ExpiresAt      time.Time `json:"expiresAt" firestore:"expiresAt"`
-	TTLNanoseconds int64     `json:"ttlNanoseconds" firestore:"ttlNanoseconds"`
-	SpaceRevision  int       `json:"spaceRevision" firestore:"spaceRevision"`
+	RequiredRoles []string `json:"requiredRoles,omitempty" firestore:"requiredRoles,omitempty"`
+	// RequiresExistingCapability distinguishes reservations which must never
+	// enable a missing Space module. It is omitted for legacy evidence, whose
+	// original enable-on-reserve behavior and binding digest remain unchanged.
+	RequiresExistingCapability bool      `json:"requiresExistingCapability,omitempty" firestore:"requiresExistingCapability,omitempty"`
+	IssuedAt                   time.Time `json:"issuedAt" firestore:"issuedAt"`
+	ExpiresAt                  time.Time `json:"expiresAt" firestore:"expiresAt"`
+	TTLNanoseconds             int64     `json:"ttlNanoseconds" firestore:"ttlNanoseconds"`
+	SpaceRevision              int       `json:"spaceRevision" firestore:"spaceRevision"`
 }
 
 // Validate rejects incomplete durable authority evidence. Expired evidence is
