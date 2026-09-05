@@ -6,6 +6,7 @@ import (
 
 	"github.com/sneat-co/sneat-core-modules/auth/token4auth"
 	"github.com/sneat-co/sneat-core-modules/common4all"
+	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/strongo/logus"
 	"github.com/strongo/strongoapp"
@@ -34,9 +35,7 @@ func AuthOnlyWithUser(handler AuthHandlerWithUser) strongoapp.HttpHandlerWithCon
 			return
 		}
 
-		//user, err := dal4userus.GetUserByID(ctx, nil, userID)
-		var user dbo4userus.UserEntry
-		var err error
+		user, err := dal4userus.GetUserByID(ctx, nil, userID)
 
 		if common4all.HasError(ctx, w, err, dbo4userus.UsersCollection, userID, http.StatusInternalServerError) {
 			return
@@ -47,7 +46,11 @@ func AuthOnlyWithUser(handler AuthHandlerWithUser) strongoapp.HttpHandlerWithCon
 
 func OptionalAuth(handler AuthHandler) strongoapp.HttpHandlerWithContext {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-		authInfo, _, _ := token4auth.Authenticate(w, r, false)
+		authInfo, _, err := token4auth.Authenticate(w, r, false)
+		if err != nil {
+			logus.Warningf(ctx, "Failed optional authentication: %v", err)
+			return
+		}
 		if authInfo.UserID == "" {
 			logus.Debugf(ctx, "OptionalAuth(), anonymous")
 		} else {
