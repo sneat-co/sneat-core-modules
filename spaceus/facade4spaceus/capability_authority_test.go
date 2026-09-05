@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -61,6 +62,10 @@ func TestCapabilityAuthority_ReservesAtomicallyAndIdempotently(t *testing.T) {
 	require.Equal(t, first.EvidenceID, evidence.Data.EvidenceID)
 	require.Equal(t, first.ID, evidence.Data.GrantID)
 	require.NotContains(t, evidence.Data.CommandDigest, request.CommandID)
+	require.False(t, evidence.Data.RequiresExistingCapability)
+	evidenceJSON, err := json.Marshal(evidence.Data)
+	require.NoError(t, err)
+	require.NotContains(t, string(evidenceJSON), "requiresExistingCapability", "legacy evidence must retain its serialized shape")
 
 	for name, mutate := range map[string]func(*contract4spaceus.ReserveCapabilityRequest){
 		"capability": func(r *contract4spaceus.ReserveCapabilityRequest) { r.Capability = "other-games" },
@@ -459,6 +464,170 @@ func TestCapabilityAuthority_RoleCapabilityRejectsMissingOrUnknownRolePolicy(t *
 	}
 }
 
+func TestCapabilityAuthority_ReserveExistingCapabilityRequiresEnabledModuleWithoutWrites(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("group_existing_missing")
+		actorID = "member_1"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeGroup, dbmodels.StatusActive, actorID)
+	before := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), before.Record))
+
+	request := capabilityRequest(spaceID)
+	authority := NewCapabilityAuthority()
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), actorID)
+	_, err := authority.ReserveExistingCapability(ctx, request)
+	require.ErrorIs(t, err, facade.ErrUnauthorized)
+
+	after := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), after.Record))
+	require.Equal(t, before.Data, after.Data, "refusal must not mutate the Space")
+	evidence := dbo4spaceus.NewCapabilityReservationEntry(spaceID, digest(request.CommandID))
+	require.Error(t, db.Get(context.Background(), evidence.Record))
+	require.False(t, evidence.Record.Exists(), "refusal must not persist evidence")
+}
+
+func TestCapabilityAuthority_ReserveExistingCapabilityRejectsNonMember(t *testing.T) {
+	const spaceID = coretypes.SpaceID("group_existing_nonmember")
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeGroup, dbmodels.StatusActive, "member_1")
+	setSpaceModules(t, db, spaceID, "games")
+	request := capabilityRequest(spaceID)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), "other_user")
+	_, err := NewCapabilityAuthority().ReserveExistingCapability(ctx, request)
+	require.ErrorIs(t, err, facade.ErrUnauthorized)
+	evidence := dbo4spaceus.NewCapabilityReservationEntry(spaceID, digest(request.CommandID))
+	require.Error(t, db.Get(context.Background(), evidence.Record))
+}
+
+func TestCapabilityAuthority_ReserveExistingCapabilityIsIdempotentAndModeBound(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("group_existing_enabled")
+		actorID = "member_1"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeGroup, dbmodels.StatusActive, actorID)
+	setSpaceModules(t, db, spaceID, "games")
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), actorID)
+	authority := NewCapabilityAuthority()
+	request := capabilityRequest(spaceID)
+
+	first, err := authority.ReserveExistingCapability(ctx, request)
+	require.NoError(t, err)
+	second, err := authority.ReserveExistingCapability(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, first, second)
+	require.NoError(t, authority.ValidateReservation(facade.WithSneatDB(context.Background(), db), first))
+
+	space := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), space.Record))
+	require.Equal(t, []string{"games"}, space.Data.Modules)
+	evidence := dbo4spaceus.NewCapabilityReservationEntry(spaceID, first.CommandDigest)
+	require.NoError(t, db.Get(context.Background(), evidence.Record))
+	require.True(t, evidence.Data.RequiresExistingCapability)
+
+	_, err = authority.Reserve(ctx, request)
+	require.ErrorIs(t, err, ErrCapabilityReservationConflict, "a command cannot replay under different module-presence semantics")
+}
+
+func TestCapabilityAuthority_ReserveExistingCapabilityDoesNotReenableAfterRevocation(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("group_existing_revoked")
+		actorID = "member_1"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeGroup, dbmodels.StatusActive, actorID)
+	setSpaceModules(t, db, spaceID, "games")
+	clock := time.Date(2026, time.September, 5, 9, 0, 0, 0, time.UTC)
+	authority := NewCapabilityAuthority()
+	authority.now = func() time.Time { return clock }
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), actorID)
+	request := capabilityRequest(spaceID)
+	first, err := authority.ReserveExistingCapability(ctx, request)
+	require.NoError(t, err)
+
+	setSpaceModules(t, db, spaceID)
+	clock = first.ExpiresAt
+	_, err = authority.ReserveExistingCapability(ctx, request)
+	require.ErrorIs(t, err, facade.ErrUnauthorized)
+
+	space := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), space.Record))
+	require.Empty(t, space.Data.Modules)
+	evidence := dbo4spaceus.NewCapabilityReservationEntry(spaceID, first.CommandDigest)
+	require.NoError(t, db.Get(context.Background(), evidence.Record))
+	require.Equal(t, first.ID, evidence.Data.GrantID, "failed retry must not renew evidence")
+}
+
+func TestCapabilityAuthority_ReserveExistingRoleCapabilityRequiresCurrentRole(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("group_existing_role")
+		actorID = "member_1"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeGroup, dbmodels.StatusActive, actorID)
+	setSpaceModules(t, db, spaceID, "games")
+	space := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), space.Record))
+	user := newUserForRename(actorID, space, const4contactus.SpaceMemberRoleMember)
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, user.Record)
+	}))
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), actorID)
+	authority := NewCapabilityAuthority()
+	request := contract4spaceus.ReserveRoleCapabilityRequest{
+		ReserveCapabilityRequest: capabilityRequest(spaceID),
+		RequiredRoles:            []string{const4contactus.SpaceMemberRoleAdmin},
+	}
+	_, err := authority.ReserveExistingRoleCapability(ctx, request)
+	require.ErrorIs(t, err, facade.ErrUnauthorized)
+
+	request.RequiredRoles = []string{const4contactus.SpaceMemberRoleMember}
+	reservation, err := authority.ReserveExistingRoleCapability(ctx, request)
+	require.NoError(t, err)
+	require.NoError(t, authority.ValidateReservation(facade.WithSneatDB(context.Background(), db), reservation))
+}
+
+func TestCapabilityAuthority_ConcurrentExistingReservationAndModuleRemovalNeverReenables(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("group_existing_concurrent")
+		actorID = "member_1"
+	)
+	for i := 0; i < 20; i++ {
+		db := sneatcoretesting.NewMemoryDB()
+		insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeGroup, dbmodels.StatusActive, actorID)
+		setSpaceModules(t, db, spaceID, "games")
+		authority := NewCapabilityAuthority()
+		ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), actorID)
+		request := capabilityRequest(spaceID)
+		request.CommandID = fmt.Sprintf("bootstrap_%d", i)
+
+		start := make(chan struct{})
+		reserved := make(chan error, 1)
+		removed := make(chan error, 1)
+		go func() {
+			<-start
+			_, err := authority.ReserveExistingCapability(ctx, request)
+			reserved <- err
+		}()
+		go func() {
+			<-start
+			removed <- db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Update(txCtx, dbo4spaceus.NewSpaceKey(spaceID), []update.Update{update.ByFieldName("modules", []string{})})
+			})
+		}()
+		close(start)
+		require.NoError(t, <-removed)
+		if err := <-reserved; err != nil {
+			require.ErrorIs(t, err, facade.ErrUnauthorized)
+		}
+		space := dbo4spaceus.NewSpaceEntry(spaceID)
+		require.NoError(t, db.Get(context.Background(), space.Record))
+		require.Empty(t, space.Data.Modules, "reservation must not restore a concurrently removed module")
+	}
+}
+
 func capabilityRequest(spaceID coretypes.SpaceID) contract4spaceus.ReserveCapabilityRequest {
 	return contract4spaceus.ReserveCapabilityRequest{
 		SpaceID: spaceID, Capability: "games", Purpose: "reference-bootstrap", Stage: "prepare", CommandID: "bootstrap_1",
@@ -483,5 +652,12 @@ func insertCapabilityMember(t *testing.T, db dal.DB, spaceID coretypes.SpaceID, 
 	space.Data.UserIDs = append(space.Data.UserIDs, memberID)
 	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Update(ctx, space.Key, []update.Update{update.ByFieldName("userIDs", space.Data.UserIDs)})
+	}))
+}
+
+func setSpaceModules(t *testing.T, db dal.DB, spaceID coretypes.SpaceID, modules ...string) {
+	t.Helper()
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, dbo4spaceus.NewSpaceKey(spaceID), []update.Update{update.ByFieldName("modules", modules)})
 	}))
 }

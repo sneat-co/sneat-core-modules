@@ -85,6 +85,25 @@ type RoleCapabilityAuthority interface {
 	ReserveRoleCapability(ctx facade.ContextWithUser, request ReserveRoleCapabilityRequest) (Reservation, error)
 }
 
+// ExistingCapabilityAuthority reserves authority only when the capability is
+// already enabled on the Space. Unlike CapabilityAuthority.Reserve, it never
+// enables a missing capability as a side effect. Use this for operations whose
+// authority must disappear when a Space module is disabled.
+type ExistingCapabilityAuthority interface {
+	CapabilityAuthority
+
+	ReserveExistingCapability(ctx facade.ContextWithUser, request ReserveCapabilityRequest) (Reservation, error)
+}
+
+// ExistingRoleCapabilityAuthority combines require-existing capability
+// semantics with the standard Space-role requirement.
+type ExistingRoleCapabilityAuthority interface {
+	RoleCapabilityAuthority
+	ExistingCapabilityAuthority
+
+	ReserveExistingRoleCapability(ctx facade.ContextWithUser, request ReserveRoleCapabilityRequest) (Reservation, error)
+}
+
 // TransactionalReservationValidator is the optional transaction-bound half of
 // the capability-authority contract. A trusted extension DAL adapter uses it
 // after it has opened the transaction that will commit its own record. This
