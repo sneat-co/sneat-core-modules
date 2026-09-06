@@ -18,8 +18,8 @@ require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
-	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.8
-	github.com/sneat-co/sneat-go-core v0.67.9
+	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.9
+	github.com/sneat-co/sneat-go-core v0.68.0
 	github.com/sneat-co/sneat-translations v0.10.5
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/delaying v0.2.6

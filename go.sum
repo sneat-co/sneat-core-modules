@@ -108,8 +108,12 @@ github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7 h1:xoIK0ctDddBMnc74
 github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7/go.mod h1:YARuvh7BUWHNhzDq2OM5tzR2RiCcN2D7sapiKyCel/M=
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.8 h1:3K5YSRoy1fNyN4snyFYfIeHiU95m1ej83xaP65YtnVc=
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.8/go.mod h1:XVBZyG6/VU80XR5MTH8k4z3ItX00IyMDpvUOOcUhts4=
+github.com/sneat-co/sneat-ext-contracts/contactus v0.12.9 h1:07WRakFI7Ca/HwAwMTCGFnk5CKjwZ63hb07lL/S0xCk=
+github.com/sneat-co/sneat-ext-contracts/contactus v0.12.9/go.mod h1:XVBZyG6/VU80XR5MTH8k4z3ItX00IyMDpvUOOcUhts4=
 github.com/sneat-co/sneat-go-core v0.67.9 h1:Q4x0HOp7mrYOEde8GgFq+bPC4e93xJyPdGGGwBEnbmk=
 github.com/sneat-co/sneat-go-core v0.67.9/go.mod h1:yaR/uL4FFwJi03rAfjV1Usuro6Mblxnk9W4yDvj7gZ0=
+github.com/sneat-co/sneat-go-core v0.68.0 h1:n94hYJxl3XPFdmjpar1bx7UsQyCQluCpjYWQL5K1x8o=
+github.com/sneat-co/sneat-go-core v0.68.0/go.mod h1:GPwMYQudxpBkeOn5ccCXobsMKRsd6EADNfxFez1/oO8=
 github.com/sneat-co/sneat-translations v0.10.5 h1:xk0OWTBCPrge3YId7ABTPTzvCzoywuanmIwlwU8Oxic=
 github.com/sneat-co/sneat-translations v0.10.5/go.mod h1:8d5RllSAaYG1C212J0FXN9KEmt2Oc9wqNOCeJhNN0kk=
 github.com/spiffe/go-spiffe/v2 v2.7.0 h1:uXe1MflJoHw58wAUvxVlcM7WpKtijWG7I1UidcGh6g4=
