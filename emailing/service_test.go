@@ -157,6 +157,16 @@ func TestService_SendEmail_ProviderError(t *testing.T) {
 	}
 }
 
+func TestUninitializedEmailClientProvider_ReturnsError(t *testing.T) {
+	client, err := uninitializedEmailClientProvider(context.Background())
+	if client != nil {
+		t.Fatalf("uninitialized email client = %T, want nil", client)
+	}
+	if !errors.Is(err, ErrEmailClientNotInitialized) {
+		t.Fatalf("uninitialized provider error = %v, want %v", err, ErrEmailClientNotInitialized)
+	}
+}
+
 func TestCreateEmailRecordAndQueueForSending_DBProviderError(t *testing.T) {
 	t.Parallel()
 
