@@ -13,8 +13,8 @@ require (
 	firebase.google.com/go/v4 v4.21.0
 	github.com/bots-go-framework/bots-fw-store v0.14.1
 	github.com/crediterra/money v0.4.0
-	github.com/dal-go/dalgo v0.79.3
-	github.com/dal-go/dalgo2firestore v0.10.16
+	github.com/dal-go/dalgo v0.79.4
+	github.com/dal-go/dalgo2firestore v0.10.17
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
@@ -90,7 +90,7 @@ require (
 )
 
 require (
-	github.com/RoaringBitmap/roaring/v2 v2.26.0 // indirect
+	github.com/RoaringBitmap/roaring/v2 v2.27.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
 	github.com/dal-go/record v0.1.3
