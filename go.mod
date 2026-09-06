@@ -25,7 +25,7 @@ require (
 	github.com/strongo/delaying v0.2.6
 	github.com/strongo/i18n v0.8.20
 	github.com/strongo/logus v0.4.3
-	github.com/strongo/random v0.0.1
+	github.com/strongo/random v0.0.2
 	github.com/strongo/slice v0.3.10
 	github.com/strongo/strongoapp v0.31.58
 	github.com/strongo/validation v0.0.13

@@ -2,6 +2,7 @@ package emailing
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 type EmailClientProvider func(context.Context) (emails.Client, error)
 
 // DelaySendEmailFunc queues a persisted email for asynchronous delivery.
-type DelaySendEmailFunc func(context.Context, int64) error
+type DelaySendEmailFunc func(context.Context, string) error
 
 // Service provides email operations with explicit dependencies.
 type Service struct {
@@ -80,6 +81,8 @@ func serviceFromContext(ctx context.Context) (*Service, error) {
 
 type emailClientProviderContextKey struct{}
 
+var ErrEmailClientNotInitialized = errors.New("email client is not initialized")
+
 var (
 	defaultEmailClientProviderMu sync.RWMutex
 	defaultEmailClientProvider   EmailClientProvider = uninitializedEmailClientProvider
@@ -130,5 +133,5 @@ func SetDefaultEmailClientProvider(provider EmailClientProvider) {
 }
 
 func uninitializedEmailClientProvider(context.Context) (emails.Client, error) {
-	panic("GetEmailClient is not initialized")
+	return nil, ErrEmailClientNotInitialized
 }

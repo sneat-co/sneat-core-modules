@@ -11,18 +11,18 @@ import (
 const EmailKind = "EmailAddress"
 
 type Email struct {
-	dalrecord.WithID[int64]
+	dalrecord.WithID[string]
 	Data *EmailData
 }
 
-func NewEmailKey(id int64) *dalrecord.Key {
-	if id == 0 {
-		return dalrecord.NewIncompleteKey(EmailKind, reflect.Int64, nil)
+func NewEmailKey(id string) *dalrecord.Key {
+	if id == "" {
+		return dalrecord.NewIncompleteKey(EmailKind, reflect.String, nil)
 	}
 	return dalrecord.NewKeyWithID(EmailKind, id)
 }
 
-func NewEmail(id int64, data *EmailData) Email {
+func NewEmail(id string, data *EmailData) Email {
 	key := NewEmailKey(id)
 	if data == nil {
 		data = new(EmailData)
