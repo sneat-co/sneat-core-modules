@@ -17,13 +17,19 @@ import (
 
 const SendEmailTaskCode = "send-email"
 
-func DelaySendEmail(ctx context.Context, id int64) error {
-	return delayEmail.EnqueueWork(ctx, delaying.With(queues.QueueEmails, SendEmailTaskCode, 0), id)
+var ErrDelaySendEmailNotInitialized = errors.New("emailing delay scheduler is not initialized")
+
+func DelaySendEmail(ctx context.Context, id string) error {
+	delayer := delayEmail
+	if delayer == nil {
+		return ErrDelaySendEmailNotInitialized
+	}
+	return delayer.EnqueueWork(ctx, delaying.With(queues.QueueEmails, SendEmailTaskCode, 0), id)
 }
 
 var ErrEmailIsInWrongStatus = errors.New("email is already sending or sent")
 
-func delayedSendEmail(ctx context.Context, id int64) (err error) {
+func delayedSendEmail(ctx context.Context, id string) (err error) {
 	service, err := serviceFromContext(ctx)
 	if err != nil {
 		return err
@@ -31,7 +37,7 @@ func delayedSendEmail(ctx context.Context, id int64) (err error) {
 	return service.delayedSendEmail(ctx, id)
 }
 
-func (s *Service) delayedSendEmail(ctx context.Context, id int64) (err error) {
+func (s *Service) delayedSendEmail(ctx context.Context, id string) (err error) {
 	logus.Debugf(ctx, "delayedSendEmail(%v)", id)
 
 	var email models4auth.Email

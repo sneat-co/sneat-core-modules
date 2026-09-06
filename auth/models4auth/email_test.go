@@ -8,7 +8,7 @@ import (
 
 func TestNewEmail(t *testing.T) {
 	type args struct {
-		id   int64
+		id   string
 		data *EmailData
 	}
 	tests := []struct {
@@ -18,7 +18,7 @@ func TestNewEmail(t *testing.T) {
 		{
 			name: "empty",
 			args: args{
-				id: 0,
+				id: "",
 				data: &EmailData{
 					From:     "me@example.com",
 					To:       "stranger@example.com",
