@@ -3,7 +3,9 @@ package common4all
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"strings"
 
 	"github.com/dal-go/record"
 	"github.com/pquerna/ffjson/ffjson"
@@ -12,14 +14,21 @@ import (
 )
 
 func GetEnvironment(r *http.Request) string {
-	switch r.Host {
+	host := strings.ToLower(strings.TrimSuffix(r.Host, "."))
+	if hostname, _, err := net.SplitHostPort(host); err == nil {
+		host = hostname
+	}
+	host = strings.Trim(host, "[]")
+	switch host {
 	case "api.sneat.ws":
 		return "prod"
 	case "localhost", "local-api.sneat.ws":
 		return strongoapp.LocalHostEnv
-	default:
-		panic("Unknown host: " + r.Host)
 	}
+	if strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback() {
+		return strongoapp.LocalHostEnv
+	}
+	panic("Unknown host: " + r.Host)
 }
 
 func GetStrID(ctx context.Context, w http.ResponseWriter, r *http.Request, idParamName string) string {
