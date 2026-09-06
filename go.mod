@@ -14,7 +14,7 @@ require (
 	github.com/bots-go-framework/bots-fw-store v0.14.1
 	github.com/crediterra/money v0.4.0
 	github.com/dal-go/dalgo v0.79.3
-	github.com/dal-go/dalgo2firestore v0.10.15
+	github.com/dal-go/dalgo2firestore v0.10.16
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
@@ -27,11 +27,11 @@ require (
 	github.com/strongo/logus v0.4.3
 	github.com/strongo/random v0.0.1
 	github.com/strongo/slice v0.3.10
-	github.com/strongo/strongoapp v0.31.57
+	github.com/strongo/strongoapp v0.31.58
 	github.com/strongo/validation v0.0.13
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.56.0
-	google.golang.org/api v0.295.0
+	google.golang.org/api v0.297.0
 )
 
 require (
