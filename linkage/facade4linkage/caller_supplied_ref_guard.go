@@ -79,6 +79,11 @@ func ValidateCallerSuppliedItemRef(spaceID coretypes.SpaceID, ref dbo4linkage.It
 				" which this path cannot authorize",
 			facade.ErrForbidden, ref.ItemID)
 	}
+	if ref.SubPath != "" {
+		return fmt.Errorf(
+			"%w: related item ref %q names an embedded subpath; caller-supplied paths require an owner resolver",
+			facade.ErrForbidden, ref.ID())
+	}
 	return nil
 }
 
@@ -87,9 +92,13 @@ func ValidateCallerSuppliedItemRef(spaceID coretypes.SpaceID, ref dbo4linkage.It
 // whole request body in one call. See that function for the rule and for the
 // layer this must be called from.
 func ValidateCallerSuppliedRelatedRefs(spaceID coretypes.SpaceID, related dbo4linkage.RelatedModules) error {
+	model := dbo4linkage.WithRelated{Related: related}
+	if err := model.ValidateRelated(nil); err != nil {
+		return err
+	}
 	for moduleID, collections := range related {
 		for collectionID, items := range collections {
-			for itemID := range items {
+			for itemID, item := range items {
 				ref := dbo4linkage.ItemRef{
 					ExtID:      coretypes.ExtID(moduleID),
 					Collection: collectionID,
@@ -97,6 +106,16 @@ func ValidateCallerSuppliedRelatedRefs(spaceID coretypes.SpaceID, related dbo4li
 				}
 				if err := ValidateCallerSuppliedItemRef(spaceID, ref); err != nil {
 					return fmt.Errorf("related.%s.%s.%s: %w", moduleID, collectionID, itemID, err)
+				}
+				if item == nil {
+					return fmt.Errorf("related.%s.%s.%s: nil related item", moduleID, collectionID, itemID)
+				}
+				for subPath := range item.SubPaths {
+					childRef := ref
+					childRef.SubPath = subPath
+					if err := ValidateCallerSuppliedItemRef(spaceID, childRef); err != nil {
+						return fmt.Errorf("related.%s.%s.%s.subPaths[%s]: %w", moduleID, collectionID, itemID, subPath, err)
+					}
 				}
 			}
 		}

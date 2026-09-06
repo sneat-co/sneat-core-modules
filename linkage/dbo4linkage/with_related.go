@@ -66,8 +66,19 @@ func GetRelatedItemByRef(relatedModules RelatedModules, itemRef ItemRef, createI
 		return nil
 	}
 	relatedItem, exists := relatedItems[itemRef.ItemID]
-	if exists {
-		return relatedItem
+	if exists && relatedItem != nil {
+		if itemRef.SubPath == "" {
+			return relatedItem
+		}
+		child := relatedItem.SubPaths[itemRef.SubPath]
+		if child == nil && createIfMissing {
+			if relatedItem.SubPaths == nil {
+				relatedItem.SubPaths = make(map[string]*RelatedItem)
+			}
+			child = NewRelatedItem()
+			relatedItem.SubPaths[itemRef.SubPath] = child
+		}
+		return child
 	}
 	if createIfMissing {
 		relatedItem = NewRelatedItem()
@@ -83,12 +94,21 @@ func GetRelatedItemByRef(relatedModules RelatedModules, itemRef ItemRef, createI
 			relatedModules = make(RelatedModules, 1)
 		}
 		relatedModules[string(itemRef.ExtID)] = relatedCollections
+		if itemRef.SubPath != "" {
+			child := NewRelatedItem()
+			relatedItem.SubPaths = map[string]*RelatedItem{itemRef.SubPath: child}
+			return child
+		}
 		return relatedItem
 	}
 	return nil
 }
 
 type RelatedItem struct {
+	// SubPaths identifies independently related embedded entities by canonical stable selectors.
+	// Children cannot contain further SubPaths: each key is relative to the physical document.
+	SubPaths map[string]*RelatedItem `json:"subPaths,omitempty" firestore:"subPaths,omitempty"`
+
 	//Keys []RelatedItemKey `json:"keys" firestore:"keys"` // TODO: document why we need multiple keys, provide a use case
 
 	Note string `json:"note,omitempty" firestore:"note,omitempty"`
@@ -112,6 +132,23 @@ func NewRelatedItem() *RelatedItem {
 }
 
 func (v *RelatedItem) Validate() error {
+	if v == nil {
+		return fmt.Errorf("nil related item")
+	}
+	for path, child := range v.SubPaths {
+		if path == "" {
+			return fmt.Errorf("empty related subpath")
+		}
+		if _, err := coretypes.ParseItemSubPath(path); err != nil {
+			return err
+		}
+		if child == nil || len(child.SubPaths) != 0 {
+			return fmt.Errorf("invalid nested relationship at %q", path)
+		}
+		if err := child.Validate(); err != nil {
+			return err
+		}
+	}
 	if err := v.validateRelationships(v.RolesOfItem); err != nil {
 		return validation.NewErrBadRecordFieldValue("rolesOfItem", err.Error())
 	}
@@ -125,6 +162,9 @@ func (*RelatedItem) validateRelationships(related RelationshipRoles) error {
 	for relationshipID, relationshipDetails := range related {
 		if strings.TrimSpace(relationshipID) == "" {
 			return validation.NewValidationError("relationship key is empty string")
+		}
+		if relationshipDetails == nil {
+			return fmt.Errorf("nil relationship role")
 		}
 		if err := relationshipDetails.Validate(); err != nil {
 			return validation.NewErrBadRecordFieldValue(relationshipID, err.Error())
@@ -204,6 +244,21 @@ func (v *WithRelated) validateWithSpaceID(spaceID coretypes.SpaceID) error {
 // RemoveRelatedItem removes all relationships to a given item
 // TODO(help-wanted): needs 100% code coverage by tests
 func (v *WithRelated) RemoveRelatedItem(ref ItemRef) (updates []update.Update) {
+	if parent := GetRelatedItemByRef(v.Related, documentRef(ref), false); parent != nil {
+		if ref.SubPath != "" {
+			if parent.SubPaths[ref.SubPath] == nil {
+				return nil
+			}
+			delete(parent.SubPaths, ref.SubPath)
+			if len(parent.SubPaths) != 0 || len(parent.RolesOfItem) != 0 || len(parent.RolesToItem) != 0 || parent.Note != "" {
+				return relatedParentUpdate(ref, parent)
+			}
+			ref.SubPath = ""
+		} else if len(parent.SubPaths) != 0 {
+			parent.RolesOfItem, parent.RolesToItem, parent.Note = nil, nil, ""
+			return relatedParentUpdate(ref, parent)
+		}
+	}
 	relatedCollections := v.Related[string(ref.ExtID)]
 	if relatedCollections == nil {
 		return
@@ -268,6 +323,11 @@ func (v *WithRelated) ValidateRelated(validateID func(itemKey ItemRef) error) er
 						err.Error())
 				}
 				if validateID != nil {
+					for path := range relatedItem.SubPaths {
+						if err := validateID(ItemRef{ExtID: coretypes.ExtID(extID), Collection: collectionID, ItemID: itemID, SubPath: path}); err != nil {
+							return err
+						}
+					}
 					if err := validateID(ItemRef{
 						ExtID:      coretypes.ExtID(extID),
 						Collection: collectionID,
@@ -456,6 +516,9 @@ func (v *WithRelated) processRelatedCommand(
 		return nil, err
 	}
 
+	if command.ItemRef.SubPath != "" {
+		return v.processSubPathCommand(now, userID, command, includeOppositeRoles)
+	}
 	if command.Remove != nil {
 		updates = append(updates, v.removeRolesFromRelatedItemWithOppositeRoles(command.ItemRef, *command.Remove, includeOppositeRoles)...)
 	}

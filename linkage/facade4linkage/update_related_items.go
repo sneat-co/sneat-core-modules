@@ -61,6 +61,31 @@ func updateItemWithLatestRelationshipsFromRelatedItem(
 	}
 
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+		if itemRef.SubPath != "" {
+			resolver, resolveErr := relatedSubPathResolverFromContext(ctx)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			roles := make([]string, 0, len(itemRelationshipInRelatedItem.RolesToItem))
+			for roleID := range itemRelationshipInRelatedItem.RolesToItem {
+				roles = append(roles, roleID)
+			}
+			updates, planErr := resolver.PlanRelatedSubPathUpdate(ctx, tx, RelatedSubPathUpdateRequest{
+				ActorUserID: userID, SpaceID: spaceID, ObjectRef: relatedItemRef, RelatedItemRef: itemRef,
+				ReciprocalCommand: dbo4linkage.RelationshipItemRolesCommand{ItemRef: relatedItemRef, Add: &dbo4linkage.RolesCommand{RolesOfItem: roles}},
+			})
+			if planErr != nil {
+				return planErr
+			}
+			for _, planned := range updates {
+				if len(planned.Updates) > 0 {
+					if err := tx.Update(ctx, planned.Record.Key(), planned.Updates); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
 
 		key := dbo4spaceus.NewSpaceModuleItemKeyFromItemRef(spaceID, itemRef)
 		// The record id must match the document id used to build the key (the
