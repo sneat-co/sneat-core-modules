@@ -131,11 +131,10 @@ func (s *Service) createOrReuseInviteToContact(
 	ctx = s.context(ctx)
 
 	// created tracks whether a NEW personal invite was created in the transaction
-	// below (vs. an existing active invite being reused). The invite email is sent
-	// AFTER the transaction commits (see below) only for a newly created invite —
-	// the send was moved out of the transaction because the converged notificator
-	// EmailSender queues via its own Firestore transaction, which cannot be nested
-	// inside this contactus transaction (notifications-convergence Phase 4).
+	// below (vs. an existing active invite being reused). Notification delivery
+	// happens AFTER the transaction commits because the host EmailSender persists
+	// the queued email in its own transaction, which cannot be nested inside this
+	// contactus transaction (notifications-convergence Phase 4).
 	var created bool
 
 	err = s.contactusAccess.RunContactTx(ctx, request.ContactRequest,
@@ -224,15 +223,17 @@ func (s *Service) createOrReuseInviteToContact(
 		return
 	}
 
-	// Send the invite email AFTER the transaction commits (only for a newly
-	// created invite that requested sending). Routed through the injectable
+	// Send the invite notification AFTER the transaction commits. A reused invite
+	// with no queue receipt represents a previous delivery attempt that did not
+	// complete, so resubmitting the same request retries delivery without creating
+	// another contact or invite. Routed through the injectable
 	// SendInviteEmail port so production (sneat-go) delivers via the converged,
-	// queued notificator EmailSender (queue + retry) instead of a bare synchronous
-	// send. The invite record is already persisted at this point, so a send/enqueue
-	// failure surfaces as an error to the caller but does not roll back the invite
-	// (the queued pipeline retries delivery) — a deliberate improvement over the
-	// previous inline-in-transaction synchronous send.
-	if request.Send && created {
+	// queued notificator EmailSender instead of a bare synchronous send. This is
+	// at-least-once recovery: if enqueue succeeds but persisting its queue receipt
+	// in MessageID fails, a later resubmit can enqueue a duplicate because the
+	// delivery port has no idempotency key. The persisted invite remains reusable
+	// and claimable.
+	if request.Send && (created || response.Invite.Data.MessageID == "") {
 		var messageID string
 		// Route by the invite's channel: SMS invites go through the injectable
 		// SendInviteSms port (converged notificator SMS ChannelSender in prod);

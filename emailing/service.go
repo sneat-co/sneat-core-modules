@@ -14,7 +14,7 @@ import (
 type EmailClientProvider func(context.Context) (emails.Client, error)
 
 // DelaySendEmailFunc queues a persisted email for asynchronous delivery.
-type DelaySendEmailFunc func(context.Context, int64) error
+type DelaySendEmailFunc func(context.Context, string) error
 
 // Service provides email operations with explicit dependencies.
 type Service struct {

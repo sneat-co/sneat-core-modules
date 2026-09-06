@@ -31,7 +31,7 @@ func TestInitDelaying_RegistersContextBoundaryHandler(t *testing.T) {
 	if registeredKey != SendEmailTaskCode {
 		t.Fatalf("registered key = %q, want %q", registeredKey, SendEmailTaskCode)
 	}
-	handler, ok := registeredImplementation.(func(context.Context, int64) error)
+	handler, ok := registeredImplementation.(func(context.Context, string) error)
 	if !ok {
 		t.Fatalf("registered implementation has type %T", registeredImplementation)
 	}
@@ -39,7 +39,7 @@ func TestInitDelaying_RegistersContextBoundaryHandler(t *testing.T) {
 	ctx := facade.WithSneatDBProvider(context.Background(), func(context.Context) (dal.DB, error) {
 		return nil, wantErr
 	})
-	if err := handler(ctx, 1); !errors.Is(err, wantErr) {
+	if err := handler(ctx, "email-id"); !errors.Is(err, wantErr) {
 		t.Fatalf("handler error = %v, want %v", err, wantErr)
 	}
 }

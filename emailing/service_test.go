@@ -8,28 +8,13 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/models4auth"
 	"github.com/sneat-co/sneat-core-modules/common4all"
 	"github.com/sneat-co/sneat-go-core/emails"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
-
-type testEmailDAL struct{}
-
-func (testEmailDAL) InsertEmail(ctx context.Context, tx dal.ReadwriteTransaction, data *models4auth.EmailData) (models4auth.Email, error) {
-	email := models4auth.NewEmail(1, data)
-	return email, tx.Insert(ctx, email.Record)
-}
-
-func (testEmailDAL) UpdateEmail(ctx context.Context, tx dal.ReadwriteTransaction, email models4auth.Email) error {
-	return tx.Set(ctx, email.Record)
-}
-
-func (testEmailDAL) GetEmailByID(ctx context.Context, tx dal.ReadSession, id int64) (models4auth.Email, error) {
-	email := models4auth.NewEmail(id, nil)
-	return email, tx.Get(ctx, email.Record)
-}
 
 type testSent string
 
@@ -69,13 +54,28 @@ func validEmailData(to string) *models4auth.EmailData {
 func installTestEmailDAL(t *testing.T) {
 	t.Helper()
 	previous := common4all.Email
-	common4all.Email = testEmailDAL{}
+	common4all.Email = common4all.NewEmailDal()
 	t.Cleanup(func() {
 		common4all.Email = previous
 	})
 }
 
-func TestService_CreateEmail_ParallelDBIsolation(t *testing.T) {
+type failAfterInsertEmailDAL struct {
+	common4all.EmailDal
+	err        error
+	insertedID string
+}
+
+func (d *failAfterInsertEmailDAL) InsertEmail(ctx context.Context, tx dal.ReadwriteTransaction, data *models4auth.EmailData) (models4auth.Email, error) {
+	email, err := d.EmailDal.InsertEmail(ctx, tx, data)
+	if err != nil {
+		return email, err
+	}
+	d.insertedID = email.ID
+	return email, d.err
+}
+
+func TestService_CreateEmail_GeneratedIDIsVisibleToSchedulerAfterCommit(t *testing.T) {
 	installTestEmailDAL(t)
 
 	for _, recipient := range []string{"one@example.com", "two@example.com"} {
@@ -84,16 +84,17 @@ func TestService_CreateEmail_ParallelDBIsolation(t *testing.T) {
 			t.Parallel()
 
 			db := sneatcoretesting.NewMemoryDB()
-			var delayedID int64
+			var delayedID string
 			service := NewService(
 				db,
 				func(context.Context) (emails.Client, error) {
 					t.Fatal("email client provider should not be called while queueing")
 					return nil, nil
 				},
-				WithDelaySendEmail(func(_ context.Context, id int64) error {
+				WithDelaySendEmail(func(ctx context.Context, id string) error {
 					delayedID = id
-					return nil
+					stored := models4auth.NewEmail(id, nil)
+					return db.Get(ctx, stored.Record)
 				}),
 			)
 
@@ -101,8 +102,8 @@ func TestService_CreateEmail_ParallelDBIsolation(t *testing.T) {
 			if err != nil {
 				t.Fatalf("CreateEmailRecordAndQueueForSending: %v", err)
 			}
-			if id != 1 || delayedID != id {
-				t.Fatalf("id=%d delayedID=%d, want both 1", id, delayedID)
+			if id == "" || delayedID != id {
+				t.Fatalf("id=%q delayedID=%q, want the same generated string ID", id, delayedID)
 			}
 
 			stored := models4auth.NewEmail(id, nil)
@@ -169,35 +170,110 @@ func TestCreateEmailRecordAndQueueForSending_DBProviderError(t *testing.T) {
 	}
 }
 
-func TestService_DelayedSendUsesInjectedClientAndClock(t *testing.T) {
+func TestService_InsertTransactionErrorNeverEnqueuesOrCommits(t *testing.T) {
+	wantErr := errors.New("insert transaction callback failed")
+	dalWithFailure := &failAfterInsertEmailDAL{
+		EmailDal: common4all.NewEmailDal(),
+		err:      wantErr,
+	}
+	previous := common4all.Email
+	common4all.Email = dalWithFailure
+	t.Cleanup(func() { common4all.Email = previous })
+
+	db := sneatcoretesting.NewMemoryDB()
+	enqueued := false
+	service := NewService(
+		db,
+		func(context.Context) (emails.Client, error) { return &recordingEmailClient{}, nil },
+		WithDelaySendEmail(func(context.Context, string) error {
+			enqueued = true
+			return nil
+		}),
+	)
+	_, err := service.CreateEmailRecordAndQueueForSending(context.Background(), validEmailData("rollback@example.com"))
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("CreateEmailRecordAndQueueForSending error = %v, want %v", err, wantErr)
+	}
+	if enqueued {
+		t.Fatal("failed transaction enqueued an email")
+	}
+	if dalWithFailure.insertedID == "" {
+		t.Fatal("test did not reach generated-ID insertion")
+	}
+	rolledBack := models4auth.NewEmail(dalWithFailure.insertedID, nil)
+	if err := db.Get(context.Background(), rolledBack.Record); !record.IsNotFound(err) {
+		t.Fatalf("rolled-back email lookup error = %v, want not found", err)
+	}
+}
+
+func TestService_EnqueueFailureLeavesQueuedRecord(t *testing.T) {
+	installTestEmailDAL(t)
+
+	wantErr := errors.New("queue unavailable")
+	db := sneatcoretesting.NewMemoryDB()
+	service := NewService(
+		db,
+		func(context.Context) (emails.Client, error) { return &recordingEmailClient{}, nil },
+		WithDelaySendEmail(func(context.Context, string) error { return wantErr }),
+	)
+	id, err := service.CreateEmailRecordAndQueueForSending(context.Background(), validEmailData("queued@example.com"))
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("CreateEmailRecordAndQueueForSending error = %v, want %v", err, wantErr)
+	}
+	if id == "" {
+		t.Fatal("enqueue failure lost the committed email ID")
+	}
+	stored := models4auth.NewEmail(id, nil)
+	if err := db.Get(context.Background(), stored.Record); err != nil {
+		t.Fatalf("load queued email after enqueue failure: %v", err)
+	}
+	if stored.Data.Status != "queued" {
+		t.Fatalf("status after enqueue failure = %q, want queued", stored.Data.Status)
+	}
+}
+
+func TestService_GeneratedStringIDFlowsThroughDelayedSendLifecycle(t *testing.T) {
 	installTestEmailDAL(t)
 
 	ctx := context.Background()
 	db := sneatcoretesting.NewMemoryDB()
 	queued := validEmailData("recipient@example.com")
-	queued.Status = "queued"
-	if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		_, err := common4all.Email.InsertEmail(ctx, tx, queued)
-		return err
-	}); err != nil {
-		t.Fatalf("seed queued email: %v", err)
-	}
 
 	client := &recordingEmailClient{}
 	sentAt := time.Date(2026, time.July, 20, 12, 30, 0, 0, time.UTC)
+	var delayedID string
 	service := NewService(
 		db,
 		func(context.Context) (emails.Client, error) { return client, nil },
+		WithDelaySendEmail(func(_ context.Context, id string) error {
+			delayedID = id
+			return nil
+		}),
 		WithNow(func() time.Time { return sentAt }),
 	)
-	if err := service.delayedSendEmail(ctx, 1); err != nil {
+	id, err := service.CreateEmailRecordAndQueueForSending(ctx, queued)
+	if err != nil {
+		t.Fatalf("CreateEmailRecordAndQueueForSending: %v", err)
+	}
+	if id == "" || delayedID != id {
+		t.Fatalf("id=%q delayedID=%q, want the same generated string ID", id, delayedID)
+	}
+	stored := models4auth.NewEmail(id, nil)
+	if err := db.Get(ctx, stored.Record); err != nil {
+		t.Fatalf("load queued email: %v", err)
+	}
+	if stored.Data.Status != "queued" {
+		t.Fatalf("status before delayed send = %q, want queued", stored.Data.Status)
+	}
+
+	if err := service.delayedSendEmail(ctx, id); err != nil {
 		t.Fatalf("delayedSendEmail: %v", err)
 	}
 
 	if sent := client.sentEmails(); len(sent) != 1 || sent[0].To[0] != queued.To {
 		t.Fatalf("sent emails = %+v", sent)
 	}
-	stored := models4auth.NewEmail(1, nil)
+	stored = models4auth.NewEmail(id, nil)
 	if err := db.Get(ctx, stored.Record); err != nil {
 		t.Fatalf("load sent email: %v", err)
 	}
