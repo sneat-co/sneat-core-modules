@@ -17,8 +17,14 @@ import (
 
 const SendEmailTaskCode = "send-email"
 
+var ErrDelaySendEmailNotInitialized = errors.New("emailing delay scheduler is not initialized")
+
 func DelaySendEmail(ctx context.Context, id string) error {
-	return delayEmail.EnqueueWork(ctx, delaying.With(queues.QueueEmails, SendEmailTaskCode, 0), id)
+	delayer := delayEmail
+	if delayer == nil {
+		return ErrDelaySendEmailNotInitialized
+	}
+	return delayer.EnqueueWork(ctx, delaying.With(queues.QueueEmails, SendEmailTaskCode, 0), id)
 }
 
 var ErrEmailIsInWrongStatus = errors.New("email is already sending or sent")

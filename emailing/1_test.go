@@ -43,3 +43,14 @@ func TestInitDelaying_RegistersContextBoundaryHandler(t *testing.T) {
 		t.Fatalf("handler error = %v, want %v", err, wantErr)
 	}
 }
+
+func TestDelaySendEmail_UnregisteredSchedulerReturnsError(t *testing.T) {
+	previous := delayEmail
+	delayEmail = nil
+	t.Cleanup(func() { delayEmail = previous })
+
+	err := DelaySendEmail(context.Background(), "email-id")
+	if !errors.Is(err, ErrDelaySendEmailNotInitialized) {
+		t.Fatalf("DelaySendEmail error = %v, want %v", err, ErrDelaySendEmailNotInitialized)
+	}
+}
