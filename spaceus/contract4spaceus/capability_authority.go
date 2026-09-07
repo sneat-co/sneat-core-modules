@@ -130,6 +130,28 @@ type TransactionalReservationValidator interface {
 	) error
 }
 
+// PreparedRoleCapabilityActivation is a capability-marker mutation planned
+// from the same DALgo transaction snapshot as the owning domain command.
+// Apply must be called only after the owning extension has completed all of
+// its authorization checks and reads in that transaction.
+type PreparedRoleCapabilityActivation interface {
+	Apply(ctx context.Context, tx dal.ReadwriteTransaction) error
+}
+
+// TransactionalRoleCapabilityActivator lets an owning extension explicitly
+// enable its Space capability as part of an authorized domain mutation. It is
+// intentionally separate from passive reads and from pre-committed
+// reservations: a rejected domain command must not leave a capability marker
+// behind.
+type TransactionalRoleCapabilityActivator interface {
+	PlanRoleCapabilityActivationInTransaction(
+		ctx facade.ContextWithUser,
+		tx dal.ReadwriteTransaction,
+		request ReserveRoleCapabilityRequest,
+		observedAt time.Time,
+	) (PreparedRoleCapabilityActivation, error)
+}
+
 // This contract proves only current ordinary-space membership plus a generic
 // capability marker. It is not an official-association, organiser-role, or
 // competition-trust authority; products requiring those rules must use their

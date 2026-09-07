@@ -488,6 +488,81 @@ func TestCapabilityAuthority_ReserveExistingCapabilityRequiresEnabledModuleWitho
 	require.False(t, evidence.Record.Exists(), "refusal must not persist evidence")
 }
 
+func TestCapabilityAuthority_PlanRoleCapabilityActivationIsAtomicWithOwningWrite(t *testing.T) {
+	const spaceID = coretypes.SpaceID("family_atomic_activation")
+	const actorID = "owner_atomic"
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeFamily, dbmodels.StatusActive, actorID)
+	space := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), space.Record))
+	user := newUserForRename(actorID, space, const4contactus.SpaceMemberRoleOwner)
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, user.Record)
+	}))
+
+	authority := NewCapabilityAuthority()
+	ctx := facade.NewContextWithUserID(context.Background(), actorID)
+	request := contract4spaceus.ReserveRoleCapabilityRequest{
+		ReserveCapabilityRequest: capabilityRequest(spaceID),
+		RequiredRoles:            []string{const4contactus.SpaceMemberRoleOwner},
+	}
+	now := time.Date(2026, time.September, 7, 6, 0, 0, 0, time.UTC)
+
+	require.Error(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		plan, err := authority.PlanRoleCapabilityActivationInTransaction(ctx, tx, request, now)
+		require.NoError(t, err)
+		require.NoError(t, plan.Apply(txCtx, tx))
+		return errors.New("owning domain command rejected")
+	}))
+	loaded := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), loaded.Record))
+	require.NotContains(t, loaded.Data.Modules, request.Capability)
+
+	var wrongTxPlan contract4spaceus.PreparedRoleCapabilityActivation
+	require.Error(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		var err error
+		wrongTxPlan, err = authority.PlanRoleCapabilityActivationInTransaction(ctx, tx, request, now)
+		require.NoError(t, err)
+		return errors.New("retain plan without committing")
+	}))
+	require.ErrorContains(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return wrongTxPlan.Apply(txCtx, tx)
+	}), "transaction that prepared it")
+
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		plan, err := authority.PlanRoleCapabilityActivationInTransaction(ctx, tx, request, now)
+		if err != nil {
+			return err
+		}
+		return plan.Apply(txCtx, tx)
+	}))
+	require.NoError(t, db.Get(context.Background(), loaded.Record))
+	require.Contains(t, loaded.Data.Modules, request.Capability)
+
+	require.ErrorContains(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		plan, err := authority.PlanRoleCapabilityActivationInTransaction(ctx, tx, request, now)
+		if err != nil {
+			return err
+		}
+		if err = plan.Apply(txCtx, tx); err != nil {
+			return err
+		}
+		return plan.Apply(txCtx, tx)
+	}), "already been applied")
+}
+
+type nonComparableCapabilityTx struct {
+	dal.ReadwriteTransaction
+	marker []byte
+}
+
+func TestSameCapabilityActivationTransactionRejectsNestedNonComparableAdapters(t *testing.T) {
+	tx := nonComparableCapabilityTx{marker: []byte{1}}
+	require.NotPanics(t, func() {
+		require.False(t, sameCapabilityActivationTransaction(tx, tx))
+	})
+}
+
 func TestCapabilityAuthority_ReserveExistingCapabilityRejectsNonMember(t *testing.T) {
 	const spaceID = coretypes.SpaceID("group_existing_nonmember")
 	db := sneatcoretesting.NewMemoryDB()
