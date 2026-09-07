@@ -1,11 +1,39 @@
 package common4all
 
 import (
+	"context"
+	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/strongo/strongoapp"
 )
+
+func TestJsonToResponsePreservesValidatedAccessControlOrigin(t *testing.T) {
+	const origin = "https://localhost:4222"
+	response := httptest.NewRecorder()
+	response.Header().Set("Access-Control-Allow-Origin", origin)
+
+	JsonToResponse(context.Background(), response, map[string]string{"status": "ok"})
+
+	if got, want := response.Header().Values("Access-Control-Allow-Origin"), []string{origin}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Access-Control-Allow-Origin values = %q, want %q", got, want)
+	}
+	if got := response.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("Content-Type = %q, want application/json", got)
+	}
+}
+
+func TestMarkResponseAsJsonDefaultsAccessControlOriginForStandaloneHandler(t *testing.T) {
+	header := make(http.Header)
+
+	MarkResponseAsJson(header)
+
+	if got, want := header.Values("Access-Control-Allow-Origin"), []string{"*"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Access-Control-Allow-Origin values = %q, want %q", got, want)
+	}
+}
 
 func TestGetEnvironment(t *testing.T) {
 	tests := []struct {

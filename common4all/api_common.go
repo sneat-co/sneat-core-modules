@@ -71,8 +71,8 @@ func JsonToResponse(ctx context.Context, w http.ResponseWriter, v any) {
 	header := w.Header()
 	if buffer, err := ffjson.Marshal(v); err != nil {
 		logus.Errorf(ctx, err.Error())
+		setDefaultAccessControlAllowOrigin(header)
 		w.WriteHeader(http.StatusInternalServerError)
-		header.Add("Access-Control-Allow-Origin", "*")
 		logus.Debugf(ctx, "w.Header(): %v", header)
 		_, _ = w.Write([]byte(err.Error()))
 	} else {
@@ -100,6 +100,16 @@ func ErrorAsJson(ctx context.Context, w http.ResponseWriter, status int, err err
 }
 
 func MarkResponseAsJson(header http.Header) {
-	header.Add("Content-Type", "application/json")
-	header.Add("Access-Control-Allow-Origin", "*")
+	header.Set("Content-Type", "application/json")
+	// The HTTP host validates the request Origin and sets the exact permitted
+	// value before invoking an extension handler. Preserve that decision: a
+	// second wildcard value makes browsers reject an otherwise successful
+	// response. Standalone users of this legacy helper retain its prior default.
+	setDefaultAccessControlAllowOrigin(header)
+}
+
+func setDefaultAccessControlAllowOrigin(header http.Header) {
+	if header.Get("Access-Control-Allow-Origin") == "" {
+		header.Set("Access-Control-Allow-Origin", "*")
+	}
 }
