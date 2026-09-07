@@ -7,9 +7,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -58,6 +60,53 @@ var _ contract4spaceus.CapabilityAuthority = (*CapabilityAuthority)(nil)
 var _ contract4spaceus.RoleCapabilityAuthority = (*CapabilityAuthority)(nil)
 var _ contract4spaceus.ExistingRoleCapabilityAuthority = (*CapabilityAuthority)(nil)
 var _ contract4spaceus.TransactionalReservationValidator = (*CapabilityAuthority)(nil)
+var _ contract4spaceus.TransactionalRoleCapabilityActivator = (*CapabilityAuthority)(nil)
+
+type preparedRoleCapabilityActivation struct {
+	space      dbo4spaceus.SpaceEntry
+	modules    []string
+	observedAt time.Time
+	changed    bool
+	tx         dal.ReadwriteTransaction
+	mu         sync.Mutex
+	applied    bool
+}
+
+func (p *preparedRoleCapabilityActivation) Apply(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	if tx == nil || p.space.Data == nil || p.observedAt.IsZero() {
+		return errors.New("prepared capability activation is invalid")
+	}
+	if !sameCapabilityActivationTransaction(p.tx, tx) {
+		return errors.New("prepared capability activation must be applied to the transaction that prepared it")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.applied {
+		return errors.New("prepared capability activation has already been applied")
+	}
+	p.applied = true
+	if !p.changed {
+		return nil
+	}
+	p.space.Data.Modules = append([]string(nil), p.modules...)
+	if err := p.space.Data.Validate(); err != nil {
+		return fmt.Errorf("space record is invalid before capability activation: %w", err)
+	}
+	p.space.Data.Version++
+	return tx.Update(ctx, p.space.Key, []update.Update{
+		update.ByFieldName("modules", p.modules),
+		update.ByFieldName("v", p.space.Data.Version),
+		update.ByFieldName("timestamp", p.observedAt),
+	})
+}
+
+func sameCapabilityActivationTransaction(left, right dal.ReadwriteTransaction) bool {
+	if left == nil || right == nil {
+		return false
+	}
+	lv, rv := reflect.ValueOf(left), reflect.ValueOf(right)
+	return lv.Type() == rv.Type() && lv.Comparable() && rv.Comparable() && lv.Interface() == rv.Interface()
+}
 
 // NewCapabilityAuthority returns the production implementation. It uses the
 // DALgo transaction worker already used for space mutations; no external
@@ -67,6 +116,47 @@ func NewCapabilityAuthority() *CapabilityAuthority {
 		now:   time.Now,
 		newID: newOpaqueReservationID,
 	}
+}
+
+// PlanRoleCapabilityActivationInTransaction plans an explicit capability
+// activation without writing. The caller can therefore finish its own domain
+// reads and authorization checks before applying this marker and its domain
+// mutation atomically.
+func (a *CapabilityAuthority) PlanRoleCapabilityActivationInTransaction(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, request contract4spaceus.ReserveRoleCapabilityRequest, observedAt time.Time) (contract4spaceus.PreparedRoleCapabilityActivation, error) {
+	actorID, err := authenticatedActorID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if tx == nil {
+		return nil, errors.New("capability activation transaction is nil")
+	}
+	if observedAt.IsZero() {
+		return nil, errors.New("capability activation time is required")
+	}
+	if err = validateCapabilityRequest(request.ReserveCapabilityRequest); err != nil {
+		return nil, err
+	}
+	requiredRoles, err := normalizedRequiredRoles(request.RequiredRoles)
+	if err != nil {
+		return nil, err
+	}
+	space := dbo4spaceus.NewSpaceEntry(request.SpaceID)
+	actor := dbo4userus.NewUserEntry(actorID)
+	if err = tx.GetMulti(ctx, []dalrecord.Record{space.Record, actor.Record}); err != nil {
+		return nil, err
+	}
+	if err = validateOrdinarySpace(space.Data); err != nil {
+		return nil, err
+	}
+	if err = validateCurrentRoles(request.SpaceID, space.Data, actor.Data, actorID, requiredRoles); err != nil {
+		return nil, err
+	}
+	modules := append([]string(nil), space.Data.Modules...)
+	changed := !slices.Contains(modules, request.Capability)
+	if changed {
+		modules = append(modules, request.Capability)
+	}
+	return &preparedRoleCapabilityActivation{space: space, modules: modules, observedAt: observedAt.UTC(), changed: changed, tx: tx}, nil
 }
 
 // Reserve validates current authority and atomically records both the module
