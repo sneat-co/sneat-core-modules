@@ -25,6 +25,12 @@ func UpdateRelatedItemTx(
 	err error,
 ) {
 	relatedItemRef := command.ItemRef
+	if err = objectRef.Validate(); err != nil {
+		return nil, fmt.Errorf("objectRef is invalid: %w", err)
+	}
+	if err = command.Validate(); err != nil {
+		return nil, fmt.Errorf("relationship command is invalid: %w", err)
+	}
 	if objectRef == relatedItemRef {
 		return nil, fmt.Errorf("objectRef and command.ItemRef are the same: %+v", objectRef)
 	}
@@ -38,6 +44,22 @@ func UpdateRelatedItemTx(
 	spaceless, err := classifyRelatedItemRef(spaceID, relatedItemRef)
 	if err != nil {
 		return nil, err
+	}
+
+	if relatedItemRef.SubPath != "" {
+		if spaceless {
+			return nil, fmt.Errorf("embedded related item must be bound to the authorized Space")
+		}
+		resolver, resolveErr := relatedSubPathResolverFromContext(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+		reciprocal := reverseRelationshipCommand(objectRef, command)
+		return resolver.PlanRelatedSubPathUpdate(ctx, tx, RelatedSubPathUpdateRequest{
+			Now: now, ActorUserID: userID, SpaceID: spaceID,
+			ObjectRef: objectRef, RelatedItemRef: relatedItemRef,
+			ReciprocalCommand: reciprocal,
+		})
 	}
 
 	// The record id must match the document id used to build the key (the bare
@@ -67,21 +89,7 @@ func UpdateRelatedItemTx(
 
 	var result SetRelatedResult
 
-	relatedItemCommand := dbo4linkage.RelationshipItemRolesCommand{
-		ItemRef: objectRef,
-	}
-	if command.Add != nil {
-		relatedItemCommand.Add = &dbo4linkage.RolesCommand{
-			RolesOfItem: command.Add.RolesToItem,
-			RolesToItem: command.Add.RolesOfItem,
-		}
-	}
-	if command.Remove != nil {
-		relatedItemCommand.Remove = &dbo4linkage.RolesCommand{
-			RolesOfItem: command.Remove.RolesToItem,
-			RolesToItem: command.Remove.RolesOfItem,
-		}
-	}
+	relatedItemCommand := reverseRelationshipCommand(objectRef, command)
 
 	if result, err = SetRelated(now, userID, spaceID, dbo, relatedItemRef, relatedItemCommand); err != nil {
 		return nil, fmt.Errorf("failed to update related item: %w", err)
@@ -102,4 +110,15 @@ func UpdateRelatedItemTx(
 	//	}
 	//}
 	return recordsUpdates, nil
+}
+
+func reverseRelationshipCommand(objectRef dbo4linkage.ItemRef, command dbo4linkage.RelationshipItemRolesCommand) dbo4linkage.RelationshipItemRolesCommand {
+	reversed := dbo4linkage.RelationshipItemRolesCommand{ItemRef: objectRef}
+	if command.Add != nil {
+		reversed.Add = &dbo4linkage.RolesCommand{RolesOfItem: command.Add.RolesToItem, RolesToItem: command.Add.RolesOfItem}
+	}
+	if command.Remove != nil {
+		reversed.Remove = &dbo4linkage.RolesCommand{RolesOfItem: command.Remove.RolesToItem, RolesToItem: command.Remove.RolesOfItem}
+	}
+	return reversed
 }

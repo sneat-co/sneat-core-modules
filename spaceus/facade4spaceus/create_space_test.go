@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/dalgo/mocks/mock_dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/spaceus/const4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -115,12 +116,19 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 		RegisterContactusSpaceContributor(fakeContributor)
 
 		result, err := CreateSpace(ctxWithUser, dto4spaceus.CreateSpaceRequest{
-			Type:  coretypes.SpaceTypeGroup,
-			Title: "Friday regulars",
+			Type:      coretypes.SpaceTypeGroup,
+			GroupKind: const4spaceus.GroupKindHousemates,
+			Title:     "Friday regulars",
 		})
 		require.NoError(t, err)
 		require.True(t, result.Created)
 		require.Equal(t, coretypes.SpaceType(coretypes.SpaceTypeGroup), result.Space.Data.Type)
+		require.Equal(t, const4spaceus.GroupKindHousemates, result.Space.Data.GroupKind)
+		require.Empty(t, result.Space.Data.Modules, "group kind is metadata and must not enable modules")
+		userBrief := result.User.Data.GetUserSpaceInfoByID(result.Space.ID)
+		require.NotNil(t, userBrief)
+		require.Equal(t, const4spaceus.GroupKindHousemates, userBrief.GroupKind)
+		require.ElementsMatch(t, []string{"member", "creator", "owner", "contributor"}, userBrief.Roles)
 		require.True(t, fakeContributor.called)
 	})
 
@@ -211,6 +219,7 @@ func TestCreateSpaceIsIdempotentByCallerRequestID(t *testing.T) {
 	)
 	request := dto4spaceus.CreateSpaceRequest{
 		Type:      coretypes.SpaceTypeGroup,
+		GroupKind: const4spaceus.GroupKindHousemates,
 		Title:     "United",
 		RequestID: "telegram:chat-1:wizard-2",
 	}
@@ -226,7 +235,10 @@ func TestCreateSpaceIsIdempotentByCallerRequestID(t *testing.T) {
 	require.Equal(t, idempotentSpaceID(userID, request.RequestID), first.Space.ID)
 	require.Equal(t, 1, contributor.callCount)
 	require.Equal(t, []string{userID}, second.Space.Data.UserIDs)
-	require.NotNil(t, second.User.Data.GetUserSpaceInfoByID(second.Space.ID))
+	userBrief := second.User.Data.GetUserSpaceInfoByID(second.Space.ID)
+	require.NotNil(t, userBrief)
+	require.Equal(t, const4spaceus.GroupKindHousemates, second.Space.Data.GroupKind)
+	require.Equal(t, const4spaceus.GroupKindHousemates, userBrief.GroupKind)
 }
 
 func TestCreateSpaceRejectsRequestIDReuseWithDifferentPayload(t *testing.T) {
@@ -257,6 +269,47 @@ func TestCreateSpaceRejectsRequestIDReuseWithDifferentPayload(t *testing.T) {
 	err := validateIdempotentSpaceReplay(request, user, space)
 	require.Error(t, err)
 	require.ErrorIs(t, err, facade.ErrBadRequest)
+}
+
+func TestCreateSpaceRejectsRequestIDReuseWithDifferentGroupKind(t *testing.T) {
+	userData := &dbo4userus.UserDbo{Spaces: map[string]*dbo4userus.UserSpaceBrief{}}
+	user := dbo4userus.NewUserEntryWithDbo("creator-1", userData)
+	request := dto4spaceus.CreateSpaceRequest{
+		Type: coretypes.SpaceTypeGroup, GroupKind: const4spaceus.GroupKindHousemates,
+		Title: "Our home", RequestID: "same-request",
+	}
+	spaceID := idempotentSpaceID(user.ID, request.RequestID)
+	user.Data.SetSpaceBrief(spaceID, &dbo4userus.UserSpaceBrief{
+		SpaceBrief:    dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeGroup, GroupKind: const4spaceus.GroupKindFriends, Title: request.Title, Status: dbmodels.StatusActive},
+		UserContactID: "creator-contact", Roles: []string{"owner"},
+	})
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo([]string{user.ID}))
+	space.Data.Type = coretypes.SpaceTypeGroup
+	space.Data.GroupKind = const4spaceus.GroupKindFriends
+	space.Data.Title = request.Title
+	space.Data.CreatedBy = user.ID
+
+	err := validateIdempotentSpaceReplay(request, user, space)
+	require.ErrorIs(t, err, facade.ErrBadRequest)
+}
+
+func TestCreateSpaceAcceptsLegacyReplayWithoutGroupKind(t *testing.T) {
+	userData := &dbo4userus.UserDbo{Spaces: map[string]*dbo4userus.UserSpaceBrief{}}
+	user := dbo4userus.NewUserEntryWithDbo("creator-1", userData)
+	request := dto4spaceus.CreateSpaceRequest{
+		Type: coretypes.SpaceTypeGroup, Title: "Legacy group", RequestID: "same-request",
+	}
+	spaceID := idempotentSpaceID(user.ID, request.RequestID)
+	user.Data.SetSpaceBrief(spaceID, &dbo4userus.UserSpaceBrief{
+		SpaceBrief:    dbo4spaceus.SpaceBrief{Type: request.Type, Title: request.Title, Status: dbmodels.StatusActive},
+		UserContactID: "creator-contact", Roles: []string{"owner"},
+	})
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo([]string{user.ID}))
+	space.Data.Type = request.Type
+	space.Data.Title = request.Title
+	space.Data.CreatedBy = user.ID
+
+	require.NoError(t, validateIdempotentSpaceReplay(request, user, space))
 }
 
 func Test_getUniqueSpaceID(t *testing.T) {

@@ -85,6 +85,25 @@ type RoleCapabilityAuthority interface {
 	ReserveRoleCapability(ctx facade.ContextWithUser, request ReserveRoleCapabilityRequest) (Reservation, error)
 }
 
+// ExistingCapabilityAuthority reserves authority only when the capability is
+// already enabled on the Space. Unlike CapabilityAuthority.Reserve, it never
+// enables a missing capability as a side effect. Use this for operations whose
+// authority must disappear when a Space module is disabled.
+type ExistingCapabilityAuthority interface {
+	CapabilityAuthority
+
+	ReserveExistingCapability(ctx facade.ContextWithUser, request ReserveCapabilityRequest) (Reservation, error)
+}
+
+// ExistingRoleCapabilityAuthority combines require-existing capability
+// semantics with the standard Space-role requirement.
+type ExistingRoleCapabilityAuthority interface {
+	RoleCapabilityAuthority
+	ExistingCapabilityAuthority
+
+	ReserveExistingRoleCapability(ctx facade.ContextWithUser, request ReserveRoleCapabilityRequest) (Reservation, error)
+}
+
 // TransactionalReservationValidator is the optional transaction-bound half of
 // the capability-authority contract. A trusted extension DAL adapter uses it
 // after it has opened the transaction that will commit its own record. This
@@ -109,6 +128,28 @@ type TransactionalReservationValidator interface {
 		reservation Reservation,
 		observedAt time.Time,
 	) error
+}
+
+// PreparedRoleCapabilityActivation is a capability-marker mutation planned
+// from the same DALgo transaction snapshot as the owning domain command.
+// Apply must be called only after the owning extension has completed all of
+// its authorization checks and reads in that transaction.
+type PreparedRoleCapabilityActivation interface {
+	Apply(ctx context.Context, tx dal.ReadwriteTransaction) error
+}
+
+// TransactionalRoleCapabilityActivator lets an owning extension explicitly
+// enable its Space capability as part of an authorized domain mutation. It is
+// intentionally separate from passive reads and from pre-committed
+// reservations: a rejected domain command must not leave a capability marker
+// behind.
+type TransactionalRoleCapabilityActivator interface {
+	PlanRoleCapabilityActivationInTransaction(
+		ctx facade.ContextWithUser,
+		tx dal.ReadwriteTransaction,
+		request ReserveRoleCapabilityRequest,
+		observedAt time.Time,
+	) (PreparedRoleCapabilityActivation, error)
 }
 
 // This contract proves only current ordinary-space membership plus a generic

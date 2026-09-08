@@ -12,16 +12,16 @@ import (
 	"github.com/strongo/i18n"
 )
 
-func CreateEmailRecordAndQueueForSending(ctx context.Context, emailEntity *models4auth.EmailData) (id int64, err error) {
+func CreateEmailRecordAndQueueForSending(ctx context.Context, emailEntity *models4auth.EmailData) (id string, err error) {
 	service, err := serviceFromContext(ctx)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	return service.CreateEmailRecordAndQueueForSending(ctx, emailEntity)
 }
 
 // CreateEmailRecordAndQueueForSending persists and schedules an email using the service dependencies.
-func (s *Service) CreateEmailRecordAndQueueForSending(ctx context.Context, emailEntity *models4auth.EmailData) (id int64, err error) {
+func (s *Service) CreateEmailRecordAndQueueForSending(ctx context.Context, emailEntity *models4auth.EmailData) (id string, err error) {
 	var email models4auth.Email
 
 	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -30,15 +30,15 @@ func (s *Service) CreateEmailRecordAndQueueForSending(ctx context.Context, email
 			err = fmt.Errorf("%w: Failed to insert EmailAddress record", err)
 			return err
 		}
-		if err = s.delaySendEmail(ctx, email.ID); err != nil {
-			err = fmt.Errorf("%w: Failed to delay sending", err)
-		}
-		return err
+		return nil
 	}); err != nil {
 		return
 	}
+	if err = s.delaySendEmail(ctx, email.ID); err != nil {
+		return email.ID, fmt.Errorf("%w: Failed to delay sending", err)
+	}
 
-	return email.ID, err
+	return email.ID, nil
 }
 
 func GetEmailText(ctx context.Context, translator i18n.SingleLocaleTranslator, templateName string, templateParams any) (string, error) {

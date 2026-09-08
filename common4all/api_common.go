@@ -3,7 +3,9 @@ package common4all
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
+	"strings"
 
 	"github.com/dal-go/record"
 	"github.com/pquerna/ffjson/ffjson"
@@ -12,14 +14,21 @@ import (
 )
 
 func GetEnvironment(r *http.Request) string {
-	switch r.Host {
+	host := strings.ToLower(strings.TrimSuffix(r.Host, "."))
+	if hostname, _, err := net.SplitHostPort(host); err == nil {
+		host = hostname
+	}
+	host = strings.Trim(host, "[]")
+	switch host {
 	case "api.sneat.ws":
 		return "prod"
 	case "localhost", "local-api.sneat.ws":
 		return strongoapp.LocalHostEnv
-	default:
-		panic("Unknown host: " + r.Host)
 	}
+	if strings.HasSuffix(host, ".localhost") || net.ParseIP(host).IsLoopback() {
+		return strongoapp.LocalHostEnv
+	}
+	panic("Unknown host: " + r.Host)
 }
 
 func GetStrID(ctx context.Context, w http.ResponseWriter, r *http.Request, idParamName string) string {
@@ -62,8 +71,8 @@ func JsonToResponse(ctx context.Context, w http.ResponseWriter, v any) {
 	header := w.Header()
 	if buffer, err := ffjson.Marshal(v); err != nil {
 		logus.Errorf(ctx, err.Error())
+		setDefaultAccessControlAllowOrigin(header)
 		w.WriteHeader(http.StatusInternalServerError)
-		header.Add("Access-Control-Allow-Origin", "*")
 		logus.Debugf(ctx, "w.Header(): %v", header)
 		_, _ = w.Write([]byte(err.Error()))
 	} else {
@@ -91,6 +100,16 @@ func ErrorAsJson(ctx context.Context, w http.ResponseWriter, status int, err err
 }
 
 func MarkResponseAsJson(header http.Header) {
-	header.Add("Content-Type", "application/json")
-	header.Add("Access-Control-Allow-Origin", "*")
+	header.Set("Content-Type", "application/json")
+	// The HTTP host validates the request Origin and sets the exact permitted
+	// value before invoking an extension handler. Preserve that decision: a
+	// second wildcard value makes browsers reject an otherwise successful
+	// response. Standalone users of this legacy helper retain its prior default.
+	setDefaultAccessControlAllowOrigin(header)
+}
+
+func setDefaultAccessControlAllowOrigin(header http.Header) {
+	if header.Get("Access-Control-Allow-Origin") == "" {
+		header.Set("Access-Control-Allow-Origin", "*")
+	}
 }

@@ -61,6 +61,31 @@ func updateItemWithLatestRelationshipsFromRelatedItem(
 	}
 
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+		if itemRef.SubPath != "" {
+			resolver, resolveErr := relatedSubPathResolverFromContext(ctx)
+			if resolveErr != nil {
+				return resolveErr
+			}
+			roles := make([]string, 0, len(itemRelationshipInRelatedItem.RolesToItem))
+			for roleID := range itemRelationshipInRelatedItem.RolesToItem {
+				roles = append(roles, roleID)
+			}
+			updates, planErr := resolver.PlanRelatedSubPathUpdate(ctx, tx, RelatedSubPathUpdateRequest{
+				ActorUserID: userID, SpaceID: spaceID, ObjectRef: relatedItemRef, RelatedItemRef: itemRef,
+				ReciprocalCommand: dbo4linkage.RelationshipItemRolesCommand{ItemRef: relatedItemRef, Add: &dbo4linkage.RolesCommand{RolesOfItem: roles}},
+			})
+			if planErr != nil {
+				return planErr
+			}
+			for _, planned := range updates {
+				if len(planned.Updates) > 0 {
+					if err := tx.Update(ctx, planned.Record.Key(), planned.Updates); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
 
 		key := dbo4spaceus.NewSpaceModuleItemKeyFromItemRef(spaceID, itemRef)
 		// The record id must match the document id used to build the key (the
@@ -76,7 +101,19 @@ func updateItemWithLatestRelationshipsFromRelatedItem(
 				return err
 			}
 		}
+		// GetRelatedItemByRef takes item.Data.Related by value: when it is nil,
+		// a newly created entry would live only in an orphaned local map copy
+		// and never persist back onto item.Data.Related. Pre-initialise it here
+		// so the created RelatedItem is actually reachable from the record.
+		if item.Data.Related == nil {
+			item.Data.Related = make(dbo4linkage.RelatedModules, 1)
+		}
 		relatedItem := dbo4linkage.GetRelatedItemByRef(item.Data.Related, relatedItemRef, true)
+		// A freshly created RelatedItem has a nil RolesOfItem map; guard it
+		// before writing into it to avoid "assignment to entry in nil map".
+		if relatedItem.RolesOfItem == nil {
+			relatedItem.RolesOfItem = make(dbo4linkage.RelationshipRoles, len(itemRelationshipInRelatedItem.RolesToItem))
+		}
 
 		// We do not override existing roles in related item, so we do not lose a role in case of race condition
 		for roleID, role := range itemRelationshipInRelatedItem.RolesToItem {

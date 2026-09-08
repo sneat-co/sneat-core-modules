@@ -349,6 +349,7 @@ func TestCreateOrReuseInviteToContact_ResetsCreatedFlagPerRetryAttempt(t *testin
 		func(_ context.Context, rec record.Record) error {
 			invite := rec.Data().(*dbo4invitus.InviteDbo)
 			invite.Status = dbo4invitus.InviteStatusPending
+			invite.MessageID = "email:already-queued"
 			rec.SetError(nil)
 			return nil
 		},
@@ -403,6 +404,173 @@ func TestCreateOrReuseInviteToContact_ResetsCreatedFlagPerRetryAttempt(t *testin
 		"BUG: an invite notification was sent for an invite this attempt did not create -- "+
 			"the 'created' flag leaked across the retried transaction attempt")
 	require.NoError(t, err)
+}
+
+func TestCreateOrReuseInviteToContact_RetriesReusableInviteWithoutMessageReceipt(t *testing.T) {
+	const (
+		spaceID          = coretypes.SpaceID("space1")
+		inviterUserID    = "inviteruser"
+		inviterContactID = "invitercontact"
+		inviteeContactID = "inviteecontact"
+		existingInviteID = "existinginvite1"
+	)
+
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{
+			Type:   coretypes.SpaceTypeGroup,
+			Title:  "Test space",
+			Status: dbmodels.StatusActive,
+		},
+	})
+	session := &fakeRetryingContactSession{
+		space: space,
+		contacts: map[string]*briefs4contactus.ContactBrief{
+			inviterContactID: {Title: "Inviter", WithUserID: dbmodels.WithUserID{UserID: inviterUserID}},
+			inviteeContactID: {Title: "Invitee"},
+		},
+		existingInviteBriefID: existingInviteID,
+	}
+
+	ctrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+	loadCount := 0
+	tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, rec record.Record) error {
+			loadCount++
+			invite := rec.Data().(*dbo4invitus.InviteDbo)
+			invite.Status = dbo4invitus.InviteStatusPending
+			invite.Channel = "email"
+			invite.Address = "invitee@example.com"
+			invite.ToSpaceContactID = string(spaceID) + ":" + inviteeContactID
+			if loadCount == 1 {
+				invite.MessageID = ""
+			} else {
+				invite.MessageID = "email:generated-id"
+			}
+			rec.SetError(nil)
+			return nil
+		},
+	).Times(2)
+
+	ctx := facade.NewContextWithUserID(context.Background(), inviterUserID)
+	db := sneatcoretesting.NewMemoryDB()
+	storedInvite := record.NewRecordWithData(NewInviteKey(existingInviteID), map[string]any{"messageID": ""})
+	if err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, storedInvite)
+	}); err != nil {
+		t.Fatalf("seed persisted invite: %v", err)
+	}
+	var sentInvite InviteToSend
+	sendCount := 0
+	service := NewService(
+		db,
+		WithContactusAccess(&fakeOneShotContactusAccess{tx: tx, session: session}),
+		WithSendInviteEmail(func(_ context.Context, invite InviteToSend) (string, error) {
+			sendCount++
+			sentInvite = invite
+			return "email:generated-id", nil
+		}),
+	)
+	request := InviteContactRequest{
+		ContactRequest: ContactRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+			ContactID:    inviteeContactID,
+		},
+		To: dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{
+			Channel:   "email",
+			Address:   "invitee@example.com",
+			ContactID: inviteeContactID,
+		}},
+		Send: true,
+	}
+
+	response, err := service.CreateOrReuseInviteToContact(ctx, request, func() dbmodels.RemoteClientInfo {
+		return dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}
+	})
+	require.NoError(t, err)
+	require.Equal(t, existingInviteID, response.Invite.ID)
+	require.Equal(t, existingInviteID, sentInvite.InviteID)
+	require.Equal(t, "email:generated-id", response.Invite.Data.MessageID)
+
+	response, err = service.CreateOrReuseInviteToContact(ctx, request, func() dbmodels.RemoteClientInfo {
+		return dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}
+	})
+	require.NoError(t, err)
+	require.Equal(t, existingInviteID, response.Invite.ID)
+	require.Equal(t, 1, sendCount, "a persisted message receipt must suppress repeated enqueue")
+}
+
+func TestCreateOrReuseInviteToContact_ReceiptPersistenceFailureKeepsRetryAtLeastOnce(t *testing.T) {
+	const (
+		spaceID          = coretypes.SpaceID("space1")
+		inviterUserID    = "inviteruser"
+		inviterContactID = "invitercontact"
+		inviteeContactID = "inviteecontact"
+		existingInviteID = "existinginvite1"
+	)
+
+	session := &fakeRetryingContactSession{
+		space: dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
+			SpaceBrief: dbo4spaceus.SpaceBrief{
+				Type:   coretypes.SpaceTypeGroup,
+				Title:  "Test space",
+				Status: dbmodels.StatusActive,
+			},
+		}),
+		contacts: map[string]*briefs4contactus.ContactBrief{
+			inviterContactID: {Title: "Inviter", WithUserID: dbmodels.WithUserID{UserID: inviterUserID}},
+			inviteeContactID: {Title: "Invitee"},
+		},
+		existingInviteBriefID: existingInviteID,
+	}
+
+	ctrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+	tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, rec record.Record) error {
+			invite := rec.Data().(*dbo4invitus.InviteDbo)
+			invite.Status = dbo4invitus.InviteStatusPending
+			invite.Channel = "email"
+			invite.Address = "invitee@example.com"
+			invite.ToSpaceContactID = string(spaceID) + ":" + inviteeContactID
+			invite.MessageID = ""
+			rec.SetError(nil)
+			return nil
+		},
+	).Times(2)
+
+	sendCount := 0
+	service := NewService(
+		sneatcoretesting.NewMemoryDB(), // No invite is seeded, so receipt persistence fails.
+		WithContactusAccess(&fakeOneShotContactusAccess{tx: tx, session: session}),
+		WithSendInviteEmail(func(context.Context, InviteToSend) (string, error) {
+			sendCount++
+			return "email:ambiguous-enqueue", nil
+		}),
+	)
+	ctx := facade.NewContextWithUserID(context.Background(), inviterUserID)
+	request := InviteContactRequest{
+		ContactRequest: ContactRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+			ContactID:    inviteeContactID,
+		},
+		To: dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{
+			Channel:   "email",
+			Address:   "invitee@example.com",
+			ContactID: inviteeContactID,
+		}},
+		Send: true,
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		response, err := service.CreateOrReuseInviteToContact(ctx, request, func() dbmodels.RemoteClientInfo {
+			return dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}
+		})
+		require.ErrorContains(t, err, "failed to persist invite messageID")
+		require.Equal(t, existingInviteID, response.Invite.ID)
+	}
+	require.Equal(t, 2, sendCount,
+		"without a persisted receipt the same invite is retried at least once; an ambiguous enqueue can duplicate delivery")
 }
 
 // fakeOneShotContactusAccess runs the createOrReuseInviteToContact worker

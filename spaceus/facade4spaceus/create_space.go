@@ -110,9 +110,10 @@ func CreateSpaceTxWorker(
 	//}
 	params.Space.Data = &dbo4spaceus.SpaceDbo{
 		SpaceBrief: dbo4spaceus.SpaceBrief{
-			Type:   request.Type,
-			Title:  request.Title,
-			Status: dbmodels.StatusActive,
+			Type:      request.Type,
+			GroupKind: request.GroupKind,
+			Title:     request.Title,
+			Status:    dbmodels.StatusActive,
 		},
 		WithUserIDs: dbmodels.WithUserIDs{
 			UserIDs: []string{params.User.ID},
@@ -236,6 +237,7 @@ func validateIdempotentSpaceReplay(
 	}
 	if space.Data.CreatedBy != user.ID ||
 		space.Data.Type != request.Type ||
+		space.Data.GroupKind != request.GroupKind ||
 		space.Data.Title != request.Title {
 		return fmt.Errorf(
 			"%w: requestID %q was already used for a different space creation request",

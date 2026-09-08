@@ -136,10 +136,23 @@ func ValidateRelatedAndRelatedIDs(withRelated WithRelated, relatedIDs []string) 
 			if !strings.HasPrefix(params[2], "s=") {
 				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("relatedIDs[%d]", i), "3d part of a 3 part ID should start with 's=', got: "+params[0])
 			}
-		case 4: // "m={module}&c={collection}&s={space}&i=item"
+		case 4, 5: // "m={module}&c={collection}&s={space}&i=item"
 			relatedRef, err := NewItemRefFromQueryString(relatedIDValues)
 			if err != nil {
 				return err
+			}
+
+			if len(relatedIDValues) == 5 && relatedRef.SubPath == "" {
+				return fmt.Errorf("missing subpath in related index")
+			}
+			if relatedRef.SubPath != "" {
+				candidate := relatedRef
+				if GetRelatedItemByRef(withRelated.Related, candidate, false) == nil {
+					candidate.ItemID = candidate.DocID()
+					if GetRelatedItemByRef(withRelated.Related, candidate, false) == nil {
+						return fmt.Errorf("related index selects missing subpath %q", relatedRef.SubPath)
+					}
+				}
 			}
 
 			relatedCollections := withRelated.Related[string(relatedRef.ExtID)]
@@ -219,7 +232,7 @@ func UpdateRelatedIDs(
 		//searchIndex = append(searchIndex, "m="+string(moduleID))
 		for collectionID, relatedItems := range relatedCollections {
 			//searchIndex = append(searchIndex, fmt.Sprintf("m=%s&c=%s", moduleID, collectionID))
-			for itemID := range relatedItems {
+			for itemID, relatedItem := range relatedItems {
 				var itemSpaceID string
 				if i := strings.Index(itemID, SpaceItemIDSeparator); i > 0 {
 					itemSpaceID = itemID[i+1:]
@@ -229,6 +242,11 @@ func UpdateRelatedIDs(
 				}
 				v := fmt.Sprintf("m=%s&c=%s&s=%s&i=%s", moduleID, collectionID, itemSpaceID, itemID)
 				searchIndex = append(searchIndex, v)
+				if relatedItem != nil {
+					for path := range relatedItem.SubPaths {
+						searchIndex = append(searchIndex, "p="+url.QueryEscape(path)+"&m="+url.QueryEscape(moduleID)+"&c="+url.QueryEscape(collectionID)+"&s="+url.QueryEscape(itemSpaceID)+"&i="+url.QueryEscape(itemID))
+					}
+				}
 				if itemSpaceID != string(spaceID) && !slices.Contains(spaceIDs, itemSpaceID) {
 					searchIndex = append(searchIndex, fmt.Sprintf("s=%s", itemSpaceID))
 					spaceIDs = append(spaceIDs, itemSpaceID)
