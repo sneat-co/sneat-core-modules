@@ -1,0 +1,14 @@
+// Copyright 2026 Sneat.app
+
+package facade4sso
+
+import "errors"
+
+var (
+	ErrNotFound        = errors.New("SSO record not found")
+	ErrInvalidInput    = errors.New("invalid SSO input")
+	ErrForbidden       = errors.New("SSO operation is forbidden")
+	ErrInvalidFlow     = errors.New("invalid or expired SSO flow")
+	ErrDomainClaimed   = errors.New("SSO domain is already claimed by another space")
+	ErrIdentityClaimed = errors.New("external identity is already linked to another user")
+)
