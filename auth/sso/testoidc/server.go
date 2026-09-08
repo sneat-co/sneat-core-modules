@@ -297,14 +297,14 @@ func (a emulatorAuthenticator) Authenticate(r *http.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	var result struct {
 		Users []struct {
 			LocalID string `json:"localId"`
 		} `json:"users"`
 	}
 	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result) != nil || len(result.Users) != 1 {
-		return "", errors.New("Firebase emulator rejected bearer token")
+		return "", errors.New("firebase emulator rejected bearer token")
 	}
 	return result.Users[0].LocalID, nil
 }
@@ -354,7 +354,7 @@ func (p *provider) discovery(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (p *provider) jwks(w http.ResponseWriter, _ *http.Request) {
-	n := base64.RawURLEncoding.EncodeToString(p.key.PublicKey.N.Bytes())
+	n := base64.RawURLEncoding.EncodeToString(p.key.N.Bytes())
 	e := base64.RawURLEncoding.EncodeToString([]byte{1, 0, 1})
 	writeJSON(w, http.StatusOK, map[string]any{"keys": []map[string]string{{
 		"kty": "RSA", "use": "sig", "kid": "e2e", "alg": "RS256", "n": n, "e": e,

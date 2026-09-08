@@ -74,7 +74,7 @@ type CompositeTrustVerifier struct {
 func (v CompositeTrustVerifier) ValidateConfiguration(config dbo4sso.Config, domain string) error {
 	if _, ok := EntraTenantID(config.Issuer); ok {
 		if v.Entra == nil {
-			return errors.New("Microsoft Entra domain verifier is not configured")
+			return errors.New("microsoft Entra domain verifier is not configured")
 		}
 		return nil
 	}
@@ -87,10 +87,10 @@ func (v CompositeTrustVerifier) ValidateConfiguration(config dbo4sso.Config, dom
 func (v CompositeTrustVerifier) Verify(ctx context.Context, config dbo4sso.Config, identity Identity, domain, clientSecret string) (TrustEvidence, error) {
 	if tenantID, ok := EntraTenantID(config.Issuer); ok {
 		if v.Entra == nil {
-			return TrustEvidence{}, errors.New("Microsoft Entra domain verifier is not configured")
+			return TrustEvidence{}, errors.New("microsoft Entra domain verifier is not configured")
 		}
 		if identity.TenantID == "" || !strings.EqualFold(identity.TenantID, tenantID) {
-			return TrustEvidence{}, errors.New("Microsoft Entra tenant claim does not match configured issuer")
+			return TrustEvidence{}, errors.New("microsoft Entra tenant claim does not match configured issuer")
 		}
 		return v.Entra.Verify(ctx, config, identity, domain, clientSecret)
 	}
@@ -145,19 +145,19 @@ func (v *EntraDomainVerifier) Verify(ctx context.Context, config dbo4sso.Config,
 	if err != nil {
 		return TrustEvidence{}, fmt.Errorf("request Microsoft Graph token: %w", err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
 		return TrustEvidence{}, fmt.Errorf("read Microsoft Graph token response: %w", err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return TrustEvidence{}, fmt.Errorf("Microsoft Graph token request returned HTTP %d", response.StatusCode)
+		return TrustEvidence{}, fmt.Errorf("microsoft Graph token request returned HTTP %d", response.StatusCode)
 	}
 	var tokenResponse struct {
 		AccessToken string `json:"access_token"`
 	}
 	if err = json.Unmarshal(body, &tokenResponse); err != nil || tokenResponse.AccessToken == "" {
-		return TrustEvidence{}, errors.New("Microsoft Graph token response is invalid")
+		return TrustEvidence{}, errors.New("microsoft Graph token response is invalid")
 	}
 	graphURL := strings.TrimRight(v.GraphURL, "/")
 	if graphURL == "" {
@@ -172,9 +172,9 @@ func (v *EntraDomainVerifier) Verify(ctx context.Context, config dbo4sso.Config,
 	if err != nil {
 		return TrustEvidence{}, fmt.Errorf("request Microsoft Graph domain: %w", err)
 	}
-	defer domainResponse.Body.Close()
+	defer func() { _ = domainResponse.Body.Close() }()
 	if domainResponse.StatusCode != http.StatusOK {
-		return TrustEvidence{}, fmt.Errorf("Microsoft Graph domain request returned HTTP %d", domainResponse.StatusCode)
+		return TrustEvidence{}, fmt.Errorf("microsoft Graph domain request returned HTTP %d", domainResponse.StatusCode)
 	}
 	var graphDomain struct {
 		ID         string `json:"id"`
@@ -184,7 +184,7 @@ func (v *EntraDomainVerifier) Verify(ctx context.Context, config dbo4sso.Config,
 		return TrustEvidence{}, fmt.Errorf("decode Microsoft Graph domain: %w", err)
 	}
 	if !graphDomain.IsVerified || !strings.EqualFold(graphDomain.ID, domain) {
-		return TrustEvidence{}, errors.New("Microsoft Entra tenant does not report the claimed domain as verified")
+		return TrustEvidence{}, errors.New("microsoft Entra tenant does not report the claimed domain as verified")
 	}
 	return TrustEvidence{ProviderKind: "entra", TenantID: tenantID, Evidence: "microsoft_graph_verified_domain", EmailTrusted: true}, nil
 }

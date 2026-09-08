@@ -759,7 +759,7 @@ func isLoopbackHost(host string) bool {
 func validateActiveIdentity(config dbo4sso.Config, identity oidc4sso.Identity) error {
 	if config.ProviderKind == "entra" {
 		if config.TenantID == "" || !strings.EqualFold(config.TenantID, identity.TenantID) {
-			return errors.New("Microsoft Entra tenant does not match activated configuration")
+			return errors.New("microsoft Entra tenant does not match activated configuration")
 		}
 	} else if !identity.EmailVerifiedPresent || !identity.EmailVerified {
 		return errors.New("generic OIDC login requires a verified email claim")

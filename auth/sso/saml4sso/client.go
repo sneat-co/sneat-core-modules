@@ -241,7 +241,7 @@ func parseMetadata(metadataXML string) (*saml.EntityDescriptor, error) {
 	if err != nil || metadata == nil || strings.TrimSpace(metadata.EntityID) == "" || len(metadata.IDPSSODescriptors) == 0 {
 		return nil, errors.New("invalid SAML IdP metadata")
 	}
-	if metadata.ValidUntil.IsZero() == false && !metadata.ValidUntil.After(saml.TimeNow()) {
+	if !metadata.ValidUntil.IsZero() && !metadata.ValidUntil.After(saml.TimeNow()) {
 		return nil, errors.New("SAML IdP metadata is expired")
 	}
 	return metadata, nil
