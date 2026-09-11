@@ -16,7 +16,7 @@ require (
 	github.com/crediterra/money v0.4.0
 	github.com/crewjam/saml v0.5.1
 	github.com/dal-go/dalgo v0.80.0
-	github.com/dal-go/dalgo2firestore v0.10.19
+	github.com/dal-go/dalgo2firestore v0.10.20
 	github.com/go-jose/go-jose/v4 v4.1.5
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
@@ -28,7 +28,7 @@ require (
 	github.com/sneat-co/sneat-translations v0.10.6
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/delaying v0.2.6
-	github.com/strongo/i18n v0.8.20
+	github.com/strongo/i18n v0.8.21
 	github.com/strongo/logus v0.4.4
 	github.com/strongo/random v0.0.2
 	github.com/strongo/slice v0.3.10

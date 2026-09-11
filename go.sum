@@ -72,6 +72,8 @@ github.com/dal-go/dalgo2firestore v0.10.18 h1:JAbvmruVUupJJ2MB1lutPvrdFc1s02LCkn
 github.com/dal-go/dalgo2firestore v0.10.18/go.mod h1:Z4gsxL9uI0DByIKm6PZI3jZAD/IX+KHDUTVxeIkXQCc=
 github.com/dal-go/dalgo2firestore v0.10.19 h1:Ti/xfM4lMUeF7y1ATmfSrKQNb1xws1B1b+zL7moEnK4=
 github.com/dal-go/dalgo2firestore v0.10.19/go.mod h1:4+HCJ6fVQRPB7U4J9cY1VQK6UzhqJvdEr7pooQzfnok=
+github.com/dal-go/dalgo2firestore v0.10.20 h1:5kGyD2i23QmHOw7NDA5jdfm/0QUZPn8NoVkoluAlcnI=
+github.com/dal-go/dalgo2firestore v0.10.20/go.mod h1:L5GZ/ZOjaJpzzfrFqt0dTLVHuNYK+jNztb6TZCuZ/EE=
 github.com/dal-go/record v0.1.3 h1:K85k/kSX08lTefMiMmPpC12nmCY2TVJk7+ZyC5PD9XU=
 github.com/dal-go/record v0.1.3/go.mod h1:quwsVJTT0f6y3Mhx+yHpTobY7luX1M6kyO6fdJ/AFYE=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
@@ -174,6 +176,8 @@ github.com/strongo/delaying v0.2.6 h1:7JHbs/T3DdPFqTkY1SucofY+Oyff0uo/5dwxSr3Iva
 github.com/strongo/delaying v0.2.6/go.mod h1:8Oyv0h5T8F3dsxDP86nDou2duPNwPvLIgQBWAv6JM08=
 github.com/strongo/i18n v0.8.20 h1:3mScLMeVP1qfiYyi05u6dFJ3zL3/GCte8ytCV2S+1Dk=
 github.com/strongo/i18n v0.8.20/go.mod h1:7BRe5UVQUIpBaATr/qvSbHVf/gH8iW0hAZSc4WO3maU=
+github.com/strongo/i18n v0.8.21 h1:bQ+olN7DFtxouOgi/ERJ3kQL8F1y97cqaWl5ly4n+F4=
+github.com/strongo/i18n v0.8.21/go.mod h1:7BRe5UVQUIpBaATr/qvSbHVf/gH8iW0hAZSc4WO3maU=
 github.com/strongo/logus v0.4.4 h1:zv0t1tSCE1pHEOpmZnlwKRDb8pfxaCeP/Hk2PCj6swg=
 github.com/strongo/logus v0.4.4/go.mod h1:mVugDWLg/FXFiNAunrt+gvuEJtsSeCgwosU22FV1myY=
 github.com/strongo/random v0.0.2 h1:lnISBL6GM6xkWCJDRZRoOXaOUoytg76IyWkx6CLUHKg=
