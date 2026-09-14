@@ -24,8 +24,8 @@ require (
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.10
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.1
-	github.com/sneat-co/sneat-go-core v0.70.4
-	github.com/sneat-co/sneat-translations v0.10.6
+	github.com/sneat-co/sneat-go-core v0.70.5
+	github.com/sneat-co/sneat-translations v0.10.8
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/delaying v0.2.6
 	github.com/strongo/i18n v0.8.21
@@ -103,6 +103,6 @@ require (
 	github.com/dal-go/record v0.1.3
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
-	github.com/strongo/analytics v0.2.8 // indirect
+	github.com/strongo/analytics v0.2.9 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
 )
