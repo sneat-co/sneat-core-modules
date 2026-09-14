@@ -78,6 +78,8 @@ github.com/dal-go/dalgo2firestore v0.10.19 h1:Ti/xfM4lMUeF7y1ATmfSrKQNb1xws1B1b+
 github.com/dal-go/dalgo2firestore v0.10.19/go.mod h1:4+HCJ6fVQRPB7U4J9cY1VQK6UzhqJvdEr7pooQzfnok=
 github.com/dal-go/dalgo2firestore v0.10.20 h1:5kGyD2i23QmHOw7NDA5jdfm/0QUZPn8NoVkoluAlcnI=
 github.com/dal-go/dalgo2firestore v0.10.20/go.mod h1:L5GZ/ZOjaJpzzfrFqt0dTLVHuNYK+jNztb6TZCuZ/EE=
+github.com/dal-go/dalgo2firestore v0.10.21 h1:vG+8hYMEBmB46HbzIPjIqWAtKXiLcQmAU1riWXxuCJk=
+github.com/dal-go/dalgo2firestore v0.10.21/go.mod h1:Wy3ko6My8+oQpels6KGLdQi38vkYlnUyOTstky7P0LU=
 github.com/dal-go/record v0.1.3 h1:K85k/kSX08lTefMiMmPpC12nmCY2TVJk7+ZyC5PD9XU=
 github.com/dal-go/record v0.1.3/go.mod h1:quwsVJTT0f6y3Mhx+yHpTobY7luX1M6kyO6fdJ/AFYE=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=

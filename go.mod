@@ -16,7 +16,7 @@ require (
 	github.com/crediterra/money v0.4.0
 	github.com/crewjam/saml v0.5.1
 	github.com/dal-go/dalgo v0.80.4
-	github.com/dal-go/dalgo2firestore v0.10.20
+	github.com/dal-go/dalgo2firestore v0.10.21
 	github.com/go-jose/go-jose/v4 v4.1.5
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
