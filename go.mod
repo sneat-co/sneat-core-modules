@@ -15,8 +15,8 @@ require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/crediterra/money v0.4.0
 	github.com/crewjam/saml v0.5.1
-	github.com/dal-go/dalgo v0.80.4
-	github.com/dal-go/dalgo2firestore v0.10.21
+	github.com/dal-go/dalgo v0.80.5
+	github.com/dal-go/dalgo2firestore v0.10.22
 	github.com/go-jose/go-jose/v4 v4.1.5
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
@@ -37,7 +37,7 @@ require (
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.57.0
 	golang.org/x/oauth2 v0.37.0
-	google.golang.org/api v0.297.0
+	google.golang.org/api v0.298.0
 )
 
 require (
@@ -97,7 +97,7 @@ require (
 )
 
 require (
-	github.com/RoaringBitmap/roaring/v2 v2.27.0 // indirect
+	github.com/RoaringBitmap/roaring/v2 v2.28.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
 	github.com/dal-go/record v0.1.3
