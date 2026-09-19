@@ -1,0 +1,379 @@
+// Copyright 2026 Sneat.app
+
+// Package api4oauth exposes the shared OAuth device and PKCE protocol.
+package api4oauth
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/sneat-co/sneat-core-modules/auth/oauth/const4oauth"
+	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
+	"github.com/sneat-co/sneat-core-modules/auth/oauth/facade4oauth"
+	"github.com/sneat-co/sneat-go-core/extension"
+)
+
+const maxRequestBytes = 32 * 1024
+
+type Handler struct {
+	service *facade4oauth.Service
+	mux     *http.ServeMux
+	web     FirebaseWebConfig
+}
+
+type FirebaseWebConfig struct {
+	APIKey            string `json:"apiKey"`
+	AuthDomain        string `json:"authDomain"`
+	ProjectID         string `json:"projectId"`
+	AppID             string `json:"appId"`
+	MessagingSenderID string `json:"messagingSenderId"`
+}
+
+func (v FirebaseWebConfig) Validate() error {
+	if v.ProjectID != "sneat-eur3-1" || v.AuthDomain != "auth.sneat.co" ||
+		strings.TrimSpace(v.APIKey) == "" || strings.TrimSpace(v.AppID) == "" || strings.TrimSpace(v.MessagingSenderID) == "" {
+		return errors.New("OAuth Firebase web configuration must identify the shared Sneat project and auth host")
+	}
+	return nil
+}
+
+func NewHandler(service *facade4oauth.Service, web FirebaseWebConfig) (*Handler, error) {
+	if service == nil {
+		return nil, errors.New("OAuth HTTP service is required")
+	}
+	if err := web.Validate(); err != nil {
+		return nil, err
+	}
+	h := &Handler{service: service, mux: http.NewServeMux(), web: web}
+	h.mux.HandleFunc("GET /oauth/firebase-config", h.firebaseConfig)
+	h.mux.HandleFunc("POST /oauth/device/code", h.deviceCode)
+	h.mux.HandleFunc("GET /device", h.devicePreview)
+	h.mux.HandleFunc("POST /oauth/device/decision", h.deviceDecision)
+	h.mux.HandleFunc("GET /oauth/authorize", h.authorizePreview)
+	h.mux.HandleFunc("POST /oauth/authorize", h.authorize)
+	h.mux.HandleFunc("POST /oauth/token", h.token)
+	h.mux.HandleFunc("GET /oauth/userinfo", h.userInfo)
+	h.mux.HandleFunc("POST /oauth/revoke", h.revoke)
+	return h, nil
+}
+
+func RegisterHTTPRoutes(handle extension.HTTPHandleFunc, service *facade4oauth.Service, web FirebaseWebConfig) error {
+	handler, err := NewHandler(service, web)
+	if err != nil {
+		return err
+	}
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/oauth/firebase-config"},
+		{http.MethodPost, "/oauth/device/code"}, {http.MethodGet, "/device"},
+		{http.MethodPost, "/oauth/device/decision"},
+		{http.MethodGet, "/oauth/authorize"}, {http.MethodPost, "/oauth/authorize"},
+		{http.MethodPost, "/oauth/token"}, {http.MethodGet, "/oauth/userinfo"}, {http.MethodPost, "/oauth/revoke"},
+	} {
+		handle(route.method, route.path, handler.ServeHTTP)
+		handle(http.MethodOptions, route.path, handler.ServeHTTP)
+	}
+	return nil
+}
+
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !sameHost(r.Host, h.web.AuthDomain) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "OAuth request host is not allowed")
+		return
+	}
+	if !h.applyCORS(w, r) {
+		return
+	}
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	h.mux.ServeHTTP(w, r)
+}
+
+func (h *Handler) firebaseConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, h.web)
+}
+
+func (h *Handler) applyCORS(w http.ResponseWriter, r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	w.Header().Add("Vary", "Origin")
+	if origin != "https://sneat.app" && origin != "https://datatug.app" {
+		writeOAuthError(w, http.StatusForbidden, "invalid_origin", "request origin is not allowed")
+		return false
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+	w.Header().Set("Access-Control-Max-Age", "600")
+	return true
+}
+
+func sameHost(rawHost, expected string) bool {
+	host := strings.TrimSpace(rawHost)
+	if strings.EqualFold(host, expected) {
+		return true
+	}
+	host, _, err := net.SplitHostPort(host)
+	return err == nil && strings.EqualFold(host, expected)
+}
+
+func (h *Handler) deviceCode(w http.ResponseWriter, r *http.Request) {
+	form, ok := readForm(w, r)
+	if !ok {
+		return
+	}
+	response, err := h.service.StartDevice(r.Context(), facade4oauth.DeviceStartRequest{
+		ClientID: form.Get("client_id"), Scopes: strings.Fields(form.Get("scope")),
+		Device: dbo4oauth.DeviceInfo{
+			Name: form.Get("device_name"), OS: form.Get("os"), Arch: form.Get("arch"), ClientVersion: form.Get("client_version"),
+		},
+	})
+	writeResult(w, response, err)
+}
+
+func (h *Handler) devicePreview(w http.ResponseWriter, r *http.Request) {
+	if wantsHTML(r) {
+		writeHTML(w, devicePageHTML)
+		return
+	}
+	response, err := h.service.PreviewDevice(r.Context(), r.URL.Query().Get("user_code"))
+	writeResult(w, response, err)
+}
+
+func (h *Handler) deviceDecision(w http.ResponseWriter, r *http.Request) {
+	userID, ok := h.browserUser(w, r)
+	if !ok {
+		return
+	}
+	var request struct {
+		UserCode string `json:"user_code"`
+		Decision string `json:"decision"`
+	}
+	if !readJSON(w, r, &request) {
+		return
+	}
+	if request.Decision != "approve" && request.Decision != "deny" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "decision must be approve or deny")
+		return
+	}
+	err := h.service.DecideDevice(r.Context(), request.UserCode, userID, request.Decision == "approve")
+	writeResult(w, map[string]string{"decision": request.Decision}, err)
+}
+
+func (h *Handler) authorizePreview(w http.ResponseWriter, r *http.Request) {
+	if wantsHTML(r) {
+		writeHTML(w, authorizePageHTML)
+		return
+	}
+	request := authorizeRequest(r.URL.Query())
+	response, err := h.service.PreviewAuthorize(request)
+	writeResult(w, response, err)
+}
+
+func wantsHTML(r *http.Request) bool {
+	return r.URL.Query().Get("format") != "json" && strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+func writeHTML(w http.ResponseWriter, page string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com; frame-src https://accounts.google.com https://*.firebaseapp.com; frame-ancestors 'none'; style-src 'unsafe-inline'; img-src 'self' data:")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, page)
+}
+
+func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
+	userID, ok := h.browserUser(w, r)
+	if !ok {
+		return
+	}
+	form, ok := readForm(w, r)
+	if !ok {
+		return
+	}
+	response, err := h.service.Authorize(r.Context(), userID, authorizeRequest(form))
+	writeResult(w, response, err)
+}
+
+func (h *Handler) token(w http.ResponseWriter, r *http.Request) {
+	form, ok := readForm(w, r)
+	if !ok {
+		return
+	}
+	var response facade4oauth.TokenResponse
+	var err error
+	switch form.Get("grant_type") {
+	case const4oauth.DeviceGrantType:
+		response, err = h.service.ExchangeDevice(r.Context(), form.Get("client_id"), form.Get("device_code"))
+	case const4oauth.AuthorizationGrant:
+		response, err = h.service.ExchangeAuthorizationCode(
+			r.Context(), form.Get("client_id"), form.Get("code"), form.Get("redirect_uri"), form.Get("code_verifier"),
+		)
+	default:
+		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "unsupported grant_type")
+		return
+	}
+	writeResult(w, response, err)
+}
+
+func (h *Handler) userInfo(w http.ResponseWriter, r *http.Request) {
+	response, err := h.service.UserInfo(r.Context(), bearerToken(r))
+	writeResult(w, response, err)
+}
+
+func (h *Handler) revoke(w http.ResponseWriter, r *http.Request) {
+	form, ok := readForm(w, r)
+	if !ok {
+		return
+	}
+	formToken, clientID, ok := revokeForm(form)
+	if !ok {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "revocation request is invalid")
+		return
+	}
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	bearer := bearerToken(r)
+	if authorization != "" && bearer == "" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "authorization header is invalid")
+		return
+	}
+	if (formToken == "") == (bearer == "") {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "provide the token in exactly one location")
+		return
+	}
+	if formToken == "" {
+		formToken = bearer
+	}
+	if err := h.service.Revoke(r.Context(), formToken, clientID); err != nil {
+		writeResult(w, nil, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func revokeForm(form url.Values) (token, clientID string, ok bool) {
+	for key, values := range form {
+		switch key {
+		case "token", "client_id", "token_type_hint":
+		default:
+			return "", "", false
+		}
+		if len(values) != 1 {
+			return "", "", false
+		}
+	}
+	if hint := strings.TrimSpace(form.Get("token_type_hint")); hint != "" && hint != "access_token" {
+		return "", "", false
+	}
+	token = strings.TrimSpace(form.Get("token"))
+	clientID = strings.TrimSpace(form.Get("client_id"))
+	return token, clientID, true
+}
+
+func (h *Handler) browserUser(w http.ResponseWriter, r *http.Request) (string, bool) {
+	userID, err := h.service.AuthenticateBrowser(r.Context(), bearerToken(r))
+	if err != nil {
+		writeOAuthError(w, http.StatusUnauthorized, "invalid_token", "a valid Firebase ID token is required")
+		return "", false
+	}
+	return userID, true
+}
+
+func authorizeRequest(values url.Values) facade4oauth.AuthorizeRequest {
+	return facade4oauth.AuthorizeRequest{
+		ClientID: values.Get("client_id"), RedirectURI: values.Get("redirect_uri"), Scopes: strings.Fields(values.Get("scope")),
+		State: values.Get("state"), CodeChallenge: values.Get("code_challenge"), CodeChallengeMethod: values.Get("code_challenge_method"),
+	}
+}
+
+func readForm(w http.ResponseWriter, r *http.Request) (url.Values, bool) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/x-www-form-urlencoded" {
+		writeOAuthError(w, http.StatusUnsupportedMediaType, "invalid_request", "application/x-www-form-urlencoded required")
+		return nil, false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	if err = r.ParseForm(); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid form body")
+		return nil, false
+	}
+	return r.PostForm, true
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, value any) bool {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		writeOAuthError(w, http.StatusUnsupportedMediaType, "invalid_request", "application/json required")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return false
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "JSON body must contain one value")
+		return false
+	}
+	return true
+}
+
+func bearerToken(r *http.Request) string {
+	scheme, token, ok := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return ""
+	}
+	return strings.TrimSpace(token)
+}
+
+func writeResult(w http.ResponseWriter, response any, err error) {
+	if err == nil {
+		writeJSON(w, http.StatusOK, response)
+		return
+	}
+	switch {
+	case errors.Is(err, facade4oauth.ErrInvalidClient):
+		writeOAuthError(w, http.StatusUnauthorized, "invalid_client", "unknown OAuth client")
+	case errors.Is(err, facade4oauth.ErrInvalidScope):
+		writeOAuthError(w, http.StatusBadRequest, "invalid_scope", "scope is not allowed for this client")
+	case errors.Is(err, facade4oauth.ErrInvalidRedirectURI):
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "redirect_uri is not registered for this client")
+	case errors.Is(err, facade4oauth.ErrAuthorizationPending):
+		writeOAuthError(w, http.StatusBadRequest, "authorization_pending", "authorization is still pending")
+	case errors.Is(err, facade4oauth.ErrSlowDown):
+		writeOAuthError(w, http.StatusBadRequest, "slow_down", "polling is faster than the permitted interval")
+	case errors.Is(err, facade4oauth.ErrAuthorizationDenied):
+		writeOAuthError(w, http.StatusBadRequest, "access_denied", "the user denied this authorization")
+	case errors.Is(err, facade4oauth.ErrExpired):
+		writeOAuthError(w, http.StatusBadRequest, "expired_token", "authorization expired")
+	case errors.Is(err, facade4oauth.ErrInvalidGrant), errors.Is(err, facade4oauth.ErrRevoked), errors.Is(err, facade4oauth.ErrNotFound):
+		writeOAuthError(w, http.StatusUnauthorized, "invalid_grant", "authorization is invalid or revoked")
+	case errors.Is(err, facade4oauth.ErrConflict):
+		writeOAuthError(w, http.StatusConflict, "invalid_grant", "authorization was already used")
+	default:
+		writeOAuthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "authorization service is unavailable")
+	}
+}
+
+func writeOAuthError(w http.ResponseWriter, status int, code, description string) {
+	writeJSON(w, status, map[string]string{"error": code, "error_description": description})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
