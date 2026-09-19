@@ -78,3 +78,26 @@ func TestAuthorizeRejectsUnregisteredRedirect(t *testing.T) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 }
+
+func TestBrowserPagesUseFirebaseWithoutPuttingTokensInURLs(t *testing.T) {
+	store, _ := dal4oauth.NewStore(sneatcoretesting.NewMemoryDB())
+	service, _ := facade4oauth.NewService(store, handlerIssuer{}, handlerVerifier{}, facade4oauth.Config{
+		Pepper: []byte("0123456789abcdef0123456789abcdef"), PublicOrigin: "https://auth.sneat.co",
+	})
+	handler, _ := NewHandler(service)
+	for _, path := range []string{"/device?user_code=ABCD-EFGH", "/oauth/authorize?client_id=sneat-web"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("Accept", "text/html")
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		body := response.Body.String()
+		if response.Code != http.StatusOK || !strings.Contains(body, "/__/firebase/init.json") || !strings.Contains(body, "Authorization':'Bearer '") {
+			t.Fatalf("page %s status=%d body=%s", path, response.Code, body)
+		}
+		for _, forbidden := range []string{"id_token=", "access_token=", "refresh_token="} {
+			if strings.Contains(body, forbidden) {
+				t.Fatalf("page %s contains forbidden token URL pattern %q", path, forbidden)
+			}
+		}
+	}
+}

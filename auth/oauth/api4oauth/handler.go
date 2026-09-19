@@ -79,6 +79,10 @@ func (h *Handler) deviceCode(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) devicePreview(w http.ResponseWriter, r *http.Request) {
+	if wantsHTML(r) {
+		writeHTML(w, devicePageHTML)
+		return
+	}
 	response, err := h.service.PreviewDevice(r.Context(), r.URL.Query().Get("user_code"))
 	writeResult(w, response, err)
 }
@@ -104,9 +108,24 @@ func (h *Handler) deviceDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) authorizePreview(w http.ResponseWriter, r *http.Request) {
+	if wantsHTML(r) {
+		writeHTML(w, authorizePageHTML)
+		return
+	}
 	request := authorizeRequest(r.URL.Query())
 	response, err := h.service.PreviewAuthorize(request)
 	writeResult(w, response, err)
+}
+
+func wantsHTML(r *http.Request) bool {
+	return r.URL.Query().Get("format") != "json" && strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+func writeHTML(w http.ResponseWriter, page string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com; frame-src https://accounts.google.com https://*.firebaseapp.com; style-src 'unsafe-inline'; img-src 'self' data:")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, page)
 }
 
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
