@@ -4,6 +4,7 @@
 package api4oauth
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,6 +22,8 @@ import (
 
 const maxRequestBytes = 32 * 1024
 
+const OriginSecretHeader = "X-Sneat-OAuth-Origin-Secret"
+
 type Handler struct {
 	service *facade4oauth.Service
 	mux     *http.ServeMux
@@ -33,12 +36,16 @@ type FirebaseWebConfig struct {
 	ProjectID         string `json:"projectId"`
 	AppID             string `json:"appId"`
 	MessagingSenderID string `json:"messagingSenderId"`
+	OriginSecret      []byte `json:"-"`
 }
 
 func (v FirebaseWebConfig) Validate() error {
 	if v.ProjectID != "sneat-eur3-1" || v.AuthDomain != "auth.sneat.co" ||
 		strings.TrimSpace(v.APIKey) == "" || strings.TrimSpace(v.AppID) == "" || strings.TrimSpace(v.MessagingSenderID) == "" {
 		return errors.New("OAuth Firebase web configuration must identify the shared Sneat project and auth host")
+	}
+	if len(v.OriginSecret) < 32 {
+		return errors.New("OAuth origin secret must contain at least 32 bytes")
 	}
 	return nil
 }
@@ -68,6 +75,7 @@ func RegisterHTTPRoutes(handle extension.HTTPHandleFunc, service *facade4oauth.S
 	if err != nil {
 		return err
 	}
+	optionsRegistered := make(map[string]struct{})
 	for _, route := range []struct{ method, path string }{
 		{http.MethodGet, "/oauth/firebase-config"},
 		{http.MethodPost, "/oauth/device/code"}, {http.MethodGet, "/device"},
@@ -76,7 +84,10 @@ func RegisterHTTPRoutes(handle extension.HTTPHandleFunc, service *facade4oauth.S
 		{http.MethodPost, "/oauth/token"}, {http.MethodGet, "/oauth/userinfo"}, {http.MethodPost, "/oauth/revoke"},
 	} {
 		handle(route.method, route.path, handler.ServeHTTP)
-		handle(http.MethodOptions, route.path, handler.ServeHTTP)
+		if _, exists := optionsRegistered[route.path]; !exists {
+			handle(http.MethodOptions, route.path, handler.ServeHTTP)
+			optionsRegistered[route.path] = struct{}{}
+		}
 	}
 	return nil
 }
@@ -85,7 +96,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !sameHost(r.Host, h.web.AuthDomain) {
+	if !h.allowedRequestHost(r) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "OAuth request host is not allowed")
 		return
 	}
@@ -97,6 +108,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.mux.ServeHTTP(w, r)
+}
+
+func (h *Handler) allowedRequestHost(r *http.Request) bool {
+	if sameHost(r.Host, h.web.AuthDomain) {
+		return true
+	}
+	originHost := strings.ToLower(hostWithoutPort(r.Host))
+	forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	return strings.HasSuffix(originHost, ".run.app") &&
+		!strings.Contains(forwardedHost, ",") && sameHost(forwardedHost, h.web.AuthDomain) &&
+		subtle.ConstantTimeCompare([]byte(r.Header.Get(OriginSecretHeader)), h.web.OriginSecret) == 1
 }
 
 func (h *Handler) firebaseConfig(w http.ResponseWriter, _ *http.Request) {
@@ -127,6 +149,13 @@ func sameHost(rawHost, expected string) bool {
 	}
 	host, _, err := net.SplitHostPort(host)
 	return err == nil && strings.EqualFold(host, expected)
+}
+
+func hostWithoutPort(host string) string {
+	if parsed, _, err := net.SplitHostPort(strings.TrimSpace(host)); err == nil {
+		return parsed
+	}
+	return strings.TrimSpace(host)
 }
 
 func (h *Handler) deviceCode(w http.ResponseWriter, r *http.Request) {
