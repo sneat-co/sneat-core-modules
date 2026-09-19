@@ -48,6 +48,7 @@ func testFirebaseWebConfig() FirebaseWebConfig {
 	return FirebaseWebConfig{
 		APIKey: "public-api-key", AuthDomain: "auth.sneat.co", ProjectID: "sneat-eur3-1",
 		AppID: "public-app-id", MessagingSenderID: "588648831063",
+		OriginSecret: []byte("0123456789abcdef0123456789abcdef"),
 	}
 }
 
@@ -180,6 +181,53 @@ func TestHandlerEnforcesHostAndExactCORS(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHandlerAcceptsOnlyAuthenticatedCloudRunProxyHost(t *testing.T) {
+	handler := newTestHandler(t)
+	for _, tc := range []struct {
+		name, host, forwardedHost, secret string
+		want                              int
+	}{
+		{name: "authenticated proxy", host: "sneat-app-354fvnqbaa-ey.a.run.app", forwardedHost: "auth.sneat.co", secret: "0123456789abcdef0123456789abcdef", want: http.StatusOK},
+		{name: "missing secret", host: "sneat-app-354fvnqbaa-ey.a.run.app", forwardedHost: "auth.sneat.co", want: http.StatusBadRequest},
+		{name: "wrong secret", host: "sneat-app-354fvnqbaa-ey.a.run.app", forwardedHost: "auth.sneat.co", secret: "wrong", want: http.StatusBadRequest},
+		{name: "forwarded chain", host: "sneat-app-354fvnqbaa-ey.a.run.app", forwardedHost: "auth.sneat.co, attacker.example", secret: "0123456789abcdef0123456789abcdef", want: http.StatusBadRequest},
+		{name: "non Cloud Run origin", host: "api.sneat.cloud", forwardedHost: "auth.sneat.co", secret: "0123456789abcdef0123456789abcdef", want: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/oauth/firebase-config", nil)
+			request.Host = tc.host
+			request.Header.Set("X-Forwarded-Host", tc.forwardedHost)
+			request.Header.Set(OriginSecretHeader, tc.secret)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != tc.want {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestRegisterHTTPRoutesDoesNotRegisterDuplicateMethodAndPath(t *testing.T) {
+	store, _ := dal4oauth.NewStore(sneatcoretesting.NewMemoryDB())
+	service, err := facade4oauth.NewService(store, handlerIssuer{}, handlerVerifier{}, facade4oauth.Config{
+		Pepper: []byte("0123456789abcdef0123456789abcdef"), PublicOrigin: "https://auth.sneat.co",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := make(map[string]struct{})
+	err = RegisterHTTPRoutes(func(method, path string, _ http.HandlerFunc) {
+		key := method + " " + path
+		if _, exists := registered[key]; exists {
+			t.Fatalf("duplicate route registration: %s", key)
+		}
+		registered[key] = struct{}{}
+	}, service, testFirebaseWebConfig())
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
