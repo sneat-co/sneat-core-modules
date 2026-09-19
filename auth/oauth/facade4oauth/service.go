@@ -396,9 +396,15 @@ func (s *Service) AuthenticateBrowser(ctx context.Context, rawIDToken string) (s
 	return identity.UserID, nil
 }
 
-func (s *Service) Revoke(ctx context.Context, rawIDToken string) error {
+func (s *Service) Revoke(ctx context.Context, rawIDToken, clientID string) error {
 	identity, err := s.verifier.VerifyIDToken(ctx, rawIDToken)
-	if err != nil || identity.UserID == "" || identity.GrantID == "" {
+	if err != nil || identity.UserID == "" || identity.GrantID == "" || identity.ClientID == "" {
+		return ErrInvalidGrant
+	}
+	client, ok := s.config.Clients[identity.ClientID]
+	requestedClientID := strings.TrimSpace(clientID)
+	if !ok || (requestedClientID != "" && requestedClientID != identity.ClientID) ||
+		identity.Audience != client.Audience || identity.Product != client.Product {
 		return ErrInvalidGrant
 	}
 	return s.store.RevokeGrant(ctx, identity.GrantID, identity.UserID, s.config.Now().UTC())

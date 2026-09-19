@@ -83,7 +83,7 @@ func TestDeviceJourneyIssuesScopedFirebaseBootstrapAndRevokes(t *testing.T) {
 	if err != nil || info.Subject != "firebase-uid" || info.Audience != const4oauth.ClientIDSneatCLI {
 		t.Fatalf("userinfo = %+v, %v", info, err)
 	}
-	if err = service.Revoke(ctx, "firebase-id-token"); err != nil {
+	if err = service.Revoke(ctx, "firebase-id-token", const4oauth.ClientIDSneatCLI); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = service.UserInfo(ctx, "firebase-id-token"); !errors.Is(err, facade4oauth.ErrRevoked) {

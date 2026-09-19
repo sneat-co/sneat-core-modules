@@ -234,11 +234,52 @@ func (h *Handler) userInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) revoke(w http.ResponseWriter, r *http.Request) {
-	if err := h.service.Revoke(r.Context(), bearerToken(r)); err != nil {
+	form, ok := readForm(w, r)
+	if !ok {
+		return
+	}
+	formToken, clientID, ok := revokeForm(form)
+	if !ok {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "revocation request is invalid")
+		return
+	}
+	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
+	bearer := bearerToken(r)
+	if authorization != "" && bearer == "" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "authorization header is invalid")
+		return
+	}
+	if (formToken == "") == (bearer == "") {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "provide the token in exactly one location")
+		return
+	}
+	if formToken == "" {
+		formToken = bearer
+	}
+	if err := h.service.Revoke(r.Context(), formToken, clientID); err != nil {
 		writeResult(w, nil, err)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func revokeForm(form url.Values) (token, clientID string, ok bool) {
+	for key, values := range form {
+		switch key {
+		case "token", "client_id", "token_type_hint":
+		default:
+			return "", "", false
+		}
+		if len(values) != 1 {
+			return "", "", false
+		}
+	}
+	if hint := strings.TrimSpace(form.Get("token_type_hint")); hint != "" && hint != "access_token" {
+		return "", "", false
+	}
+	token = strings.TrimSpace(form.Get("token"))
+	clientID = strings.TrimSpace(form.Get("client_id"))
+	return token, clientID, true
 }
 
 func (h *Handler) browserUser(w http.ResponseWriter, r *http.Request) (string, bool) {

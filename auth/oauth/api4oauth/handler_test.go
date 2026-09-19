@@ -5,6 +5,7 @@ package api4oauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,19 @@ type handlerVerifier struct{}
 
 func (handlerVerifier) VerifyIDToken(context.Context, string) (facade4oauth.VerifiedIdentity, error) {
 	return facade4oauth.VerifiedIdentity{UserID: "uid"}, nil
+}
+
+type captureIssuer struct{ claims map[string]any }
+
+func (v *captureIssuer) IssueCustomToken(_ context.Context, _ string, claims map[string]any) (string, error) {
+	v.claims = claims
+	return "custom-token", nil
+}
+
+type fixedVerifier struct{ identity facade4oauth.VerifiedIdentity }
+
+func (v fixedVerifier) VerifyIDToken(context.Context, string) (facade4oauth.VerifiedIdentity, error) {
+	return v.identity, nil
 }
 
 func testFirebaseWebConfig() FirebaseWebConfig {
@@ -183,6 +197,106 @@ func TestHandlerRejectsNonCanonicalJSON(t *testing.T) {
 			t.Fatalf("body=%q status=%d response=%s", body, response.Code, response.Body.String())
 		}
 	}
+}
+
+func TestHandlerRevokeAcceptsSharedClientFormContract(t *testing.T) {
+	handler, service := newRevokeTestHandler(t)
+	form := url.Values{
+		"token": {"firebase-id-token"}, "token_type_hint": {"access_token"},
+	}
+	request := newTestRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	if _, err := service.UserInfo(context.Background(), "firebase-id-token"); !errors.Is(err, facade4oauth.ErrRevoked) {
+		t.Fatalf("grant remains active: %v", err)
+	}
+}
+
+func TestHandlerRevokeRejectsAmbiguousOrMismatchedRequests(t *testing.T) {
+	tests := []struct {
+		name, bearer, clientID, formToken string
+		want                              int
+	}{
+		{name: "both token locations", bearer: "firebase-id-token", clientID: const4oauth.ClientIDSneatCLI, formToken: "firebase-id-token", want: http.StatusBadRequest},
+		{name: "wrong client", clientID: const4oauth.ClientIDDataTugCLI, formToken: "firebase-id-token", want: http.StatusUnauthorized},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, _ := newRevokeTestHandler(t)
+			form := url.Values{}
+			if tc.clientID != "" {
+				form.Set("client_id", tc.clientID)
+			}
+			if tc.formToken != "" {
+				form.Set("token", tc.formToken)
+			}
+			request := newTestRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(form.Encode()))
+			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			if tc.bearer != "" {
+				request.Header.Set("Authorization", "Bearer "+tc.bearer)
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != tc.want {
+				t.Fatalf("status=%d want=%d body=%s", response.Code, tc.want, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandlerRevokeAcceptsBearerWithClientBinding(t *testing.T) {
+	handler, _ := newRevokeTestHandler(t)
+	form := url.Values{"client_id": {const4oauth.ClientIDSneatCLI}, "token_type_hint": {"access_token"}}
+	request := newTestRequest(http.MethodPost, "/oauth/revoke", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Authorization", "Bearer firebase-id-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func newRevokeTestHandler(t *testing.T) (*Handler, *facade4oauth.Service) {
+	t.Helper()
+	store, err := dal4oauth.NewStore(sneatcoretesting.NewMemoryDB())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := new(captureIssuer)
+	service, err := facade4oauth.NewService(store, issuer, handlerVerifier{}, facade4oauth.Config{
+		Pepper: []byte("0123456789abcdef0123456789abcdef"), PublicOrigin: "https://auth.sneat.co",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := service.StartDevice(context.Background(), facade4oauth.DeviceStartRequest{ClientID: const4oauth.ClientIDSneatCLI})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = service.DecideDevice(context.Background(), started.UserCode, "uid", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = service.ExchangeDevice(context.Background(), const4oauth.ClientIDSneatCLI, started.DeviceCode); err != nil {
+		t.Fatal(err)
+	}
+	grantID, _ := issuer.claims["auth_grant_id"].(string)
+	service, err = facade4oauth.NewService(store, handlerIssuer{}, fixedVerifier{identity: facade4oauth.VerifiedIdentity{
+		UserID: "uid", ClientID: const4oauth.ClientIDSneatCLI, Audience: const4oauth.ClientIDSneatCLI,
+		Product: "sneat", Scopes: []string{"openid", "profile", "sneat:spaces:read", "sneat:spaces:write"}, GrantID: grantID,
+	}}, facade4oauth.Config{Pepper: []byte("0123456789abcdef0123456789abcdef"), PublicOrigin: "https://auth.sneat.co"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHandler(service, testFirebaseWebConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return handler, service
 }
 
 func newTestHandler(t *testing.T) *Handler {
