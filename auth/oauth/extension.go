@@ -13,6 +13,7 @@ import (
 func Extension(service *facade4oauth.Service, web api4oauth.FirebaseWebConfig) extension.Config {
 	return extension.NewExtension(
 		const4oauth.ExtensionID,
+		extension.RegisterKnownHosts(web.AuthDomain),
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
 			if err := api4oauth.RegisterHTTPRoutes(handle, service, web); err != nil {
 				panic(err)
