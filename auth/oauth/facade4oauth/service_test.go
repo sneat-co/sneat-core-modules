@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +68,7 @@ func TestDeviceJourneyIssuesScopedFirebaseBootstrapAndRevokes(t *testing.T) {
 		t.Fatal(err)
 	}
 	response, err := service.ExchangeDevice(ctx, const4oauth.ClientIDSneatCLI, started.DeviceCode)
-	if err != nil || response.AccessToken != "firebase-custom-token" || response.TokenType != const4oauth.FirebaseTokenType || response.Audience != const4oauth.ClientIDSneatCLI {
+	if err != nil || response.AccessToken != "firebase-custom-token" || response.TokenType != const4oauth.FirebaseTokenType || response.Audience != const4oauth.ClientIDSneatCLI || response.ExpiresIn != 3600 {
 		t.Fatalf("exchange = %+v, %v", response, err)
 	}
 	if issuer.userID != "firebase-uid" || issuer.claims["auth_client_id"] != const4oauth.ClientIDSneatCLI {
@@ -125,5 +126,50 @@ func TestWebAuthorizationCodeRequiresExactRedirectAndPKCE(t *testing.T) {
 	}
 	if _, err = service.ExchangeAuthorizationCode(context.Background(), request.ClientID, authorized.Code, request.RedirectURI, verifier); !errors.Is(err, facade4oauth.ErrInvalidGrant) {
 		t.Fatalf("authorization code replay = %v", err)
+	}
+}
+
+func TestWebAuthorizationCodeRejectsInvalidVerifierSyntax(t *testing.T) {
+	now := time.Date(2026, time.September, 19, 13, 0, 0, 0, time.UTC)
+	for _, verifier := range []string{
+		"short",
+		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~!",
+		strings.Repeat("a", 129),
+	} {
+		t.Run(verifier[:min(len(verifier), 12)], func(t *testing.T) {
+			store, _ := dal4oauth.NewStore(sneatcoretesting.NewMemoryDB())
+			service, err := facade4oauth.NewService(store, new(testIssuer), new(testVerifier), facade4oauth.Config{
+				Pepper: []byte("0123456789abcdef0123456789abcdef"), PublicOrigin: "https://auth.sneat.co", Now: func() time.Time { return now },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			validVerifier := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+			sum := sha256.Sum256([]byte(validVerifier))
+			request := facade4oauth.AuthorizeRequest{
+				ClientID: const4oauth.ClientIDSneatWeb, RedirectURI: "https://sneat.app/auth/callback", State: "state",
+				CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), CodeChallengeMethod: "S256",
+			}
+			authorized, err := service.Authorize(context.Background(), "uid", request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = service.ExchangeAuthorizationCode(context.Background(), request.ClientID, authorized.Code, request.RedirectURI, verifier); !errors.Is(err, facade4oauth.ErrInvalidGrant) {
+				t.Fatalf("verifier=%q err=%v", verifier, err)
+			}
+		})
+	}
+}
+
+func TestNewServiceRejectsNonOriginPublicURLs(t *testing.T) {
+	store, _ := dal4oauth.NewStore(sneatcoretesting.NewMemoryDB())
+	for _, origin := range []string{
+		"https://user@auth.sneat.co", "https://auth.sneat.co?x=1", "https://auth.sneat.co#fragment", "https://auth.sneat.co/path",
+	} {
+		if _, err := facade4oauth.NewService(store, new(testIssuer), new(testVerifier), facade4oauth.Config{
+			Pepper: []byte("0123456789abcdef0123456789abcdef"), PublicOrigin: origin,
+		}); err == nil {
+			t.Fatalf("origin %q accepted", origin)
+		}
 	}
 }

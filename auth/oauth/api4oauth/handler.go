@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -23,13 +24,34 @@ const maxRequestBytes = 32 * 1024
 type Handler struct {
 	service *facade4oauth.Service
 	mux     *http.ServeMux
+	web     FirebaseWebConfig
 }
 
-func NewHandler(service *facade4oauth.Service) (*Handler, error) {
+type FirebaseWebConfig struct {
+	APIKey            string `json:"apiKey"`
+	AuthDomain        string `json:"authDomain"`
+	ProjectID         string `json:"projectId"`
+	AppID             string `json:"appId"`
+	MessagingSenderID string `json:"messagingSenderId"`
+}
+
+func (v FirebaseWebConfig) Validate() error {
+	if v.ProjectID != "sneat-eur3-1" || v.AuthDomain != "auth.sneat.co" ||
+		strings.TrimSpace(v.APIKey) == "" || strings.TrimSpace(v.AppID) == "" || strings.TrimSpace(v.MessagingSenderID) == "" {
+		return errors.New("OAuth Firebase web configuration must identify the shared Sneat project and auth host")
+	}
+	return nil
+}
+
+func NewHandler(service *facade4oauth.Service, web FirebaseWebConfig) (*Handler, error) {
 	if service == nil {
 		return nil, errors.New("OAuth HTTP service is required")
 	}
-	h := &Handler{service: service, mux: http.NewServeMux()}
+	if err := web.Validate(); err != nil {
+		return nil, err
+	}
+	h := &Handler{service: service, mux: http.NewServeMux(), web: web}
+	h.mux.HandleFunc("GET /oauth/firebase-config", h.firebaseConfig)
 	h.mux.HandleFunc("POST /oauth/device/code", h.deviceCode)
 	h.mux.HandleFunc("GET /device", h.devicePreview)
 	h.mux.HandleFunc("POST /oauth/device/decision", h.deviceDecision)
@@ -41,18 +63,20 @@ func NewHandler(service *facade4oauth.Service) (*Handler, error) {
 	return h, nil
 }
 
-func RegisterHTTPRoutes(handle extension.HTTPHandleFunc, service *facade4oauth.Service) error {
-	handler, err := NewHandler(service)
+func RegisterHTTPRoutes(handle extension.HTTPHandleFunc, service *facade4oauth.Service, web FirebaseWebConfig) error {
+	handler, err := NewHandler(service, web)
 	if err != nil {
 		return err
 	}
 	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/oauth/firebase-config"},
 		{http.MethodPost, "/oauth/device/code"}, {http.MethodGet, "/device"},
 		{http.MethodPost, "/oauth/device/decision"},
 		{http.MethodGet, "/oauth/authorize"}, {http.MethodPost, "/oauth/authorize"},
 		{http.MethodPost, "/oauth/token"}, {http.MethodGet, "/oauth/userinfo"}, {http.MethodPost, "/oauth/revoke"},
 	} {
 		handle(route.method, route.path, handler.ServeHTTP)
+		handle(http.MethodOptions, route.path, handler.ServeHTTP)
 	}
 	return nil
 }
@@ -61,7 +85,48 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if !sameHost(r.Host, h.web.AuthDomain) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "OAuth request host is not allowed")
+		return
+	}
+	if !h.applyCORS(w, r) {
+		return
+	}
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	h.mux.ServeHTTP(w, r)
+}
+
+func (h *Handler) firebaseConfig(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, h.web)
+}
+
+func (h *Handler) applyCORS(w http.ResponseWriter, r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	w.Header().Add("Vary", "Origin")
+	if origin != "https://sneat.app" && origin != "https://datatug.app" {
+		writeOAuthError(w, http.StatusForbidden, "invalid_origin", "request origin is not allowed")
+		return false
+	}
+	w.Header().Set("Access-Control-Allow-Origin", origin)
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+	w.Header().Set("Access-Control-Max-Age", "600")
+	return true
+}
+
+func sameHost(rawHost, expected string) bool {
+	host := strings.TrimSpace(rawHost)
+	if strings.EqualFold(host, expected) {
+		return true
+	}
+	host, _, err := net.SplitHostPort(host)
+	return err == nil && strings.EqualFold(host, expected)
 }
 
 func (h *Handler) deviceCode(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +188,8 @@ func wantsHTML(r *http.Request) bool {
 
 func writeHTML(w http.ResponseWriter, page string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com; frame-src https://accounts.google.com https://*.firebaseapp.com; style-src 'unsafe-inline'; img-src 'self' data:")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com; frame-src https://accounts.google.com https://*.firebaseapp.com; frame-ancestors 'none'; style-src 'unsafe-inline'; img-src 'self' data:")
+	w.Header().Set("X-Frame-Options", "DENY")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, page)
 }
@@ -210,9 +276,15 @@ func readJSON(w http.ResponseWriter, r *http.Request, value any) bool {
 		writeOAuthError(w, http.StatusUnsupportedMediaType, "invalid_request", "application/json required")
 		return false
 	}
-	decoder := json.NewDecoder(io.LimitReader(r.Body, maxRequestBytes))
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(value); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return false
+	}
+	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "JSON body must contain one value")
 		return false
 	}
 	return true

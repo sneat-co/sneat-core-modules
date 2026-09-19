@@ -131,7 +131,8 @@ func NewService(store Store, issuer TokenIssuer, verifier IdentityVerifier, conf
 		return nil, errors.New("OAuth pepper must contain at least 32 bytes")
 	}
 	origin, err := url.Parse(strings.TrimSpace(config.PublicOrigin))
-	if err != nil || origin.Scheme != "https" || origin.Host == "" || origin.Path != "" {
+	if err != nil || origin.Scheme != "https" || origin.Host == "" || origin.Path != "" ||
+		origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" {
 		return nil, errors.New("OAuth public origin must be an HTTPS origin")
 	}
 	if len(config.Clients) == 0 {
@@ -345,6 +346,9 @@ func (s *Service) Authorize(ctx context.Context, userID string, request Authoriz
 }
 
 func (s *Service) ExchangeAuthorizationCode(ctx context.Context, clientID, code, redirectURI, verifier string) (TokenResponse, error) {
+	if !validPKCEVerifier(verifier) {
+		return TokenResponse{}, ErrInvalidGrant
+	}
 	codeID := s.hash(strings.TrimSpace(code))
 	record, err := s.store.GetAuthorizationCode(ctx, codeID)
 	if err != nil {
@@ -411,7 +415,7 @@ func (s *Service) issueCustomToken(ctx context.Context, grantID string, authoriz
 }
 
 func tokenResponse(token, audience string, scopes []string) TokenResponse {
-	return TokenResponse{AccessToken: token, TokenType: const4oauth.FirebaseTokenType, ExpiresIn: 300, Scope: strings.Join(scopes, " "), Audience: audience}
+	return TokenResponse{AccessToken: token, TokenType: const4oauth.FirebaseTokenType, ExpiresIn: 3600, Scope: strings.Join(scopes, " "), Audience: audience}
 }
 
 func (s *Service) validateClientRequest(clientID string, requestedScopes []string, redirectURI string) (ClientPolicy, []string, error) {
@@ -479,8 +483,22 @@ func validCodeChallenge(value string) bool {
 	if len(value) < 43 || len(value) > 128 {
 		return false
 	}
-	_, err := base64.RawURLEncoding.DecodeString(value)
-	return err == nil
+	decoded, err := base64.RawURLEncoding.DecodeString(value)
+	return err == nil && len(decoded) == sha256.Size
+}
+
+func validPKCEVerifier(value string) bool {
+	if len(value) < 43 || len(value) > 128 {
+		return false
+	}
+	for _, char := range value {
+		if (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || strings.ContainsRune("-._~", char) {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func pkceChallenge(verifier string) string {

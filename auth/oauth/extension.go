@@ -10,11 +10,11 @@ import (
 	"github.com/sneat-co/sneat-go-core/extension"
 )
 
-func Extension(service *facade4oauth.Service) extension.Config {
+func Extension(service *facade4oauth.Service, web api4oauth.FirebaseWebConfig) extension.Config {
 	return extension.NewExtension(
 		const4oauth.ExtensionID,
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
-			if err := api4oauth.RegisterHTTPRoutes(handle, service); err != nil {
+			if err := api4oauth.RegisterHTTPRoutes(handle, service, web); err != nil {
 				panic(err)
 			}
 		}),
