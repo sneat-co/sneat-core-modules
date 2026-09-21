@@ -15,7 +15,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/crediterra/money v0.4.0
 	github.com/crewjam/saml v0.5.1
-	github.com/dal-go/dalgo v0.80.11
+	github.com/dal-go/dalgo v0.82.1
 	github.com/dal-go/dalgo2firestore v0.10.23
 	github.com/go-jose/go-jose/v4 v4.1.5
 	github.com/golang-jwt/jwt/v5 v5.3.1
