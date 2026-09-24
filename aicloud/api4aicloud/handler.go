@@ -56,9 +56,15 @@ type Config struct {
 	// Products is the allowlist of X-AI-Product / body.Product values this
 	// deployment serves.
 	Products []string
-	// RateLimiter caps concurrent streams and stream starts/minute per user.
-	// Nil means unlimited.
+	// RateLimiter caps concurrent chat streams and stream starts/minute per
+	// user. Nil means unlimited.
 	RateLimiter *aicloud.RateLimiter
+	// DecisionRateLimiter is /v0/ai/decision's own rate limiter, separate
+	// from RateLimiter (m2): a chat stream can hold its concurrency slot for
+	// minutes, so sharing one limiter would let a long chat stream starve
+	// that same user's quick decision calls, and vice versa. Nil means
+	// unlimited.
+	DecisionRateLimiter *aicloud.RateLimiter
 	// Now returns the current time; defaults to time.Now. Overridable for
 	// tests.
 	Now func() time.Time
@@ -101,6 +107,17 @@ func RegisterHttpRoutes(h *Handler, handle func(method, path string, handler htt
 // productOf resolves the caller's product identity: the X-AI-Product header
 // wins over the request body's Product field, matching cloudproto's doc that
 // requests carry the header (a client sending both is expected to agree).
+//
+// This package has no concept of "OAuth session" — that is sneat-go's own
+// authentication layering, not part of the product-neutral cloudproto
+// protocol. The body fallback below is safe for an OAuth-derived caller only
+// because the host is required to close that gap upstream: sneat-go's
+// pkg/modules/oauth/access_policy.go makes X-AI-Product mandatory for any
+// OAuth session on /v0/ai/ (an OAuth request with no header is rejected
+// before it ever reaches this handler), so an OAuth caller can never reach
+// here without the header already pinning its product. A plain Firebase
+// session (no OAuth token) is unaffected by that policy and may rely on the
+// body fallback.
 func productOf(r *http.Request, bodyProduct string) string {
 	if p := r.Header.Get(cloudproto.HeaderProduct); p != "" {
 		return p

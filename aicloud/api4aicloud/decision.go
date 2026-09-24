@@ -18,12 +18,14 @@ import (
 
 // decisionTimeout bounds the WHOLE decision.Chain.Decide call, across every
 // provider in the chain — a safety net independent of each provider's own
-// per-call timeout (the chain's own Timeout, wired to 3500ms for Jev, is
-// only a per-provider bound; a chain with several providers could otherwise
-// run well past what an interactive caller can wait for). A provider that
-// ignores ctx cancellation can still exceed this, but every provider this
-// package wires (llmdecider) is HTTP-based and honors ctx.
-const decisionTimeout = 4 * time.Second
+// per-call timeout. S1: the host wires Jev with its own DecisionTimeout()
+// overridden to ~3s (see sneat-go's pkg/modules/aicloud/providers.go), so
+// this must stay comfortably above that — 3.5s, not the round-trip-equal 4s
+// it was before — or the chain's per-provider bound would never be the one
+// that actually fires. A provider that ignores ctx cancellation can still
+// exceed this, but every provider this package wires (llmdecider) is
+// HTTP-based and honors ctx.
+const decisionTimeout = 3500 * time.Millisecond
 
 // Decision serves POST /v0/ai/decision: authenticated, allowance-checked,
 // rate-limited, runs the injected decision.Chain and returns a
@@ -72,13 +74,13 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// M2: decision gets its own per-user rate limit, independent of chat's
-	// concurrent-stream slots — a Decide call is a single quick RPC, not a
-	// held stream, so only the RateLimiter's RPM window applies in practice
-	// (Acquire/release around one synchronous call never holds a concurrency
-	// slot for long).
-	if h.cfg.RateLimiter != nil {
-		release, ok := h.cfg.RateLimiter.Acquire(userID, now)
+	// M2/m2: decision uses Config.DecisionRateLimiter, a SEPARATE instance
+	// from chat's Config.RateLimiter — a chat stream can hold its
+	// concurrency slot for minutes, so sharing one limiter would let a long
+	// chat stream starve this same user's quick decision calls (or vice
+	// versa).
+	if h.cfg.DecisionRateLimiter != nil {
+		release, ok := h.cfg.DecisionRateLimiter.Acquire(userID, now)
 		if !ok {
 			writeErrorResponse(w, http.StatusTooManyRequests, ai.ErrCodeRateLimited, clientMessageForCode(ai.ErrCodeRateLimited))
 			return

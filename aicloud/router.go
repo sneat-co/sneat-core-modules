@@ -53,11 +53,13 @@ func (r *Router) Stream(ctx context.Context, req ai.ChatRequest) iter.Seq2[ai.Ev
 	return r.Upstream.Stream(ctx, req)
 }
 
-// errorStream yields a single non-terminal-shaped error event followed by
-// nothing else — callers (see api4aicloud) translate the first event of a
-// stream that never started into an HTTP error response.
+// errorStream yields the fatal (ev, err) pair the aichat contract defines —
+// ai.Event{Type: EventError, Error: e} alongside e itself as the Go error,
+// never (ev, nil) — followed by nothing else. Callers (see api4aicloud)
+// translate the first item of a stream that never started into an HTTP
+// error response.
 func errorStream(e *ai.Error) iter.Seq2[ai.Event, error] {
 	return func(yield func(ai.Event, error) bool) {
-		yield(ai.Event{Type: ai.EventError, Error: e}, nil)
+		yield(ai.Event{Type: ai.EventError, Error: e}, e)
 	}
 }

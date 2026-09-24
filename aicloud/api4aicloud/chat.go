@@ -236,6 +236,17 @@ func (h *Handler) forwardChatEvent(w http.ResponseWriter, rc *http.ResponseContr
 		_ = rc.Flush()
 		return true
 	}
+	// S2: a non-fatal (EventError, nil) mid-stream warning is never
+	// forwarded. Two independent reasons: it would leak upstream error text
+	// to the client (M4), and the client's cloudproto.ReadEvents treats ANY
+	// EventError frame as the terminal pair and stops reading regardless of
+	// whether the server considered it fatal — forwarding one would silently
+	// truncate an otherwise-successful response. Log it server-side and keep
+	// streaming.
+	if item.ev.Type == ai.EventError {
+		logus.Warningf(ctx, "aicloud: chat stream non-fatal warning dropped (product=%s user=%s): %v", product, userID, item.ev.Error)
+		return false
+	}
 	ev := item.ev
 	if ev.Type == ai.EventTextDelta {
 		acc.outputChars += len(ev.Text)

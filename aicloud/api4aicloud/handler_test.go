@@ -59,8 +59,7 @@ type fakeLLM struct {
 	gate   chan struct{}
 	// stopped is closed if Stream observed ctx.Done() before finishing —
 	// evidence a client disconnect really cancels the upstream call.
-	stopped   chan struct{}
-	sawCancel bool
+	stopped chan struct{}
 }
 
 func (f *fakeLLM) Name() string { return "fake" }
@@ -169,14 +168,21 @@ func newTestHandler(t *testing.T, llm ai.LLMProvider, decisions decision.Chain, 
 // explicitly to land inside the floor or at the limit.
 const testDailyTokens = 1_000_000
 
+// decodeSSE decodes every frame in body. The new cloudproto.ReadEvents
+// contract treats ANY EventError frame as the terminal (ev, err) pair — not
+// just a malformed one — so an error here is not necessarily a test bug: it
+// is exactly what a real client sees when the server sends a terminal error
+// event. The event is kept (callers assert on it, e.g. last.Type ==
+// EventError) and decoding stops there, matching what ReadEvents itself
+// does.
 func decodeSSE(t *testing.T, body string) []ai.Event {
 	t.Helper()
 	var out []ai.Event
 	for ev, err := range cloudproto.ReadEvents(strings.NewReader(body)) {
-		if err != nil {
-			t.Fatalf("decode SSE: %v", err)
-		}
 		out = append(out, ev)
+		if err != nil {
+			break
+		}
 	}
 	return out
 }
@@ -246,7 +252,7 @@ func TestChat_streamsAndMetersUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if ct := resp.Header.Get("Content-Type"); ct != cloudproto.ContentTypeSSE {
 		t.Errorf("Content-Type = %q, want %q", ct, cloudproto.ContentTypeSSE)
 	}
@@ -295,7 +301,7 @@ func TestChat_unexpectedCloseSendsErrorFrameAndMetersEstimate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(resp.Body)
 	if err != nil {
 		t.Fatalf("read body: %v", err)
@@ -489,8 +495,9 @@ func TestDecision_decides(t *testing.T) {
 	withAuth(t, "u1")
 	chain := decision.Chain{Providers: []decision.Provider{
 		fakeDecider{name: "rules", ok: true, d: decision.Decision{
-			Module: decision.Scored{Value: "calendar", Confidence: 0.9},
-			Intent: decision.Scored{Value: "create", Confidence: 0.9},
+			Module:      decision.Scored{Value: "calendar", Confidence: 0.9},
+			Intent:      decision.Scored{Value: "create", Confidence: 0.9},
+			Interaction: decision.InteractionCommand,
 		}},
 	}}
 	usage := newFakeUsageStore()
@@ -532,7 +539,8 @@ func TestDecision_metersUsageViaLLMSink(t *testing.T) {
 	wrapped := &aicloud.MeteringLLMProvider{Upstream: inner}
 	chain := decision.Chain{Providers: []decision.Provider{
 		fakeLLMBackedDecider{llm: wrapped, ok: true, d: decision.Decision{
-			Module: decision.Scored{Value: "calendar", Confidence: 0.9},
+			Module:      decision.Scored{Value: "calendar", Confidence: 0.9},
+			Interaction: decision.InteractionCommand,
 		}},
 	}}
 	usage := newFakeUsageStore()
@@ -623,6 +631,58 @@ func TestDecision_providerErrorIsNotAnError(t *testing.T) {
 	}
 	if got.Decided {
 		t.Errorf("expected Decided=false after a provider error, got %+v", got)
+	}
+}
+
+// TestDecision_ownRateLimiterIndependentOfChat pins m2: decision uses its
+// own RateLimiter, not chat's. Exhausting chat's RateLimiter must not touch
+// decision, and vice versa.
+func TestDecision_ownRateLimiterIndependentOfChat(t *testing.T) {
+	withAuth(t, "u1")
+	chatLimiter := aicloud.NewRateLimiter(1, 0)
+	decisionLimiter := aicloud.NewRateLimiter(1, 0)
+	h := NewHandler(Config{
+		LLM: simpleLLM("hi", "m1"),
+		Decisions: decision.Chain{Providers: []decision.Provider{
+			fakeDecider{name: "rules", ok: true, d: decision.Decision{
+				Module:      decision.Scored{Value: "calendar", Confidence: 0.9},
+				Interaction: decision.InteractionCommand,
+			}},
+		}},
+		Usage:               newFakeUsageStore(),
+		Limits:              aicloud.Limits{DefaultDailyTokens: testDailyTokens},
+		Products:            []string{"sneat"},
+		RateLimiter:         chatLimiter,
+		DecisionRateLimiter: decisionLimiter,
+		Now:                 func() time.Time { return time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC) },
+	})
+
+	// Exhaust chat's limiter only.
+	releaseChat, ok := chatLimiter.Acquire("u1", h.cfg.Now())
+	if !ok {
+		t.Fatal("setup: expected to acquire chat's slot")
+	}
+	defer releaseChat()
+
+	body, _ := json.Marshal(decision.Request{Product: "sneat", Text: "book a haircut", Taxonomy: taxonomy()})
+	req := httptest.NewRequest(http.MethodPost, "/v0/ai/decision", bytes.NewReader(body))
+	rr := httptest.NewRecorder()
+	h.Decision(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("decision must not be blocked by chat's exhausted limiter, got %d: %s", rr.Code, rr.Body.String())
+	}
+
+	// Now exhaust decision's own limiter and confirm IT does get refused.
+	releaseDecision, ok := decisionLimiter.Acquire("u1", h.cfg.Now())
+	if !ok {
+		t.Fatal("setup: expected to acquire decision's slot")
+	}
+	defer releaseDecision()
+	req2 := httptest.NewRequest(http.MethodPost, "/v0/ai/decision", bytes.NewReader(body))
+	rr = httptest.NewRecorder()
+	h.Decision(rr, req2)
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429 once decision's own limiter is exhausted: %s", rr.Code, rr.Body.String())
 	}
 }
 

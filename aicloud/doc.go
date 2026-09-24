@@ -52,5 +52,5 @@
 // This package never talks about Cloudflare AI Gateway: it depends only on
 // ai.LLMProvider. Whether that provider calls Anthropic directly or through
 // a CF AI Gateway URL is an upstream wiring detail decided by the host (see
-// sneat-go's pkg/modules/ai) and is invisible to clients of this protocol.
+// sneat-go's pkg/modules/aicloud) and is invisible to clients of this protocol.
 package aicloud

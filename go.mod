@@ -28,7 +28,7 @@ require (
 	github.com/sneat-co/sneat-go-core v0.70.9
 	github.com/sneat-co/sneat-translations v0.10.8
 	github.com/stretchr/testify v1.12.1
-	github.com/strongo/aichat v0.0.0-20260924091342-6a10e3ea2f06
+	github.com/strongo/aichat v0.0.0-20260924110907-30c698afb617
 	github.com/strongo/delaying v0.2.6
 	github.com/strongo/i18n v0.8.21
 	github.com/strongo/logus v0.4.4
