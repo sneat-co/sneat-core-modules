@@ -174,7 +174,8 @@ type fakeUsageStore struct {
 	used           map[string]int64 // key: userID+"/"+product
 	consumeErr     error
 	consumeCalls   int
-	allowanceCalls int // r4/m5: how many times Allowance was called, to prove rate-limiting runs first
+	allowanceCalls int   // r4/m5: how many times Allowance was called, to prove rate-limiting runs first
+	allowanceErr   error // coverage: forces the fail-closed Allowance-read-error branch
 }
 
 func newFakeUsageStore() *fakeUsageStore { return &fakeUsageStore{used: map[string]int64{}} }
@@ -185,6 +186,9 @@ func (f *fakeUsageStore) Allowance(_ context.Context, userID, product string, li
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.allowanceCalls++
+	if f.allowanceErr != nil {
+		return ai.Allowance{}, f.allowanceErr
+	}
 	return ai.Allowance{Unit: "tokens", Used: f.used[f.key(userID, product)], Limit: limit}, nil
 }
 

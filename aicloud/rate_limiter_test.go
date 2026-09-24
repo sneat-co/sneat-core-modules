@@ -129,6 +129,32 @@ func TestRateLimiter_doesNotEvictOpenOrRecentUsers(t *testing.T) {
 	}
 }
 
+// TestRateLimiter_doesNotEvictRecentStartWithStaleLastSeen pins the
+// starts-window branch of evictIdleLocked specifically: a user with no open
+// stream and a stale lastSeen must still survive if one of its recorded
+// starts falls inside the trailing idleEvictionTTL window. Acquire always
+// bumps lastSeen to "now" on every call, so this state (recent start, but
+// stale lastSeen) can't be produced by driving Acquire alone — it is built
+// directly against the unexported userState seam (same package).
+func TestRateLimiter_doesNotEvictRecentStartWithStaleLastSeen(t *testing.T) {
+	rl := NewRateLimiter(0, 0)
+	sweepAt := time.Now()
+
+	rl.mu.Lock()
+	rl.state["stale-lastseen-recent-start"] = &userState{
+		concurrent: 0,
+		starts:     []time.Time{sweepAt.Add(-time.Second)}, // inside the TTL window
+		lastSeen:   sweepAt.Add(-idleEvictionTTL - time.Hour),
+	}
+	rl.evictIdleLocked(sweepAt)
+	_, stillThere := rl.state["stale-lastseen-recent-start"]
+	rl.mu.Unlock()
+
+	if !stillThere {
+		t.Error("a user with a recent start inside idleEvictionTTL must not be evicted, even with a stale lastSeen")
+	}
+}
+
 func TestRateLimiter_releaseIsIdempotent(t *testing.T) {
 	rl := NewRateLimiter(1, 0)
 	release, ok := rl.Acquire("u1", time.Now())
