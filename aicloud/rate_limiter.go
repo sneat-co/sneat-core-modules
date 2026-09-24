@@ -7,6 +7,15 @@ import (
 	"time"
 )
 
+// idleEvictionTTL is how long a user's entry may sit with no open stream and
+// no recent starts before a sweep removes it (m1): every distinct caller
+// this process has ever seen otherwise stays in memory forever.
+const idleEvictionTTL = 10 * time.Minute
+
+// sweepEvery triggers an eviction sweep every this many Acquire calls, so
+// the O(n) map scan is amortised rather than run on every request.
+const sweepEvery = 128
+
 // RateLimiter is a simple in-memory per-user limiter: at most MaxConcurrent
 // streams open at once, and at most MaxPerMinute stream starts in any
 // trailing 60s window. It is explicitly a per-instance MVP — state is not
@@ -16,13 +25,15 @@ type RateLimiter struct {
 	MaxConcurrent int
 	MaxPerMinute  int
 
-	mu    sync.Mutex
-	state map[string]*userState
+	mu      sync.Mutex
+	state   map[string]*userState
+	acquire int // Acquire call counter, gates the eviction sweep
 }
 
 type userState struct {
 	concurrent int
 	starts     []time.Time // stream starts within the trailing window
+	lastSeen   time.Time
 }
 
 // NewRateLimiter builds a RateLimiter. maxConcurrent <= 0 means unlimited
@@ -40,11 +51,16 @@ func (r *RateLimiter) Acquire(userID string, now time.Time) (release func(), ok 
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.acquire++
+	if r.acquire%sweepEvery == 0 {
+		r.evictIdleLocked(now)
+	}
 	st := r.state[userID]
 	if st == nil {
 		st = &userState{}
 		r.state[userID] = st
 	}
+	st.lastSeen = now
 	if r.MaxConcurrent > 0 && st.concurrent >= r.MaxConcurrent {
 		return nil, false
 	}
@@ -75,4 +91,23 @@ func (r *RateLimiter) Acquire(userID string, now time.Time) (release func(), ok 
 			s.concurrent--
 		}
 	}, true
+}
+
+// evictIdleLocked removes every entry with no open stream, no starts within
+// the trailing-minute window, and not seen for idleEvictionTTL. Callers must
+// hold r.mu.
+func (r *RateLimiter) evictIdleLocked(now time.Time) {
+	cutoff := now.Add(-idleEvictionTTL)
+	for userID, st := range r.state {
+		if st.concurrent > 0 {
+			continue
+		}
+		if len(st.starts) > 0 && st.starts[len(st.starts)-1].After(cutoff) {
+			continue
+		}
+		if st.lastSeen.After(cutoff) {
+			continue
+		}
+		delete(r.state, userID)
+	}
 }

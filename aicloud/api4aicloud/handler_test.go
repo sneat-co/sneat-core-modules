@@ -158,11 +158,16 @@ func newTestHandler(t *testing.T, llm ai.LLMProvider, decisions decision.Chain, 
 		LLM:       llm,
 		Decisions: decisions,
 		Usage:     usage,
-		Limits:    aicloud.Limits{DefaultDailyTokens: 1000},
+		Limits:    aicloud.Limits{DefaultDailyTokens: testDailyTokens},
 		Products:  []string{"sneat", "datatug"},
 		Now:       func() time.Time { return time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC) },
 	})
 }
+
+// testDailyTokens is well above allowanceFloor so ordinary tests don't trip
+// the M5 floor check; tests that exercise quota exhaustion set usage.used
+// explicitly to land inside the floor or at the limit.
+const testDailyTokens = 1_000_000
 
 func decodeSSE(t *testing.T, body string) []ai.Event {
 	t.Helper()
@@ -211,7 +216,7 @@ func TestChat_unknownProductRejected(t *testing.T) {
 func TestChat_quotaExceeded(t *testing.T) {
 	withAuth(t, "u1")
 	usage := newFakeUsageStore()
-	usage.used["u1/sneat"] = 1000 // == limit
+	usage.used["u1/sneat"] = testDailyTokens // == limit, well inside the floor too
 	h := newTestHandler(t, simpleLLM("hi", "m1"), decision.Chain{}, usage)
 	body := `{"product":"sneat","messages":[{"role":"user","text":"hi"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v0/ai/chat", bytes.NewBufferString(body))
@@ -265,6 +270,43 @@ func TestChat_streamsAndMetersUsage(t *testing.T) {
 	}
 	if usage.consumeCalls != 1 {
 		t.Errorf("Consume called %d times, want 1", usage.consumeCalls)
+	}
+}
+
+// TestChat_unexpectedCloseSendsErrorFrameAndMetersEstimate pins m6 (a
+// channel close with neither response.completed nor a fatal error sends a
+// final error frame instead of a silent EOF a client could mistake for
+// truncation) and M1 (usage is still metered on that exit, estimated from
+// characters since the upstream never reported real usage).
+func TestChat_unexpectedCloseSendsErrorFrameAndMetersEstimate(t *testing.T) {
+	withAuth(t, "u1")
+	usage := newFakeUsageStore()
+	// No response.completed at the end — simulates a provider that closes
+	// its stream without ever sending a terminal event.
+	llm := &fakeLLM{events: []ai.Event{
+		{Type: ai.EventStarted},
+		{Type: ai.EventTextDelta, Text: "1234"}, // 4 chars -> ~1 estimated token
+	}}
+	h := newTestHandler(t, llm, decision.Chain{}, usage)
+	server := httptest.NewServer(http.HandlerFunc(h.Chat))
+	t.Cleanup(server.Close)
+
+	resp, err := http.Post(server.URL, "application/json", strings.NewReader(`{"product":"sneat","messages":[{"role":"user","text":"hi"}]}`))
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	events := decodeSSE(t, string(raw))
+	last := events[len(events)-1]
+	if last.Type != ai.EventError || last.Error == nil || last.Error.Code != ai.ErrCodeUpstream {
+		t.Fatalf("last event = %+v, want a final ErrCodeUpstream error frame", last)
+	}
+	if usage.consumeCalls != 1 {
+		t.Errorf("Consume called %d times, want 1 (M1 estimate on an abnormal exit)", usage.consumeCalls)
 	}
 }
 
@@ -384,7 +426,7 @@ func TestChat_rateLimited(t *testing.T) {
 	h := NewHandler(Config{
 		LLM:         simpleLLM("hi", "m1"),
 		Usage:       newFakeUsageStore(),
-		Limits:      aicloud.Limits{DefaultDailyTokens: 1000},
+		Limits:      aicloud.Limits{DefaultDailyTokens: testDailyTokens},
 		Products:    []string{"sneat"},
 		RateLimiter: aicloud.NewRateLimiter(1, 0),
 		Now:         func() time.Time { return time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC) },
@@ -402,16 +444,42 @@ func TestChat_rateLimited(t *testing.T) {
 	if rr.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want 429: %s", rr.Code, rr.Body.String())
 	}
+	var er cloudproto.ErrorResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &er); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if er.Error.Code != ai.ErrCodeRateLimited {
+		t.Errorf("error code = %q, want %q (must be the rate limit, not the quota floor)", er.Error.Code, ai.ErrCodeRateLimited)
+	}
 }
 
+// TestChat_upstreamNotConfigured exercises the production wiring shape (M3):
+// a Router with no upstream, exactly what sneat-go's pkg/modules/aicloud
+// wires when no API key is configured — not a bare nil LLM, which only
+// exercises Chat's own early nil-check and never reaches Router.Stream's
+// first-item error path this test is meant to pin.
 func TestChat_upstreamNotConfigured(t *testing.T) {
 	withAuth(t, "u1")
-	h := newTestHandler(t, nil, decision.Chain{}, newFakeUsageStore())
+	router := aicloud.NewRouter(nil, "claude-haiku-4-5-20251001")
+	h := newTestHandler(t, router, decision.Chain{}, newFakeUsageStore())
 	req := httptest.NewRequest(http.MethodPost, "/v0/ai/chat", bytes.NewBufferString(`{"product":"sneat","messages":[{"role":"user","text":"hi"}]}`))
 	rr := httptest.NewRecorder()
 	h.Chat(rr, req)
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503: %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want 502 (M3: a first-item upstream error before any header is committed): %s", rr.Code, rr.Body.String())
+	}
+	if ct := rr.Header().Get("Content-Type"); ct == cloudproto.ContentTypeSSE {
+		t.Error("must not commit SSE headers when the very first item is an error")
+	}
+	var er cloudproto.ErrorResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &er); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if er.Error.Code != ai.ErrCodeUpstream {
+		t.Errorf("error code = %q, want %q", er.Error.Code, ai.ErrCodeUpstream)
+	}
+	if er.Error.Message == "" || strings.Contains(er.Error.Message, "no AI upstream is configured") {
+		t.Errorf("message must be the generic client-safe text (M4), not Router's internal detail: %q", er.Error.Message)
 	}
 }
 
@@ -441,9 +509,77 @@ func TestDecision_decides(t *testing.T) {
 	if !got.Decided || got.Decision.Module.Value != "calendar" {
 		t.Errorf("got %+v", got)
 	}
+	// M2 ruling: a decider that reports no usage (this fakeDecider never
+	// calls an LLM) must not write a zero-token row to the allowance ledger.
+	if usage.consumeCalls != 0 {
+		t.Errorf("Consume called %d times, want 0 (no usage reported)", usage.consumeCalls)
+	}
+}
+
+// TestDecision_metersUsageViaLLMSink pins M2's metering mechanism: since
+// decision.Provider.Decide reports no usage at all, the host wraps its
+// decision upstream with aicloud.MeteringLLMProvider, and the handler
+// attaches a sink (aicloud.WithDecisionEventSink) to the Decide call's
+// context to capture the actual model and token usage of the underlying
+// inference. This fake decider drives an LLM the way ai/decision/llmdecider
+// does, so it exercises the real capture path end-to-end.
+func TestDecision_metersUsageViaLLMSink(t *testing.T) {
+	withAuth(t, "u1")
+	inner := &fakeLLM{events: []ai.Event{
+		{Type: ai.EventStarted, Model: "claude-haiku-4-5-20251001"},
+		{Type: ai.EventCompleted, Usage: &ai.Usage{InputTokens: 50, OutputTokens: 10}},
+	}}
+	wrapped := &aicloud.MeteringLLMProvider{Upstream: inner}
+	chain := decision.Chain{Providers: []decision.Provider{
+		fakeLLMBackedDecider{llm: wrapped, ok: true, d: decision.Decision{
+			Module: decision.Scored{Value: "calendar", Confidence: 0.9},
+		}},
+	}}
+	usage := newFakeUsageStore()
+	h := newTestHandler(t, nil, chain, usage)
+	body, _ := json.Marshal(decision.Request{Product: "sneat", Text: "book a haircut", Taxonomy: taxonomy()})
+	req := httptest.NewRequest(http.MethodPost, "/v0/ai/decision", bytes.NewReader(body))
+	rr := httptest.NewRecorder()
+	h.Decision(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	var got cloudproto.DecisionResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Model != "claude-haiku-4-5-20251001" {
+		t.Errorf("Model = %q, want the actual model id, not the provider name", got.Model)
+	}
+	if got.Usage == nil || got.Usage.InputTokens != 50 || got.Usage.OutputTokens != 10 {
+		t.Fatalf("Usage = %+v, want the captured 50/10 tokens", got.Usage)
+	}
 	if usage.consumeCalls != 1 {
 		t.Errorf("Consume called %d times, want 1", usage.consumeCalls)
 	}
+	if got := usage.used["u1/sneat"]; got != 60 {
+		t.Errorf("ledger recorded %d tokens, want 60", got)
+	}
+}
+
+// fakeLLMBackedDecider drains llm the way ai/decision/llmdecider does, so a
+// sink attached to Decide's context (via aicloud.WithDecisionEventSink)
+// observes the same events a real Jev call would produce.
+type fakeLLMBackedDecider struct {
+	llm ai.LLMProvider
+	d   decision.Decision
+	ok  bool
+}
+
+func (f fakeLLMBackedDecider) Name() string { return "fake-llm-decider" }
+
+func (f fakeLLMBackedDecider) Decide(ctx context.Context, _ decision.Request) (decision.Decision, bool, error) {
+	for _, err := range f.llm.Stream(ctx, ai.ChatRequest{Messages: []ai.Message{{Text: "decide"}}}) {
+		if err != nil {
+			return decision.Decision{}, false, err
+		}
+	}
+	return f.d, f.ok, nil
 }
 
 func TestDecision_abstainIsNotAnError(t *testing.T) {

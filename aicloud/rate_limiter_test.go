@@ -55,6 +55,80 @@ func TestRateLimiter_perMinuteLimit(t *testing.T) {
 	}
 }
 
+// TestRateLimiter_evictsIdleUsers pins m1: a per-instance limiter that only
+// grows would leak one map entry per distinct caller forever. The sweep
+// (evictIdleLocked, gated every sweepEvery Acquire calls) must drop entries
+// that have no open stream, no recent starts, and have not been seen for
+// idleEvictionTTL.
+func TestRateLimiter_evictsIdleUsers(t *testing.T) {
+	rl := NewRateLimiter(1, 0)
+	start := time.Now()
+
+	// One user, long idle, must be evicted by the sweep.
+	release, ok := rl.Acquire("idle-user", start)
+	if !ok {
+		t.Fatal("setup Acquire should succeed")
+	}
+	release()
+
+	longAfter := start.Add(idleEvictionTTL + time.Minute)
+	// Drive sweepEvery-1 Acquire/release cycles for a DIFFERENT, still-active
+	// user so the idle user is never touched (and so lastSeen isn't bumped
+	// for it), then one more to land exactly on the sweep boundary.
+	for i := 0; i < sweepEvery; i++ {
+		r, ok := rl.Acquire("active-user", longAfter)
+		if !ok {
+			t.Fatalf("active-user Acquire %d should succeed", i)
+		}
+		r()
+	}
+
+	rl.mu.Lock()
+	_, stillThere := rl.state["idle-user"]
+	_, activeThere := rl.state["active-user"]
+	rl.mu.Unlock()
+	if stillThere {
+		t.Error("idle-user should have been evicted by the sweep")
+	}
+	if !activeThere {
+		t.Error("active-user (just seen) must not be evicted")
+	}
+}
+
+// TestRateLimiter_doesNotEvictOpenOrRecentUsers guards against an
+// over-eager sweep: a user with an open stream must survive no matter how
+// long ago it started, and a user seen inside idleEvictionTTL must survive
+// too.
+func TestRateLimiter_doesNotEvictOpenOrRecentUsers(t *testing.T) {
+	rl := NewRateLimiter(0, 0)
+	now := time.Now()
+
+	// Held open — must never be evicted regardless of elapsed time.
+	releaseOpen, ok := rl.Acquire("open-user", now)
+	if !ok {
+		t.Fatal("setup Acquire should succeed")
+	}
+	defer releaseOpen()
+
+	// Seen just inside the TTL relative to the sweep instant below.
+	if _, ok := rl.Acquire("recent-user", now); !ok {
+		t.Fatal("setup Acquire should succeed")
+	}
+
+	sweepAt := now.Add(idleEvictionTTL - time.Second)
+	rl.mu.Lock()
+	rl.evictIdleLocked(sweepAt)
+	_, openThere := rl.state["open-user"]
+	_, recentThere := rl.state["recent-user"]
+	rl.mu.Unlock()
+	if !openThere {
+		t.Error("a user with an open stream must never be evicted")
+	}
+	if !recentThere {
+		t.Error("a user seen inside idleEvictionTTL must not be evicted")
+	}
+}
+
 func TestRateLimiter_releaseIsIdempotent(t *testing.T) {
 	rl := NewRateLimiter(1, 0)
 	release, ok := rl.Acquire("u1", time.Now())

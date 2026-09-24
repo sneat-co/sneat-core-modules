@@ -16,6 +16,24 @@ import (
 	"github.com/strongo/logus"
 )
 
+// serverMaxTokens is the hard ceiling on ChatRequest.MaxTokens this service
+// will ever forward upstream, regardless of what the client asked for or how
+// much allowance remains (M5).
+const serverMaxTokens = 4096
+
+// allowanceFloor is the minimum remaining daily allowance a request needs to
+// proceed at all; below it the request is refused with ErrCodeQuota even
+// though the caller is not yet fully exhausted, so a request is never
+// admitted only to be truncated a few tokens in (M5).
+const allowanceFloor = 2000
+
+// estimatedCharsPerToken approximates a token as 4 characters for the
+// output-estimate fallback (M1) when no provider ever reported real usage —
+// a disconnect or upstream failure before any usage/completed event. It is
+// intentionally crude: an estimate only has to bound the allowance, not bill
+// precisely.
+const estimatedCharsPerToken = 4
+
 // Chat serves POST /v0/ai/chat: authenticated, allowance-checked, streamed
 // chat completion. See package doc for the full behaviour contract.
 func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
@@ -24,6 +42,9 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 		return // response already written
 	}
 
+	// body/context size cap (M5): maxChatBodyBytes (256KB) bounds the whole
+	// request — messages, system prompt and every context block together —
+	// so there is no separate per-field limit to configure.
 	body, err := readLimitedBody(r, maxChatBodyBytes)
 	if err != nil {
 		writeErrorResponse(w, http.StatusBadRequest, ai.ErrCodeInvalid, "failed to read request body")
@@ -50,15 +71,24 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 	now := h.cfg.Now()
 	limit := h.cfg.Limits.DailyTokensFor(product)
 
+	// M5 + ruling m2: an allowance read failure fails CLOSED. Silently
+	// admitting a request we could not check the allowance for defeats the
+	// allowance's purpose.
+	remaining := limit
 	if h.cfg.Usage != nil {
 		allowance, aerr := h.cfg.Usage.Allowance(ctxWithUser, userID, product, limit, now)
 		if aerr != nil {
 			logf(r, "aicloud: chat allowance read failed for product=%s user=%s: %v", product, userID, aerr)
-		} else if limit > 0 && allowance.Used >= limit {
+			writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, "the AI service is temporarily unavailable")
+			return
+		}
+		remaining = limit - allowance.Used
+		if limit > 0 && remaining < allowanceFloor {
 			writeErrorResponse(w, http.StatusTooManyRequests, ai.ErrCodeQuota, "daily AI allowance exhausted")
 			return
 		}
 	}
+	req.MaxTokens = cappedMaxTokens(req.MaxTokens, remaining)
 
 	var release func()
 	if h.cfg.RateLimiter != nil {
@@ -81,6 +111,21 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 	h.streamChat(w, r, ctxWithUser, req, userID, product, limit, now)
 }
 
+// cappedMaxTokens applies the M5 ceilings: never above serverMaxTokens, and
+// never above the caller's remaining allowance (so a request cannot be
+// admitted past the floor check and then billed past what remains). limit<=0
+// (no configured limit) skips the allowance ceiling.
+func cappedMaxTokens(requested int, remaining int64) int {
+	ceiling := serverMaxTokens
+	if remaining > 0 && remaining < int64(ceiling) {
+		ceiling = int(remaining)
+	}
+	if requested <= 0 || requested > ceiling {
+		return ceiling
+	}
+	return requested
+}
+
 // evOrErr pumps one iter.Seq2[ai.Event, error] item.
 type evOrErr struct {
 	ev  ai.Event
@@ -91,14 +136,18 @@ type evOrErr struct {
 // each upstream event is written and flushed as soon as it arrives, with an
 // idle ": ping" comment every PingInterval. ctx (derived from the request's
 // context) is what cancels the upstream call on client disconnect.
+//
+// M3: the first item off the upstream is read BEFORE any header is
+// committed. A first-item error (invalid model, upstream unreachable, ...)
+// is reported as an ordinary HTTP error with cloudproto.ErrorResponse; only
+// once the first item proves to be a live event (normally EventStarted) does
+// this method commit 200 + SSE headers.
+//
+// M1: usage is metered on every exit path exactly once (meter() is
+// idempotent), including a client disconnect or a mid-stream failure — with
+// an estimated token count (input chars/4 + streamed output chars/4) when no
+// provider ever reported real usage.
 func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context.Context, req ai.ChatRequest, userID, product string, limit int64, now time.Time) {
-	w.Header().Set("Content-Type", cloudproto.ContentTypeSSE)
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	rc := http.NewResponseController(w)
-	_ = rc.Flush()
-
 	ch := make(chan evOrErr)
 	go func() {
 		defer close(ch)
@@ -114,41 +163,56 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context
 		}
 	}()
 
+	first, chOpen := <-ch
+	if !chOpen {
+		writeErrorResponse(w, http.StatusBadGateway, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
+		return
+	}
+	if fatalErr := firstItemErrorOf(first); fatalErr != nil {
+		logus.Errorf(ctx, "aicloud: chat stream failed before it started (product=%s user=%s): %v", product, userID, fatalErr)
+		status, code := statusForPreStreamError(fatalErr)
+		writeErrorResponse(w, status, code, clientMessageForCode(code))
+		return
+	}
+
+	w.Header().Set("Content-Type", cloudproto.ContentTypeSSE)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	_ = rc.Flush()
+
+	acc := &usageAccumulator{inputChars: estimatedInputChars(req)}
+	metered := false
+	meter := func() {
+		if metered {
+			return
+		}
+		metered = true
+		h.meterExit(ctx, userID, product, limit, now, acc)
+	}
+	defer meter()
+
 	ticker := time.NewTicker(h.cfg.PingInterval)
 	defer ticker.Stop()
 
-	var lastUsage *ai.Usage
+	// Forward the already-read first item, then continue pumping the rest.
+	if done := h.forwardChatEvent(w, rc, first, acc, ctx, userID, product, limit, now, &metered); done {
+		return
+	}
+
 	for {
 		select {
 		case item, ok := <-ch:
 			if !ok {
-				return
-			}
-			if item.err != nil {
-				// A fatal upstream error is yielded as exactly one final
-				// (ai.Event{Type: EventError, Error: e}, e): the event
-				// already carries the error, so it is forwarded as-is
-				// rather than synthesized. (An EventError with a nil Go
-				// error is non-fatal and falls through the normal forward
-				// path below, since item.err is nil in that case.)
-				ev := item.ev
-				if ev.Type != ai.EventError || ev.Error == nil {
-					ev = ai.Event{Type: ai.EventError, Error: toAIError(item.err)}
-				}
-				_ = cloudproto.WriteEvent(w, ev)
+				// m6: the upstream closed without a terminal event at all —
+				// neither response.completed nor a fatal error. The client
+				// must not read a silent EOF as success (truncation).
+				_ = cloudproto.WriteEvent(w, ai.Event{Type: ai.EventError, Error: &ai.Error{Code: ai.ErrCodeUpstream, Message: "stream ended unexpectedly"}})
 				_ = rc.Flush()
 				return
 			}
-			ev := item.ev
-			if ev.Usage != nil {
-				lastUsage = ev.Usage
-			}
-			if ev.Type == ai.EventCompleted {
-				ev.Usage = h.meterCompletion(ctx, userID, product, limit, now, ev.Usage, lastUsage)
-			}
-			_ = cloudproto.WriteEvent(w, ev)
-			_ = rc.Flush()
-			if ev.Type == ai.EventCompleted {
+			if done := h.forwardChatEvent(w, rc, item, acc, ctx, userID, product, limit, now, &metered); done {
 				return
 			}
 		case <-ticker.C:
@@ -160,35 +224,195 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context
 	}
 }
 
+// forwardChatEvent writes one already-received item to the client, updates
+// acc for the M1 estimate, and meters on response.completed (attaching the
+// resulting ai.Allowance to that event before it is written). It returns
+// done=true when the stream is over (completed or a fatal error) and the
+// caller must not read from ch again.
+func (h *Handler) forwardChatEvent(w http.ResponseWriter, rc *http.ResponseController, item evOrErr, acc *usageAccumulator, ctx context.Context, userID, product string, limit int64, now time.Time, metered *bool) (done bool) {
+	if fatalErr := fatalErrorOf(item); fatalErr != nil {
+		logus.Errorf(ctx, "aicloud: chat stream failed mid-response (product=%s user=%s): %v", product, userID, fatalErr)
+		_ = cloudproto.WriteEvent(w, ai.Event{Type: ai.EventError, Error: &ai.Error{Code: ai.ErrCodeUpstream, Message: clientMessageForCode(ai.ErrCodeUpstream)}})
+		_ = rc.Flush()
+		return true
+	}
+	ev := item.ev
+	if ev.Type == ai.EventTextDelta {
+		acc.outputChars += len(ev.Text)
+	}
+	if ev.Usage != nil {
+		acc.lastUsage = ev.Usage
+	}
+	if ev.Type == ai.EventCompleted {
+		*metered = true
+		ev.Usage = h.meterCompletion(ctx, userID, product, limit, now, ev.Usage, acc)
+	}
+	_ = cloudproto.WriteEvent(w, ev)
+	_ = rc.Flush()
+	return ev.Type == ai.EventCompleted
+}
+
+// usageAccumulator tracks what streamChat needs to either report real usage
+// or (M1) estimate it when the stream never reported any.
+type usageAccumulator struct {
+	inputChars  int
+	outputChars int
+	lastUsage   *ai.Usage
+}
+
+// estimatedInputChars sums the text a request sends upstream: the system
+// prompt, every context block, and every message.
+func estimatedInputChars(req ai.ChatRequest) int {
+	n := len(req.System)
+	for _, c := range req.Context {
+		n += len(c.Text)
+	}
+	for _, m := range req.Messages {
+		n += len(m.Text)
+	}
+	return n
+}
+
+// estimatedUsage turns character counts into a rough token estimate (M1).
+func (a *usageAccumulator) estimatedUsage() ai.Usage {
+	return ai.Usage{
+		InputTokens:  int64(a.inputChars / estimatedCharsPerToken),
+		OutputTokens: int64(a.outputChars / estimatedCharsPerToken),
+	}
+}
+
 // meterCompletion records the final token usage (best-effort — a metering
 // failure is logged, never surfaced to the client) and returns a Usage
 // carrying the resulting ai.Allowance, for the response.completed event.
-func (h *Handler) meterCompletion(ctx context.Context, userID, product string, limit int64, now time.Time, completedUsage, lastUsage *ai.Usage) *ai.Usage {
+func (h *Handler) meterCompletion(ctx context.Context, userID, product string, limit int64, now time.Time, completedUsage *ai.Usage, acc *usageAccumulator) *ai.Usage {
 	usage := completedUsage
 	if usage == nil {
-		usage = lastUsage
+		usage = acc.lastUsage
 	}
-	if usage == nil || h.cfg.Usage == nil {
+	real := usage != nil
+	if usage == nil {
+		est := acc.estimatedUsage()
+		usage = &est
+	}
+	if h.cfg.Usage == nil {
 		return completedUsage
 	}
 	tokens := usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
-	// Metering must survive a client disconnect (ctx already cancelled), so
-	// it runs on a context that keeps auth/trace values but drops
-	// cancellation.
+	allowance := h.consumeBestEffort(ctx, userID, product, tokens, limit, now)
+	if allowance == nil {
+		return completedUsage
+	}
+	if !real {
+		// The estimate is for allowance accounting only — never presented to
+		// the client as if it were the provider's own reported usage.
+		return completedUsage
+	}
+	out := *usage
+	out.Allowance = allowance
+	return &out
+}
+
+// meterExit is the M1 fallback metering path for every exit that does NOT go
+// through meterCompletion: a client disconnect, a mid-stream upstream
+// failure, or an unexpected channel close. It always runs on a context that
+// keeps auth/trace values but drops cancellation, because metering must
+// survive the very disconnect that triggered it.
+func (h *Handler) meterExit(ctx context.Context, userID, product string, limit int64, now time.Time, acc *usageAccumulator) {
+	if h.cfg.Usage == nil {
+		return
+	}
+	usage := acc.lastUsage
+	if usage == nil {
+		est := acc.estimatedUsage()
+		usage = &est
+	}
+	tokens := usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+	h.consumeBestEffort(ctx, userID, product, tokens, limit, now)
+}
+
+// consumeBestEffort calls UsageStore.Consume on a cancellation-free context
+// and logs (never returns) a failure. tokens<=0 skips the write entirely —
+// there is nothing to record (see ruling M2 for the decision endpoint's
+// identical rule).
+func (h *Handler) consumeBestEffort(ctx context.Context, userID, product string, tokens, limit int64, now time.Time) *ai.Allowance {
+	if tokens <= 0 {
+		return nil
+	}
 	meterCtx := context.WithoutCancel(ctx)
 	allowance, err := h.cfg.Usage.Consume(meterCtx, userID, product, tokens, limit, now)
 	if err != nil {
 		logus.Errorf(meterCtx, "aicloud: chat usage record failed for product=%s user=%s: %v", product, userID, err)
-		return completedUsage
+		return nil
 	}
-	out := *usage
-	out.Allowance = &allowance
-	return &out
+	return &allowance
 }
 
-func toAIError(err error) *ai.Error {
-	if aerr, ok := err.(*ai.Error); ok {
-		return aerr
+// fatalErrorOf normalises one pumped item into a client-safe *ai.Error, or
+// nil when it is not a fatal error. A fatal item is either (event, err) with
+// a non-nil Go error (any shape of event — the contract does not guarantee
+// the event itself is typed EventError), or an (EventError event, nil error)
+// pair whose Error field is set (the newer aichat contract's non-fatal
+// EventError shape is only non-fatal when the surrounding stream keeps
+// going; as the very first or a mid-stream terminal item read here it is
+// always treated as fatal because nothing else follows it on this path).
+func fatalErrorOf(item evOrErr) *ai.Error {
+	if item.err == nil {
+		return nil
 	}
-	return &ai.Error{Code: ai.ErrCodeUpstream, Message: err.Error(), Retryable: true}
+	if item.ev.Type == ai.EventError && item.ev.Error != nil {
+		return item.ev.Error
+	}
+	return &ai.Error{Code: ai.ErrCodeUpstream, Message: item.err.Error(), Retryable: true}
+}
+
+// firstItemErrorOf is fatalErrorOf's counterpart for the very first item off
+// the upstream (M3). An EventError there is always treated as fatal even
+// when its Go error is nil (the "non-fatal EventError" shape only makes
+// sense mid-stream, after a client has already received its 200 and can
+// keep listening past a warning — nothing has streamed yet here, so there is
+// no "keep listening" to fall back to).
+func firstItemErrorOf(item evOrErr) *ai.Error {
+	if fatal := fatalErrorOf(item); fatal != nil {
+		return fatal
+	}
+	if item.ev.Type == ai.EventError && item.ev.Error != nil {
+		return item.ev.Error
+	}
+	return nil
+}
+
+// statusForPreStreamError maps a pre-stream fatal error to the HTTP status
+// and client-facing code the caller sees (M3). ErrCodeInvalid and
+// ErrCodeRateLimited/ErrCodeQuota are ours or actionable enough to keep;
+// everything else (including an upstream auth failure — see M4) collapses
+// to a generic ErrCodeUpstream so no upstream-specific code or detail ever
+// reaches the client.
+func statusForPreStreamError(e *ai.Error) (status int, code string) {
+	switch e.Code {
+	case ai.ErrCodeInvalid:
+		return http.StatusBadRequest, ai.ErrCodeInvalid
+	case ai.ErrCodeRateLimited:
+		return http.StatusTooManyRequests, ai.ErrCodeRateLimited
+	case ai.ErrCodeQuota:
+		return http.StatusTooManyRequests, ai.ErrCodeQuota
+	default:
+		return http.StatusBadGateway, ai.ErrCodeUpstream
+	}
+}
+
+// clientMessageForCode is the fixed, content-free message sent to clients
+// for each error code (M4): upstream error text (auth failures, provider
+// messages, URLs, ...) never reaches a client — only this repo's own
+// server-side log does (see the logus.Errorf calls around every use).
+func clientMessageForCode(code string) string {
+	switch code {
+	case ai.ErrCodeInvalid:
+		return "the requested model is not available"
+	case ai.ErrCodeRateLimited:
+		return "the AI service is rate limited, please retry shortly"
+	case ai.ErrCodeQuota:
+		return "daily AI allowance exhausted"
+	default:
+		return "the AI service is temporarily unavailable"
+	}
 }

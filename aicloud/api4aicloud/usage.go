@@ -38,7 +38,10 @@ func (h *Handler) Usage(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Usage != nil {
 		allowance, aerr := h.cfg.Usage.Allowance(ctxWithUser, userID, product, limit, now)
 		if aerr != nil {
-			apicore.ReturnJSON(ctxWithUser, w, r, http.StatusOK, aerr, nil)
+			// m2 ruling: an allowance read failure fails CLOSED, in the same
+			// cloudproto.ErrorResponse shape every other endpoint uses (m3).
+			logf(r, "aicloud: usage allowance read failed for product=%s user=%s: %v", product, userID, aerr)
+			writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
 			return
 		}
 		resp.Allowance = &allowance
