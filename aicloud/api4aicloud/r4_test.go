@@ -11,6 +11,7 @@ import (
 
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/strongo/aichat/ai"
+	"github.com/strongo/aichat/ai/cloudproto"
 	"github.com/strongo/aichat/ai/decision"
 )
 
@@ -357,6 +358,69 @@ func TestChat_rejectsR4InvalidRequestsWithGenericMessage(t *testing.T) {
 	}
 	if bytes.Contains(rr.Body.Bytes(), []byte("not available")) {
 		t.Errorf("body = %s, must NOT reuse the model-not-available message", rr.Body.String())
+	}
+}
+
+// ---- m2: decision.go's capturedDecisionInference captures Event.Provider
+// (from EventStarted) and bills through it, so ReasoningTokens is not
+// double-counted on an OpenAI-compatible decision upstream either. ----
+
+func TestDecision_capturesProviderAndBillsViaBillableTokens(t *testing.T) {
+	withAuth(t, "u1")
+	inner := &fakeLLM{events: []ai.Event{
+		{Type: ai.EventStarted, Provider: "openai-compatible", Model: "m1"},
+		{Type: ai.EventCompleted, Usage: &ai.Usage{InputTokens: 50, OutputTokens: 10, ReasoningTokens: 100}},
+	}}
+	wrapped := &aicloud.MeteringLLMProvider{Upstream: inner}
+	chain := decision.Chain{Providers: []decision.Provider{
+		fakeLLMBackedDecider{llm: wrapped, ok: true, d: decision.Decision{
+			Module:      decision.Scored{Value: "calendar", Confidence: 0.9},
+			Interaction: decision.InteractionCommand,
+		}},
+	}}
+	usage := newFakeUsageStore()
+	h := newTestHandler(t, nil, chain, usage)
+	body, _ := json.Marshal(decision.Request{Product: "sneat", Text: "book a haircut", Taxonomy: taxonomy()})
+	req := httptest.NewRequest(http.MethodPost, "/v0/ai/decision", bytes.NewReader(body))
+	rr := httptest.NewRecorder()
+	h.Decision(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	var got cloudproto.DecisionResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	// openai-compatible bills InputTokens+OutputTokens only (60), never
+	// ReasoningTokens on top — see ai.Usage.BillableTokens.
+	const wantBilled = 60
+	if usage.used["u1/sneat"] != wantBilled {
+		t.Errorf("billed tokens = %d, want %d (openai-compatible must not double-count ReasoningTokens)", usage.used["u1/sneat"], wantBilled)
+	}
+}
+
+// ---- m2 (chat path): forwardChatEvent captures Event.Provider from
+// EventStarted into usageAccumulator, and meterCompletion bills through it. ----
+
+func TestChat_billsViaProviderFromEventStarted(t *testing.T) {
+	withAuth(t, "u1")
+	llm := &fakeLLM{events: []ai.Event{
+		{Type: ai.EventStarted, Provider: "openai-compatible", Model: "m1"},
+		{Type: ai.EventTextDelta, Text: "hi"},
+		{Type: ai.EventCompleted, Usage: &ai.Usage{InputTokens: 50, OutputTokens: 10, ReasoningTokens: 100}},
+	}}
+	usage := newFakeUsageStore()
+	h := newTestHandler(t, llm, decision.Chain{}, usage)
+	body, _ := json.Marshal(ai.ChatRequest{Product: "sneat", Messages: []ai.Message{{Role: ai.RoleUser, Text: "hi"}}})
+	req := httptest.NewRequest(http.MethodPost, "/v0/ai/chat", bytes.NewReader(body))
+	rr := httptest.NewRecorder()
+	h.Chat(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	const wantBilled = 60 // InputTokens+OutputTokens only; ReasoningTokens never added for openai-compatible
+	if usage.used["u1/sneat"] != wantBilled {
+		t.Errorf("billed tokens = %d, want %d (openai-compatible must not double-count ReasoningTokens)", usage.used["u1/sneat"], wantBilled)
 	}
 }
 
