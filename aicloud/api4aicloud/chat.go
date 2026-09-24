@@ -22,7 +22,19 @@ import (
 // picks up to 16000 on its own when a caller leaves MaxTokens unset; this
 // service now always sets MaxTokens explicitly, so its own ceiling has to be
 // at least as generous or it would be the thing starving those models).
-const defaultMaxOutputTokens = 16000
+//
+// m7: raised from 16000 to 20480 for headroom, not just parity. A
+// Reasoning="high" request wants a large thinking budget on top of its
+// visible-output budget; aichat's ai/anthropic adapter shrinks that thinking
+// budget to fit under whatever MaxTokens ceiling it is given, and DISABLES
+// thinking entirely rather than raise the ceiling on its own when the budget
+// left under a small MaxTokens is too thin to be useful (see cappedMaxTokens:
+// remaining daily allowance can push the effective ceiling for a given
+// request well below this default). 16000 left a "high" reasoning request
+// almost no headroom above its own thinking budget for visible output;
+// 20480 keeps that headroom without changing behaviour for a request that
+// never asks for reasoning at all.
+const defaultMaxOutputTokens = 20480
 
 // allowanceFloor is the minimum remaining daily allowance a request needs to
 // proceed at all; below it the request is refused with ErrCodeQuota even
@@ -70,6 +82,16 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Product = product
 
+	// m1: drop stale ProviderState (e.g. Anthropic thinking-block replay
+	// data) from any assistant turn before the conversation's most recent
+	// user message, BEFORE validating or forwarding — a client is only
+	// required to keep echoing that state for the turn(s) leading into its
+	// current continuation (aichat's N2 replay-scope rule), and stripping it
+	// here first is what makes maxProviderStateBytesTotal below a real,
+	// reachable cap on what actually reaches upstream rather than one masked
+	// by the (now much larger) wire body cap.
+	req.Messages = stripStaleProviderState(req.Messages)
+
 	// Tools/ToolChoice/Reasoning/ProviderState validation (strongo/aichat
 	// PR #5 fields). The real reason is server-log-only (M4): the client
 	// gets a fixed, generic "invalid request" message regardless of which
@@ -83,6 +105,27 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 	userID := ctxWithUser.User().GetUserID()
 	now := h.cfg.Now()
 	limit := h.cfg.Limits.DailyTokensFor(product)
+	estimatedInputTokens := int64(estimatedInputChars(req) / estimatedCharsPerToken)
+
+	// m5: acquire the rate limiter BEFORE the Firestore allowance read, not
+	// after — a user pinned against their concurrency/RPM ceiling should
+	// never pay for a Firestore round trip (or contend for anyone else's)
+	// only to be turned away by the rate limiter a moment later anyway.
+	// release() is deferred immediately on a successful acquire so every
+	// early return below (allowance-read failure, quota, nil LLM) releases
+	// it.
+	var release func()
+	if h.cfg.RateLimiter != nil {
+		rel, ok := h.cfg.RateLimiter.Acquire(userID, now)
+		if !ok {
+			writeErrorResponse(w, http.StatusTooManyRequests, ai.ErrCodeRateLimited, "too many concurrent or per-minute AI requests")
+			return
+		}
+		release = rel
+	}
+	if release != nil {
+		defer release()
+	}
 
 	// M5 + ruling m2: an allowance read failure fails CLOSED. Silently
 	// admitting a request we could not check the allowance for defeats the
@@ -96,25 +139,18 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		remaining = limit - allowance.Used
-		if limit > 0 && remaining < allowanceFloor {
+		// m3: the floor must cover this request's own estimated input, not
+		// just leave allowanceFloor of general headroom — otherwise a
+		// request with a large estimated input can be admitted with
+		// `remaining` sitting just above allowanceFloor and then blow
+		// through it on input tokens alone before a single output token is
+		// billed.
+		if limit > 0 && remaining < estimatedInputTokens+allowanceFloor {
 			writeErrorResponse(w, http.StatusTooManyRequests, ai.ErrCodeQuota, "daily AI allowance exhausted")
 			return
 		}
 	}
 	req.MaxTokens = h.cappedMaxTokens(req.MaxTokens, remaining)
-
-	var release func()
-	if h.cfg.RateLimiter != nil {
-		rel, ok := h.cfg.RateLimiter.Acquire(userID, now)
-		if !ok {
-			writeErrorResponse(w, http.StatusTooManyRequests, ai.ErrCodeRateLimited, "too many concurrent or per-minute AI requests")
-			return
-		}
-		release = rel
-	}
-	if release != nil {
-		defer release()
-	}
 
 	if h.cfg.LLM == nil {
 		writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, "AI is not configured")
@@ -278,6 +314,14 @@ func (h *Handler) forwardChatEvent(w http.ResponseWriter, rc *http.ResponseContr
 		// output the caller will be billed to store/replay.
 		acc.outputChars += len(ev.ProviderState)
 	}
+	if ev.Type == ai.EventStarted && ev.Provider != "" {
+		// m2: which adapter is answering, captured once at the start of the
+		// stream — billableTokens/Usage.BillableTokens needs it to sum a
+		// Usage report correctly per provider (e.g. never add
+		// ReasoningTokens, which every adapter already folds into
+		// OutputTokens).
+		acc.provider = ev.Provider
+	}
 	if ev.Usage != nil {
 		acc.lastUsage = ev.Usage
 	}
@@ -296,6 +340,13 @@ type usageAccumulator struct {
 	inputChars  int
 	outputChars int
 	lastUsage   *ai.Usage
+	// provider is the upstream adapter name (ai.Event.Provider, captured
+	// from EventStarted) billableTokens needs to sum a Usage correctly
+	// (m2). Empty until EventStarted arrives; billableTokens/
+	// Usage.BillableTokens("") still sums safely (its default case), just
+	// without the per-adapter subset corrections a known provider name
+	// gets.
+	provider string
 }
 
 // estimatedInputChars sums the text a request sends upstream: the system
@@ -347,7 +398,7 @@ func (h *Handler) meterCompletion(ctx context.Context, userID, product string, l
 	if h.cfg.Usage == nil {
 		return completedUsage
 	}
-	tokens := billableTokens(usage)
+	tokens := billableTokens(usage, acc.provider)
 	allowance := h.consumeBestEffort(ctx, userID, product, tokens, limit, now)
 	if allowance == nil {
 		return completedUsage
@@ -376,7 +427,7 @@ func (h *Handler) meterExit(ctx context.Context, userID, product string, limit i
 		est := acc.estimatedUsage()
 		usage = &est
 	}
-	tokens := billableTokens(usage)
+	tokens := billableTokens(usage, acc.provider)
 	h.consumeBestEffort(ctx, userID, product, tokens, limit, now)
 }
 

@@ -60,11 +60,28 @@ type fakeLLM struct {
 	// stopped is closed if Stream observed ctx.Done() before finishing —
 	// evidence a client disconnect really cancels the upstream call.
 	stopped chan struct{}
+
+	mu      sync.Mutex
+	lastReq *ai.ChatRequest // the request this fake was actually called with (r4 Major)
 }
 
 func (f *fakeLLM) Name() string { return "fake" }
 
-func (f *fakeLLM) Stream(ctx context.Context, _ ai.ChatRequest) iter.Seq2[ai.Event, error] {
+// request returns the ai.ChatRequest the most recent Stream call received,
+// or nil if Stream was never called. Tests use it to assert on what this
+// service actually sends upstream (MaxTokens, Tools, ToolChoice, Reasoning,
+// ...) rather than only on what comes back.
+func (f *fakeLLM) request() *ai.ChatRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastReq
+}
+
+func (f *fakeLLM) Stream(ctx context.Context, req ai.ChatRequest) iter.Seq2[ai.Event, error] {
+	f.mu.Lock()
+	reqCopy := req
+	f.lastReq = &reqCopy
+	f.mu.Unlock()
 	return func(yield func(ai.Event, error) bool) {
 		for i, ev := range f.events {
 			if i > 1 && f.gate != nil {
@@ -153,10 +170,11 @@ func TestChat_toolCallRoundTrip(t *testing.T) {
 // ---- fake aicloud.UsageStore ----
 
 type fakeUsageStore struct {
-	mu           sync.Mutex
-	used         map[string]int64 // key: userID+"/"+product
-	consumeErr   error
-	consumeCalls int
+	mu             sync.Mutex
+	used           map[string]int64 // key: userID+"/"+product
+	consumeErr     error
+	consumeCalls   int
+	allowanceCalls int // r4/m5: how many times Allowance was called, to prove rate-limiting runs first
 }
 
 func newFakeUsageStore() *fakeUsageStore { return &fakeUsageStore{used: map[string]int64{}} }
@@ -166,6 +184,7 @@ func (f *fakeUsageStore) key(userID, product string) string { return userID + "/
 func (f *fakeUsageStore) Allowance(_ context.Context, userID, product string, limit int64, now time.Time) (ai.Allowance, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.allowanceCalls++
 	return ai.Allowance{Unit: "tokens", Used: f.used[f.key(userID, product)], Limit: limit}, nil
 }
 

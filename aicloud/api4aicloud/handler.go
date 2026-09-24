@@ -22,8 +22,14 @@ import (
 
 // maxChatBodyBytes bounds a chat request body: conversation history and
 // context blocks can be large, so this is well above apicore's 7KB JSON
-// default.
-const maxChatBodyBytes = 256 * verify.KB
+// default. m1: raised from 256KB to 1MB — a long conversation can legitimately
+// carry a lot of stale ProviderState (e.g. Anthropic thinking blocks) that a
+// client is still echoing back from earlier turns; the server strips that
+// (see stripStaleProviderState) before forwarding upstream, so the WIRE cap
+// needs enough headroom for that stale content to arrive at all, separate
+// from maxProviderStateBytesTotal (see validate_chat.go), which bounds what
+// is left AFTER stripping and is what actually reaches the model.
+const maxChatBodyBytes = 1024 * verify.KB
 
 // maxDecisionBodyBytes bounds a decision request body (taxonomy + a short
 // transcript tail).
@@ -153,16 +159,17 @@ func logf(r *http.Request, format string, args ...any) {
 	logus.Errorf(r.Context(), format, args...)
 }
 
-// billableTokens sums every token category an ai.Usage may report into what
-// this service bills against the caller's allowance. ReasoningTokens is
-// included: aichat's doc notes some adapters (ai/openaicompat, when the
-// provider reports it) count it SEPARATELY from OutputTokens, so omitting it
-// would under-bill; ai/anthropic always leaves it zero (its thinking tokens
-// are already inside OutputTokens), so including it there is a no-op, never
-// a double-count.
-func billableTokens(u *ai.Usage) int64 {
+// billableTokens sums the token categories this service bills against the
+// caller's allowance for one Usage report, from the given upstream provider
+// name (e.g. "anthropic" — see ai.Event.Provider on EventStarted). It is a
+// thin nil-safe wrapper over ai.Usage.BillableTokens (aichat commit a7e518e,
+// m2): that method already sums per-adapter correctly (openai-compatible:
+// Input+Output only; anthropic/unknown: Input+Output+CacheRead+CacheWrite)
+// and never adds ReasoningTokens — a provider that reports it always already
+// includes it inside OutputTokens, so adding it again would double-count.
+func billableTokens(u *ai.Usage, provider string) int64 {
 	if u == nil {
 		return 0
 	}
-	return u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheWriteTokens + u.ReasoningTokens
+	return u.BillableTokens(provider)
 }

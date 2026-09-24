@@ -50,23 +50,53 @@ back to their own main-LLM path.
 `Message.ToolCalls`/`ToolResults`/`ProviderState` (strongo/aichat's
 tool-calling contract) are validated in `validateChatFields`
 (`api4aicloud/validate_chat.go`) before the request ever reaches upstream:
-at most 32 tools, 8KB per tool schema, `ToolChoice` must be a known constant
-or a declared tool name, `Reasoning` must be a known level and allowed for
-the caller's product (`aicloud.Limits.PerProductReasoning` — unconfigured
-means every level is allowed), and `ProviderState` may only appear on an
-assistant message with a 256KB total cap across the request. A violation is
+at most 32 tools, 8KB per tool schema, every tool name non-empty and unique,
+`ToolChoice` must be a known constant or a declared tool name (`"required"`
+or a name with no `Tools` declared is rejected), `Reasoning` must be a known
+level and allowed for the caller's product (`aicloud.Limits.PerProductReasoning`
+— unconfigured means every level is allowed), `ToolCalls` may only appear on
+an assistant message and `ToolResults` only on a tool message, and
+`ProviderState` may only appear on an assistant message with a 256KB total
+cap across the request — checked AFTER the server strips stale
+`ProviderState` (see below), so the cap is a real limit on what reaches
+upstream, not on what a client happens to send on the wire. A violation is
 `400` `"invalid"` with a fixed, content-free message — never the specific
 rule that failed. `EventToolCall`/`EventToolResult`/`Event.StopReason`/
 `Event.ProviderState` are already-known `cloudproto` event fields, so the
 streaming handler forwards them unchanged with no special-casing.
 
-`Config.MaxOutputTokens` (default 16000, host-configurable) is the ceiling
-`cappedMaxTokens` applies to every request's `MaxTokens` — and it is ALWAYS
-set explicitly, even when a caller leaves it unset, so an upstream adapter's
-own "pick a generous default for a thinking model" logic never runs; this
-service's ceiling is authoritative. Metering (both the real-usage path and
-the disconnect/failure estimate fallback) accounts for tool schemas, tool
-calls/results, `ProviderState` bytes, and `Usage.ReasoningTokens`.
+Before validation, `Chat()` strips `Message.ProviderState` from every
+assistant turn BEFORE the conversation's most recent user text message
+(`stripStaleProviderState`) — aichat's replay-scope rule only requires a
+client to keep echoing that state for the turn(s) leading into its current
+continuation, and a client that keeps resending older thinking-block history
+anyway should not pay to have it forwarded upstream or counted against the
+256KB `ProviderState` cap. The request body cap itself
+(`maxChatBodyBytes`, 1MB) is separate from and larger than that 256KB
+`ProviderState` cap specifically so a conversation carrying that stale
+history can arrive at all before it gets stripped.
+
+`Config.MaxOutputTokens` (default 20480, host-configurable via
+`AI_CLOUD_MAX_OUTPUT_TOKENS`) is the ceiling `cappedMaxTokens` applies to
+every request's `MaxTokens` — and it is ALWAYS set explicitly, even when a
+caller leaves it unset, so an upstream adapter's own "pick a generous
+default for a thinking model" logic never runs; this service's ceiling is
+authoritative. The default carries headroom above a `Reasoning="high"`
+request's own thinking budget: aichat's `ai/anthropic` adapter shrinks (or,
+if the ceiling is too thin, disables) thinking to fit under whatever
+`MaxTokens` it is given rather than raise the ceiling itself, and
+`cappedMaxTokens` can push the EFFECTIVE ceiling for one request well below
+the configured default when the caller's remaining daily allowance is
+small — so a too-tight default risks silently starving reasoning even when
+the configured ceiling looks generous on paper.
+
+Metering (both the real-usage path and the disconnect/failure estimate
+fallback) accounts for tool schemas, tool calls/results, `ProviderState`
+bytes, and — via aichat's `ai.Usage.BillableTokens(provider)`, keyed off the
+`Event.Provider` the upstream reported on `EventStarted` — sums each
+`ai.Usage` report the way that specific adapter actually bills, so
+`ReasoningTokens` (already folded into `OutputTokens` by every adapter that
+reports it) is never added a second time.
 
 ## Cloudflare AI Gateway
 

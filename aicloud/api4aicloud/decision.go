@@ -141,13 +141,22 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 // capturedDecisionInference accumulates what aicloud.MeteringLLMProvider
 // observes during one Decide call, via observe as its event sink.
 type capturedDecisionInference struct {
-	model string
-	usage *ai.Usage
+	model    string
+	provider string
+	usage    *ai.Usage
 }
 
 func (c *capturedDecisionInference) observe(ev ai.Event) {
-	if ev.Type == ai.EventStarted && ev.Model != "" {
-		c.model = ev.Model
+	if ev.Type == ai.EventStarted {
+		if ev.Model != "" {
+			c.model = ev.Model
+		}
+		if ev.Provider != "" {
+			// m2: needed by tokens()/billableTokens to sum usage per-adapter
+			// correctly (e.g. never add ReasoningTokens on top of
+			// OutputTokens, which already includes it).
+			c.provider = ev.Provider
+		}
 	}
 	if ev.Usage != nil {
 		c.usage = ev.Usage
@@ -155,5 +164,5 @@ func (c *capturedDecisionInference) observe(ev ai.Event) {
 }
 
 func (c *capturedDecisionInference) tokens() int64 {
-	return billableTokens(c.usage)
+	return billableTokens(c.usage, c.provider)
 }
