@@ -1,0 +1,175 @@
+// Copyright 2026 Sneat.app
+
+// Package api4aicloud is the HTTP surface of package aicloud: the cloudproto
+// endpoints (POST /v0/ai/chat, POST /v0/ai/decision, GET /v0/ai/usage) wired
+// to injected providers. See aicloud's package doc for the full behaviour
+// contract; this package is the thin net/http adapter over it.
+package api4aicloud
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/sneat-co/sneat-core-modules/aicloud"
+	"github.com/sneat-co/sneat-go-core/apicore/verify"
+	"github.com/strongo/aichat/ai"
+	"github.com/strongo/aichat/ai/cloudproto"
+	"github.com/strongo/aichat/ai/decision"
+	"github.com/strongo/logus"
+)
+
+// maxChatBodyBytes bounds a chat request body: conversation history and
+// context blocks can be large, so this is well above apicore's 7KB JSON
+// default. m1: raised from 256KB to 1MB — a long conversation can legitimately
+// carry a lot of stale ProviderState (e.g. Anthropic thinking blocks) that a
+// client is still echoing back from earlier turns; the server strips that
+// (see stripStaleProviderState) before forwarding upstream, so the WIRE cap
+// needs enough headroom for that stale content to arrive at all, separate
+// from maxProviderStateBytesTotal (see validate_chat.go), which bounds what
+// is left AFTER stripping and is what actually reaches the model.
+const maxChatBodyBytes = 1024 * verify.KB
+
+// maxDecisionBodyBytes bounds a decision request body (taxonomy + a short
+// transcript tail).
+const maxDecisionBodyBytes = 64 * verify.KB
+
+var chatVerify = verify.Request(
+	verify.AuthenticationRequired(true),
+	verify.MinimumContentLength(verify.MinJSONRequestSize),
+	verify.MaximumContentLength(maxChatBodyBytes),
+)
+
+var decisionVerify = verify.Request(
+	verify.AuthenticationRequired(true),
+	verify.MinimumContentLength(verify.MinJSONRequestSize),
+	verify.MaximumContentLength(maxDecisionBodyBytes),
+)
+
+// Config wires a Handler's dependencies. All fields except Products are
+// required; Products defaults to {"sneat", "datatug"} when empty.
+type Config struct {
+	// LLM streams chat completions (typically an *aicloud.Router).
+	LLM ai.LLMProvider
+	// Decisions is the ordered chain of decision providers; the first that
+	// decides wins (see decision.Chain).
+	Decisions decision.Chain
+	// Usage reads and records the caller's daily token allowance.
+	Usage aicloud.UsageStore
+	// Limits is the free daily token allowance policy.
+	Limits aicloud.Limits
+	// Products is the allowlist of X-AI-Product / body.Product values this
+	// deployment serves.
+	Products []string
+	// RateLimiter caps concurrent chat streams and stream starts/minute per
+	// user. Nil means unlimited.
+	RateLimiter *aicloud.RateLimiter
+	// DecisionRateLimiter is /v0/ai/decision's own rate limiter, separate
+	// from RateLimiter (m2): a chat stream can hold its concurrency slot for
+	// minutes, so sharing one limiter would let a long chat stream starve
+	// that same user's quick decision calls, and vice versa. Nil means
+	// unlimited.
+	DecisionRateLimiter *aicloud.RateLimiter
+	// Now returns the current time; defaults to time.Now. Overridable for
+	// tests.
+	Now func() time.Time
+	// PingInterval is how often an idle chat stream gets an SSE ": ping"
+	// comment. Defaults to 15s.
+	PingInterval time.Duration
+	// MaxOutputTokens is the hard ceiling on ChatRequest.MaxTokens this
+	// service ever forwards upstream (still further capped by the caller's
+	// remaining allowance — see cappedMaxTokens). Defaults to
+	// defaultMaxOutputTokens (16000) when <= 0, high enough that a
+	// default-thinking model (see aichat's ai/anthropic adapter) isn't
+	// starved by a low ceiling the way the previous fixed 4096 did.
+	MaxOutputTokens int
+}
+
+// Handler serves the cloudproto endpoints.
+type Handler struct {
+	cfg      Config
+	products map[string]bool
+}
+
+// NewHandler builds a Handler from cfg, applying defaults.
+func NewHandler(cfg Config) *Handler {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.PingInterval <= 0 {
+		cfg.PingInterval = 15 * time.Second
+	}
+	if len(cfg.Products) == 0 {
+		cfg.Products = []string{"sneat", "datatug"}
+	}
+	if cfg.MaxOutputTokens <= 0 {
+		cfg.MaxOutputTokens = defaultMaxOutputTokens
+	}
+	products := make(map[string]bool, len(cfg.Products))
+	for _, p := range cfg.Products {
+		products[p] = true
+	}
+	return &Handler{cfg: cfg, products: products}
+}
+
+// RegisterHttpRoutes registers the three cloudproto endpoints under /v0/ai/.
+func RegisterHttpRoutes(h *Handler, handle func(method, path string, handler http.HandlerFunc)) {
+	handle(http.MethodPost, "/v0/"+cloudproto.PathChat, h.Chat)
+	handle(http.MethodPost, "/v0/"+cloudproto.PathDecision, h.Decision)
+	handle(http.MethodGet, "/v0/"+cloudproto.PathUsage, h.Usage)
+}
+
+// productOf resolves the caller's product identity: the X-AI-Product header
+// wins over the request body's Product field, matching cloudproto's doc that
+// requests carry the header (a client sending both is expected to agree).
+//
+// This package has no concept of "OAuth session" — that is sneat-go's own
+// authentication layering, not part of the product-neutral cloudproto
+// protocol. The body fallback below is safe for an OAuth-derived caller only
+// because the host is required to close that gap upstream: sneat-go's
+// pkg/modules/oauth/access_policy.go makes X-AI-Product mandatory for any
+// OAuth session on /v0/ai/ (an OAuth request with no header is rejected
+// before it ever reaches this handler), so an OAuth caller can never reach
+// here without the header already pinning its product. A plain Firebase
+// session (no OAuth token) is unaffected by that policy and may rely on the
+// body fallback.
+func productOf(r *http.Request, bodyProduct string) string {
+	if p := r.Header.Get(cloudproto.HeaderProduct); p != "" {
+		return p
+	}
+	return bodyProduct
+}
+
+func (h *Handler) allowedProduct(product string) bool {
+	return product != "" && h.products[product]
+}
+
+func writeErrorResponse(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(cloudproto.ErrorResponse{Error: ai.Error{Code: code, Message: message}})
+}
+
+func readLimitedBody(r *http.Request, limit int64) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(r.Body, limit+1))
+}
+
+func logf(r *http.Request, format string, args ...any) {
+	logus.Errorf(r.Context(), format, args...)
+}
+
+// billableTokens sums the token categories this service bills against the
+// caller's allowance for one Usage report, from the given upstream provider
+// name (e.g. "anthropic" — see ai.Event.Provider on EventStarted). It is a
+// thin nil-safe wrapper over ai.Usage.BillableTokens (aichat commit a7e518e,
+// m2): that method already sums per-adapter correctly (openai-compatible:
+// Input+Output only; anthropic/unknown: Input+Output+CacheRead+CacheWrite)
+// and never adds ReasoningTokens — a provider that reports it always already
+// includes it inside OutputTokens, so adding it again would double-count.
+func billableTokens(u *ai.Usage, provider string) int64 {
+	if u == nil {
+		return 0
+	}
+	return u.BillableTokens(provider)
+}
