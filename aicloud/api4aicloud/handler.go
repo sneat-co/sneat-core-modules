@@ -1,0 +1,127 @@
+// Copyright 2026 Sneat.app
+
+// Package api4aicloud is the HTTP surface of package aicloud: the cloudproto
+// endpoints (POST /v0/ai/chat, POST /v0/ai/decision, GET /v0/ai/usage) wired
+// to injected providers. See aicloud's package doc for the full behaviour
+// contract; this package is the thin net/http adapter over it.
+package api4aicloud
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/sneat-co/sneat-core-modules/aicloud"
+	"github.com/sneat-co/sneat-go-core/apicore/verify"
+	"github.com/strongo/aichat/ai"
+	"github.com/strongo/aichat/ai/cloudproto"
+	"github.com/strongo/aichat/ai/decision"
+	"github.com/strongo/logus"
+)
+
+// maxChatBodyBytes bounds a chat request body: conversation history and
+// context blocks can be large, so this is well above apicore's 7KB JSON
+// default.
+const maxChatBodyBytes = 256 * verify.KB
+
+// maxDecisionBodyBytes bounds a decision request body (taxonomy + a short
+// transcript tail).
+const maxDecisionBodyBytes = 64 * verify.KB
+
+var chatVerify = verify.Request(
+	verify.AuthenticationRequired(true),
+	verify.MinimumContentLength(verify.MinJSONRequestSize),
+	verify.MaximumContentLength(maxChatBodyBytes),
+)
+
+var decisionVerify = verify.Request(
+	verify.AuthenticationRequired(true),
+	verify.MinimumContentLength(verify.MinJSONRequestSize),
+	verify.MaximumContentLength(maxDecisionBodyBytes),
+)
+
+// Config wires a Handler's dependencies. All fields except Products are
+// required; Products defaults to {"sneat", "datatug"} when empty.
+type Config struct {
+	// LLM streams chat completions (typically an *aicloud.Router).
+	LLM ai.LLMProvider
+	// Decisions is the ordered chain of decision providers; the first that
+	// decides wins (see decision.Chain).
+	Decisions decision.Chain
+	// Usage reads and records the caller's daily token allowance.
+	Usage aicloud.UsageStore
+	// Limits is the free daily token allowance policy.
+	Limits aicloud.Limits
+	// Products is the allowlist of X-AI-Product / body.Product values this
+	// deployment serves.
+	Products []string
+	// RateLimiter caps concurrent streams and stream starts/minute per user.
+	// Nil means unlimited.
+	RateLimiter *aicloud.RateLimiter
+	// Now returns the current time; defaults to time.Now. Overridable for
+	// tests.
+	Now func() time.Time
+	// PingInterval is how often an idle chat stream gets an SSE ": ping"
+	// comment. Defaults to 15s.
+	PingInterval time.Duration
+}
+
+// Handler serves the cloudproto endpoints.
+type Handler struct {
+	cfg      Config
+	products map[string]bool
+}
+
+// NewHandler builds a Handler from cfg, applying defaults.
+func NewHandler(cfg Config) *Handler {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.PingInterval <= 0 {
+		cfg.PingInterval = 15 * time.Second
+	}
+	if len(cfg.Products) == 0 {
+		cfg.Products = []string{"sneat", "datatug"}
+	}
+	products := make(map[string]bool, len(cfg.Products))
+	for _, p := range cfg.Products {
+		products[p] = true
+	}
+	return &Handler{cfg: cfg, products: products}
+}
+
+// RegisterHttpRoutes registers the three cloudproto endpoints under /v0/ai/.
+func RegisterHttpRoutes(h *Handler, handle func(method, path string, handler http.HandlerFunc)) {
+	handle(http.MethodPost, "/v0/"+cloudproto.PathChat, h.Chat)
+	handle(http.MethodPost, "/v0/"+cloudproto.PathDecision, h.Decision)
+	handle(http.MethodGet, "/v0/"+cloudproto.PathUsage, h.Usage)
+}
+
+// productOf resolves the caller's product identity: the X-AI-Product header
+// wins over the request body's Product field, matching cloudproto's doc that
+// requests carry the header (a client sending both is expected to agree).
+func productOf(r *http.Request, bodyProduct string) string {
+	if p := r.Header.Get(cloudproto.HeaderProduct); p != "" {
+		return p
+	}
+	return bodyProduct
+}
+
+func (h *Handler) allowedProduct(product string) bool {
+	return product != "" && h.products[product]
+}
+
+func writeErrorResponse(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(cloudproto.ErrorResponse{Error: ai.Error{Code: code, Message: message}})
+}
+
+func readLimitedBody(r *http.Request, limit int64) ([]byte, error) {
+	return io.ReadAll(io.LimitReader(r.Body, limit+1))
+}
+
+func logf(r *http.Request, format string, args ...any) {
+	logus.Errorf(r.Context(), format, args...)
+}

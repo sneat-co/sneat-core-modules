@@ -2,7 +2,7 @@ module github.com/sneat-co/sneat-core-modules
 
 // https://github.com/sneat-co/sneat-core-modules/actions
 
-go 1.26.0
+go 1.27.0
 
 //replace github.com/sneat-co/sneat-go-core => ../sneat-go-core
 
@@ -17,6 +17,7 @@ require (
 	github.com/crewjam/saml v0.5.1
 	github.com/dal-go/dalgo v0.86.1
 	github.com/dal-go/dalgo2firestore v0.10.24
+	github.com/dal-go/record v0.1.3
 	github.com/go-jose/go-jose/v4 v4.1.5
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/gosimple/slug v1.15.0
@@ -27,6 +28,7 @@ require (
 	github.com/sneat-co/sneat-go-core v0.70.9
 	github.com/sneat-co/sneat-translations v0.10.8
 	github.com/stretchr/testify v1.12.1
+	github.com/strongo/aichat v0.0.0-20260924085554-9df250cbc707
 	github.com/strongo/delaying v0.2.6
 	github.com/strongo/i18n v0.8.21
 	github.com/strongo/logus v0.4.4
@@ -54,7 +56,10 @@ require (
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.56.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.56.0 // indirect
 	github.com/MicahParks/keyfunc v1.9.0 // indirect
+	github.com/RoaringBitmap/roaring/v2 v2.29.0 // indirect
+	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/beevik/etree v1.7.0 // indirect
+	github.com/bits-and-blooms/bitset v1.24.6 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.37.0 // indirect
@@ -68,11 +73,15 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.22 // indirect
 	github.com/googleapis/gax-go/v2 v2.24.1 // indirect
+	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/jonboulle/clockwork v0.5.0 // indirect
 	github.com/mattermost/xml-roundtrip-validator v0.1.0 // indirect
+	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
+	github.com/strongo/analytics v0.2.9 // indirect
+	github.com/strongo/decimal v0.1.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/detectors/gcp v1.44.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.68.0 // indirect
@@ -94,15 +103,4 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260921155816-b14227669459 // indirect
 	google.golang.org/grpc v1.84.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
-)
-
-require (
-	github.com/RoaringBitmap/roaring/v2 v2.29.0 // indirect
-	github.com/alexsergivan/transliterator v1.0.1 // indirect
-	github.com/bits-and-blooms/bitset v1.24.6 // indirect
-	github.com/dal-go/record v0.1.3
-	github.com/gosimple/unidecode v1.0.1 // indirect
-	github.com/mschoch/smat v0.2.0 // indirect
-	github.com/strongo/analytics v0.2.9 // indirect
-	github.com/strongo/decimal v0.1.2 // indirect
 )
