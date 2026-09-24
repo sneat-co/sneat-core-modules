@@ -155,8 +155,5 @@ func (c *capturedDecisionInference) observe(ev ai.Event) {
 }
 
 func (c *capturedDecisionInference) tokens() int64 {
-	if c.usage == nil {
-		return 0
-	}
-	return c.usage.InputTokens + c.usage.OutputTokens + c.usage.CacheReadTokens + c.usage.CacheWriteTokens
+	return billableTokens(c.usage)
 }

@@ -71,6 +71,13 @@ type Config struct {
 	// PingInterval is how often an idle chat stream gets an SSE ": ping"
 	// comment. Defaults to 15s.
 	PingInterval time.Duration
+	// MaxOutputTokens is the hard ceiling on ChatRequest.MaxTokens this
+	// service ever forwards upstream (still further capped by the caller's
+	// remaining allowance — see cappedMaxTokens). Defaults to
+	// defaultMaxOutputTokens (16000) when <= 0, high enough that a
+	// default-thinking model (see aichat's ai/anthropic adapter) isn't
+	// starved by a low ceiling the way the previous fixed 4096 did.
+	MaxOutputTokens int
 }
 
 // Handler serves the cloudproto endpoints.
@@ -89,6 +96,9 @@ func NewHandler(cfg Config) *Handler {
 	}
 	if len(cfg.Products) == 0 {
 		cfg.Products = []string{"sneat", "datatug"}
+	}
+	if cfg.MaxOutputTokens <= 0 {
+		cfg.MaxOutputTokens = defaultMaxOutputTokens
 	}
 	products := make(map[string]bool, len(cfg.Products))
 	for _, p := range cfg.Products {
@@ -141,4 +151,18 @@ func readLimitedBody(r *http.Request, limit int64) ([]byte, error) {
 
 func logf(r *http.Request, format string, args ...any) {
 	logus.Errorf(r.Context(), format, args...)
+}
+
+// billableTokens sums every token category an ai.Usage may report into what
+// this service bills against the caller's allowance. ReasoningTokens is
+// included: aichat's doc notes some adapters (ai/openaicompat, when the
+// provider reports it) count it SEPARATELY from OutputTokens, so omitting it
+// would under-bill; ai/anthropic always leaves it zero (its thinking tokens
+// are already inside OutputTokens), so including it there is a no-op, never
+// a double-count.
+func billableTokens(u *ai.Usage) int64 {
+	if u == nil {
+		return 0
+	}
+	return u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheWriteTokens + u.ReasoningTokens
 }

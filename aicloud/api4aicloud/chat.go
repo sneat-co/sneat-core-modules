@@ -16,10 +16,13 @@ import (
 	"github.com/strongo/logus"
 )
 
-// serverMaxTokens is the hard ceiling on ChatRequest.MaxTokens this service
-// will ever forward upstream, regardless of what the client asked for or how
-// much allowance remains (M5).
-const serverMaxTokens = 4096
+// defaultMaxOutputTokens is Config.MaxOutputTokens' default (see handler.go)
+// — high enough that a default-thinking model isn't starved by a low
+// ceiling the way the previous fixed 4096 did (that model family's adapter
+// picks up to 16000 on its own when a caller leaves MaxTokens unset; this
+// service now always sets MaxTokens explicitly, so its own ceiling has to be
+// at least as generous or it would be the thing starving those models).
+const defaultMaxOutputTokens = 16000
 
 // allowanceFloor is the minimum remaining daily allowance a request needs to
 // proceed at all; below it the request is refused with ErrCodeQuota even
@@ -67,6 +70,16 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Product = product
 
+	// Tools/ToolChoice/Reasoning/ProviderState validation (strongo/aichat
+	// PR #5 fields). The real reason is server-log-only (M4): the client
+	// gets a fixed, generic "invalid request" message regardless of which
+	// rule tripped.
+	if reason, ok := h.validateChatFields(req, product); !ok {
+		logf(r, "aicloud: chat request rejected (product=%s user=%s): %s", product, ctxWithUser.User().GetUserID(), reason)
+		writeErrorResponse(w, http.StatusBadRequest, ai.ErrCodeInvalid, "the request is invalid")
+		return
+	}
+
 	userID := ctxWithUser.User().GetUserID()
 	now := h.cfg.Now()
 	limit := h.cfg.Limits.DailyTokensFor(product)
@@ -88,7 +101,7 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	req.MaxTokens = cappedMaxTokens(req.MaxTokens, remaining)
+	req.MaxTokens = h.cappedMaxTokens(req.MaxTokens, remaining)
 
 	var release func()
 	if h.cfg.RateLimiter != nil {
@@ -111,12 +124,17 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 	h.streamChat(w, r, ctxWithUser, req, userID, product, limit, now)
 }
 
-// cappedMaxTokens applies the M5 ceilings: never above serverMaxTokens, and
-// never above the caller's remaining allowance (so a request cannot be
-// admitted past the floor check and then billed past what remains). limit<=0
-// (no configured limit) skips the allowance ceiling.
-func cappedMaxTokens(requested int, remaining int64) int {
-	ceiling := serverMaxTokens
+// cappedMaxTokens applies the M5/item-3 ceilings: never above
+// Config.MaxOutputTokens, and never above the caller's remaining allowance
+// (so a request cannot be admitted past the floor check and then billed past
+// what remains). remaining<=0 (no configured limit) skips the allowance
+// ceiling. It ALWAYS returns a positive value — the caller must assign the
+// result to req.MaxTokens unconditionally, even when the request left it
+// unset, so the adapter's own "MaxTokens==0" default-picking logic (e.g.
+// ai/anthropic's up-to-16000 bump for default-thinking models) never runs:
+// this service's own ceiling is authoritative.
+func (h *Handler) cappedMaxTokens(requested int, remaining int64) int {
+	ceiling := h.cfg.MaxOutputTokens
 	if remaining > 0 && remaining < int64(ceiling) {
 		ceiling = int(remaining)
 	}
@@ -251,6 +269,15 @@ func (h *Handler) forwardChatEvent(w http.ResponseWriter, rc *http.ResponseContr
 	if ev.Type == ai.EventTextDelta {
 		acc.outputChars += len(ev.Text)
 	}
+	if ev.Type == ai.EventToolCall && ev.ToolCall != nil {
+		// A tool call is generated output too (M1's estimate fallback).
+		acc.outputChars += len(ev.ToolCall.Name) + len(ev.ToolCall.Arguments)
+	}
+	if ev.Type == ai.EventCompleted && len(ev.ProviderState) > 0 {
+		// ProviderState (e.g. Anthropic thinking blocks) is also generated
+		// output the caller will be billed to store/replay.
+		acc.outputChars += len(ev.ProviderState)
+	}
 	if ev.Usage != nil {
 		acc.lastUsage = ev.Usage
 	}
@@ -272,14 +299,26 @@ type usageAccumulator struct {
 }
 
 // estimatedInputChars sums the text a request sends upstream: the system
-// prompt, every context block, and every message.
+// prompt, every context block, every message's text, and — since strongo/aichat
+// PR #5 — every tool's declaration (name/description/schema), every message's
+// ToolCalls/ToolResults, and every message's ProviderState (opaque replay
+// content that still costs input tokens upstream).
 func estimatedInputChars(req ai.ChatRequest) int {
 	n := len(req.System)
 	for _, c := range req.Context {
 		n += len(c.Text)
 	}
+	for _, t := range req.Tools {
+		n += len(t.Name) + len(t.Description) + len(t.Schema)
+	}
 	for _, m := range req.Messages {
-		n += len(m.Text)
+		n += len(m.Text) + len(m.ProviderState)
+		for _, tc := range m.ToolCalls {
+			n += len(tc.Name) + len(tc.Arguments)
+		}
+		for _, tr := range m.ToolResults {
+			n += len(tr.Content)
+		}
 	}
 	return n
 }
@@ -308,7 +347,7 @@ func (h *Handler) meterCompletion(ctx context.Context, userID, product string, l
 	if h.cfg.Usage == nil {
 		return completedUsage
 	}
-	tokens := usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+	tokens := billableTokens(usage)
 	allowance := h.consumeBestEffort(ctx, userID, product, tokens, limit, now)
 	if allowance == nil {
 		return completedUsage
@@ -337,7 +376,7 @@ func (h *Handler) meterExit(ctx context.Context, userID, product string, limit i
 		est := acc.estimatedUsage()
 		usage = &est
 	}
-	tokens := usage.InputTokens + usage.OutputTokens + usage.CacheReadTokens + usage.CacheWriteTokens
+	tokens := billableTokens(usage)
 	h.consumeBestEffort(ctx, userID, product, tokens, limit, now)
 }
 

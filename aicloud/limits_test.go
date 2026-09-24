@@ -25,3 +25,41 @@ func TestLimits_DailyTokensFor(t *testing.T) {
 		})
 	}
 }
+
+func TestLimits_ReasoningAllowed(t *testing.T) {
+	tests := []struct {
+		name    string
+		limits  Limits
+		product string
+		level   string
+		want    bool
+	}{
+		{"empty level always allowed", Limits{}, "sneat", "", true},
+		{"unconfigured product allows low", Limits{}, "sneat", "low", true},
+		{"unconfigured product allows medium", Limits{}, "sneat", "medium", true},
+		{"unconfigured product allows high", Limits{}, "sneat", "high", true},
+		{
+			"configured product allows listed level",
+			Limits{PerProductReasoning: map[string][]string{"sneat": {"low"}}}, "sneat", "low", true,
+		},
+		{
+			"configured product rejects unlisted level",
+			Limits{PerProductReasoning: map[string][]string{"sneat": {"low"}}}, "sneat", "high", false,
+		},
+		{
+			"a different product's config doesn't affect this one",
+			Limits{PerProductReasoning: map[string][]string{"datatug": {"low"}}}, "sneat", "high", true,
+		},
+		{
+			"explicit empty allowlist denies every level",
+			Limits{PerProductReasoning: map[string][]string{"sneat": {}}}, "sneat", "low", false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.limits.ReasoningAllowed(tt.product, tt.level); got != tt.want {
+				t.Errorf("ReasoningAllowed(%q, %q) = %v, want %v", tt.product, tt.level, got, tt.want)
+			}
+		})
+	}
+}

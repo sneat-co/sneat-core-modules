@@ -101,6 +101,55 @@ func simpleLLM(text, model string) *fakeLLM {
 	}}
 }
 
+// TestChat_toolCallRoundTrip pins item 5: EventToolCall / StopReason /
+// ProviderState pass through the SSE handler unchanged (they are already
+// forwarded generically by forwardChatEvent's default path, but nothing else
+// exercised that path end to end before this).
+func TestChat_toolCallRoundTrip(t *testing.T) {
+	withAuth(t, "u1")
+	toolCall := &ai.ToolCall{ID: "call_1", Name: "search", Arguments: json.RawMessage(`{"q":"weather"}`)}
+	providerState := json.RawMessage(`{"thinking":"redacted","signature":"sig"}`)
+	llm := &fakeLLM{events: []ai.Event{
+		{Type: ai.EventStarted, Provider: "fake", Model: "m1"},
+		{Type: ai.EventToolCall, ToolCall: toolCall},
+		{Type: ai.EventCompleted, StopReason: ai.StopReasonToolCalls, ProviderState: providerState, Usage: &ai.Usage{InputTokens: 5, OutputTokens: 5}},
+	}}
+	usage := newFakeUsageStore()
+	h := newTestHandler(t, llm, decision.Chain{}, usage)
+
+	body, _ := json.Marshal(ai.ChatRequest{
+		Product: "sneat",
+		Tools:   []ai.Tool{{Name: "search", Description: "web search", Schema: json.RawMessage(`{"type":"object"}`)}},
+		Messages: []ai.Message{
+			{Role: ai.RoleUser, Text: "what's the weather"},
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v0/ai/chat", bytes.NewReader(body))
+	rr := httptest.NewRecorder()
+	h.Chat(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rr.Code, rr.Body.String())
+	}
+	events := decodeSSE(t, rr.Body.String())
+	if len(events) != 3 {
+		t.Fatalf("got %d events, want 3: %+v", len(events), events)
+	}
+	toolEv := events[1]
+	if toolEv.Type != ai.EventToolCall || toolEv.ToolCall == nil || toolEv.ToolCall.Name != "search" || string(toolEv.ToolCall.Arguments) != `{"q":"weather"}` {
+		t.Fatalf("tool call event not forwarded unchanged: %+v", toolEv)
+	}
+	completed := events[2]
+	if completed.Type != ai.EventCompleted || completed.StopReason != ai.StopReasonToolCalls {
+		t.Fatalf("StopReason not forwarded: %+v", completed)
+	}
+	if string(completed.ProviderState) != string(providerState) {
+		t.Fatalf("ProviderState not forwarded unchanged: got %q, want %q", completed.ProviderState, providerState)
+	}
+	if completed.Usage == nil || completed.Usage.Allowance == nil {
+		t.Fatal("expected the completed event to still carry a metered Allowance")
+	}
+}
+
 // ---- fake aicloud.UsageStore ----
 
 type fakeUsageStore struct {

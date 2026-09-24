@@ -44,6 +44,30 @@ chain-wide abstention is `DecisionResponse{Decided: false}` with the error
 logged, **never** an HTTP 500 — decisions are optional, and callers fall
 back to their own main-LLM path.
 
+## Tool calling, reasoning and provider state
+
+`ai.ChatRequest.Tools`/`ToolChoice`/`Reasoning` and
+`Message.ToolCalls`/`ToolResults`/`ProviderState` (strongo/aichat's
+tool-calling contract) are validated in `validateChatFields`
+(`api4aicloud/validate_chat.go`) before the request ever reaches upstream:
+at most 32 tools, 8KB per tool schema, `ToolChoice` must be a known constant
+or a declared tool name, `Reasoning` must be a known level and allowed for
+the caller's product (`aicloud.Limits.PerProductReasoning` — unconfigured
+means every level is allowed), and `ProviderState` may only appear on an
+assistant message with a 256KB total cap across the request. A violation is
+`400` `"invalid"` with a fixed, content-free message — never the specific
+rule that failed. `EventToolCall`/`EventToolResult`/`Event.StopReason`/
+`Event.ProviderState` are already-known `cloudproto` event fields, so the
+streaming handler forwards them unchanged with no special-casing.
+
+`Config.MaxOutputTokens` (default 16000, host-configurable) is the ceiling
+`cappedMaxTokens` applies to every request's `MaxTokens` — and it is ALWAYS
+set explicitly, even when a caller leaves it unset, so an upstream adapter's
+own "pick a generous default for a thinking model" logic never runs; this
+service's ceiling is authoritative. Metering (both the real-usage path and
+the disconnect/failure estimate fallback) accounts for tool schemas, tool
+calls/results, `ProviderState` bytes, and `Usage.ReasoningTokens`.
+
 ## Cloudflare AI Gateway
 
 This package depends only on `ai.LLMProvider`. Whether that provider calls

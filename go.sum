@@ -139,6 +139,8 @@ github.com/strongo/aichat v0.0.0-20260924091342-6a10e3ea2f06 h1:VJdJTGf0CZY7Su81
 github.com/strongo/aichat v0.0.0-20260924091342-6a10e3ea2f06/go.mod h1:6tL/vceyZMotWy/P1Hlcz9v2B8qjUgLx47MS3qFKddg=
 github.com/strongo/aichat v0.0.0-20260924110907-30c698afb617 h1:40ezCWxgiKDAWDJbLgkGbx+pcF74kKMiIqhyeUU8PuQ=
 github.com/strongo/aichat v0.0.0-20260924110907-30c698afb617/go.mod h1:IBveSQSczgSOAgFmTPDQ+vUlh/8YTkPAjz+JEt3CJlw=
+github.com/strongo/aichat v0.0.0-20260924161309-a2c28c73cf6f h1:ZJ57YDS2i+ENOSP5wTK1sXoKP/Tqyytnn0mGLrthPfw=
+github.com/strongo/aichat v0.0.0-20260924161309-a2c28c73cf6f/go.mod h1:IBveSQSczgSOAgFmTPDQ+vUlh/8YTkPAjz+JEt3CJlw=
 github.com/strongo/analytics v0.2.9 h1:Sc5NiJNQWfdA0O62F5ylNC5mOyKCMyrGzXSKZ7Ubamw=
 github.com/strongo/analytics v0.2.9/go.mod h1:o9czh6b7MoBhoQe7DSd5Mr1t8Ndfjc7NSZDMtkXFedw=
 github.com/strongo/decimal v0.1.2 h1:/LHdX9zJTUPpEM2cuQhnwCWNWLCUwG0BJMyOetpryY8=
