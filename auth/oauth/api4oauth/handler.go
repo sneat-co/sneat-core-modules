@@ -215,9 +215,20 @@ func wantsHTML(r *http.Request) bool {
 	return r.URL.Query().Get("format") != "json" && strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
+// pageCSP is the Content-Security-Policy for the device and authorize pages.
+// Firebase signInWithPopup loads Google's gapi loader from apis.google.com and
+// then embeds its auth helper iframe from the authDomain (this same origin,
+// auth.sneat.co/__/auth/iframe, proxied by the edge worker); blocking either
+// surfaces only as "Firebase: Error (auth/internal-error)".
+const pageCSP = "default-src 'self'; " +
+	"script-src 'self' 'unsafe-inline' https://www.gstatic.com https://apis.google.com; " +
+	"connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com; " +
+	"frame-src 'self' https://accounts.google.com https://*.firebaseapp.com; " +
+	"frame-ancestors 'none'; style-src 'unsafe-inline'; img-src 'self' data:"
+
 func writeHTML(w http.ResponseWriter, page string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.gstatic.com; connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com; frame-src https://accounts.google.com https://*.firebaseapp.com; frame-ancestors 'none'; style-src 'unsafe-inline'; img-src 'self' data:")
+	w.Header().Set("Content-Security-Policy", pageCSP)
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, page)
