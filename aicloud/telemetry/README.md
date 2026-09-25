@@ -139,8 +139,12 @@ GROUP BY 1,2;
 
 -- AI avoidance, retry/correction and context amplification.
 SELECT i.product, i.feature, COUNT(*) turns,
-  COUNTIF(COALESCE(call_count, 0) = 0) no_ai,
-  COUNTIF(COALESCE(call_count, 0) > 0) used_ai,
+  COUNTIF(COALESCE(call_count, 0) = 0 AND NOT EXISTS
+    (SELECT 1 FROM UNNEST(i.detection_steps) step
+     WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm'))) no_ai,
+  COUNTIF(COALESCE(call_count, 0) > 0 OR EXISTS
+    (SELECT 1 FROM UNNEST(i.detection_steps) step
+     WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm'))) used_ai,
   COUNTIF(i.retry_of_interaction_id IS NOT NULL) retries,
   SAFE_DIVIDE(SUM(c.context_chars), SUM(c.user_message_chars)) context_char_ratio
 FROM `sneat-eur3-1.ai_telemetry.interactions` i
@@ -163,7 +167,7 @@ cost means rates or usage are unavailable; do not silently treat it as zero.
 
 ```sql
 WITH call_cost AS (
-  SELECT c.user_id, c.product, c.interaction_id,
+  SELECT c.user_id, c.product, c.interaction_id, c.model_tier,
     CASE WHEN p.provider IS NULL OR c.input_tokens IS NULL OR c.output_tokens IS NULL
       THEN NULL ELSE
       (GREATEST(0, c.input_tokens - IF(c.adapter IN ('openai-compatible', 'openai-responses'),
@@ -179,24 +183,38 @@ WITH call_cost AS (
   WHERE c.occurred_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)
 ), turn_cost AS (
   SELECT user_id, product, interaction_id, SUM(cost_usd) cost_usd,
-    COUNTIF(cost_usd IS NULL) unpriced_calls
+    COUNTIF(cost_usd IS NULL) unpriced_calls,
+    COUNTIF(model_tier = 'decision') decision_calls,
+    COUNTIF(model_tier = 'general') general_calls
   FROM call_cost GROUP BY user_id, product, interaction_id
 ), successful_actions AS (
-  SELECT i.user_id, i.product, i.interaction_id, JSON_VALUE(action, '$.action') action
+  SELECT i.user_id, i.product, i.interaction_id, JSON_VALUE(action, '$.action') action,
+    EXISTS (SELECT 1 FROM UNNEST(i.detection_steps) step
+      WHERE JSON_VALUE(step, '$.method') = 'jev') reported_decision,
+    EXISTS (SELECT 1 FROM UNNEST(i.detection_steps) step
+      WHERE JSON_VALUE(step, '$.method') = 'llm') reported_general
   FROM `sneat-eur3-1.ai_telemetry.interactions` i,
     UNNEST(i.action_executions) action
   WHERE i.occurred_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)
     AND JSON_VALUE(action, '$.status') = 'succeeded'
 )
 SELECT action, COUNT(*) successful_actions,
-  COUNTIF(COALESCE(t.unpriced_calls, 0) > 0) unpriced_actions,
-  SAFE_DIVIDE(SUM(IF(COALESCE(t.unpriced_calls, 0) = 0,
+  COUNTIF(COALESCE(t.unpriced_calls, 0) > 0 OR
+    (s.reported_decision AND COALESCE(t.decision_calls, 0) = 0) OR
+    (s.reported_general AND COALESCE(t.general_calls, 0) = 0)) unpriced_actions,
+  SAFE_DIVIDE(SUM(IF(COALESCE(t.unpriced_calls, 0) = 0 AND
+    (NOT s.reported_decision OR COALESCE(t.decision_calls, 0) > 0) AND
+    (NOT s.reported_general OR COALESCE(t.general_calls, 0) > 0),
     COALESCE(t.cost_usd, 0), NULL)),
-    COUNTIF(COALESCE(t.unpriced_calls, 0) = 0)) cost_per_priced_success_usd
+    COUNTIF(COALESCE(t.unpriced_calls, 0) = 0 AND
+      (NOT s.reported_decision OR COALESCE(t.decision_calls, 0) > 0) AND
+      (NOT s.reported_general OR COALESCE(t.general_calls, 0) > 0))) cost_per_priced_success_usd
 FROM successful_actions s LEFT JOIN turn_cost t USING (user_id, product, interaction_id)
 GROUP BY action;
 
--- AI avoidance by tier (a decision-only turn differs from a general LLM).
+-- AI use by tier (a decision-only turn differs from a general LLM).
+-- Client-reported LLM stages include BYOK inference, whose token use and cost
+-- are not observable by this API. Never treat those as zero-cost AI calls.
 WITH tier AS (
   SELECT user_id, product, interaction_id,
     COUNTIF(model_tier = 'decision') decision_calls,
@@ -205,9 +223,16 @@ WITH tier AS (
   GROUP BY user_id, product, interaction_id
 )
 SELECT i.product, i.client_version, COUNT(*) interactions,
-  COUNTIF(COALESCE(t.decision_calls, 0) = 0 AND COALESCE(t.general_calls, 0) = 0) no_ai,
-  COUNTIF(COALESCE(t.decision_calls, 0) > 0 AND COALESCE(t.general_calls, 0) = 0) decision_only,
-  COUNTIF(COALESCE(t.general_calls, 0) > 0) general_model
+  COUNTIF(COALESCE(t.decision_calls, 0) = 0 AND COALESCE(t.general_calls, 0) = 0
+    AND NOT EXISTS (SELECT 1 FROM UNNEST(i.detection_steps) step
+      WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm'))) no_ai,
+  COUNTIF((COALESCE(t.decision_calls, 0) > 0 OR EXISTS
+    (SELECT 1 FROM UNNEST(i.detection_steps) step WHERE JSON_VALUE(step, '$.method') = 'jev'))
+    AND COALESCE(t.general_calls, 0) = 0
+    AND NOT EXISTS (SELECT 1 FROM UNNEST(i.detection_steps) step
+      WHERE JSON_VALUE(step, '$.method') = 'llm')) decision_only,
+  COUNTIF(COALESCE(t.general_calls, 0) > 0 OR EXISTS
+    (SELECT 1 FROM UNNEST(i.detection_steps) step WHERE JSON_VALUE(step, '$.method') = 'llm')) general_model
 FROM `sneat-eur3-1.ai_telemetry.interactions` i LEFT JOIN tier t USING (user_id, product, interaction_id)
 WHERE i.occurred_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)
 GROUP BY 1,2;

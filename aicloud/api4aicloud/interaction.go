@@ -5,6 +5,7 @@ package api4aicloud
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -94,8 +95,19 @@ func (o *aiCallObservation) observe(ev ai.Event, err error, now time.Time) {
 	if ev.Type == ai.EventError || err != nil {
 		o.Status = "provider_error"
 		o.CompletedAt = now
+		if errors.Is(err, context.DeadlineExceeded) {
+			o.Status = "timeout"
+		} else if errors.Is(err, context.Canceled) {
+			o.Status = "cancelled"
+		}
 		if ev.Error != nil {
 			o.ErrorCode = ev.Error.Code
+			switch ev.Error.Code {
+			case "timeout", "deadline_exceeded":
+				o.Status = "timeout"
+			case "cancelled":
+				o.Status = "cancelled"
+			}
 		}
 	}
 }

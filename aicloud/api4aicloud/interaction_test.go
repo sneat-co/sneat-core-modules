@@ -260,3 +260,26 @@ func TestAICallDurationStopsAtProviderCompletion(t *testing.T) {
 		t.Fatalf("completion includes later publication: %+v", p)
 	}
 }
+
+func TestDecisionCallMeasuresInferenceRequestAndProviderTimeout(t *testing.T) {
+	start := time.Date(2026, 9, 25, 20, 0, 0, 0, time.UTC)
+	req := ai.ChatRequest{
+		Model:    "decision-model",
+		System:   "classify the request",
+		Messages: []ai.Message{{Role: ai.RoleUser, Text: "create a reminder"}},
+	}
+	var captured capturedDecisionInference
+	captured.start("fake", req, start)
+	if len(captured.calls) != 1 {
+		t.Fatal("missing decision call")
+	}
+	call := &captured.calls[0]
+	if call.Model != "decision-model" || call.UserMessageChars != len("create a reminder") ||
+		call.UserMessageWords != 3 || call.ContextMessageCount != 1 || call.ContextChars < call.UserMessageChars {
+		t.Fatalf("decision measurements=%+v", call)
+	}
+	call.observe(ai.Event{Type: ai.EventError}, context.DeadlineExceeded, start.Add(time.Second))
+	if call.Status != "timeout" || !call.CompletedAt.Equal(start.Add(time.Second)) {
+		t.Fatalf("deadline observation=%+v", call)
+	}
+}

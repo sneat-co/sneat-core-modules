@@ -69,7 +69,7 @@ func TestMeteringLLMProvider_telemetryObserverIncludesFailedAttempt(t *testing.T
 	m := &MeteringLLMProvider{Upstream: errorUpstream{}}
 	var provider string
 	var observedErr error
-	ctx := WithDecisionCallStart(context.Background(), func(p string) { provider = p })
+	ctx := WithDecisionCallStart(context.Background(), func(p string, _ ai.ChatRequest) { provider = p })
 	ctx = WithDecisionEventObserver(ctx, func(_ ai.Event, err error) { observedErr = err })
 	_ = drain2(m.Stream(ctx, ai.ChatRequest{}))
 	if provider != "error-upstream" || observedErr == nil {

@@ -30,7 +30,7 @@ func WithDecisionEventObserver(ctx context.Context, observer func(ai.Event, erro
 
 // WithDecisionCallStart observes the beginning of each actual upstream
 // inference, including calls that fail before an EventStarted frame.
-func WithDecisionCallStart(ctx context.Context, start func(string)) context.Context {
+func WithDecisionCallStart(ctx context.Context, start func(string, ai.ChatRequest)) context.Context {
 	return context.WithValue(ctx, decisionCallStartKey{}, start)
 }
 
@@ -49,10 +49,10 @@ func (m *MeteringLLMProvider) Name() string { return m.Upstream.Name() }
 func (m *MeteringLLMProvider) Stream(ctx context.Context, req ai.ChatRequest) iter.Seq2[ai.Event, error] {
 	sink, _ := ctx.Value(decisionEventSinkKey{}).(func(ai.Event))
 	observer, _ := ctx.Value(decisionEventObserverKey{}).(func(ai.Event, error))
-	start, _ := ctx.Value(decisionCallStartKey{}).(func(string))
+	start, _ := ctx.Value(decisionCallStartKey{}).(func(string, ai.ChatRequest))
 	return func(yield func(ai.Event, error) bool) {
 		if start != nil {
-			start(m.Upstream.Name())
+			start(m.Upstream.Name(), req)
 		}
 		for ev, err := range m.Upstream.Stream(ctx, req) {
 			if observer != nil {

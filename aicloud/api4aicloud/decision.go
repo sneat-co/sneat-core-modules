@@ -104,7 +104,7 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	// aicloud.WithDecisionEventSink) — decision.Provider.Decide itself
 	// reports neither.
 	var captured capturedDecisionInference
-	decideCtx = aicloud.WithDecisionCallStart(decideCtx, func(provider string) { captured.start(provider, h.cfg.Now().UTC()) })
+	decideCtx = aicloud.WithDecisionCallStart(decideCtx, func(provider string, request ai.ChatRequest) { captured.start(provider, request, h.cfg.Now().UTC()) })
 	decideCtx = aicloud.WithDecisionEventObserver(decideCtx, func(ev ai.Event, err error) { captured.observe(ev, err, h.cfg.Now().UTC()) })
 
 	d, ok, trace := h.cfg.Decisions.Decide(decideCtx, req)
@@ -175,9 +175,13 @@ type capturedDecisionInference struct {
 	calls    []aiCallObservation
 }
 
-func (c *capturedDecisionInference) start(provider string, now time.Time) {
+func (c *capturedDecisionInference) start(provider string, req ai.ChatRequest, now time.Time) {
 	call := newAICall(now)
 	call.Provider = provider
+	call.Model = req.Model
+	call.UserMessageChars, call.UserMessageWords = messageMeasures(req.Messages)
+	call.ContextMessageCount = len(req.Messages)
+	call.ContextChars = estimatedInputChars(req)
 	c.calls = append(c.calls, call)
 }
 
