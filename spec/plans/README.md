@@ -10,7 +10,7 @@ Canonical index of all plans in this repository. Each plan is a single Markdown 
 
 | Plan | Status | Source | Date | Owner |
 |---|---|---|---|---|
-| [interaction-ai-telemetry](interaction-ai-telemetry/README.md) | Executing | interaction-ai-telemetry | 2026-09-25 | alex |
+| [interaction-ai-telemetry](interaction-ai-telemetry.md) | Executing | interaction-ai-telemetry | 2026-09-25 | alex |
 
 ## Recently Closed
 
