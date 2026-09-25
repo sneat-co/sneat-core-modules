@@ -144,8 +144,8 @@ func TestDevicePageReadsCodeFromURLFragmentWithFallbacksAndUpdatedCopy(t *testin
 	if !strings.Contains(devicePageHTML, "searchParams.get('code')") || !strings.Contains(devicePageHTML, "searchParams.get('user_code')") {
 		t.Fatalf("device page must fall back to query 'code' then legacy query 'user_code': %s", devicePageHTML)
 	}
-	if !strings.Contains(devicePageHTML, "Sign-in code:") {
-		t.Fatalf("device page must label the code as 'Sign-in code:': %s", devicePageHTML)
+	if !strings.Contains(devicePageHTML, "Sign-in code") {
+		t.Fatalf("device page must label the code as 'Sign-in code': %s", devicePageHTML)
 	}
 	if !strings.Contains(devicePageHTML, "This sign-in code is invalid or expired") {
 		t.Fatalf("device page must use the updated invalid/expired copy: %s", devicePageHTML)
@@ -153,7 +153,7 @@ func TestDevicePageReadsCodeFromURLFragmentWithFallbacksAndUpdatedCopy(t *testin
 	if !strings.Contains(devicePageHTML, "Open the link printed by the CLI.") {
 		t.Fatalf("device page must guide a visitor with no code to the CLI-printed link: %s", devicePageHTML)
 	}
-	if strings.Count(devicePageHTML, ".catch(e=>{statusEl.textContent=e.message;throw e})") != 2 {
+	if strings.Count(devicePageHTML, ".catch(fail)") != 2 {
 		t.Fatalf("device page must show preview and config load failures in the status line, not only the console: %s", devicePageHTML)
 	}
 	if strings.Contains(devicePageHTML, "history.replaceState") {
@@ -177,7 +177,7 @@ func TestDevicePageWithoutAnyCodeDoesNotFetchPreview(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, body)
 	}
-	if !strings.Contains(body, "if(!userCode){statusEl.textContent='Open the link printed by the CLI.'") {
+	if !strings.Contains(body, "if(!userCode){titleEl.textContent='Sign-in link is incomplete'") {
 		t.Fatalf("device page must guard the preview fetch behind a non-empty user code: %s", body)
 	}
 }
