@@ -221,7 +221,7 @@ func (s *Service) StartDevice(ctx context.Context, request DeviceStartRequest) (
 	verificationURI := s.config.PublicOrigin + "/device"
 	return DeviceStartResponse{
 		DeviceCode: deviceCode, UserCode: userCode, VerificationURI: verificationURI,
-		VerificationURIComplete: verificationURI + "?user_code=" + url.QueryEscape(userCode), ExpiresIn: 600, Interval: 5,
+		VerificationURIComplete: verificationURI + "#code=" + url.QueryEscape(userCode), ExpiresIn: 600, Interval: 5,
 	}, nil
 }
 

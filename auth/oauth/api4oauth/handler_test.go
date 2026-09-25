@@ -134,6 +134,54 @@ func TestBrowserPagesUseFirebaseWithoutPuttingTokensInURLs(t *testing.T) {
 	}
 }
 
+func TestDevicePageReadsCodeFromURLFragmentWithFallbacksAndUpdatedCopy(t *testing.T) {
+	if !strings.Contains(devicePageHTML, "location.hash.slice(1)") {
+		t.Fatalf("device page must parse the user code from the URL fragment: %s", devicePageHTML)
+	}
+	if !strings.Contains(devicePageHTML, "hashParams.get('code')") {
+		t.Fatalf("device page must read the fragment param named 'code': %s", devicePageHTML)
+	}
+	if !strings.Contains(devicePageHTML, "searchParams.get('code')") || !strings.Contains(devicePageHTML, "searchParams.get('user_code')") {
+		t.Fatalf("device page must fall back to query 'code' then legacy query 'user_code': %s", devicePageHTML)
+	}
+	if !strings.Contains(devicePageHTML, "Sign-in code:") {
+		t.Fatalf("device page must label the code as 'Sign-in code:': %s", devicePageHTML)
+	}
+	if !strings.Contains(devicePageHTML, "This sign-in code is invalid or expired") {
+		t.Fatalf("device page must use the updated invalid/expired copy: %s", devicePageHTML)
+	}
+	if !strings.Contains(devicePageHTML, "Open the link printed by the CLI.") {
+		t.Fatalf("device page must guide a visitor with no code to the CLI-printed link: %s", devicePageHTML)
+	}
+	if strings.Count(devicePageHTML, ".catch(e=>{statusEl.textContent=e.message;throw e})") != 2 {
+		t.Fatalf("device page must show preview and config load failures in the status line, not only the console: %s", devicePageHTML)
+	}
+	if strings.Contains(devicePageHTML, "history.replaceState") {
+		t.Fatalf("device page must keep the code visible in the address bar: %s", devicePageHTML)
+	}
+	if strings.Contains(devicePageHTML, "device?format=json&user_code='+encodeURIComponent(userCode)") == false {
+		t.Fatalf("device page preview fetch must keep the user_code API parameter name: %s", devicePageHTML)
+	}
+	if !strings.Contains(devicePageHTML, `JSON.stringify({user_code:userCode,decision})`) {
+		t.Fatalf("device page decision fetch must keep the user_code API field name: %s", devicePageHTML)
+	}
+}
+
+func TestDevicePageWithoutAnyCodeDoesNotFetchPreview(t *testing.T) {
+	handler := newTestHandler(t)
+	request := newTestRequest(http.MethodGet, "/device", nil)
+	request.Header.Set("Accept", "text/html")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	body := response.Body.String()
+	if response.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", response.Code, body)
+	}
+	if !strings.Contains(body, "if(!userCode){statusEl.textContent='Open the link printed by the CLI.'") {
+		t.Fatalf("device page must guard the preview fetch behind a non-empty user code: %s", body)
+	}
+}
+
 func TestHandlerServesExplicitAllowlistedFirebaseConfiguration(t *testing.T) {
 	handler := newTestHandler(t)
 	request := newTestRequest(http.MethodGet, "/oauth/firebase-config", nil)

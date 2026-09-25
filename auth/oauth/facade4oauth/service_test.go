@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -55,6 +56,12 @@ func TestDeviceJourneyIssuesScopedFirebaseBootstrapAndRevokes(t *testing.T) {
 	})
 	if err != nil || started.DeviceCode == "" || started.UserCode == "" || started.VerificationURI != "https://auth.sneat.co/device" {
 		t.Fatalf("start = %+v, %v", started, err)
+	}
+	if want := "https://auth.sneat.co/device#code=" + url.QueryEscape(started.UserCode); started.VerificationURIComplete != want {
+		t.Fatalf("VerificationURIComplete = %q, want %q", started.VerificationURIComplete, want)
+	}
+	if strings.Contains(started.VerificationURIComplete, "?") {
+		t.Fatalf("VerificationURIComplete must carry the user code in the URL fragment, not the query string: %q", started.VerificationURIComplete)
 	}
 	preview, err := service.PreviewDevice(ctx, started.UserCode)
 	if err != nil || preview.Client.ID != const4oauth.ClientIDSneatCLI || preview.Device.OS != "darwin" {
