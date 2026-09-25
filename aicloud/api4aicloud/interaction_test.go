@@ -282,4 +282,9 @@ func TestDecisionCallMeasuresInferenceRequestAndProviderTimeout(t *testing.T) {
 	if call.Status != "timeout" || !call.CompletedAt.Equal(start.Add(time.Second)) {
 		t.Fatalf("deadline observation=%+v", call)
 	}
+	call.observe(ai.Event{Type: ai.EventError, Error: &ai.Error{Code: ai.ErrCodeCanceled}},
+		nil, start.Add(2*time.Second))
+	if call.Status != "cancelled" || call.ErrorCode != ai.ErrCodeCanceled {
+		t.Fatalf("normalized cancellation=%+v", call)
+	}
 }

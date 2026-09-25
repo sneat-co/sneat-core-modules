@@ -105,7 +105,7 @@ func (o *aiCallObservation) observe(ev ai.Event, err error, now time.Time) {
 			switch ev.Error.Code {
 			case "timeout", "deadline_exceeded":
 				o.Status = "timeout"
-			case "cancelled":
+			case ai.ErrCodeCanceled:
 				o.Status = "cancelled"
 			}
 		}
