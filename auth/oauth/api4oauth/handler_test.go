@@ -153,6 +153,9 @@ func TestDevicePageReadsCodeFromURLFragmentWithFallbacksAndUpdatedCopy(t *testin
 	if !strings.Contains(devicePageHTML, "Open the link printed by the CLI.") {
 		t.Fatalf("device page must guide a visitor with no code to the CLI-printed link: %s", devicePageHTML)
 	}
+	if strings.Count(devicePageHTML, ".catch(e=>{statusEl.textContent=e.message;throw e})") != 2 {
+		t.Fatalf("device page must show preview and config load failures in the status line, not only the console: %s", devicePageHTML)
+	}
 	if strings.Contains(devicePageHTML, "history.replaceState") {
 		t.Fatalf("device page must keep the code visible in the address bar: %s", devicePageHTML)
 	}
