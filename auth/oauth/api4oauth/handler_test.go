@@ -164,6 +164,9 @@ func TestDevicePageReadsCodeFromURLFragmentWithFallbacksAndUpdatedCopy(t *testin
 	if strings.Count(devicePageHTML, ".catch(fail)") != 2 {
 		t.Fatalf("device page must show preview and config load failures in the status line, not only the console: %s", devicePageHTML)
 	}
+	if !strings.Contains(devicePageHTML, "body.error_description") {
+		t.Fatalf("device page must show the server's error_description when the decision fails: %s", devicePageHTML)
+	}
 	if strings.Contains(devicePageHTML, "history.replaceState") {
 		t.Fatalf("device page must keep the code visible in the address bar: %s", devicePageHTML)
 	}
@@ -237,6 +240,35 @@ func TestHandlerEnforcesHostAndExactCORS(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHandlerAllowsSameOriginRequestsFromTheAuthDomainPages(t *testing.T) {
+	handler := newTestHandler(t)
+	for _, origin := range []string{"https://auth.sneat.co", ""} {
+		request := httptest.NewRequest(http.MethodGet, "/oauth/firebase-config", nil)
+		request.Host = "auth.sneat.co"
+		if origin != "" {
+			request.Header.Set("Origin", origin)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusOK {
+			t.Fatalf("origin %q: status=%d body=%s", origin, response.Code, response.Body.String())
+		}
+		if got := response.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("origin %q: same-origin request must not get a CORS grant, got %q", origin, got)
+		}
+	}
+	for _, origin := range []string{"http://auth.sneat.co", "https://auth.sneat.co.evil.example"} {
+		request := httptest.NewRequest(http.MethodGet, "/oauth/firebase-config", nil)
+		request.Host = "auth.sneat.co"
+		request.Header.Set("Origin", origin)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusForbidden {
+			t.Fatalf("origin %q: status=%d, want 403", origin, response.Code)
+		}
 	}
 }
 

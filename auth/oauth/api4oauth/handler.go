@@ -127,10 +127,14 @@ func (h *Handler) firebaseConfig(w http.ResponseWriter, _ *http.Request) {
 
 func (h *Handler) applyCORS(w http.ResponseWriter, r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
-	if origin == "" {
+	w.Header().Add("Vary", "Origin")
+	// Browsers send Origin on same-origin POSTs too (the device and authorize
+	// pages call /oauth/device/decision and /oauth/authorize from the auth
+	// domain itself). Same-origin needs no CORS grant, so pass it through
+	// without Access-Control-* headers.
+	if origin == "" || origin == "https://"+h.web.AuthDomain {
 		return true
 	}
-	w.Header().Add("Vary", "Origin")
 	if origin != "https://sneat.app" && origin != "https://datatug.app" {
 		writeOAuthError(w, http.StatusForbidden, "invalid_origin", "request origin is not allowed")
 		return false
