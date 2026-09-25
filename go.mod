@@ -10,13 +10,13 @@ go 1.27.0
 
 require (
 	cloud.google.com/go/firestore v1.25.0
-	firebase.google.com/go/v4 v4.21.0
+	firebase.google.com/go/v4 v4.22.0
 	github.com/bots-go-framework/bots-fw-store v0.14.1
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/crediterra/money v0.4.0
 	github.com/crewjam/saml v0.5.1
-	github.com/dal-go/dalgo v0.86.1
-	github.com/dal-go/dalgo2firestore v0.10.24
+	github.com/dal-go/dalgo v0.87.2
+	github.com/dal-go/dalgo2firestore v0.10.25
 	github.com/dal-go/record v0.1.3
 	github.com/go-jose/go-jose/v4 v4.1.5
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -28,7 +28,7 @@ require (
 	github.com/sneat-co/sneat-go-core v0.70.9
 	github.com/sneat-co/sneat-translations v0.10.8
 	github.com/stretchr/testify v1.12.1
-	github.com/strongo/aichat v0.0.3
+	github.com/strongo/aichat v0.2.1
 	github.com/strongo/delaying v0.2.6
 	github.com/strongo/i18n v0.8.21
 	github.com/strongo/logus v0.4.4
