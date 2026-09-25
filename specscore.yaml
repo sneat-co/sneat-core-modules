@@ -5,3 +5,4 @@ project:
     host: github.com
     org: sneat-co
     repo: sneat-core-modules
+plans_repo: sneat-co/sneat-core-modules

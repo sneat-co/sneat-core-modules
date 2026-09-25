@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sneat-co/sneat-core-modules/aicloud"
+	"github.com/sneat-co/sneat-core-modules/aicloud/telemetry"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/strongo/aichat/ai"
 	"github.com/strongo/aichat/ai/cloudproto"
@@ -50,6 +51,10 @@ var decisionVerify = verify.Request(
 // Config wires a Handler's dependencies. All fields except Products are
 // required; Products defaults to {"sneat", "datatug"} when empty.
 type Config struct {
+	Telemetry telemetry.Sink
+	// ProviderName is the configured supplier (e.g. deepseek), distinct from
+	// the protocol adapter exposed in ai.Event.Provider.
+	ProviderName string
 	// LLM streams chat completions (typically an *aicloud.Router).
 	LLM ai.LLMProvider
 	// Decisions is the ordered chain of decision providers; the first that
@@ -118,6 +123,7 @@ func RegisterHttpRoutes(h *Handler, handle func(method, path string, handler htt
 	handle(http.MethodPost, "/v0/"+cloudproto.PathChat, h.Chat)
 	handle(http.MethodPost, "/v0/"+cloudproto.PathDecision, h.Decision)
 	handle(http.MethodGet, "/v0/"+cloudproto.PathUsage, h.Usage)
+	handle(http.MethodPost, "/v0/"+cloudproto.PathInteraction, h.Interaction)
 }
 
 // productOf resolves the caller's product identity: the X-AI-Product header

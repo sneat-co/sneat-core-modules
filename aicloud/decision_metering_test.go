@@ -65,6 +65,18 @@ func TestMeteringLLMProvider_Stream_sinkSkipsErrorEvents(t *testing.T) {
 	}
 }
 
+func TestMeteringLLMProvider_telemetryObserverIncludesFailedAttempt(t *testing.T) {
+	m := &MeteringLLMProvider{Upstream: errorUpstream{}}
+	var provider string
+	var observedErr error
+	ctx := WithDecisionCallStart(context.Background(), func(p string) { provider = p })
+	ctx = WithDecisionEventObserver(ctx, func(_ ai.Event, err error) { observedErr = err })
+	_ = drain2(m.Stream(ctx, ai.ChatRequest{}))
+	if provider != "error-upstream" || observedErr == nil {
+		t.Fatalf("provider=%q error=%v", provider, observedErr)
+	}
+}
+
 func TestMeteringLLMProvider_Stream_stopsWhenYieldReturnsFalse(t *testing.T) {
 	upstream := &stubUpstream{events: []ai.Event{{Type: ai.EventStarted}, {Type: ai.EventTextDelta}, {Type: ai.EventCompleted}}}
 	m := &MeteringLLMProvider{Upstream: upstream}

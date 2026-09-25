@@ -48,6 +48,7 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		http.MethodPost + " /v0/" + cloudproto.PathChat,
 		http.MethodPost + " /v0/" + cloudproto.PathDecision,
 		http.MethodGet + " /v0/" + cloudproto.PathUsage,
+		http.MethodPost + " /v0/" + cloudproto.PathInteraction,
 	}
 	if len(registered) != len(want) {
 		t.Fatalf("registered %v, want %v", registered, want)
