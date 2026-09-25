@@ -7,7 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/sneat-co/sneat-core-modules/aicloud/telemetry"
 
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/sneat-co/sneat-go-core/apicore"
@@ -100,9 +104,33 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	// aicloud.WithDecisionEventSink) — decision.Provider.Decide itself
 	// reports neither.
 	var captured capturedDecisionInference
-	decideCtx = aicloud.WithDecisionEventSink(decideCtx, captured.observe)
+	decideCtx = aicloud.WithDecisionCallStart(decideCtx, func(provider string, request ai.ChatRequest) { captured.start(provider, request, h.cfg.Now().UTC()) })
+	decideCtx = aicloud.WithDecisionEventObserver(decideCtx, func(ev ai.Event, err error) { captured.observe(ev, err, h.cfg.Now().UTC()) })
 
 	d, ok, trace := h.cfg.Decisions.Decide(decideCtx, req)
+	interactionID := interactionIDOf(req.InteractionID)
+	for _, call := range captured.calls {
+		call.ModelTier = "decision"
+		call.RouteReason = "decision"
+		h.emitAICall(decideCtx, call, interactionID, userID, product, req.ClientContext)
+	}
+	steps := make([]cloudproto.DetectionStep, 0, len(trace.Attempts))
+	for _, attempt := range trace.Attempts {
+		method := "unknown"
+		if strings.Contains(strings.ToLower(attempt.Provider), "jev") {
+			method = "jev"
+		}
+		steps = append(steps, cloudproto.DetectionStep{Method: method, Detector: safeDimension(attempt.Provider), Result: safeDimension(attempt.Outcome)})
+	}
+	chars, words := len([]rune(req.Text)), len(strings.Fields(req.Text))
+	detectionPayload, _ := json.Marshal(struct {
+		Steps            []cloudproto.DetectionStep `json:"steps"`
+		Action           string                     `json:"action,omitempty"`
+		Domain           string                     `json:"domain,omitempty"`
+		UserMessageChars int                        `json:"user_message_chars"`
+		UserMessageWords int                        `json:"user_message_words"`
+	}{Steps: steps, Action: safeDimension(d.Intent.Value), Domain: safeDimension(d.Module.Value), UserMessageChars: chars, UserMessageWords: words})
+	h.emit(ctxWithUser, telemetry.Event{EventID: uuid.NewString(), InteractionID: interactionID, EventType: "detection", OccurredAt: h.cfg.Now().UTC(), UserID: userID, Product: product, Payload: string(detectionPayload)}, req.ClientContext)
 	for _, a := range trace.Attempts {
 		if a.Outcome == "error" || a.Outcome == "timeout" {
 			logf(r, "aicloud: decision provider %s %s: %s", a.Provider, a.Outcome, a.Detail)
@@ -144,9 +172,20 @@ type capturedDecisionInference struct {
 	model    string
 	provider string
 	usage    *ai.Usage
+	calls    []aiCallObservation
 }
 
-func (c *capturedDecisionInference) observe(ev ai.Event) {
+func (c *capturedDecisionInference) start(provider string, req ai.ChatRequest, now time.Time) {
+	call := newAICall(now)
+	call.Provider = provider
+	call.Model = req.Model
+	call.UserMessageChars, call.UserMessageWords = messageMeasures(req.Messages)
+	call.ContextMessageCount = len(req.Messages)
+	call.ContextChars = estimatedInputChars(req)
+	c.calls = append(c.calls, call)
+}
+
+func (c *capturedDecisionInference) observe(ev ai.Event, err error, now time.Time) {
 	if ev.Type == ai.EventStarted {
 		if ev.Model != "" {
 			c.model = ev.Model
@@ -160,6 +199,9 @@ func (c *capturedDecisionInference) observe(ev ai.Event) {
 	}
 	if ev.Usage != nil {
 		c.usage = ev.Usage
+	}
+	if len(c.calls) > 0 {
+		c.calls[len(c.calls)-1].observe(ev, err, now)
 	}
 }
 

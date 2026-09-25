@@ -20,6 +20,7 @@ require (
 	github.com/dal-go/record v0.1.3
 	github.com/go-jose/go-jose/v4 v4.1.5
 	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/google/uuid v1.6.0
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
 	github.com/russellhaering/goxmldsig v1.6.1
@@ -28,7 +29,7 @@ require (
 	github.com/sneat-co/sneat-go-core v0.70.9
 	github.com/sneat-co/sneat-translations v0.10.8
 	github.com/stretchr/testify v1.12.1
-	github.com/strongo/aichat v0.3.3
+	github.com/strongo/aichat v0.4.0
 	github.com/strongo/delaying v0.2.6
 	github.com/strongo/i18n v0.8.21
 	github.com/strongo/logus v0.4.4
@@ -70,7 +71,6 @@ require (
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/google/s2a-go v0.1.10 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.22 // indirect
 	github.com/googleapis/gax-go/v2 v2.24.1 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect

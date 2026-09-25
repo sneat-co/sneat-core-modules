@@ -202,6 +202,14 @@ type evOrErr struct {
 // an estimated token count (input chars/4 + streamed output chars/4) when no
 // provider ever reported real usage.
 func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context.Context, req ai.ChatRequest, userID, product string, limit int64, now time.Time) {
+	interactionID := interactionIDOf(req.InteractionID)
+	call := newAICall(h.cfg.Now().UTC())
+	call.ModelTier = "general"
+	call.RouteReason = req.Metadata["path"]
+	call.UserMessageChars, call.UserMessageWords = messageMeasures(req.Messages)
+	call.ContextMessageCount = len(req.Messages)
+	call.ContextChars = estimatedInputChars(req)
+	defer func() { h.emitAICall(ctx, call, interactionID, userID, product, req.ClientContext) }()
 	ch := make(chan evOrErr)
 	go func() {
 		defer close(ch)
@@ -222,6 +230,7 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context
 		writeErrorResponse(w, http.StatusBadGateway, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
 		return
 	}
+	call.observe(first.ev, first.err, h.cfg.Now().UTC())
 	if fatalErr := firstItemErrorOf(first); fatalErr != nil {
 		logus.Errorf(ctx, "aicloud: chat stream failed before it started (product=%s user=%s): %v", product, userID, fatalErr)
 		status, code := statusForPreStreamError(fatalErr)
@@ -266,6 +275,7 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context
 				_ = rc.Flush()
 				return
 			}
+			call.observe(item.ev, item.err, h.cfg.Now().UTC())
 			if done := h.forwardChatEvent(w, rc, item, acc, ctx, userID, product, limit, now, &metered); done {
 				return
 			}
