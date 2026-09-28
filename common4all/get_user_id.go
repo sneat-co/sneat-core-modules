@@ -11,10 +11,11 @@ func GetUserID(_ context.Context, w http.ResponseWriter, r *http.Request, authIn
 	userID = authInfo.UserID
 
 	if stringID := r.URL.Query().Get("user"); stringID != "" {
-		if !authInfo.IsAdmin && userID != authInfo.UserID {
+		if !authInfo.IsAdmin && stringID != authInfo.UserID {
 			w.WriteHeader(http.StatusForbidden)
-			return
+			return ""
 		}
+		userID = stringID
 	}
 	return
 }
