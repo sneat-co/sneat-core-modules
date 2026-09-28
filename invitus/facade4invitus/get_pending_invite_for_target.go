@@ -24,7 +24,7 @@ func (s *Service) GetPendingInviteForTarget(ctx context.Context, userID, spaceID
 		WhereField("spaceID", dal.Equal, spaceID).
 		WhereField("targetType", dal.Equal, targetType).
 		WhereInArrayField("targetIDs", targetID).
-		WhereField("status", dal.Equal, dbo4invitus.InviteStatusPending).
+		WhereField("status", dal.Equal, string(dbo4invitus.InviteStatusPending)).
 		Limit(1).
 		SelectIntoRecord(func() dalrecord.Record {
 			return dalrecord.NewRecordWithIncompleteKey(InvitesCollection, reflect.String, new(dbo4invitus.InviteDbo))
