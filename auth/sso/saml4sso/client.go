@@ -49,12 +49,27 @@ type Factory struct {
 	acsURL      url.URL
 }
 
+var (
+	tlsX509KeyPair            = tls.X509KeyPair
+	x509ParseCertificate      = x509.ParseCertificate
+	xmlMarshalIndent          = xml.MarshalIndent
+	makeAuthenticationRequest = func(sp *saml.ServiceProvider, bindingLocation string, binding string, responseBinding string) (*saml.AuthnRequest, error) {
+		return sp.MakeAuthenticationRequest(bindingLocation, binding, responseBinding)
+	}
+	redirectRequest = func(req *saml.AuthnRequest, relayState string, sp *saml.ServiceProvider) (*url.URL, error) {
+		return req.Redirect(relayState, sp)
+	}
+	parseResponse = func(sp *saml.ServiceProvider, req *http.Request, possibleRequestIDs []string) (*saml.Assertion, error) {
+		return sp.ParseResponse(req, possibleRequestIDs)
+	}
+)
+
 func NewFactory(privateKeyPEM, certificatePEM []byte, entityID, metadataURL, acsURL string) (*Factory, error) {
-	keyPair, err := tls.X509KeyPair(certificatePEM, privateKeyPEM)
+	keyPair, err := tlsX509KeyPair(certificatePEM, privateKeyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("load SAML SP signing material: %w", err)
 	}
-	certificate, err := x509.ParseCertificate(keyPair.Certificate[0])
+	certificate, err := x509ParseCertificate(keyPair.Certificate[0])
 	if err != nil {
 		return nil, fmt.Errorf("parse SAML SP certificate: %w", err)
 	}
@@ -137,7 +152,7 @@ func (f *Factory) Metadata() ([]byte, error) {
 		return nil, errors.New("SAML SP signing material is not configured")
 	}
 	sp := f.serviceProvider(&saml.EntityDescriptor{})
-	data, err := xml.MarshalIndent(sp.Metadata(), "", "  ")
+	data, err := xmlMarshalIndent(sp.Metadata(), "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal SAML SP metadata: %w", err)
 	}
@@ -147,11 +162,11 @@ func (f *Factory) Metadata() ([]byte, error) {
 type client struct{ sp *saml.ServiceProvider }
 
 func (c *client) AuthorizationURL(relayState string) (string, string, error) {
-	request, err := c.sp.MakeAuthenticationRequest(c.sp.GetSSOBindingLocation(saml.HTTPRedirectBinding), saml.HTTPRedirectBinding, saml.HTTPPostBinding)
+	request, err := makeAuthenticationRequest(c.sp, c.sp.GetSSOBindingLocation(saml.HTTPRedirectBinding), saml.HTTPRedirectBinding, saml.HTTPPostBinding)
 	if err != nil {
 		return "", "", err
 	}
-	redirect, err := request.Redirect(url.QueryEscape(relayState), c.sp)
+	redirect, err := redirectRequest(request, url.QueryEscape(relayState), c.sp)
 	if err != nil {
 		return "", "", err
 	}
@@ -177,7 +192,7 @@ func (c *client) VerifyResponse(request *http.Request, requestID string) (Identi
 	if strings.Contains(lower, "rsa-sha1") || strings.Contains(lower, "dsa-sha1") || strings.Contains(lower, "xmlenc#sha1") {
 		return Identity{}, errors.New("SAML SHA-1 signatures are not accepted")
 	}
-	assertion, err := c.sp.ParseResponse(request, []string{requestID})
+	assertion, err := parseResponse(c.sp, request, []string{requestID})
 	if err != nil {
 		return Identity{}, fmt.Errorf("SAML assertion validation failed: %w", err)
 	}
