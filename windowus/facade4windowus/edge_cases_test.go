@@ -13,6 +13,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/windowus/const4windowus"
 	"github.com/sneat-co/sneat-core-modules/windowus/dal4windowus"
 	"github.com/sneat-co/sneat-core-modules/windowus/dbo4windowus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
@@ -212,4 +213,357 @@ func TestReadWindowTxRefusesAMalformedAddress(t *testing.T) {
 	if err == nil {
 		t.Fatal("readWindowTx accepted a malformed host space id")
 	}
+}
+
+type faultyTx struct {
+	dal.ReadwriteTransaction
+	failGet              bool
+	failInsert           bool
+	nilData              bool
+	getCounts            int
+	failOnGet            int
+	failInsertCollection string
+}
+
+func (f *faultyTx) Get(ctx context.Context, record dalrecord.Record) error {
+	f.getCounts++
+	if f.failGet || (f.failOnGet > 0 && f.getCounts == f.failOnGet) {
+		return errors.New("simulated tx.Get failure")
+	}
+	if f.nilData {
+		return nil
+	}
+	return f.ReadwriteTransaction.Get(ctx, record)
+}
+
+func (f *faultyTx) Insert(ctx context.Context, record dalrecord.Record, options ...dal.InsertOption) error {
+	if f.failInsert || (f.failInsertCollection != "" && record.Key().Collection() == f.failInsertCollection) {
+		return errors.New("simulated tx.Insert failure")
+	}
+	return f.ReadwriteTransaction.Insert(ctx, record, options...)
+}
+
+type faultyDB struct {
+	dal.DB
+	failGet              bool
+	failInsert           bool
+	failOnGet            int
+	failInsertCollection string
+}
+
+func (f faultyDB) RunReadwriteTransaction(ctx context.Context, ftx func(ctx context.Context, tx dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {
+	return f.DB.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		wrapped := &faultyTx{
+			ReadwriteTransaction: tx,
+			failGet:              f.failGet,
+			failInsert:           f.failInsert,
+			failOnGet:            f.failOnGet,
+			failInsertCollection: f.failInsertCollection,
+		}
+		return ftx(txCtx, wrapped)
+	}, options...)
+}
+
+func TestLoadGrantMirrorTx_GetError(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		ftx := &faultyTx{ReadwriteTransaction: tx, failGet: true}
+		_, err := LoadGrantMirrorTx(ctx, ftx, testFamily, "wid")
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		return nil
+	})
+}
+
+func TestGrantMirrorSync_SaveTx_NilTx(t *testing.T) {
+	sync := GrantMirrorSync{loaded: true}
+	if err := sync.SaveTx(context.Background(), nil, GrantMirrorContent{Window: &dbo4windowus.WindowDbo{}}); err == nil {
+		t.Fatal("expected error on nil tx")
+	}
+}
+
+func TestGrantMirrorSync_SaveTx_InvalidWindow(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		sync := GrantMirrorSync{loaded: true}
+		if err := sync.SaveTx(ctx, tx, GrantMirrorContent{Window: &dbo4windowus.WindowDbo{}}); err == nil {
+			t.Fatal("expected error on invalid window")
+		}
+		return nil
+	})
+}
+
+func TestGrantMirrorSync_SaveTx_InvalidDbo(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	window := parentWindow("child-a", "mum", "uid-mum")
+	_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		sync := GrantMirrorSync{loaded: true, homeSpaceID: testFamily, windowID: ""}
+		if err := sync.SaveTx(ctx, tx, GrantMirrorContent{
+			Window:         window,
+			HostSpaceTitle: "School",
+			SubjectTitle:   "Child",
+			Now:            testNow,
+		}); err == nil {
+			t.Fatal("expected error on empty windowID")
+		}
+		return nil
+	})
+}
+
+func TestGrantMirrorSync_SaveTx_InvalidEntry(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	window := parentWindow("child-a", "mum", "uid-mum")
+	_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		sync := GrantMirrorSync{loaded: true, homeSpaceID: testFamily, windowID: "bad/id"}
+		if err := sync.SaveTx(ctx, tx, GrantMirrorContent{
+			Window:         window,
+			HostSpaceTitle: "School",
+			SubjectTitle:   "Child",
+			Now:            testNow,
+		}); err == nil {
+			t.Fatal("expected error on invalid windowID")
+		}
+		return nil
+	})
+}
+
+func TestSetGrantSuppressed_LoadMirrorError(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	fdb := faultyDB{DB: db, failGet: true}
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), fdb), "uid-mum")
+	if err := SetGrantSuppressed(ctx, testFamily, "0123456789abcdef", true); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestMintWindow_NewWindowIDError(t *testing.T) {
+	prev := newWindowID
+	defer func() { newWindowID = prev }()
+	newWindowID = func(s, h string) (string, error) {
+		return "", errors.New("simulated newWindowID error")
+	}
+	db, minter := newMintWorld(t)
+	ctx := mintCtx(db, "uid-staff")
+	if _, err := minter.Mint(ctx, selfMintRequest()); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestMintWindow_ReadWindowTxError(t *testing.T) {
+	db, minter := newMintWorld(t)
+	fdb := faultyDB{DB: db, failGet: true}
+	ctx := mintCtx(fdb, "uid-staff")
+	if _, err := minter.Mint(ctx, selfMintRequest()); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestMintWindow_LoadGrantMirrorTxError(t *testing.T) {
+	db, minter := newMintWorld(t)
+	fdb := faultyDB{DB: db, failOnGet: 2}
+	ctx := mintCtx(fdb, "uid-staff")
+	if _, err := minter.Mint(ctx, selfMintRequest()); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestMintWindow_AssertHolderIsInHomeSpaceTxError(t *testing.T) {
+	db, minter := newMintWorld(t)
+	fdb := faultyDB{DB: db, failOnGet: 3}
+	ctx := mintCtx(fdb, "uid-staff")
+	if _, err := minter.Mint(ctx, selfMintRequest()); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestMintWindow_NewWindowEntryError(t *testing.T) {
+	prev := newWindowEntry
+	defer func() { newWindowEntry = prev }()
+	newWindowEntry = func(h coretypes.SpaceID, w string, d *dbo4windowus.WindowDbo) (dal4windowus.WindowEntry, error) {
+		return dal4windowus.WindowEntry{}, errors.New("simulated newWindowEntry error")
+	}
+	db, minter := newMintWorld(t)
+	ctx := mintCtx(db, "uid-staff")
+	if _, err := minter.Mint(ctx, selfMintRequest()); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestMintWindow_InsertError(t *testing.T) {
+	db, minter := newMintWorld(t)
+	fdb := faultyDB{DB: db, failInsertCollection: const4windowus.WindowsCollection}
+	ctx := mintCtx(fdb, "uid-staff")
+	if _, err := minter.Mint(ctx, selfMintRequest()); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestReadWindowTx_StoredInvalid(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	windowID := "0123456789abcdef"
+	entry, err := dal4windowus.NewWindowEntry(testSchool, windowID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := dalrecord.NewRecordWithData(entry.Key, map[string]any{
+		"hostSpaceID": string(testSchool),
+	})
+	if err = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, raw)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		_, _, readErr := readWindowTx(ctx, tx, testSchool, windowID)
+		if readErr == nil {
+			t.Fatal("expected error for stored invalid window")
+		}
+		return nil
+	})
+}
+
+func TestReadWindowTx_GetError(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		ftx := &faultyTx{ReadwriteTransaction: tx, failGet: true}
+		_, _, err := readWindowTx(ctx, ftx, testSchool, "0123456789abcdef")
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		return nil
+	})
+}
+
+func TestMintWindowRequest_InvalidHomeSpace(t *testing.T) {
+	req := selfMintRequest()
+	req.HomeSpaceID = "invalid space with spaces"
+	if _, err := req.newWindowDbo("uid-staff", time.Now()); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestWindowAuthority_ExecuteQueryError(t *testing.T) {
+	prev := executeQueryAndReadAllToRecords
+	defer func() { executeQueryAndReadAllToRecords = prev }()
+	executeQueryAndReadAllToRecords = func(ctx context.Context, q dal.Query, qe dal.QueryExecutor, options ...dal.ReaderOption) ([]dalrecord.Record, error) {
+		return nil, errors.New("simulated query error")
+	}
+	db := sneatcoretesting.NewMemoryDB()
+	authority := NewWindowAuthority(WithNow(fixedNow))
+	_, err := authority.WindowsFor(ctxWithDB(db), testSchool, "uid-mum")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestWindowAuthority_CorruptedData(t *testing.T) {
+	prev := executeQueryAndReadAllToRecords
+	defer func() { executeQueryAndReadAllToRecords = prev }()
+	executeQueryAndReadAllToRecords = func(ctx context.Context, q dal.Query, qe dal.QueryExecutor, options ...dal.ReaderOption) ([]dalrecord.Record, error) {
+		rec := dalrecord.NewRecordWithData(dalrecord.NewKeyWithID(const4windowus.WindowsCollection, "w1"), "not-a-window-dbo")
+		return []dalrecord.Record{rec}, nil
+	}
+	db := sneatcoretesting.NewMemoryDB()
+	authority := NewWindowAuthority(WithNow(fixedNow))
+	_, err := authority.WindowsFor(ctxWithDB(db), testSchool, "uid-mum")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestWindowAuthority_NonStringKeyID(t *testing.T) {
+	prev := executeQueryAndReadAllToRecords
+	defer func() { executeQueryAndReadAllToRecords = prev }()
+	executeQueryAndReadAllToRecords = func(ctx context.Context, q dal.Query, qe dal.QueryExecutor, options ...dal.ReaderOption) ([]dalrecord.Record, error) {
+		dbo := parentWindow("child-a", "mum", "uid-mum")
+		rec := dalrecord.NewRecordWithData(dalrecord.NewKeyWithID(const4windowus.WindowsCollection, 12345), dbo)
+		return []dalrecord.Record{rec}, nil
+	}
+	db := sneatcoretesting.NewMemoryDB()
+	authority := NewWindowAuthority(WithNow(fixedNow))
+	_, err := authority.WindowsFor(ctxWithDB(db), testSchool, "uid-mum")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestWindowAuthority_AuthorizeSubjects_WindowsForError(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	authority := NewWindowAuthority(WithNow(fixedNow))
+	req := SubjectAccessRequest{
+		HostSpaceID:  testSchool,
+		CallerUserID: " uid-mum ",
+		Scope:        dbo4windowus.WindowScopeCalendar,
+	}
+	_, err := authority.AuthorizeSubjects(ctxWithDB(db), req)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestWindowAuthority_AuthorizeSubjects_PermittedEmpty(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	authority := NewWindowAuthority(WithNow(fixedNow))
+	req := SubjectAccessRequest{
+		HostSpaceID:  testSchool,
+		CallerUserID: "uid-mum",
+		Scope:        dbo4windowus.WindowScopeCalendar,
+	}
+	_, err := authority.AuthorizeSubjects(ctxWithDB(db), req)
+	if !errors.Is(err, ErrWindowAccessDenied) {
+		t.Fatalf("expected ErrWindowAccessDenied, got %v", err)
+	}
+}
+
+func TestAuthorizeSpaceLink_GetError(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		ftx := &faultyTx{ReadwriteTransaction: tx, failGet: true}
+		err := WindowSpaceLinkAuthorizer{}.AuthorizeSpaceLink(ctx, ftx, facade4linkage.SpaceLinkAuthorizationRequest{
+			ActorID:       "uid-mum",
+			SourceSpaceID: testSchool,
+			TargetSpaceID: testFamily,
+			Action:        dto4linkage.SpaceLinkActionAdd,
+			Roles: dto4linkage.SpaceLinkRolePair{
+				Source: const4windowus.SpaceLinkRoleWindowHost,
+				Target: const4windowus.SpaceLinkRoleWindowHome,
+			},
+			Proof: dto4linkage.SpaceLinkProof{ID: "0123456789abcdef"},
+		})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		return nil
+	})
+}
+
+func TestAuthorizeSpaceLink_NilData(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	windowID := seedWindow(t, db, parentWindow("child-a", "mum", "uid-mum"))
+
+	prev := newWindowEntry
+	defer func() { newWindowEntry = prev }()
+	newWindowEntry = func(h coretypes.SpaceID, w string, d *dbo4windowus.WindowDbo) (dal4windowus.WindowEntry, error) {
+		entry, _ := dal4windowus.NewWindowEntry(h, w, d)
+		entry.Data = nil
+		return entry, nil
+	}
+	_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		err := WindowSpaceLinkAuthorizer{}.AuthorizeSpaceLink(ctx, tx, facade4linkage.SpaceLinkAuthorizationRequest{
+			ActorID:       "uid-mum",
+			SourceSpaceID: testSchool,
+			TargetSpaceID: testFamily,
+			Action:        dto4linkage.SpaceLinkActionAdd,
+			Roles: dto4linkage.SpaceLinkRolePair{
+				Source: const4windowus.SpaceLinkRoleWindowHost,
+				Target: const4windowus.SpaceLinkRoleWindowHome,
+			},
+			Proof: dto4linkage.SpaceLinkProof{ID: windowID},
+		})
+		if !errors.Is(err, ErrSpaceLinkNotAuthorizedByAWindow) {
+			t.Fatalf("expected ErrSpaceLinkNotAuthorizedByAWindow, got %v", err)
+		}
+		return nil
+	})
 }

@@ -48,6 +48,11 @@ var ErrHostAuthorityRequired = fmt.Errorf(
 var ErrHomeSpaceIsNotTheHolders = fmt.Errorf(
 	"%w: the home space is not a space the holder belongs to", facade.ErrForbidden)
 
+var (
+	newWindowID    = dal4windowus.NewWindowID
+	newWindowEntry = dal4windowus.NewWindowEntry
+)
+
 // MintWindowRequest is a host-side decision to grant one window. It is a
 // SERVER-side command: every field is supplied by a flow that already has
 // host authority, never taken from a request body unchecked.
@@ -212,7 +217,7 @@ func (m WindowMinter) Mint(ctx facade.ContextWithUser, request MintWindowRequest
 	if err != nil {
 		return result, err
 	}
-	windowID, err := dal4windowus.NewWindowID(dbo.SubjectContactID, dbo.HolderContactID)
+	windowID, err := newWindowID(dbo.SubjectContactID, dbo.HolderContactID)
 	if err != nil {
 		return result, err
 	}
@@ -278,7 +283,7 @@ func (m WindowMinter) Mint(ctx facade.ContextWithUser, request MintWindowRequest
 
 		// ---- writes -------------------------------------------------------
 		if !existed {
-			writeEntry, entryErr := dal4windowus.NewWindowEntry(dbo.HostSpaceID, windowID, dbo)
+			writeEntry, entryErr := newWindowEntry(dbo.HostSpaceID, windowID, dbo)
 			if entryErr != nil {
 				return entryErr
 			}
