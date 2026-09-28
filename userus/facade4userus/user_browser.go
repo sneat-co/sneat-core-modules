@@ -21,8 +21,9 @@ func insertUserBrowser(ctx context.Context, data *models4auth.UserBrowserData) (
 	})
 }
 
+var executeQueryAndReadAllToRecords = dal.ExecuteQueryAndReadAllToRecords
+
 func SaveUserBrowser(ctx context.Context, userID string, userAgent string) (userBrowser models4auth.UserBrowser, err error) {
-	userAgent = strings.TrimSpace(userAgent)
 	userAgent = strings.TrimSpace(userAgent)
 	if userAgent == "" {
 		return
@@ -39,7 +40,7 @@ func SaveUserBrowser(ctx context.Context, userID string, userAgent string) (user
 	}
 
 	var records []record.Record
-	if records, err = dal.ExecuteQueryAndReadAllToRecords(ctx, query, db); err != nil {
+	if records, err = executeQueryAndReadAllToRecords(ctx, query, db); err != nil {
 		return
 	}
 
