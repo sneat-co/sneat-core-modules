@@ -13,6 +13,10 @@ func TestUpdateSpaceTitleRequestValidate(t *testing.T) {
 		Title:        "United",
 	}).Validate())
 	require.Error(t, (UpdateSpaceTitleRequest{
+		SpaceRequest: SpaceRequest{SpaceID: coretypes.SpaceID("")},
+		Title:        "United",
+	}).Validate())
+	require.Error(t, (UpdateSpaceTitleRequest{
 		SpaceRequest: SpaceRequest{SpaceID: coretypes.SpaceID("space1")},
 	}).Validate())
 	require.Error(t, (UpdateSpaceTitleRequest{
