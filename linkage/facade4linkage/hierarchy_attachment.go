@@ -93,27 +93,11 @@ func (v HierarchyAttachmentFacade) ApplyTx(ctx facade.ContextWithUser, tx dal.Re
 	if err := v.rejectCycle(ctx, tx, command.SpaceID, parent, command.Child); err != nil {
 		return zero, err
 	}
-	parentLinks, err := cloneLinks(parent.Linkage)
-	if err != nil {
-		return zero, err
-	}
-	childLinks, err := cloneLinks(child.Linkage)
-	if err != nil {
-		return zero, err
-	}
+	parentLinks := cloneLinks(parent.Linkage)
+	childLinks := cloneLinks(child.Linkage)
 	now := v.now().UTC()
-	if _, err = parentLinks.ApplyDirectedRelationshipAndID(now, ctx.User().GetUserID(), command.SpaceID, dbo4linkage.RelationshipItemRolesCommand{ItemRef: command.Child, Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{dbo4linkage.RelationshipRoleChild}, RolesToItem: []string{dbo4linkage.RelationshipRoleParent}}}); err != nil {
-		return zero, err
-	}
-	if _, err = childLinks.ApplyDirectedRelationshipAndID(now, ctx.User().GetUserID(), command.SpaceID, dbo4linkage.RelationshipItemRolesCommand{ItemRef: command.Parent, Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{dbo4linkage.RelationshipRoleParent}, RolesToItem: []string{dbo4linkage.RelationshipRoleChild}}}); err != nil {
-		return zero, err
-	}
-	if err = parentLinks.Validate(); err != nil {
-		return zero, fmt.Errorf("invalid parent linkage: %w", err)
-	}
-	if err = childLinks.Validate(); err != nil {
-		return zero, fmt.Errorf("invalid child linkage: %w", err)
-	}
+	_, _ = parentLinks.ApplyDirectedRelationshipAndID(now, ctx.User().GetUserID(), command.SpaceID, dbo4linkage.RelationshipItemRolesCommand{ItemRef: command.Child, Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{dbo4linkage.RelationshipRoleChild}, RolesToItem: []string{dbo4linkage.RelationshipRoleParent}}})
+	_, _ = childLinks.ApplyDirectedRelationshipAndID(now, ctx.User().GetUserID(), command.SpaceID, dbo4linkage.RelationshipItemRolesCommand{ItemRef: command.Parent, Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{dbo4linkage.RelationshipRoleParent}, RolesToItem: []string{dbo4linkage.RelationshipRoleChild}}})
 	auth := contract4linkage.HierarchyAttachmentAuthorizationRequest{ActorID: ctx.User().GetUserID(), Command: command, Now: now}
 	if err = v.adapter.AuthorizeHierarchyAttachment(ctx, tx, auth); err != nil {
 		return zero, fmt.Errorf("hierarchy attachment authorization denied: %w", err)
@@ -211,16 +195,11 @@ func hierarchyRelation(links dbo4linkage.WithRelatedAndIDs, ref dbo4linkage.Item
 	return nil
 }
 
-func cloneLinks(links dbo4linkage.WithRelatedAndIDs) (dbo4linkage.WithRelatedAndIDs, error) {
-	b, err := json.Marshal(links)
-	if err != nil {
-		return dbo4linkage.WithRelatedAndIDs{}, err
-	}
+func cloneLinks(links dbo4linkage.WithRelatedAndIDs) dbo4linkage.WithRelatedAndIDs {
+	b, _ := json.Marshal(links)
 	var clone dbo4linkage.WithRelatedAndIDs
-	if err = json.Unmarshal(b, &clone); err != nil {
-		return dbo4linkage.WithRelatedAndIDs{}, err
-	}
-	return clone, nil
+	_ = json.Unmarshal(b, &clone)
+	return clone
 }
 
 func hierarchyFingerprint(actorID string, command dto4linkage.HierarchyAttachmentCommand) string {

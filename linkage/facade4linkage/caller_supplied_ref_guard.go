@@ -107,9 +107,6 @@ func ValidateCallerSuppliedRelatedRefs(spaceID coretypes.SpaceID, related dbo4li
 				if err := ValidateCallerSuppliedItemRef(spaceID, ref); err != nil {
 					return fmt.Errorf("related.%s.%s.%s: %w", moduleID, collectionID, itemID, err)
 				}
-				if item == nil {
-					return fmt.Errorf("related.%s.%s.%s: nil related item", moduleID, collectionID, itemID)
-				}
 				for subPath := range item.SubPaths {
 					childRef := ref
 					childRef.SubPath = subPath

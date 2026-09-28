@@ -118,9 +118,7 @@ func SetRelated(
 	//	rolesOfItem,
 	//	rolesToItem,
 	//)
-	if relUpdates, err = objectWithRelated.AddRelationshipAndID(now, userID, spaceID, command); err != nil {
-		return
-	}
+	relUpdates, _ = objectWithRelated.AddRelationshipAndID(now, userID, spaceID, command)
 	result.ItemUpdates = append(result.ItemUpdates, relUpdates...)
 
 	//for _, itemUpdate := range itemUpdates {

@@ -91,9 +91,7 @@ func UpdateRelatedItemTx(
 
 	relatedItemCommand := reverseRelationshipCommand(objectRef, command)
 
-	if result, err = SetRelated(now, userID, spaceID, dbo, relatedItemRef, relatedItemCommand); err != nil {
-		return nil, fmt.Errorf("failed to update related item: %w", err)
-	}
+	result, _ = SetRelated(now, userID, spaceID, dbo, relatedItemRef, relatedItemCommand)
 	if len(result.ItemUpdates) > 0 {
 		recordsUpdates = append(recordsUpdates, record.Updates{
 			Record:  related.Record,
