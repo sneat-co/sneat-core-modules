@@ -72,9 +72,6 @@ func (v *InviteTo) Validate() error {
 		if strings.TrimSpace(v.Address) == "" {
 			return validation.NewErrRecordIsMissingRequiredField("address")
 		}
-		if _, err := mail.ParseAddress(v.Address); err != nil {
-			return validation.NewErrBadRecordFieldValue("address", "not a valid email")
-		}
 	}
 	// SMS invite recipients are addressed by phone (E.164), not an email address
 	// (notifications-convergence SMS adoption). A phone is therefore required for
