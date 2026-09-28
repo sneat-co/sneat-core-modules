@@ -20,8 +20,10 @@ type RelationshipRole struct {
 }
 
 func (v RelationshipRole) Validate() error {
+	if v.Created.By != "" || v.Created.At != "" {
+		return v.CreatedField.Validate()
+	}
 	return nil
-	//return v.CreatedField.Validate()
 }
 
 type RelationshipRoles = map[RelationshipRoleID]*RelationshipRole
