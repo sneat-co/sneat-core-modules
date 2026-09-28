@@ -33,6 +33,9 @@ func TestGetOrCreateInviteLink(t *testing.T) {
 	var got facade4invitus.InviteContactRequest
 	createOrReuseInviteToContact = func(ctx facade.ContextWithUser, request facade4invitus.InviteContactRequest, remoteClient func() dbmodels.RemoteClientInfo) (facade4invitus.CreateInviteResponse, error) {
 		got = request
+		if remoteClient != nil {
+			_ = remoteClient()
+		}
 		var resp facade4invitus.CreateInviteResponse
 		resp.Invite = facade4invitus.NewInviteEntryWithDbo("inv1", &dbo4invitus.InviteDbo{Pin: "246810"})
 		return resp, nil

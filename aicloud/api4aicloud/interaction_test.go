@@ -288,3 +288,166 @@ func TestDecisionCallMeasuresInferenceRequestAndProviderTimeout(t *testing.T) {
 		t.Fatalf("normalized cancellation=%+v", call)
 	}
 }
+
+type brokenBodyReader struct{}
+
+func (brokenBodyReader) Read(p []byte) (n int, err error) {
+	return 0, errors.New("read failed")
+}
+
+func TestInteraction_AuthFailure(t *testing.T) {
+	withAuth(t, "")
+	h := newTestHandler(t, nil, decision.Chain{}, newFakeUsageStore())
+	rr := httptest.NewRecorder()
+	h.Interaction(rr, httptest.NewRequest(http.MethodPost, "/v0/ai/interactions", bytes.NewReader([]byte("{}"))))
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rr.Code)
+	}
+}
+
+func TestInteraction_ReadBodyError(t *testing.T) {
+	withAuth(t, "u1")
+	h := newTestHandler(t, nil, decision.Chain{}, newFakeUsageStore())
+	rr := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v0/ai/interactions", brokenBodyReader{})
+	req.ContentLength = 40
+	h.Interaction(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rr.Code)
+	}
+}
+
+func TestInteraction_ForbiddenProduct(t *testing.T) {
+	withAuth(t, "u1")
+	h := newTestHandler(t, nil, decision.Chain{}, newFakeUsageStore())
+	report := InteractionReport{
+		InteractionID: uuid.NewString(), Product: "forbidden-product", Status: "completed",
+	}
+	b, _ := json.Marshal(report)
+	rr := httptest.NewRecorder()
+	h.Interaction(rr, httptest.NewRequest(http.MethodPost, "/v0/ai/interactions", bytes.NewReader(b)))
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", rr.Code)
+	}
+}
+
+func TestObserve_Usage_CacheTokens(t *testing.T) {
+	var o aiCallObservation
+	o.observe(ai.Event{
+		Usage: &ai.Usage{
+			InputTokens:      10,
+			OutputTokens:     20,
+			CacheReadTokens:  5,
+			CacheWriteTokens: 15,
+			ReasoningTokens:  7,
+		},
+	}, nil, time.Now())
+	if o.Usage == nil || o.Usage.CacheReadTokens == nil || *o.Usage.CacheReadTokens != 5 ||
+		o.Usage.CacheWriteTokens == nil || *o.Usage.CacheWriteTokens != 15 ||
+		o.Usage.ReasoningTokens == nil || *o.Usage.ReasoningTokens != 7 {
+		t.Fatalf("unexpected usage: %+v", o.Usage)
+	}
+}
+
+func TestObserve_ContextCanceledAndErrorCodes(t *testing.T) {
+	var o aiCallObservation
+	o.observe(ai.Event{Type: ai.EventError}, context.Canceled, time.Now())
+	if o.Status != "cancelled" {
+		t.Fatalf("expected cancelled, got %s", o.Status)
+	}
+
+	var o2 aiCallObservation
+	o2.observe(ai.Event{
+		Type:  ai.EventError,
+		Error: &ai.Error{Code: "deadline_exceeded"},
+	}, nil, time.Now())
+	if o2.Status != "timeout" {
+		t.Fatalf("expected timeout, got %s", o2.Status)
+	}
+}
+
+func TestValidReport_ValidationBranches(t *testing.T) {
+	if validReport(InteractionReport{InteractionID: "invalid"}) {
+		t.Fatal("expected invalid for non-uuid interaction ID")
+	}
+	if validReport(InteractionReport{
+		InteractionID:      uuid.NewString(),
+		RetryOfInteraction: "invalid",
+		Status:             "completed",
+	}) {
+		t.Fatal("expected invalid for non-uuid retry interaction ID")
+	}
+	if validReport(InteractionReport{
+		InteractionID:    uuid.NewString(),
+		UserMessageChars: -1,
+		Status:           "completed",
+	}) {
+		t.Fatal("expected invalid for negative UserMessageChars")
+	}
+	if validReport(InteractionReport{
+		InteractionID: uuid.NewString(),
+		Status:        "completed",
+		DetectionSteps: []cloudproto.DetectionStep{{
+			Method: "",
+		}},
+	}) {
+		t.Fatal("expected invalid for empty detection method")
+	}
+	badConf := -0.5
+	if validReport(InteractionReport{
+		InteractionID: uuid.NewString(),
+		Status:        "completed",
+		DetectionSteps: []cloudproto.DetectionStep{{
+			Method:     "rule",
+			Confidence: &badConf,
+		}},
+	}) {
+		t.Fatal("expected invalid for negative confidence")
+	}
+}
+
+func TestValidClientContext_InstallationID(t *testing.T) {
+	c := &ai.ClientContext{
+		InstallationID: "invalid-uuid",
+	}
+	if validClientContext(c) {
+		t.Fatal("expected invalid for non-uuid installation ID")
+	}
+	c.InstallationID = uuid.NewString()
+	if !validClientContext(c) {
+		t.Fatal("expected valid for uuid installation ID")
+	}
+}
+
+func TestValidDimensionAndSafeDimension(t *testing.T) {
+	if validDimension("too-long-string-for-small-limit", 5) {
+		t.Fatal("expected false for string exceeding max")
+	}
+	if safeDimension("contains\ninvalid\tcontrol") != "" {
+		t.Fatal("expected empty string for unsafe dimension")
+	}
+}
+
+func TestEmit_WithClientContext(t *testing.T) {
+	sink := &captureTelemetry{}
+	h := newTestHandler(t, nil, decision.Chain{}, newFakeUsageStore())
+	h.cfg.Telemetry = sink
+	instID := uuid.NewString()
+	client := &ai.ClientContext{
+		InstallationID: instID,
+		SessionID:      "sess-1",
+		ConversationID: "conv-1",
+		Feature:        "chat",
+		Client:         ai.ClientInfo{Type: "mobile", Name: "ios", Version: "1.0"},
+		Platform:       ai.PlatformInfo{OS: "ios", Arch: "arm64"},
+		Locale:         "en-US",
+	}
+	h.emit(context.Background(), telemetry.Event{InteractionID: "i1"}, client)
+	if len(sink.events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(sink.events))
+	}
+	ev := sink.events[0]
+	if ev.InstallationID != instID || ev.Feature != "chat" || ev.Locale != "en-US" || ev.ClientName != "ios" {
+		t.Fatalf("unexpected emitted event: %+v", ev)
+	}
+}

@@ -67,7 +67,10 @@ func TestCreateMassInvite(t *testing.T) {
 	}
 	req.Header.Set("Origin", "http://localhost:3000")
 
-	createMassInviteFunc = func(ctx facade.ContextWithUser, request facade4invitus.CreateMassInviteRequest, _ func() dbmodels.RemoteClientInfo) (response facade4invitus.CreateInviteResponse, err error) {
+	createMassInviteFunc = func(ctx facade.ContextWithUser, request facade4invitus.CreateMassInviteRequest, remoteClient func() dbmodels.RemoteClientInfo) (response facade4invitus.CreateInviteResponse, err error) {
+		if remoteClient != nil {
+			_ = remoteClient()
+		}
 		response.Invite.ID = "test-id"
 		return
 	}

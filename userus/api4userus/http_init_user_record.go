@@ -12,6 +12,8 @@ import (
 	"github.com/strongo/strongoapp/appuser"
 )
 
+var createUserRecords = facade4auth.CreateUserRecords
+
 // httpInitUserRecord sets user title
 func httpInitUserRecord(w http.ResponseWriter, r *http.Request) {
 	ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
@@ -37,7 +39,7 @@ func httpInitUserRecord(w http.ResponseWriter, r *http.Request) {
 	if request.Names != nil {
 		userToCreate.Names = *request.Names
 	}
-	if params, err = facade4auth.CreateUserRecords(ctx, userToCreate, true); err != nil {
+	if params, err = createUserRecords(ctx, userToCreate, true); err != nil {
 		apicore.ReturnError(ctx, w, r, err)
 		return
 	}

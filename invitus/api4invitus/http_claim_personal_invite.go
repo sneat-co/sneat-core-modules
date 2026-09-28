@@ -8,6 +8,8 @@ import (
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 )
 
+var claimPersonalInvite = facade4invitus.ClaimPersonalInvite
+
 // httpPostClaimPersonalInvite is an API endpoint that marks a personal invite as accepted
 func httpPostClaimPersonalInvite(w http.ResponseWriter, r *http.Request) {
 	ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
@@ -22,7 +24,7 @@ func httpPostClaimPersonalInvite(w http.ResponseWriter, r *http.Request) {
 
 	request.RemoteClient = apicore.GetRemoteClientInfo(r)
 
-	_, err = facade4invitus.ClaimPersonalInvite(ctx, request)
+	_, err = claimPersonalInvite(ctx, request)
 
 	apicore.IfNoErrorReturnOK(ctx, w, r, err)
 }

@@ -42,10 +42,14 @@ var coreSpaceLinkFacade = sync.OnceValue(func() facade4linkage.SpaceLinkFacade {
 // rejected rather than merged, because WithRelatedAndIDs stores role sets
 // rather than pair instances and a second pair could not later be removed
 // safely.
+var applySpaceLink = func(ctx facade.ContextWithUser, request dto4linkage.SpaceLinkCommand) error {
+	return coreSpaceLinkFacade().Apply(ctx, request)
+}
+
 func httpApplySpaceLink(w http.ResponseWriter, r *http.Request) {
 	var request dto4linkage.SpaceLinkCommand
 	apicore.HandleAuthenticatedRequestWithBody(w, r, &request, verify.DefaultJsonWithAuthRequired, http.StatusNoContent,
 		func(ctx facade.ContextWithUser) (any, error) {
-			return nil, coreSpaceLinkFacade().Apply(ctx, request)
+			return nil, applySpaceLink(ctx, request)
 		})
 }

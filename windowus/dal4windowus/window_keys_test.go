@@ -1,6 +1,7 @@
 package dal4windowus
 
 import (
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -173,5 +174,17 @@ func TestMirrorAndWindowAreDifferentCollectionGroups(t *testing.T) {
 	}
 	if const4windowus.SubjectsCollection == const4windowus.WindowsCollection {
 		t.Fatal("per-subject state shares a collection group with the host window record")
+	}
+}
+
+func TestNewSubjectStateID_Error(t *testing.T) {
+	orig := randRead
+	defer func() { randRead = orig }()
+	randRead = func(b []byte) (int, error) {
+		return 0, errors.New("simulated error")
+	}
+	_, err := NewSubjectStateID()
+	if err == nil {
+		t.Fatal("expected error from NewSubjectStateID, got nil")
 	}
 }

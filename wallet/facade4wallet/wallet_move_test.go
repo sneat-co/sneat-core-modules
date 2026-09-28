@@ -21,6 +21,8 @@ import (
 type faultyTx struct {
 	dal.ReadwriteTransaction
 	failExists       error
+	failExistsOnCall int
+	existsCalls      int
 	failInsertMulti  error
 	insertCalls      int
 	failInsertOnCall int // 1-based; 0 = never
@@ -34,7 +36,11 @@ func (t *faultyTx) InsertMulti(ctx context.Context, records []dalrecord.Record, 
 }
 
 func (t *faultyTx) Exists(ctx context.Context, key *dalrecord.Key) (bool, error) {
-	if t.failExists != nil {
+	t.existsCalls++
+	if t.failExistsOnCall > 0 && t.failExistsOnCall == t.existsCalls {
+		return false, t.failExists
+	}
+	if t.failExists != nil && t.failExistsOnCall == 0 {
 		return false, t.failExists
 	}
 	return t.ReadwriteTransaction.Exists(ctx, key)

@@ -1,8 +1,17 @@
 package api4linkage
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+
+	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
+	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-go-core/apicore"
+	"github.com/sneat-co/sneat-go-core/apicore/verify"
+	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 // SpaceLinkFacade.Apply had no callers at all: the only registered Linkage
@@ -48,4 +57,45 @@ func TestCoreSpaceLinkFacadeIsWiredAndReusable(t *testing.T) {
 	}()
 	coreSpaceLinkFacade()
 	coreSpaceLinkFacade()
+}
+
+func TestHttpHandlers(t *testing.T) {
+	origVerify := apicore.VerifyAuthenticatedRequestAndDecodeBody
+	defer func() { apicore.VerifyAuthenticatedRequestAndDecodeBody = origVerify }()
+
+	apicore.VerifyAuthenticatedRequestAndDecodeBody = func(w http.ResponseWriter, r *http.Request, options verify.RequestOptions, request facade.Request) (facade.ContextWithUser, error) {
+		return facade.NewContextWithUserID(r.Context(), "user1"), nil
+	}
+
+	_ = applySpaceLink(facade.NewContextWithUserID(context.Background(), "u1"), dto4linkage.SpaceLinkCommand{})
+
+	origApply := applySpaceLink
+	defer func() { applySpaceLink = origApply }()
+	applyCalled := false
+	applySpaceLink = func(ctx facade.ContextWithUser, request dto4linkage.SpaceLinkCommand) error {
+		applyCalled = true
+		return nil
+	}
+
+	origUpdate := updateItemRelationships
+	defer func() { updateItemRelationships = origUpdate }()
+	updateCalled := false
+	updateItemRelationships = func(ctx facade.ContextWithUser, request dto4linkage.UpdateItemRequest) (record.DataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID], error) {
+		updateCalled = true
+		return record.DataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID]{}, nil
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/linkage/apply_space_link", nil)
+	rec := httptest.NewRecorder()
+	httpApplySpaceLink(rec, req)
+	if !applyCalled {
+		t.Fatal("expected applySpaceLink to be called")
+	}
+
+	req2 := httptest.NewRequest(http.MethodPost, "/linkage/update_item_relationships", nil)
+	rec2 := httptest.NewRecorder()
+	httpUpdateItemRelationships(rec2, req2)
+	if !updateCalled {
+		t.Fatal("expected updateItemRelationships to be called")
+	}
 }

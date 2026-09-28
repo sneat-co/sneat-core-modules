@@ -7,7 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
+	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/facade4wallet"
+	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 type moveCall struct {
@@ -269,5 +275,47 @@ func TestToday_IsUTCDate(t *testing.T) {
 	}
 	if got := dayAt(time.Date(2027, 1, 1, 0, 30, 0, 0, time.FixedZone("UTC+1", 3600))); got != "2026-12-31" {
 		t.Errorf("dayAt() = %q, want 2026-12-31 (UTC)", got)
+	}
+}
+
+func TestDefaultCreditAndSpendFn(t *testing.T) {
+	_ = creditFn(context.Background(), "u1", facade4wallet.WalletMoveRequest{})
+	_ = spendFn(context.Background(), "u1", facade4wallet.WalletMoveRequest{})
+}
+
+func TestBalance(t *testing.T) {
+	// 1. GetSneatDB error
+	errCtx := facade.WithSneatDBProvider(context.Background(), func(ctx context.Context) (dal.DB, error) {
+		return nil, errors.New("provider error")
+	})
+	if _, err := Balance(errCtx, "u1"); err == nil {
+		t.Fatal("expected error when DB provider fails")
+	}
+
+	// 2. GetUserByID error
+	db := sneatcoretesting.NewMemoryDB()
+	ctx := facade.WithSneatDB(context.Background(), db)
+
+	origGetUser := dal4userus.GetUserByID
+	defer func() { dal4userus.GetUserByID = origGetUser }()
+
+	dal4userus.GetUserByID = func(ctx context.Context, tx dal.ReadSession, userID string) (dbo4userus.UserEntry, error) {
+		return dbo4userus.UserEntry{}, errors.New("user not found")
+	}
+	if _, err := Balance(ctx, "u1"); err == nil {
+		t.Fatal("expected error when GetUserByID fails")
+	}
+
+	// 3. Success
+	dal4userus.GetUserByID = func(ctx context.Context, tx dal.ReadSession, userID string) (dbo4userus.UserEntry, error) {
+		user := dbo4userus.NewUserEntry(userID)
+		user.Data.Wallet = map[string]dbo4wallet.WalletItem{
+			Currency: {Balance: 420},
+		}
+		return user, nil
+	}
+	bal, err := Balance(ctx, "u1")
+	if err != nil || bal != 420 {
+		t.Fatalf("Balance = (%d, %v), want (420, nil)", bal, err)
 	}
 }

@@ -56,13 +56,15 @@ func NewWindowID(subjectContactID, holderContactID string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+var randRead = rand.Read
+
 // NewSubjectStateID returns an UNGUESSABLE id for a per-subject state document.
 // It is deliberately not derived from the subject's contact id: a derivable
 // path turns "does this child carry a safeguarding lock?" into a question
 // anybody holding the contact id can ask by probing for the document.
 func NewSubjectStateID() (string, error) {
 	buf := make([]byte, subjectStateIDBytes)
-	if _, err := rand.Read(buf); err != nil {
+	if _, err := randRead(buf); err != nil {
 		return "", fmt.Errorf("failed to generate a subject state id: %w", err)
 	}
 	return strings.ToLower(subjectStateIDEncoding.EncodeToString(buf)), nil
