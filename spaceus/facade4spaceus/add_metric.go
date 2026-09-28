@@ -37,6 +37,9 @@ func AddMetric(ctx facade.ContextWithUser, request AddSpaceMetricRequest) (err e
 	}
 	err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, request.SpaceID,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) (err error) {
+			if err = params.GetRecords(ctx, tx); err != nil {
+				return err
+			}
 			request.Metric.ID = strings.ReplaceAll(slug.Make(request.Metric.Title), "-", "_")
 			for _, m := range params.Space.Data.Metrics {
 				if m.ID == request.Metric.ID {

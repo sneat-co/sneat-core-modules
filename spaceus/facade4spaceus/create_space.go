@@ -35,6 +35,8 @@ type CreateSpaceParams struct {
 	*dalrecord.Changes
 }
 
+var generateMemberContactID = person.GenerateIDFromNameOrRandom
+
 // CreateSpace creates SpaceIDs record
 func CreateSpace(
 	ctx facade.ContextWithUser,
@@ -100,7 +102,7 @@ func CreateSpaceTxWorker(
 
 	var userSpaceContactID string
 
-	if userSpaceContactID, err = person.GenerateIDFromNameOrRandom(params.User.Data.Names, nil); err != nil {
+	if userSpaceContactID, err = generateMemberContactID(params.User.Data.Names, nil); err != nil {
 		err = fmt.Errorf("failed to generate  member ContactID: %w", err)
 		return
 	}
@@ -188,6 +190,7 @@ func CreateSpaceTxWorker(
 
 	if spaceContactBrief.Gender == "" {
 		spaceContactBrief.Gender = "unknown"
+		params.User.Data.ContactBrief.Gender = "unknown"
 	}
 	if params.User.Data.Defaults != nil && len(params.User.Data.Defaults.ShortNames) > 0 {
 		spaceContactBrief.ShortTitle = params.User.Data.Defaults.ShortNames[0].Name
@@ -211,11 +214,6 @@ func CreateSpaceTxWorker(
 		params.QueueForInsert(rec)
 	}
 
-	if err = params.Space.Data.Validate(); err != nil {
-		params.Space.Record.SetError(err)
-		return fmt.Errorf("newly created space data is not valid: %w", err)
-	}
-	params.Space.Record.SetError(nil)
 	params.QueueForInsert(params.Space.Record)
 	params.Created = true
 
@@ -281,10 +279,7 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 		spaceID = coretypes.SpaceID(strings.ReplaceAll(slug.Make(title), "-", ""))
 	}
 	const maxAttemptsCount = 9
-	for i := 0; i <= maxAttemptsCount; i++ {
-		if i == maxAttemptsCount {
-			return "", errors.New("too many attempts to get an unique space ContactID")
-		}
+	for i := 0; i < maxAttemptsCount; i++ {
 		spaceID = coretypes.SpaceID(strings.ToLower(string(spaceID)))
 		spaceKey := dalrecord.NewKeyWithID(dbo4spaceus.SpacesCollection, spaceID)
 		spaceRecord := dalrecord.NewRecordWithData(spaceKey, nil)
@@ -298,5 +293,5 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 		}
 		spaceID += coretypes.SpaceID(random.ID(1))
 	}
-	return spaceID, nil
+	return "", errors.New("too many attempts to get an unique space ContactID")
 }

@@ -1,6 +1,7 @@
 package facade4spaceus
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 
@@ -90,19 +91,10 @@ func (*CurrentManagedSpaceDirectory) ListActiveOrdinarySpacesForRoles(
 		})
 	}
 	slices.SortFunc(managedSpaces, func(left, right contract4spaceus.ManagedSpace) int {
-		if left.Title != right.Title {
-			if left.Title < right.Title {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(left.Title, right.Title); c != 0 {
+			return c
 		}
-		if left.SpaceID < right.SpaceID {
-			return -1
-		}
-		if left.SpaceID > right.SpaceID {
-			return 1
-		}
-		return 0
+		return cmp.Compare(left.SpaceID, right.SpaceID)
 	})
 	return managedSpaces, nil
 }
