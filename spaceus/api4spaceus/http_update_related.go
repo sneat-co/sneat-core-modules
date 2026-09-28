@@ -16,7 +16,10 @@ func httpPostUpdateRelated(w http.ResponseWriter, r *http.Request) {
 	apicore.HandleAuthenticatedRequestWithBody(w, r, &request, verify.DefaultJsonWithAuthRequired,
 		http.StatusNoContent,
 		func(ctx facade.ContextWithUser) (body any, err error) {
-			return nil, facade4linkage.UpdateRelatedAndIDsOfSpaceItem(ctx, request)
+			return nil, updateRelatedAndIDsOfSpaceItem(ctx, request)
 		},
 	)
 }
+
+var updateRelatedAndIDsOfSpaceItem = facade4linkage.UpdateRelatedAndIDsOfSpaceItem
+

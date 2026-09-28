@@ -10,7 +10,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 
-//var getSpaceByID = facade4spaceus.GetSpaceByID
+var getSpace = facade4spaceus.GetSpace
 
 // httpGetSpace is an API endpoint that return space data
 func httpGetSpace(w http.ResponseWriter, r *http.Request) {
@@ -23,7 +23,7 @@ func httpGetSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	var space dbo4spaceus.SpaceEntry
 	var response any
-	if space, err = facade4spaceus.GetSpace(ctx, id); err == nil {
+	if space, err = getSpace(ctx, id); err == nil {
 		response = space.Data
 	}
 	apicore.ReturnJSON(ctx, w, r, http.StatusOK, err, response)

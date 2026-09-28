@@ -22,6 +22,9 @@ func httpPostRegisterSpace(w http.ResponseWriter, r *http.Request) {
 	var request dto4spaceus.RegisterSpaceRequest
 	apicore.HandleAuthenticatedRequestWithBody(w, r, &request, verify.DefaultJsonWithAuthRequired, http.StatusCreated,
 		func(ctx facade.ContextWithUser) (any, error) {
-			return facade4spaceus.RegisterSpace(ctx, request)
+			return registerSpace(ctx, request)
 		})
 }
+
+var registerSpace = facade4spaceus.RegisterSpace
+

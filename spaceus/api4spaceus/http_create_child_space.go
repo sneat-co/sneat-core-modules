@@ -17,6 +17,9 @@ func httpPostCreateChildSpace(w http.ResponseWriter, r *http.Request) {
 	var request dto4spaceus.CreateChildSpaceRequest
 	apicore.HandleAuthenticatedRequestWithBody(w, r, &request, verify.DefaultJsonWithAuthRequired, http.StatusCreated,
 		func(ctx facade.ContextWithUser) (any, error) {
-			return facade4spaceus.CreateChildSpace(ctx, request)
+			return createChildSpace(ctx, request)
 		})
 }
+
+var createChildSpace = facade4spaceus.CreateChildSpace
+
