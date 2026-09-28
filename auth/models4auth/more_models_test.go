@@ -213,13 +213,12 @@ func TestUserFacebook(t *testing.T) {
 	}
 	fbData.AccountKey = appuser.AccountKey{Provider: "fb", App: "app1", ID: "scoped1"}
 
-	fbKey := dalrecord.NewKeyWithID(UserFacebookCollection, "app1:scoped1")
-	fb := &UserFacebook{
-		WithID:              dalrecord.NewWithID("app1:scoped1", fbKey, fbData),
-		FbAppOrPageID:       "app1",
-		FbUserOrPageScopeID: "scoped1",
-		data:                fbData,
-	}
+	fbVal := NewUserFacebook("app1", "scoped1", fbData)
+	fb := &fbVal
+
+	fbNil := NewUserFacebook("app2", "scoped2", nil)
+	assert.Equal(t, "app2:scoped2", fbNil.ID)
+	assert.NotNil(t, fbNil.Data())
 
 	assert.Equal(t, fbData.AccountKey, fb.Key())
 	assert.Equal(t, fbData, fb.Data())
