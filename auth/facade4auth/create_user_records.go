@@ -167,6 +167,7 @@ func createUserRecord(userToCreate dto4auth.DataToCreateUser, user dbo4userus.Us
 		}
 		if emailAddress != user.Data.Email {
 			emailProps.Original = user.Data.Email
+			user.Data.Email = emailAddress
 		}
 		if user.Data.Emails == nil {
 			user.Data.Emails = make(map[string]*with.CommunicationChannelProps, 1)
@@ -188,7 +189,9 @@ func createUserRecord(userToCreate dto4auth.DataToCreateUser, user dbo4userus.Us
 	return nil
 }
 
-func updateUserRecordWithInitData(userToCreate dto4auth.DataToCreateUser, params *dal4userus.UserWorkerParams) error {
+var updateUserRecordWithInitData = defaultUpdateUserRecordWithInitData
+
+func defaultUpdateUserRecordWithInitData(userToCreate dto4auth.DataToCreateUser, params *dal4userus.UserWorkerParams) error {
 	if name := userToCreate.Names; !name.IsEmpty() {
 		if name.FullName == "" {
 			name.FullName = name.GetFullName()

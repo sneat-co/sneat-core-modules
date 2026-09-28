@@ -9,6 +9,8 @@ import (
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 
+var createSpaceTxWorker = facade4spaceus.CreateSpaceTxWorker
+
 func createDefaultUserSpacesTx(ctx context.Context, tx dal.ReadwriteTransaction, params *CreateUserWorkerParams) (err error) {
 	for _, spaceType := range []coretypes.SpaceType{coretypes.SpaceTypeFamily, coretypes.SpaceTypePersonal} {
 		if spaceID, _ := params.User.Data.GetFirstSpaceBriefBySpaceType(spaceType); spaceID == "" {
@@ -17,7 +19,7 @@ func createDefaultUserSpacesTx(ctx context.Context, tx dal.ReadwriteTransaction,
 				Changes: &params.Changes,
 			}
 			spaceRequest := dto4spaceus.CreateSpaceRequest{Type: spaceType}
-			if err = facade4spaceus.CreateSpaceTxWorker(ctx, tx, params.Started, spaceRequest, &createSpaceParams); err != nil {
+			if err = createSpaceTxWorker(ctx, tx, params.Started, spaceRequest, &createSpaceParams); err != nil {
 				return
 			}
 		}
