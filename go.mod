@@ -13,9 +13,9 @@ require (
 	firebase.google.com/go/v4 v4.22.0
 	github.com/bots-go-framework/bots-fw-store v0.14.1
 	github.com/coreos/go-oidc/v3 v3.21.0
-	github.com/crediterra/money v0.4.0
+	github.com/crediterra/money v0.4.2
 	github.com/crewjam/saml v0.5.1
-	github.com/dal-go/dalgo v0.88.0
+	github.com/dal-go/dalgo v0.88.1
 	github.com/dal-go/dalgo2firestore v0.10.28
 	github.com/dal-go/record v0.1.4
 	github.com/go-jose/go-jose/v4 v4.1.5
@@ -26,7 +26,7 @@ require (
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
-	github.com/sneat-co/sneat-go-core v0.71.2
+	github.com/sneat-co/sneat-go-core v0.71.3
 	github.com/sneat-co/sneat-translations v0.10.11
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.4.0
@@ -35,7 +35,7 @@ require (
 	github.com/strongo/logus v0.4.6
 	github.com/strongo/random v0.0.3
 	github.com/strongo/slice v0.3.12
-	github.com/strongo/strongoapp v0.31.64
+	github.com/strongo/strongoapp v0.31.65
 	github.com/strongo/validation v0.0.15
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.57.0
@@ -80,7 +80,7 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
-	github.com/strongo/analytics v0.2.9 // indirect
+	github.com/strongo/analytics v0.2.10 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/detectors/gcp v1.44.0 // indirect
