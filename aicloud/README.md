@@ -44,6 +44,40 @@ chain-wide abstention is `DecisionResponse{Decided: false}` with the error
 logged, **never** an HTTP 500 — decisions are optional, and callers fall
 back to their own main-LLM path.
 
+### Decision cache (`decision-cache`)
+
+`aicloud.CachingProvider` (`NewCachingProvider`) is a decorator over the engine
+strategy, not a chain provider: a chain provider never sees the next provider's
+answer, so it could not fill itself. Wire it as
+`decision.Chain{Providers: {cache(hedged(jev, llm-decider))}}`. It is **dark until
+wired**: nothing in this module builds one.
+
+- **Key**: SHA-256 of product, a digest of the taxonomy, the engine and its model
+  version, the normalised text (`rules.Normalize`), and digests of `state`, `recent`
+  and `context`. `context` is in the key because the engine reads it; request time,
+  time zone, interaction id and client context are not. Pin the model version in
+  `DecisionCacheConfig.Model` (`jev-1.13.0`, not an alias that moves).
+- **TTL**: 30 days since the last hit (`DefaultDecisionCacheTTL`); each hit slides it.
+  Entries live in the top-level Firestore collection `aiCloudDecisionCache`
+  (`facade4aicloud.DecisionCacheStore`); enable a Firestore TTL policy on its
+  `expiresAt` field. The sweep is lazy, so the reader also checks `expiresAt`.
+- **Stores no question text.** Only a *calibrated* decision the selection policy
+  *selected* is stored, after `decision.Validate`. A decision that carries slots or a
+  reference expression (the visitor's own words) is not stored, nor is a self-reported
+  (LLM-decider) or deterministic answer.
+- **A hit is re-judged, never trusted.** aichat v0.7.0 makes a decoded or stored
+  decision non-actionable; the cache runs `decision.Chain.Rejudge` on every hit under
+  its own policy and the request's taxonomy. A stored decision the policy no longer
+  accepts is a miss.
+- A store error is logged and treated as a miss: the cache never fails a decision.
+- It forwards the wrapped provider's `DecisionTimeout()` and, on a miss, its report
+  (so the trace lists the engines that ran). On a hit the report names
+  `decision-cache`, the response has `model: "decision-cache"` and no usage.
+
+Telemetry names the detection method of each trace attempt explicitly: `jev`,
+`llm-decider` and `decision-cache` map to themselves, anything else is `unknown`
+(`api4aicloud.detectionMethod`); there is no substring matching.
+
 ## Tool calling, reasoning and provider state
 
 `ai.ChatRequest.Tools`/`ToolChoice`/`Reasoning` and

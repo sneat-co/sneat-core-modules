@@ -116,11 +116,7 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	}
 	steps := make([]cloudproto.DetectionStep, 0, len(trace.Attempts))
 	for _, attempt := range trace.Attempts {
-		method := "unknown"
-		if strings.Contains(strings.ToLower(attempt.Provider), "jev") {
-			method = "jev"
-		}
-		steps = append(steps, cloudproto.DetectionStep{Method: method, Detector: safeDimension(attempt.Provider), Result: safeDimension(attempt.Outcome)})
+		steps = append(steps, cloudproto.DetectionStep{Method: detectionMethod(attempt.Provider), Detector: safeDimension(attempt.Provider), Result: safeDimension(attempt.Outcome)})
 	}
 	chars, words := len([]rune(req.Text)), len(strings.Fields(req.Text))
 	detectionPayload, _ := json.Marshal(struct {
@@ -140,12 +136,21 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		logf(r, "aicloud: decision chain exceeded its %s server-side timeout for product=%s user=%s", decisionTimeout, product, userID)
 	}
 
+	// What the engines consumed: an LLM decider's inference is observed through
+	// the metering provider (captured); an engine that is not an LLM (the real
+	// Jev) reports its usage on its trace attempts instead. Never both: a call
+	// counted by the first is not counted again from the second.
+	usage, tokens := captured.usage, captured.tokens()
+	if usage == nil {
+		usage, tokens = attemptsUsage(trace)
+	}
+
 	// M2: only record usage when there is any — an abstained/never-called
 	// chain has nothing to bill, and a zero-token write would just be noise
 	// in the allowance ledger.
-	if h.cfg.Usage != nil && captured.tokens() > 0 {
+	if h.cfg.Usage != nil && tokens > 0 {
 		meterCtx := context.WithoutCancel(ctxWithUser)
-		if _, cerr := h.cfg.Usage.Consume(meterCtx, userID, product, captured.tokens(), limit, now); cerr != nil {
+		if _, cerr := h.cfg.Usage.Consume(meterCtx, userID, product, tokens, limit, now); cerr != nil {
 			logf(r, "aicloud: decision usage record failed for product=%s user=%s: %v", product, userID, cerr)
 		}
 	}
@@ -157,12 +162,8 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	// m4 ruling: resp.Model is the actual model id that answered, not the
 	// provider name; resp.Usage is filled whenever the inference reported it,
 	// regardless of whether the decision was accepted.
-	if captured.model != "" {
-		resp.Model = captured.model
-	} else if ok {
-		resp.Model = trace.DecidedBy
-	}
-	resp.Usage = captured.usage
+	resp.Model = responseModel(captured.model, trace, ok)
+	resp.Usage = usage
 	apicore.ReturnJSON(ctxWithUser, w, r, http.StatusOK, nil, resp)
 }
 
@@ -207,4 +208,56 @@ func (c *capturedDecisionInference) observe(ev ai.Event, err error, now time.Tim
 
 func (c *capturedDecisionInference) tokens() int64 {
 	return billableTokens(c.usage, c.provider)
+}
+
+// detectionMethod names the detection method a decision provider stands for in
+// telemetry. The mapping is explicit: a provider is what it is called, not
+// whatever its name happens to contain, so a renamed or look-alike provider
+// reads "unknown" until it is added here.
+func detectionMethod(provider string) string {
+	switch provider {
+	case aicloud.DecisionCacheName, aicloud.ProviderJev, aicloud.ProviderLLMDecider:
+		return provider
+	}
+	return "unknown"
+}
+
+// responseModel is the model id a decision response reports. An LLM inference
+// observed through the metering provider wins (m4). Otherwise a cache hit says
+// so ("decision-cache": no model ran), and a miss answered by another engine
+// (the real Jev) reports that engine's model id, falling back to the name of
+// the provider that decided.
+func responseModel(captured string, trace decision.Trace, decided bool) string {
+	switch {
+	case captured != "":
+		return captured
+	case !decided:
+		return ""
+	case trace.Engine == aicloud.DecisionCacheName:
+		return aicloud.DecisionCacheName
+	case trace.Model != "":
+		return trace.Model
+	}
+	return trace.DecidedBy
+}
+
+// attemptsUsage sums the usage engines reported on the chain's attempts. It
+// returns nil and 0 when no attempt reported any (a cache hit, a rules answer,
+// an abstaining chain), so a response then carries no usage.
+func attemptsUsage(trace decision.Trace) (*ai.Usage, int64) {
+	var in, out int64
+	found := false
+	for _, a := range trace.Attempts {
+		if a.Usage == nil {
+			continue
+		}
+		found = true
+		in += int64(a.Usage.InputTokens)
+		out += int64(a.Usage.OutputTokens)
+	}
+	if !found {
+		return nil, 0
+	}
+	u := &ai.Usage{InputTokens: in, OutputTokens: out}
+	return u, billableTokens(u, "")
 }
