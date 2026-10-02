@@ -58,8 +58,25 @@ type Config struct {
 	// LLM streams chat completions (typically an *aicloud.Router).
 	LLM ai.LLMProvider
 	// Decisions is the ordered chain of decision providers; the first that
-	// decides wins (see decision.Chain).
+	// decides wins (see decision.Chain). It serves account callers.
 	Decisions decision.Chain
+	// ProductDecisions overrides Decisions for account callers of the named
+	// products (for example a product whose chain wraps a paid backup engine).
+	// Optional.
+	ProductDecisions map[string]decision.Chain
+	// DecisionPrincipal, when set, lets POST /v0/ai/decision serve a caller that
+	// is not an account (an anonymous demo visitor) from its own credentials,
+	// before the Firebase path is tried. Unset, nothing changes: the endpoint is
+	// Firebase-only. A principal reaches only the decision endpoint, only for its
+	// own product, and only through NonAccountDecisions.
+	DecisionPrincipal PrincipalResolver
+	// NonAccountDecisions maps a product to the chain that serves a non-account
+	// principal pinned to it. A principal whose product has no entry here is
+	// refused: it never falls back to Decisions or ProductDecisions. This is the
+	// one place that says what an anonymous caller may be served by, so a chain
+	// that includes a paid backup engine (the LLM decider) cannot reach anonymous
+	// traffic by omission: give the product an entry with Jev alone.
+	NonAccountDecisions map[string]decision.Chain
 	// Usage reads and records the caller's daily token allowance.
 	Usage aicloud.UsageStore
 	// Limits is the free daily token allowance policy.

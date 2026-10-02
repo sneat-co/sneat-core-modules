@@ -37,9 +37,14 @@ const decisionTimeout = 3500 * time.Millisecond
 // Decided:false with the error logged — never an HTTP 500 — because
 // decisions are optional for clients (see package doc).
 func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
-	ctxWithUser, err := apicore.VerifyRequestAndCreateUserContext(w, r, decisionVerify)
-	if err != nil {
+	ctxWithUser, principal, ok := h.decisionCaller(w, r)
+	if !ok {
 		return // response already written
+	}
+	userID := ctxWithUser.User().GetUserID()
+	if isReservedCaller(userID) {
+		writeErrorResponse(w, http.StatusForbidden, ai.ErrCodeInvalid, "the caller is not allowed")
+		return
 	}
 
 	body, err := readLimitedBody(r, maxDecisionBodyBytes)
@@ -54,15 +59,26 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	}
 
 	product := productOf(r, req.Product)
-	if !h.allowedProduct(product) {
+	// A non-account principal is pinned to its own product: any other, and an
+	// empty one, is refused exactly like a product this deployment does not serve.
+	if !h.allowedProduct(product) || (principal != nil && product != principal.Product) {
 		writeErrorResponse(w, http.StatusForbidden, ai.ErrCodeInvalid, fmt.Sprintf("product %q is not allowed", product))
 		return
 	}
 	req.Product = product
 
-	userID := ctxWithUser.User().GetUserID()
+	chain, ok := h.decisionChain(product, principal)
+	if !ok {
+		// A principal's product with no chain configured for non-account callers:
+		// refused, never served by the account chain (see decisionChain).
+		logf(r, "aicloud: no decision chain is configured for non-account callers of product=%s", product)
+		writeErrorResponse(w, http.StatusForbidden, ai.ErrCodeInvalid, fmt.Sprintf("product %q is not allowed", product))
+		return
+	}
+
 	now := h.cfg.Now()
 	limit := h.cfg.Limits.DailyTokensFor(product)
+	globalLimit := h.cfg.Limits.GlobalDailyTokensFor(product)
 
 	// M2: same fail-closed allowance rule as chat (ruling m2).
 	if h.cfg.Usage != nil {
@@ -75,6 +91,19 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		if limit > 0 && allowance.Used >= limit {
 			writeErrorResponse(w, http.StatusTooManyRequests, ai.ErrCodeQuota, clientMessageForCode(ai.ErrCodeQuota))
 			return
+		}
+		// The product's ceiling on all callers together, with the same fail-closed rule.
+		if globalLimit > 0 {
+			global, gerr := h.cfg.Usage.Allowance(ctxWithUser, aicloud.GlobalAllowanceUserID, product, globalLimit, now)
+			if gerr != nil {
+				logf(r, "aicloud: decision global allowance read failed for product=%s: %v", product, gerr)
+				writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
+				return
+			}
+			if global.Used >= globalLimit {
+				writeErrorResponse(w, http.StatusTooManyRequests, ai.ErrCodeQuota, clientMessageForCode(ai.ErrCodeQuota))
+				return
+			}
 		}
 	}
 
@@ -107,7 +136,7 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	decideCtx = aicloud.WithDecisionCallStart(decideCtx, func(provider string, request ai.ChatRequest) { captured.start(provider, request, h.cfg.Now().UTC()) })
 	decideCtx = aicloud.WithDecisionEventObserver(decideCtx, func(ev ai.Event, err error) { captured.observe(ev, err, h.cfg.Now().UTC()) })
 
-	d, ok, trace := h.cfg.Decisions.Decide(decideCtx, req)
+	d, ok, trace := chain.Decide(decideCtx, req)
 	interactionID := interactionIDOf(req.InteractionID)
 	for _, call := range captured.calls {
 		call.ModelTier = "decision"
@@ -118,14 +147,17 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	for _, attempt := range trace.Attempts {
 		steps = append(steps, cloudproto.DetectionStep{Method: detectionMethod(attempt.Provider), Detector: safeDimension(attempt.Provider), Result: safeDimension(attempt.Outcome)})
 	}
+	before := candidatesBefore(req.Taxonomy)
+	after := before // nothing was narrowed unless the chain decided
+	if ok {
+		after = 1
+	}
 	chars, words := len([]rune(req.Text)), len(strings.Fields(req.Text))
-	detectionPayload, _ := json.Marshal(struct {
-		Steps            []cloudproto.DetectionStep `json:"steps"`
-		Action           string                     `json:"action,omitempty"`
-		Domain           string                     `json:"domain,omitempty"`
-		UserMessageChars int                        `json:"user_message_chars"`
-		UserMessageWords int                        `json:"user_message_words"`
-	}{Steps: steps, Action: safeDimension(d.Intent.Value), Domain: safeDimension(d.Module.Value), UserMessageChars: chars, UserMessageWords: words})
+	detectionPayload, _ := json.Marshal(telemetry.DetectionPayload{
+		Steps: steps, Action: safeDimension(d.Intent.Value), Domain: safeDimension(d.Module.Value),
+		UserMessageChars: chars, UserMessageWords: words,
+		CandidatesBefore: before, CandidatesAfter: after, CacheHit: trace.Engine == aicloud.DecisionCacheName,
+	})
 	h.emit(ctxWithUser, telemetry.Event{EventID: uuid.NewString(), InteractionID: interactionID, EventType: "detection", OccurredAt: h.cfg.Now().UTC(), UserID: userID, Product: product, Payload: string(detectionPayload)}, req.ClientContext)
 	for _, a := range trace.Attempts {
 		if a.Outcome == "error" || a.Outcome == "timeout" {
@@ -153,9 +185,14 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		if _, cerr := h.cfg.Usage.Consume(meterCtx, userID, product, tokens, limit, now); cerr != nil {
 			logf(r, "aicloud: decision usage record failed for product=%s user=%s: %v", product, userID, cerr)
 		}
+		if globalLimit > 0 {
+			if _, cerr := h.cfg.Usage.Consume(meterCtx, aicloud.GlobalAllowanceUserID, product, tokens, globalLimit, now); cerr != nil {
+				logf(r, "aicloud: decision global usage record failed for product=%s: %v", product, cerr)
+			}
+		}
 	}
 
-	resp := cloudproto.DecisionResponse{Decided: ok}
+	resp := decisionResponse{DecisionResponse: cloudproto.DecisionResponse{Decided: ok}, Trace: newDecisionTrace(trace)}
 	if ok {
 		resp.Decision = d
 	}

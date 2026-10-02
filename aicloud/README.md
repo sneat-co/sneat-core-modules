@@ -44,6 +44,42 @@ chain-wide abstention is `DecisionResponse{Decided: false}` with the error
 logged, **never** an HTTP 500 — decisions are optional, and callers fall
 back to their own main-LLM path.
 
+### Non-account callers, per-product chains, global cap and trace
+
+All of this is **dark until configured**: with `Config.DecisionPrincipal`,
+`ProductDecisions`, `NonAccountDecisions` and `Limits.PerProductGlobalDailyTokens`
+unset, `POST /v0/ai/decision` behaves exactly as before (Firebase only, one chain).
+
+- **`Config.DecisionPrincipal`** (`api4aicloud.PrincipalResolver`) lets the host serve
+  a caller that is not an account (an anonymous demo visitor) from its own
+  credentials, before the Firebase path. It returns a `Principal{ID, Product}`; the
+  handler builds the user context with `facade.NewContextWithUserID`, so the
+  allowance, rate limiter and telemetry work on the principal ID as on a user ID. A
+  request without the resolver's credentials falls through to Firebase; a resolver
+  error is a 401 and Firebase is not tried. A principal is **pinned to its product**
+  (any other, or none, is a 403) and reaches **only** `/v0/ai/decision`: `/v0/ai/chat`,
+  `/usage` and `/interactions` stay Firebase-only and answer it 401.
+- **Which engines serve whom.** `Config.Decisions` serves accounts; `ProductDecisions`
+  overrides it per product for accounts; `NonAccountDecisions` maps a product to the
+  chain for a principal pinned to it. A principal whose product has no entry is
+  refused and never falls back to the account chain, so the founder's rule (anonymous
+  visitors get Jev only, no paid LLM backup; signed-in users keep the backup under
+  their own allowance) is a configuration, not a convention:
+  `Decisions` = `cache(hedged(jev, llm-decider))`, `NonAccountDecisions["datatug-demo"]`
+  = `cache(single(jev))`.
+- **`Limits.PerProductGlobalDailyTokens`** caps what all callers of a product consume
+  together per UTC day, in addition to the per-caller allowance. It is counted in a
+  reserved allowance document (`aicloud.GlobalAllowanceUserID`, `_all`); a caller
+  whose ID is `_all` is refused. Fail-closed: an unreadable global counter is a 503.
+  The check precedes the call and metering follows, so concurrent calls can overshoot
+  by what is in flight. Jev's usage is read from the trace attempts, so it counts.
+- **Response `trace`** (additive): `decidedBy`, `engine`, `strategy`, `fallbackFired`,
+  `hedgeFired`, `calibrated`, `provenance`, `outcome` (the selection policy's verdict:
+  selected, uncertain, none, unscored...), `cacheHit`, `stoppedBy` and `attempts`
+  (provider, outcome, latency, usage; an engine's error text is not included).
+- **Telemetry** `detection` events (`telemetry.DetectionPayload`) gain
+  `candidates_before`, `candidates_after` and `cache_hit`.
+
 ### Decision cache (`decision-cache`)
 
 `aicloud.CachingProvider` (`NewCachingProvider`) is a decorator over the engine

@@ -133,6 +133,10 @@ func TestDecision_cacheMissThenHit(t *testing.T) {
 	if len(methods) != 2 || methods[0][0] != "jev" || methods[1][0] != "decision-cache" {
 		t.Errorf("detection methods = %v, want [[jev] [decision-cache]]", methods)
 	}
+	payloads := detectionPayloads(t, sink)
+	if len(payloads) != 2 || payloads[0]["cache_hit"] != false || payloads[1]["cache_hit"] != true {
+		t.Errorf("cache_hit per request = %v, want [false true]", payloads)
+	}
 }
 
 // detectionMethodsOf returns, per detection event, the methods of its steps.

@@ -9,6 +9,12 @@ import (
 	"github.com/strongo/aichat/ai"
 )
 
+// GlobalAllowanceUserID is the reserved user ID of the allowance document that
+// counts everything one product's callers consumed together in a day (see
+// Limits.PerProductGlobalDailyTokens). It is never a caller: the decision
+// endpoint refuses a caller whose ID is this value.
+const GlobalAllowanceUserID = "_all"
+
 // UsageStore reads and records the caller's daily token allowance, keyed by
 // user and product. Implementations must be safe under concurrent calls for
 // the same key (see facade4aicloud for the Firestore-backed implementation).

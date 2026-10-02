@@ -63,3 +63,33 @@ func TestLimits_ReasoningAllowed(t *testing.T) {
 		})
 	}
 }
+
+func TestLimits_GlobalDailyTokensFor(t *testing.T) {
+	l := Limits{PerProductGlobalDailyTokens: map[string]int64{"datatug-demo": 2_000_000, "negative": -5}}
+	tests := []struct {
+		product string
+		want    int64
+	}{
+		{"datatug-demo", 2_000_000},
+		{"sneat", 0},    // no ceiling unless named
+		{"negative", 0}, // a nonsense value is no ceiling, not a negative one
+	}
+	for _, tt := range tests {
+		if got := l.GlobalDailyTokensFor(tt.product); got != tt.want {
+			t.Errorf("GlobalDailyTokensFor(%q) = %d, want %d", tt.product, got, tt.want)
+		}
+	}
+	if got := (Limits{}).GlobalDailyTokensFor("datatug-demo"); got != 0 {
+		t.Errorf("zero Limits has no global ceiling, got %d", got)
+	}
+	// The per-caller allowance is unaffected by a global ceiling.
+	if got := l.DailyTokensFor("datatug-demo"); got != DefaultDailyTokens {
+		t.Errorf("DailyTokensFor = %d", got)
+	}
+}
+
+func TestGlobalAllowanceUserID_isReserved(t *testing.T) {
+	if GlobalAllowanceUserID != "_all" {
+		t.Errorf("the reserved allowance document id changed: %q", GlobalAllowanceUserID)
+	}
+}

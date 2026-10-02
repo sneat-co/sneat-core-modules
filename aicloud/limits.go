@@ -17,6 +17,13 @@ type Limits struct {
 	DefaultDailyTokens int64
 	// PerProductDailyTokens overrides DefaultDailyTokens for named products.
 	PerProductDailyTokens map[string]int64
+	// PerProductGlobalDailyTokens is a ceiling on what ALL callers of a product
+	// may consume together in one UTC day (a spending cap, for example on an
+	// anonymous demo). A product not named here has no global ceiling. It is
+	// enforced against the reserved GlobalAllowanceUserID allowance document, in
+	// addition to the per-caller allowance. The check precedes the call and the
+	// metering follows it, so concurrent calls can overshoot by what is in flight.
+	PerProductGlobalDailyTokens map[string]int64
 	// PerProductReasoning gates ChatRequest.Reasoning per product: the
 	// allowed subset of ai.ReasoningLow/Medium/High. A product not named
 	// here — the common case — allows all three; this is deliberately
@@ -38,6 +45,12 @@ func (l Limits) DailyTokensFor(product string) int64 {
 		return l.DefaultDailyTokens
 	}
 	return DefaultDailyTokens
+}
+
+// GlobalDailyTokensFor returns the ceiling on all callers of product together,
+// or 0 when the product has none.
+func (l Limits) GlobalDailyTokensFor(product string) int64 {
+	return max(l.PerProductGlobalDailyTokens[product], 0)
 }
 
 // ReasoningAllowed reports whether product may request the given
