@@ -6,6 +6,13 @@ package aicloud
 // has neither a product-specific nor a default override configured.
 const DefaultDailyTokens int64 = 200_000
 
+// DefaultDecisionCallEstimateTokens is what one decision-engine call is assumed
+// to cost when Limits names no estimate: the typical Jev call (a taxonomy of a
+// few dozen options plus the question) is a few hundred input tokens, so this
+// errs on the high side. It is used to reserve spend before an engine runs and to
+// charge an engine that reports no usage; see Limits.DecisionCallEstimateFor.
+const DefaultDecisionCallEstimateTokens int64 = 1_000
+
 // Limits is the free-tier daily token allowance and feature-gating policy.
 // It is structured so paid plans and product-specific limits plug in later
 // without changing callers: DailyTokensFor/ReasoningAllowed are the lookups
@@ -24,6 +31,12 @@ type Limits struct {
 	// addition to the per-caller allowance. The check precedes the call and the
 	// metering follows it, so concurrent calls can overshoot by what is in flight.
 	PerProductGlobalDailyTokens map[string]int64
+	// DecisionCallEstimateTokens overrides DefaultDecisionCallEstimateTokens for
+	// any product not named in PerProductDecisionCallEstimate. Zero means "use
+	// the package default".
+	DecisionCallEstimateTokens int64
+	// PerProductDecisionCallEstimate overrides the estimate for named products.
+	PerProductDecisionCallEstimate map[string]int64
 	// PerProductReasoning gates ChatRequest.Reasoning per product: the
 	// allowed subset of ai.ReasoningLow/Medium/High. A product not named
 	// here — the common case — allows all three; this is deliberately
@@ -51,6 +64,20 @@ func (l Limits) DailyTokensFor(product string) int64 {
 // or 0 when the product has none.
 func (l Limits) GlobalDailyTokensFor(product string) int64 {
 	return max(l.PerProductGlobalDailyTokens[product], 0)
+}
+
+// DecisionCallEstimateFor returns the tokens one decision-engine call of product
+// is assumed to cost: reserved against the global ceiling before the engine runs
+// (then settled to the real usage), and charged when an engine ran but reported
+// no usage, so that a silent engine can never bypass a cap. Never zero.
+func (l Limits) DecisionCallEstimateFor(product string) int64 {
+	if v, ok := l.PerProductDecisionCallEstimate[product]; ok && v > 0 {
+		return v
+	}
+	if l.DecisionCallEstimateTokens > 0 {
+		return l.DecisionCallEstimateTokens
+	}
+	return DefaultDecisionCallEstimateTokens
 }
 
 // ReasoningAllowed reports whether product may request the given

@@ -39,3 +39,20 @@ func resetsAt(now time.Time) time.Time {
 	y, m, d := now.UTC().Date()
 	return time.Date(y, m, d+1, 0, 0, 0, 0, time.UTC)
 }
+
+// ReservingUsageStore is a UsageStore that can reserve spend atomically. The
+// decision endpoint reserves an estimate against a shared ceiling BEFORE an engine
+// runs and settles it to the real usage afterwards, so concurrent calls cannot all
+// pass a check made before any of them is metered. A UsageStore that does not
+// implement it falls back to check-then-meter, whose overshoot is not bounded.
+type ReservingUsageStore interface {
+	UsageStore
+	// Reserve adds tokens to today's usage for (userID, product) if and only if
+	// the usage after adding stays within limit, as one atomic step. It reports
+	// whether the reservation was made; a refusal changes nothing.
+	Reserve(ctx context.Context, userID, product string, tokens, limit int64, now time.Time) (allowance ai.Allowance, reserved bool, err error)
+	// Settle adds delta (negative to refund) to today's usage for (userID,
+	// product), never taking it below zero, with no limit check: the spend it
+	// settles was already admitted.
+	Settle(ctx context.Context, userID, product string, delta int64, now time.Time) error
+}

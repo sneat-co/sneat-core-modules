@@ -3,8 +3,10 @@
 package api4aicloud
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/sneat-co/sneat-core-modules/aicloud"
@@ -28,19 +30,44 @@ const authFailedMessage = "authentication failed"
 type Principal struct {
 	// ID is the caller's stable identity. It keys the per-caller allowance, the
 	// rate limiter and telemetry's user_id, so a resolver gives it a prefix that
-	// keeps it apart from account IDs ("demo-session:<id>"). It must not be empty,
-	// and it must not be aicloud.GlobalAllowanceUserID.
+	// keeps it apart from account IDs ("demo-session-<id>"). Letters, digits, '-'
+	// and '_' only, at most 128 characters, and never "_all" in any case: that is
+	// the reserved global allowance document.
 	ID string
-	// Product is the one product the principal may call. Required.
+	// Product is the one product the principal may call. Required; letters,
+	// digits and '-' only. It has no '_' because an allowance document is named
+	// "<product>_<user>_<day>": with no '_' in the product, the first '_' splits
+	// product from user, so a principal's ID cannot collide with another
+	// product's document (account IDs keep their existing document names).
 	Product string
+	// Admit, when set, is called once per request, after the request is validated
+	// and before an engine runs (so not for a cache hit), with the client's
+	// interaction ID. A host that charges per interaction (a demo session's
+	// question budget) does it here: return an error wrapping ErrPrincipalLimit to
+	// refuse with 429 quota, any other error to refuse with 503. Unset is a no-op.
+	Admit func(ctx context.Context, interactionID string) error
 }
+
+// ErrPrincipalLimit is what Principal.Admit returns (or wraps) when the principal
+// has used up what it may ask: the request is refused with 429 quota.
+var ErrPrincipalLimit = errors.New("principal limit reached")
+
+// maxPrincipalFieldLen bounds a principal's ID and product.
+const maxPrincipalFieldLen = 128
+
+var (
+	principalIDPattern      = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	principalProductPattern = regexp.MustCompile(`^[A-Za-z0-9-]+$`)
+)
 
 func (p Principal) validate() error {
 	switch {
-	case strings.TrimSpace(p.ID) == "":
-		return errors.New("principal has no id")
-	case strings.TrimSpace(p.Product) == "":
-		return errors.New("principal has no product")
+	case p.ID == "" || len(p.ID) > maxPrincipalFieldLen || !principalIDPattern.MatchString(p.ID):
+		return errors.New("principal id must be 1-128 letters, digits, '-' or '_'")
+	case strings.EqualFold(p.ID, aicloud.GlobalAllowanceUserID):
+		return errors.New("principal id is the reserved global allowance id")
+	case p.Product == "" || len(p.Product) > maxPrincipalFieldLen || !principalProductPattern.MatchString(p.Product):
+		return errors.New("principal product must be 1-128 letters, digits or '-'")
 	}
 	return nil
 }
@@ -71,8 +98,18 @@ func (f PrincipalResolverFunc) Principal(r *http.Request) (Principal, bool, erro
 // from Config.DecisionPrincipal when the request carries its credentials,
 // otherwise the Firebase account path, unchanged. principal is nil for an
 // account. ok is false when a response has already been written.
+//
+// With a resolver configured, the origin and content-length checks run BEFORE it,
+// so a request that fails them never reaches the host's authenticator.
 func (h *Handler) decisionCaller(w http.ResponseWriter, r *http.Request) (ctx facade.ContextWithUser, principal *Principal, ok bool) {
 	if h.cfg.DecisionPrincipal != nil {
+		if !httpserver.AccessControlAllowOrigin(w, r) {
+			return nil, nil, false // 403 already written
+		}
+		if lo, hi := decisionVerify.MinimumContentLength(), decisionVerify.MaximumContentLength(); (lo > 0 && r.ContentLength < lo) || (hi >= 0 && r.ContentLength > hi) {
+			writeErrorResponse(w, http.StatusBadRequest, ai.ErrCodeInvalid, "the request is invalid")
+			return nil, nil, false
+		}
 		p, found, err := h.cfg.DecisionPrincipal.Principal(r)
 		if found || err != nil {
 			return h.principalContext(w, r, p, err)
@@ -86,13 +123,10 @@ func (h *Handler) decisionCaller(w http.ResponseWriter, r *http.Request) (ctx fa
 }
 
 // principalContext does for a principal what apicore.VerifyRequestAndCreateUserContext
-// does for a Firebase token: the origin and length checks, then a user context.
+// does for a Firebase token once the request checks have passed: a user context.
 // facade.NewContextWithUserID builds that context from an ID alone, which is what
 // lets a non-Firebase principal use the same facade API as an account.
 func (h *Handler) principalContext(w http.ResponseWriter, r *http.Request, p Principal, resolveErr error) (facade.ContextWithUser, *Principal, bool) {
-	if !httpserver.AccessControlAllowOrigin(w, r) {
-		return nil, nil, false // 403 already written
-	}
 	if resolveErr != nil {
 		writeErrorResponse(w, http.StatusUnauthorized, ai.ErrCodeAuth, authFailedMessage)
 		return nil, nil, false
@@ -100,10 +134,6 @@ func (h *Handler) principalContext(w http.ResponseWriter, r *http.Request, p Pri
 	if err := p.validate(); err != nil {
 		logf(r, "aicloud: decision principal resolver returned an unusable principal: %v", err)
 		writeErrorResponse(w, http.StatusUnauthorized, ai.ErrCodeAuth, authFailedMessage)
-		return nil, nil, false
-	}
-	if lo, hi := decisionVerify.MinimumContentLength(), decisionVerify.MaximumContentLength(); (lo > 0 && r.ContentLength < lo) || (hi >= 0 && r.ContentLength > hi) {
-		writeErrorResponse(w, http.StatusBadRequest, ai.ErrCodeInvalid, "the request is invalid")
 		return nil, nil, false
 	}
 	return facade.NewContextWithUserID(r.Context(), p.ID), &p, true

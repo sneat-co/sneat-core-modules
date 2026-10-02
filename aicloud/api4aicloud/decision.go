@@ -80,6 +80,24 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	limit := h.cfg.Limits.DailyTokensFor(product)
 	globalLimit := h.cfg.Limits.GlobalDailyTokensFor(product)
 
+	// Spending by a caller that is not an account is only ever allowed under a
+	// meter: with no usage store, or for a cool-down after a meter write failed,
+	// it is refused (fail closed). An account keeps the pre-existing behaviour: a
+	// meter write that fails is logged and the answer still served.
+	if principal != nil && (h.cfg.Usage == nil || h.breaker.isOpen(now)) {
+		logf(r, "aicloud: non-account decision refused: the meter is unavailable for product=%s", product)
+		httpRefusal(w, spendUnavailable)
+		return
+	}
+	// An allowance document is named "<product>_<user>_<day>": a product with a
+	// '_' in it could name the global document of another product's user. Refuse to
+	// run a global ceiling on such a product (fail closed).
+	if globalLimit > 0 && strings.Contains(product, "_") {
+		logf(r, "aicloud: a global ceiling cannot be enforced for product=%s: its name contains '_'", product)
+		httpRefusal(w, spendUnavailable)
+		return
+	}
+
 	// M2: same fail-closed allowance rule as chat (ruling m2).
 	if h.cfg.Usage != nil {
 		allowance, aerr := h.cfg.Usage.Allowance(ctxWithUser, userID, product, limit, now)
@@ -91,19 +109,6 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		if limit > 0 && allowance.Used >= limit {
 			writeErrorResponse(w, http.StatusTooManyRequests, ai.ErrCodeQuota, clientMessageForCode(ai.ErrCodeQuota))
 			return
-		}
-		// The product's ceiling on all callers together, with the same fail-closed rule.
-		if globalLimit > 0 {
-			global, gerr := h.cfg.Usage.Allowance(ctxWithUser, aicloud.GlobalAllowanceUserID, product, globalLimit, now)
-			if gerr != nil {
-				logf(r, "aicloud: decision global allowance read failed for product=%s: %v", product, gerr)
-				writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
-				return
-			}
-			if global.Used >= globalLimit {
-				writeErrorResponse(w, http.StatusTooManyRequests, ai.ErrCodeQuota, clientMessageForCode(ai.ErrCodeQuota))
-				return
-			}
 		}
 	}
 
@@ -128,6 +133,24 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	decideCtx, cancel := context.WithTimeout(ctxWithUser, decisionTimeout)
 	defer cancel()
 
+	// The spend gate admits the engines' spend: the principal's per-interaction
+	// charge and the product's global ceiling, reserved atomically before an engine
+	// runs. A chain whose provider reserves at the moment it runs an engine (the
+	// decision cache) serves hits for free, even when a ceiling is reached; for
+	// any other chain the gate is reserved here, before the chain.
+	gate := &spendGate{
+		usage: h.cfg.Usage, principal: principal, interactionID: req.InteractionID, product: product, now: now,
+		estimate: h.cfg.Limits.DecisionCallEstimateFor(product), globalLimit: globalLimit,
+		logf: func(format string, args ...any) { logf(r, format, args...) },
+	}
+	decideCtx = aicloud.WithSpendReserver(decideCtx, engineReserver{gate})
+	if !chainReservesSpend(chain) {
+		if err := gate.Reserve(decideCtx); err != nil {
+			httpRefusal(w, gate.refusalOf())
+			return
+		}
+	}
+
 	// M2: capture the Jev inference's actual model and token usage via the
 	// MeteringLLMProvider the host wraps its decision upstream with (see
 	// aicloud.WithDecisionEventSink) — decision.Provider.Decide itself
@@ -137,6 +160,15 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	decideCtx = aicloud.WithDecisionEventObserver(decideCtx, func(ev ai.Event, err error) { captured.observe(ev, err, h.cfg.Now().UTC()) })
 
 	d, ok, trace := chain.Decide(decideCtx, req)
+	if why := gate.refusalOf(); why != spendAllowed {
+		// A provider asked for spend at its engine and was refused: nothing ran.
+		httpRefusal(w, why)
+		return
+	}
+	// The verdict, not the chain's "ok": a chain that keeps non-selected answers
+	// (decision.Chain.KeepNonSelected) returns ok=true for one the policy refused,
+	// and such a decision must not be reported as decided (aichat v0.7.0).
+	decided := ok && d.Actionable()
 	interactionID := interactionIDOf(req.InteractionID)
 	for _, call := range captured.calls {
 		call.ModelTier = "decision"
@@ -149,7 +181,7 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	}
 	before := candidatesBefore(req.Taxonomy)
 	after := before // nothing was narrowed unless the chain decided
-	if ok {
+	if decided {
 		after = 1
 	}
 	chars, words := len([]rune(req.Text)), len(strings.Fields(req.Text))
@@ -168,40 +200,57 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		logf(r, "aicloud: decision chain exceeded its %s server-side timeout for product=%s user=%s", decisionTimeout, product, userID)
 	}
 
-	// What the engines consumed: an LLM decider's inference is observed through
-	// the metering provider (captured); an engine that is not an LLM (the real
-	// Jev) reports its usage on its trace attempts instead. Never both: a call
-	// counted by the first is not counted again from the second.
-	usage, tokens := captured.usage, captured.tokens()
-	if usage == nil {
-		usage, tokens = attemptsUsage(trace)
+	usage, tokens := engineSpend(&captured, trace, gate.engineAsked(), gate.estimate)
+	if h.cfg.Usage != nil {
+		h.meter(context.WithoutCancel(ctxWithUser), r, principal, gate, userID, product, tokens, limit, globalLimit, now)
 	}
 
-	// M2: only record usage when there is any — an abstained/never-called
-	// chain has nothing to bill, and a zero-token write would just be noise
-	// in the allowance ledger.
-	if h.cfg.Usage != nil && tokens > 0 {
-		meterCtx := context.WithoutCancel(ctxWithUser)
-		if _, cerr := h.cfg.Usage.Consume(meterCtx, userID, product, tokens, limit, now); cerr != nil {
-			logf(r, "aicloud: decision usage record failed for product=%s user=%s: %v", product, userID, cerr)
-		}
-		if globalLimit > 0 {
-			if _, cerr := h.cfg.Usage.Consume(meterCtx, aicloud.GlobalAllowanceUserID, product, tokens, globalLimit, now); cerr != nil {
-				logf(r, "aicloud: decision global usage record failed for product=%s: %v", product, cerr)
-			}
-		}
-	}
-
-	resp := decisionResponse{DecisionResponse: cloudproto.DecisionResponse{Decided: ok}, Trace: newDecisionTrace(trace)}
-	if ok {
+	resp := decisionResponse{DecisionResponse: cloudproto.DecisionResponse{Decided: decided}, Trace: newDecisionTrace(trace)}
+	if decided {
 		resp.Decision = d
 	}
 	// m4 ruling: resp.Model is the actual model id that answered, not the
 	// provider name; resp.Usage is filled whenever the inference reported it,
 	// regardless of whether the decision was accepted.
-	resp.Model = responseModel(captured.model, trace, ok)
+	resp.Model = responseModel(captured.model, trace, decided)
 	resp.Usage = usage
 	apicore.ReturnJSON(ctxWithUser, w, r, http.StatusOK, nil, resp)
+}
+
+// meter records what the call consumed: against the caller, and against the
+// product's global ceiling, where the reservation made before the call is settled
+// to the real figure (refunded or topped up) rather than added to. A failed write
+// is logged; for a non-account principal it also opens the meter breaker, so a
+// failing meter cannot turn into unmetered spending (see Decision).
+func (h *Handler) meter(ctx context.Context, r *http.Request, principal *Principal, gate *spendGate, userID, product string, tokens, limit, globalLimit int64, now time.Time) {
+	failed := false
+	if tokens > 0 {
+		// M2: only record usage when there is any — an abstained/never-called
+		// chain has nothing to bill, and a zero-token write would just be noise
+		// in the allowance ledger.
+		if _, err := h.cfg.Usage.Consume(ctx, userID, product, tokens, limit, now); err != nil {
+			logf(r, "aicloud: decision usage record failed for product=%s user=%s: %v", product, userID, err)
+			failed = true
+		}
+	}
+	if globalLimit > 0 {
+		if reserved := gate.reservedTokens(); reserved > 0 {
+			if delta := tokens - reserved; delta != 0 {
+				if err := h.cfg.Usage.(aicloud.ReservingUsageStore).Settle(ctx, aicloud.GlobalAllowanceUserID, product, delta, now); err != nil {
+					logf(r, "aicloud: decision global settlement failed for product=%s: %v", product, err)
+					failed = true
+				}
+			}
+		} else if tokens > 0 {
+			if _, err := h.cfg.Usage.Consume(ctx, aicloud.GlobalAllowanceUserID, product, tokens, globalLimit, now); err != nil {
+				logf(r, "aicloud: decision global usage record failed for product=%s: %v", product, err)
+				failed = true
+			}
+		}
+	}
+	if failed && principal != nil {
+		h.breaker.trip(now, h.cfg.MeterFailureCooldown)
+	}
 }
 
 // capturedDecisionInference accumulates what aicloud.MeteringLLMProvider
@@ -276,25 +325,4 @@ func responseModel(captured string, trace decision.Trace, decided bool) string {
 		return trace.Model
 	}
 	return trace.DecidedBy
-}
-
-// attemptsUsage sums the usage engines reported on the chain's attempts. It
-// returns nil and 0 when no attempt reported any (a cache hit, a rules answer,
-// an abstaining chain), so a response then carries no usage.
-func attemptsUsage(trace decision.Trace) (*ai.Usage, int64) {
-	var in, out int64
-	found := false
-	for _, a := range trace.Attempts {
-		if a.Usage == nil {
-			continue
-		}
-		found = true
-		in += int64(a.Usage.InputTokens)
-		out += int64(a.Usage.OutputTokens)
-	}
-	if !found {
-		return nil, 0
-	}
-	u := &ai.Usage{InputTokens: in, OutputTokens: out}
-	return u, billableTokens(u, "")
 }

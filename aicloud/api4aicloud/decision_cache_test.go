@@ -14,6 +14,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/sneat-co/sneat-core-modules/aicloud/facade4aicloud"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
+	"github.com/strongo/aichat/ai"
 	"github.com/strongo/aichat/ai/cloudproto"
 	"github.com/strongo/aichat/ai/decision"
 )
@@ -59,7 +60,7 @@ func jevAnswer() decision.Decision {
 func cachedChain(t *testing.T, engine decision.Provider) decision.Chain {
 	t.Helper()
 	cache, err := aicloud.NewCachingProvider(aicloud.DecisionCacheConfig{
-		Inner: engine, Store: facade4aicloud.NewDecisionCacheStore(), Engine: aicloud.ProviderJev, Model: "jev-1.13.0",
+		Inner: engine, Store: facade4aicloud.NewDecisionCacheStore(), Engine: aicloud.ProviderJev, Model: "jev-1.13.0", Products: []string{"datatug", "datatug-demo"},
 		Now: func() time.Time { return time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC) },
 	})
 	if err != nil {
@@ -205,17 +206,66 @@ func TestResponseModel(t *testing.T) {
 	}
 }
 
-func TestAttemptsUsage(t *testing.T) {
-	if u, n := attemptsUsage(decision.Trace{Attempts: []decision.Attempt{{Provider: "rules"}, {Provider: "x", Usage: nil}}}); u != nil || n != 0 {
-		t.Errorf("no reported usage: got %+v, %d", u, n)
+func TestEngineSpend(t *testing.T) {
+	const est = 1000
+	llm := func() *capturedDecisionInference {
+		return &capturedDecisionInference{usage: &ai.Usage{InputTokens: 10, OutputTokens: 20}, provider: "anthropic", calls: []aiCallObservation{{}}}
 	}
-	u, n := attemptsUsage(decision.Trace{Attempts: []decision.Attempt{
-		{Provider: "jev", Usage: &decision.Usage{InputTokens: 100, OutputTokens: 5}},
-		{Provider: "llm-decider", Outcome: decision.AttemptCancelled},
-		{Provider: "jev", Usage: &decision.Usage{InputTokens: 10, OutputTokens: 1}},
-	}})
-	if u == nil || u.InputTokens != 110 || u.OutputTokens != 6 || n != 116 {
-		t.Errorf("sum: got %+v, %d", u, n)
+	jevUsed := decision.Attempt{Provider: "jev", Outcome: decision.AttemptDecided, Usage: &decision.Usage{InputTokens: 400, OutputTokens: 20}}
+	jevSilent := func(outcome string) decision.Attempt { return decision.Attempt{Provider: "jev", Outcome: outcome} }
+	tests := []struct {
+		name       string
+		captured   *capturedDecisionInference
+		attempts   []decision.Attempt
+		asked      bool
+		wantTokens int64
+		wantUsage  *ai.Usage
+	}{
+		{"nothing ran", &capturedDecisionInference{}, nil, false, 0, nil},
+		{"rules answered, no engine", &capturedDecisionInference{}, []decision.Attempt{{Provider: "rules", Outcome: decision.AttemptDecided}}, false, 0, nil},
+		{"an observed LLM inference only", llm(), []decision.Attempt{{Provider: "llm-decider", Outcome: decision.AttemptDecided}}, false, 30, &ai.Usage{InputTokens: 10, OutputTokens: 20}},
+		{"Jev reporting usage", &capturedDecisionInference{}, []decision.Attempt{jevUsed}, true, 420, &ai.Usage{InputTokens: 400, OutputTokens: 20}},
+		{"a hedged call: an observed LLM and a reporting Jev are both metered", llm(), []decision.Attempt{jevUsed, {Provider: "llm-decider", Outcome: decision.AttemptDecided}}, true, 450, &ai.Usage{InputTokens: 410, OutputTokens: 40}},
+		{"an llm-decider attempt that carries usage is not counted twice", llm(), []decision.Attempt{{Provider: "llm-decider", Outcome: decision.AttemptDecided, Usage: &decision.Usage{InputTokens: 10, OutputTokens: 20}}}, false, 30, &ai.Usage{InputTokens: 10, OutputTokens: 20}},
+		{"a silent Jev that decided is charged the estimate", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptDecided)}, true, est, nil},
+		{"a silent Jev that abstained", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptAbstained)}, true, est, nil},
+		{"a silent Jev that failed", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptError)}, true, est, nil},
+		{"a silent Jev that timed out", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptTimeout)}, true, est, nil},
+		{"a silent hedge loser that was cancelled", &capturedDecisionInference{}, []decision.Attempt{jevUsed, jevSilent(decision.AttemptCancelled)}, true, 420 + est, &ai.Usage{InputTokens: 400, OutputTokens: 20}},
+		{"a Jev that was never called costs nothing", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptUnavailable)}, false, 0, nil},
+		{"a Jev refused by its budget costs nothing", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptBudget)}, false, 0, nil},
+		{"a silent Jev beside an observed LLM is not guessed at", llm(), []decision.Attempt{jevSilent(decision.AttemptAbstained)}, true, 30, &ai.Usage{InputTokens: 10, OutputTokens: 20}},
+		{"an engine was asked for but no attempt names it", &capturedDecisionInference{}, nil, true, est, nil},
+		{"an engine was asked for, an LLM was observed", llm(), nil, true, 30, &ai.Usage{InputTokens: 10, OutputTokens: 20}},
+		{"an engine was asked for and a reporting engine ran", &capturedDecisionInference{}, []decision.Attempt{{Provider: "other", Outcome: decision.AttemptDecided, Usage: &decision.Usage{InputTokens: 5}}}, true, 5, &ai.Usage{InputTokens: 5}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := tt.captured.usage
+			usage, tokens := engineSpend(tt.captured, decision.Trace{Attempts: tt.attempts}, tt.asked, est)
+			if tokens != tt.wantTokens {
+				t.Errorf("tokens = %d, want %d", tokens, tt.wantTokens)
+			}
+			if (usage == nil) != (tt.wantUsage == nil) || (usage != nil && *usage != *tt.wantUsage) {
+				t.Errorf("usage = %+v, want %+v", usage, tt.wantUsage)
+			}
+			if tt.captured.usage != before || (before != nil && *before != (ai.Usage{InputTokens: 10, OutputTokens: 20})) {
+				t.Errorf("the observed usage must not be mutated: %+v", tt.captured.usage)
+			}
+		})
+	}
+}
+
+func TestBilledAttempt(t *testing.T) {
+	for _, o := range []string{decision.AttemptDecided, decision.AttemptAbstained, decision.AttemptUncertain, decision.AttemptLowConfidence, decision.AttemptInvalid, decision.AttemptError, decision.AttemptTimeout, decision.AttemptCancelled} {
+		if !billedAttempt(o) {
+			t.Errorf("%q: the call was made, so it may have been billed", o)
+		}
+	}
+	for _, o := range []string{decision.AttemptUnavailable, decision.AttemptUnsupported, decision.AttemptRejected, decision.AttemptAuth, decision.AttemptQuota, decision.AttemptBudget, decision.AttemptMisconfigured, ""} {
+		if billedAttempt(o) {
+			t.Errorf("%q: not called, so not billed", o)
+		}
 	}
 }
 

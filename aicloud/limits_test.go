@@ -93,3 +93,27 @@ func TestGlobalAllowanceUserID_isReserved(t *testing.T) {
 		t.Errorf("the reserved allowance document id changed: %q", GlobalAllowanceUserID)
 	}
 }
+
+func TestLimits_DecisionCallEstimateFor(t *testing.T) {
+	l := Limits{DecisionCallEstimateTokens: 700, PerProductDecisionCallEstimate: map[string]int64{"datatug-demo": 300, "zero": 0, "neg": -1}}
+	tests := []struct {
+		l       Limits
+		product string
+		want    int64
+	}{
+		{Limits{}, "sneat", DefaultDecisionCallEstimateTokens}, // never zero
+		{l, "datatug-demo", 300},
+		{l, "sneat", 700},
+		{l, "zero", 700},
+		{l, "neg", 700},
+		{Limits{PerProductDecisionCallEstimate: map[string]int64{"a": 5}}, "b", DefaultDecisionCallEstimateTokens},
+	}
+	for _, tt := range tests {
+		if got := tt.l.DecisionCallEstimateFor(tt.product); got != tt.want {
+			t.Errorf("DecisionCallEstimateFor(%q) = %d, want %d", tt.product, got, tt.want)
+		}
+	}
+	if DefaultDecisionCallEstimateTokens <= 0 {
+		t.Error("the default estimate must be non-zero")
+	}
+}

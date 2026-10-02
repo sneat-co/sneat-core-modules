@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,10 +155,15 @@ type cacheRig struct {
 	cache  *CachingProvider
 }
 
+// validCacheConfig is a minimal valid configuration around inner.
+func validCacheConfig(inner decision.Provider) DecisionCacheConfig {
+	return DecisionCacheConfig{Inner: inner, Store: newMemCacheStore(), Model: "jev-1.13.0", Products: []string{"datatug-demo"}}
+}
+
 func newCacheRig(t *testing.T, mutate func(*stubEngine, *DecisionCacheConfig)) *cacheRig {
 	t.Helper()
 	r := &cacheRig{engine: &stubEngine{name: ProviderJev, d: jevDecision(), ok: true}, store: newMemCacheStore(), clock: &fakeClock{t: cacheT0}}
-	cfg := DecisionCacheConfig{Store: r.store, Engine: ProviderJev, Model: "jev-1.13.0", Now: r.clock.now}
+	cfg := DecisionCacheConfig{Store: r.store, Engine: ProviderJev, Model: "jev-1.13.0", Products: []string{"datatug-demo"}, Now: r.clock.now}
 	if mutate != nil {
 		mutate(r.engine, &cfg)
 	}
@@ -168,6 +174,7 @@ func newCacheRig(t *testing.T, mutate func(*stubEngine, *DecisionCacheConfig)) *
 	if err != nil {
 		t.Fatalf("NewCachingProvider: %v", err)
 	}
+	c.async = func(f func()) { f() } // record hits inline: tests assert on the store right after the call
 	r.cache = c
 	return r
 }
@@ -189,9 +196,11 @@ func TestNewCachingProvider_validation(t *testing.T) {
 		name string
 		cfg  DecisionCacheConfig
 	}{
-		{"no inner", DecisionCacheConfig{Store: newMemCacheStore()}},
-		{"no store", DecisionCacheConfig{Inner: inner}},
-		{"invalid policy", DecisionCacheConfig{Inner: inner, Store: newMemCacheStore(), Policy: bad}},
+		{"no inner", DecisionCacheConfig{Store: newMemCacheStore(), Model: "m", Products: []string{"p"}}},
+		{"no store", DecisionCacheConfig{Inner: inner, Model: "m", Products: []string{"p"}}},
+		{"no model: it is part of the key", DecisionCacheConfig{Inner: inner, Store: newMemCacheStore(), Products: []string{"p"}}},
+		{"no products: caching is opt-in per product", DecisionCacheConfig{Inner: inner, Store: newMemCacheStore(), Model: "m"}},
+		{"invalid policy", DecisionCacheConfig{Inner: inner, Store: newMemCacheStore(), Model: "m", Products: []string{"p"}, Policy: bad}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -204,7 +213,7 @@ func TestNewCachingProvider_validation(t *testing.T) {
 
 func TestNewCachingProvider_defaults(t *testing.T) {
 	inner := &stubEngine{name: "jev"}
-	c, err := NewCachingProvider(DecisionCacheConfig{Inner: inner, Store: newMemCacheStore()})
+	c, err := NewCachingProvider(validCacheConfig(inner))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,8 +232,17 @@ func TestNewCachingProvider_defaults(t *testing.T) {
 	if c.judge.Policy == nil || c.judge.Policy.Name != "narrowing" {
 		t.Errorf("policy defaults to the narrowing policy, got %+v", c.judge.Policy)
 	}
-	if len(c.products) != 0 {
-		t.Errorf("products = %v, want every product", c.products)
+	if len(c.products) != 1 || !c.products["datatug-demo"] {
+		t.Errorf("products = %v", c.products)
+	}
+	if c.maxAge != DefaultDecisionCacheMaxAge || DefaultDecisionCacheMaxAge != 90*24*time.Hour {
+		t.Errorf("maxAge = %v", c.maxAge)
+	}
+	if c.gain != DefaultDecisionCacheTTL/2 {
+		t.Errorf("refresh gain defaults to half the TTL, got %v", c.gain)
+	}
+	if !c.ReservesSpend() {
+		t.Error("the cache reserves spend before it asks the engine")
 	}
 	if _, ok := c.traced.(*compose.Engine); !ok {
 		t.Errorf("a plain provider is wrapped in compose.Single, got %T", c.traced)
@@ -233,7 +251,7 @@ func TestNewCachingProvider_defaults(t *testing.T) {
 
 func TestNewCachingProvider_tracedInnerIsUsedAsIs(t *testing.T) {
 	inner := tracedEngine{stubEngine: &stubEngine{name: "jev"}}
-	c, err := NewCachingProvider(DecisionCacheConfig{Inner: inner, Store: newMemCacheStore()})
+	c, err := NewCachingProvider(validCacheConfig(inner))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,17 +262,17 @@ func TestNewCachingProvider_tracedInnerIsUsedAsIs(t *testing.T) {
 
 func TestCachingProvider_DecisionTimeoutIsForwarded(t *testing.T) {
 	plain := &stubEngine{name: "jev"}
-	c, _ := NewCachingProvider(DecisionCacheConfig{Inner: plain, Store: newMemCacheStore()})
+	c, _ := NewCachingProvider(validCacheConfig(plain))
 	if got := c.DecisionTimeout(); got != 0 {
 		t.Errorf("a wrapped provider with no timeout leaves the chain default, got %v", got)
 	}
 	withTimeout := timeoutEngine{&stubEngine{name: "jev", timeout: 2700 * time.Millisecond}}
-	c, _ = NewCachingProvider(DecisionCacheConfig{Inner: withTimeout, Store: newMemCacheStore()})
+	c, _ = NewCachingProvider(validCacheConfig(withTimeout))
 	if got := c.DecisionTimeout(); got != 2700*time.Millisecond {
 		t.Errorf("DecisionTimeout = %v, want the wrapped provider's 2.7s", got)
 	}
 	hedged := compose.Hedged(withTimeout, &stubEngine{name: "llm-decider"}, 600*time.Millisecond)
-	c, _ = NewCachingProvider(DecisionCacheConfig{Inner: hedged, Store: newMemCacheStore()})
+	c, _ = NewCachingProvider(validCacheConfig(hedged))
 	if got, want := c.DecisionTimeout(), hedged.DecisionTimeout(); got != want || got <= 0 {
 		t.Errorf("DecisionTimeout = %v, want the hedged engine's %v", got, want)
 	}
@@ -298,8 +316,19 @@ func TestCachingProvider_missStoresAndHitServes(t *testing.T) {
 	if len(tr2.Attempts) != 1 || tr2.Attempts[0].Provider != DecisionCacheName || tr2.Attempts[0].Outcome != decision.AttemptDecided || tr2.Attempts[0].Usage != nil {
 		t.Errorf("hit attempts = %+v", tr2.Attempts)
 	}
+	// A hit an hour later extends the entry by an hour only: not worth a write.
 	e := r.store.entries[r.store.onlyKey(t)]
-	if e.HitCount != 1 || !e.LastHitAt.Equal(clock.t) || !e.ExpiresAt.Equal(clock.t.Add(DefaultDecisionCacheTTL)) {
+	if r.store.touches != 0 || e.HitCount != 0 || !e.ExpiresAt.Equal(cacheT0.Add(DefaultDecisionCacheTTL)) {
+		t.Errorf("a hit that extends the entry by less than the refresh gain is not recorded: touches=%d %+v", r.store.touches, e)
+	}
+
+	// A hit 20 days later would extend it by 20 days: recorded, and the TTL slides.
+	clock.t = cacheT0.Add(20 * 24 * time.Hour)
+	if _, ok, _ := chain.Decide(context.Background(), req); !ok {
+		t.Fatal("second hit")
+	}
+	e = r.store.entries[r.store.onlyKey(t)]
+	if e.HitCount != 1 || !e.LastHitAt.Equal(clock.t) || !e.ExpiresAt.Equal(clock.t.Add(DefaultDecisionCacheTTL)) || !e.CreatedAt.Equal(cacheT0) {
 		t.Errorf("the hit must slide the TTL and count: %+v", e)
 	}
 }
@@ -342,7 +371,7 @@ func TestCachingProvider_storedDecisionTheCurrentPolicyRefusesIsAMiss(t *testing
 	// The same entry, read by a cache whose policy demands a bigger gap.
 	strict := decision.NarrowingPolicy()
 	strict.MinGap = 0.95
-	c2, err := NewCachingProvider(DecisionCacheConfig{Inner: r.engine, Store: r.store, Policy: strict, Engine: ProviderJev, Model: "jev-1.13.0", Now: r.clock.now})
+	c2, err := NewCachingProvider(DecisionCacheConfig{Inner: r.engine, Store: r.store, Policy: strict, Engine: ProviderJev, Model: "jev-1.13.0", Products: []string{"datatug-demo"}, Now: r.clock.now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,6 +567,9 @@ func TestCachingProvider_anEnginesRecordedRefusalIsNotStored(t *testing.T) {
 
 func TestCachingProvider_keyIdentity(t *testing.T) {
 	r := newCacheRig(t, nil)
+	for _, p := range []string{"datatug", "ab", "a"} {
+		r.cache.products[p] = true // so these products reach the key
+	}
 	base := cacheRequest("Which measure?")
 	baseKey, ok := r.cache.key(base)
 	if !ok {
@@ -728,5 +760,332 @@ func TestCachingProvider_hitLatencyUsesTheInjectedClock(t *testing.T) {
 	_, ok, rep, _ := r.cache.DecideTraced(context.Background(), cacheRequest("measure"))
 	if !ok || len(rep.Attempts) != 1 || rep.Attempts[0].Latency != step {
 		t.Fatalf("ok=%v attempts=%+v, want latency %v", ok, rep.Attempts, step)
+	}
+}
+
+// ---- review r1: max age, single-flight, spend reservation, stored scores ----
+
+// An entry is not kept alive indefinitely by hits: it dies MaxAge after it was
+// stored, however often it is hit.
+func TestCachingProvider_maxAgeCapsTheSlidingTTL(t *testing.T) {
+	r := newCacheRig(t, nil)
+	req := cacheRequest("measure")
+	chain := chainOver(r.cache)
+	chain.Decide(context.Background(), req)
+	created := r.clock.t
+	for i := 0; i < 200 && r.engine.calls == 1; i++ { // one hit every 29 days
+		r.clock.t = r.clock.t.Add(29 * 24 * time.Hour)
+		if _, ok, _ := chain.Decide(context.Background(), req); !ok {
+			t.Fatalf("lost at iteration %d", i)
+		}
+	}
+	if r.engine.calls != 2 {
+		t.Fatalf("the engine must be asked again once the entry is past its maximum age, calls=%d", r.engine.calls)
+	}
+	if age := r.clock.t.Sub(created); age < DefaultDecisionCacheMaxAge || age > DefaultDecisionCacheMaxAge+29*24*time.Hour {
+		t.Errorf("entry died after %v, want within one hit-interval of %v", age, DefaultDecisionCacheMaxAge)
+	}
+	// The refreshed expiry never passes the maximum age.
+	e := r.store.entries[r.store.onlyKey(t)]
+	if e.ExpiresAt.After(e.CreatedAt.Add(DefaultDecisionCacheMaxAge)) {
+		t.Errorf("expiry %v passes created+maxAge %v", e.ExpiresAt, e.CreatedAt.Add(DefaultDecisionCacheMaxAge))
+	}
+}
+
+func TestCachingProvider_expiryNeverPassesMaxAge(t *testing.T) {
+	r := newCacheRig(t, nil)
+	created := cacheT0
+	if got := r.cache.expiry(created, created); !got.Equal(created.Add(DefaultDecisionCacheTTL)) {
+		t.Errorf("fresh entry: %v", got)
+	}
+	late := created.Add(80 * 24 * time.Hour)
+	if got := r.cache.expiry(created, late); !got.Equal(created.Add(DefaultDecisionCacheMaxAge)) {
+		t.Errorf("an entry hit late in life is capped at created+maxAge, got %v", got)
+	}
+	if got := minTime(late, created); !got.Equal(created) {
+		t.Errorf("minTime = %v", got)
+	}
+}
+
+func TestCachingProvider_aHitNearMaxAgeIsNotRewritten(t *testing.T) {
+	r := newCacheRig(t, nil)
+	req := cacheRequest("measure")
+	_, _, _ = r.cache.Decide(context.Background(), req)
+	// Day 80: the next expiry is capped at day 90, a gain of 10 days (< 15).
+	r.clock.t = cacheT0.Add(80 * 24 * time.Hour)
+	key := r.store.onlyKey(t)
+	e := r.store.entries[key]
+	e.ExpiresAt = cacheT0.Add(89 * 24 * time.Hour) // as if refreshed on day 59
+	r.store.entries[key] = e
+	if _, ok, _ := r.cache.Decide(context.Background(), req); !ok {
+		t.Fatal("hit")
+	}
+	if r.store.touches != 0 {
+		t.Errorf("a refresh that gains almost nothing must not be written (touches=%d)", r.store.touches)
+	}
+}
+
+// The hit does not wait for the write that records it: the default runner is a
+// goroutine.
+func TestCachingProvider_hitIsRecordedInTheBackground(t *testing.T) {
+	r := newCacheRig(t, nil)
+	released := make(chan struct{})
+	touched := make(chan struct{})
+	cfg := validCacheConfig(r.engine)
+	cfg.Store = slowTouchStore{memCacheStore: r.store, release: released, touched: touched}
+	cfg.Engine, cfg.Now = ProviderJev, r.clock.now
+	c, err := NewCachingProvider(cfg) // the production async runner: a goroutine
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.cache = c
+	req := cacheRequest("measure")
+	_, _, _ = r.cache.Decide(context.Background(), req)
+	r.clock.t = cacheT0.Add(20 * 24 * time.Hour)
+	done := make(chan struct{})
+	go func() {
+		_, ok, _ := r.cache.Decide(context.Background(), req)
+		if !ok {
+			t.Error("hit")
+		}
+		close(done)
+	}()
+	select {
+	case <-done: // answered while the Touch is still blocked
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hit waited for the write that records it")
+	}
+	close(released)
+	select {
+	case <-touched:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hit was never recorded")
+	}
+}
+
+// slowTouchStore blocks Touch until released.
+type slowTouchStore struct {
+	*memCacheStore
+	release <-chan struct{}
+	touched chan struct{}
+}
+
+func (s slowTouchStore) Touch(ctx context.Context, key string, now, exp time.Time) error {
+	<-s.release
+	err := s.memCacheStore.Touch(ctx, key, now, exp)
+	close(s.touched)
+	return err
+}
+
+func TestCachingProvider_failedHitRecordIsOnlyLogged(t *testing.T) {
+	r := newCacheRig(t, nil)
+	req := cacheRequest("measure")
+	_, _, _ = r.cache.Decide(context.Background(), req)
+	r.clock.t = cacheT0.Add(20 * 24 * time.Hour)
+	r.store.touchErr = errors.New("write failed")
+	if _, ok, _ := r.cache.Decide(context.Background(), req); !ok || r.store.touches != 1 {
+		t.Fatalf("ok=%v touches=%d", ok, r.store.touches)
+	}
+}
+
+// spendProbe is a SpendReserver that counts and can refuse.
+type spendProbe struct {
+	n      atomic.Int32
+	refuse error
+}
+
+func (s *spendProbe) Reserve(context.Context) error { s.n.Add(1); return s.refuse }
+
+func TestCachingProvider_reservesSpendOnlyWhenItAsksTheEngine(t *testing.T) {
+	r := newCacheRig(t, nil)
+	probe := &spendProbe{}
+	ctx := WithSpendReserver(context.Background(), probe)
+	req := cacheRequest("measure")
+
+	if _, ok, _, err := r.cache.DecideTraced(ctx, req); !ok || err != nil {
+		t.Fatalf("miss: ok=%v err=%v", ok, err)
+	}
+	if probe.n.Load() != 1 || r.engine.calls != 1 {
+		t.Fatalf("a miss reserves once before the engine: reserve=%d engine=%d", probe.n.Load(), r.engine.calls)
+	}
+	// A hit costs nothing: no reservation, even when the reserver would refuse.
+	probe.refuse = ErrSpendRefused
+	if _, ok, _, err := r.cache.DecideTraced(ctx, req); !ok || err != nil {
+		t.Fatalf("hit: ok=%v err=%v", ok, err)
+	}
+	if probe.n.Load() != 1 {
+		t.Errorf("a hit must not reserve, reserve=%d", probe.n.Load())
+	}
+}
+
+func TestCachingProvider_aRefusedReservationNeverReachesTheEngine(t *testing.T) {
+	r := newCacheRig(t, nil)
+	ctx := WithSpendReserver(context.Background(), &spendProbe{refuse: ErrSpendRefused})
+	_, ok, _, err := r.cache.DecideTraced(ctx, cacheRequest("measure"))
+	if ok || !errors.Is(err, ErrSpendRefused) || !errors.Is(err, decision.ErrBudget) {
+		t.Fatalf("ok=%v err=%v, want a refusal that stops a decision.Chain", ok, err)
+	}
+	if r.engine.calls != 0 || r.store.puts != 0 {
+		t.Errorf("a refused request must not run or store anything: engine=%d puts=%d", r.engine.calls, r.store.puts)
+	}
+	// The chain stops at it rather than hand the call to a paid provider behind.
+	paid := &stubEngine{name: "llm-decider", d: jevDecision(), ok: true}
+	pol := decision.NarrowingPolicy()
+	_, ok, tr := decision.Chain{Providers: []decision.Provider{r.cache, paid}, Policy: &pol}.Decide(ctx, cacheRequest("measure"))
+	if ok || tr.StoppedBy != decision.AttemptBudget || paid.calls != 0 {
+		t.Errorf("ok=%v stoppedBy=%q paidCalls=%d", ok, tr.StoppedBy, paid.calls)
+	}
+}
+
+func TestCachingProvider_uncacheablePathsReserveToo(t *testing.T) {
+	r := newCacheRig(t, nil)
+	probe := &spendProbe{}
+	ctx := WithSpendReserver(context.Background(), probe)
+	q := cacheRequest("measure")
+	q.Product = "sneat" // not a cached product: straight to the engine, still reserved
+	if _, ok, _, _ := r.cache.DecideTraced(ctx, q); !ok || probe.n.Load() != 1 || r.engine.calls != 1 {
+		t.Fatalf("ok=%v reserve=%d engine=%d", ok, probe.n.Load(), r.engine.calls)
+	}
+}
+
+// Concurrent identical misses ask the engine once.
+func TestCachingProvider_singleFlight(t *testing.T) {
+	r := newCacheRig(t, nil)
+	gate := make(chan struct{})
+	eng := &gatedEngine{gate: gate}
+	c, err := NewCachingProvider(DecisionCacheConfig{Inner: eng, Store: r.store, Engine: ProviderJev, Model: "jev-1.13.0", Products: []string{"datatug-demo"}, Now: r.clock.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.async = func(f func()) { f() }
+	probe := &spendProbe{}
+	ctx := WithSpendReserver(context.Background(), probe)
+	const n = 100
+	var wg sync.WaitGroup
+	var served atomic.Int32
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if d, ok, _, err := c.DecideTraced(ctx, cacheRequest("the canonical demo question")); ok && err == nil && d.Intent.Value == "Invoice.Total" {
+				served.Add(1)
+			}
+		}()
+	}
+	for eng.calls.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	close(gate)
+	wg.Wait()
+	if eng.calls.Load() != 1 || probe.n.Load() != 1 {
+		t.Errorf("engine calls=%d reservations=%d, want 1 and 1 for %d identical cold requests", eng.calls.Load(), probe.n.Load(), n)
+	}
+	if served.Load() != n {
+		t.Errorf("served %d of %d", served.Load(), n)
+	}
+}
+
+type gatedEngine struct {
+	calls atomic.Int32
+	gate  chan struct{}
+}
+
+func (g *gatedEngine) Name() string { return ProviderJev }
+func (g *gatedEngine) Decide(context.Context, decision.Request) (decision.Decision, bool, error) {
+	g.calls.Add(1)
+	<-g.gate
+	return jevDecision(), true, nil
+}
+
+func TestCachingProvider_aWaiterIsServedTheLeadersAnswerOrAsksItself(t *testing.T) {
+	req := cacheRequest("measure")
+
+	t.Run("leader's answer is shared", func(t *testing.T) {
+		r := newCacheRig(t, nil)
+		key, _ := r.cache.key(req)
+		f, leader := r.cache.join(key)
+		if !leader {
+			t.Fatal("first join leads")
+		}
+		if _, second := r.cache.join(key); second {
+			t.Fatal("a second join waits")
+		}
+		f.d, f.ok = jevDecision(), true
+		r.cache.leave(key, f)
+		// Simulate the waiter: the flight is already finished with an answer.
+		f2 := &flight{done: make(chan struct{}), d: jevDecision(), ok: true}
+		close(f2.done)
+		r.cache.mu.Lock()
+		r.cache.flights[key] = f2
+		r.cache.mu.Unlock()
+		d, ok, rep, err := r.cache.DecideTraced(context.Background(), req)
+		if err != nil || !ok || d.Intent.Value != "Invoice.Total" || r.engine.calls != 0 || rep.Engine != DecisionCacheName {
+			t.Fatalf("ok=%v err=%v engine=%d rep=%+v", ok, err, r.engine.calls, rep)
+		}
+	})
+
+	t.Run("leader failed: the waiter asks the engine itself", func(t *testing.T) {
+		r := newCacheRig(t, nil)
+		key, _ := r.cache.key(req)
+		f2 := &flight{done: make(chan struct{})} // ok == false
+		close(f2.done)
+		r.cache.mu.Lock()
+		r.cache.flights[key] = f2
+		r.cache.mu.Unlock()
+		if _, ok, _, err := r.cache.DecideTraced(context.Background(), req); err != nil || !ok || r.engine.calls != 1 {
+			t.Fatalf("ok=%v err=%v engine=%d", ok, err, r.engine.calls)
+		}
+	})
+
+	t.Run("a waiter that gives up returns its context error", func(t *testing.T) {
+		r := newCacheRig(t, nil)
+		key, _ := r.cache.key(req)
+		r.cache.join(key) // a leader that never finishes
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, ok, _, err := r.cache.DecideTraced(ctx, req)
+		if ok || !errors.Is(err, context.Canceled) || r.engine.calls != 0 {
+			t.Fatalf("ok=%v err=%v engine=%d", ok, err, r.engine.calls)
+		}
+	})
+}
+
+func TestCachingProvider_storedScoresMustNameTheRequestsOptions(t *testing.T) {
+	good := func(scores string) string {
+		return `{"module":{"value":"choose:measure","confidence":0.95},"intent":{"value":"Invoice.Total","confidence":0.95},"interaction":"question","scores":` + scores + `,"calibrated":true,"model":"jev-1.13.0"}`
+	}
+	tests := []struct {
+		name   string
+		doc    string
+		served bool
+	}{
+		{"options of the taxonomy", good(`{"Invoice.Total":0.9,"Invoice.Tax":0.1}`), true},
+		{"with the engine's other", good(`{"Invoice.Total":0.9,"other":0.1}`), true},
+		{"module/intent keys", good(`{"Invoice.Total":0.9,"choose:measure/Invoice.Tax":0.1}`), true},
+		{"an unknown key", good(`{"Invoice.Total":0.9,"<script>alert(1)</script>":0.1}`), false},
+		{"an option from another taxonomy", good(`{"Invoice.Total":0.9,"Customer.Email":0.1}`), false},
+		{"a forged option not in the taxonomy", `{"module":{"value":"choose:measure","confidence":1},"intent":{"value":"DROP TABLE","confidence":1},"interaction":"question","scores":{"DROP TABLE":1},"calibrated":true}`, false},
+		{"a confidence out of range", `{"module":{"value":"choose:measure","confidence":7},"intent":{"value":"Invoice.Tax","confidence":7},"interaction":"question","scores":{"Invoice.Tax":7},"calibrated":true}`, false},
+		{"json null", `null`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newCacheRig(t, nil)
+			req := cacheRequest("measure")
+			chain := chainOver(r.cache)
+			chain.Decide(context.Background(), req)
+			key := r.store.onlyKey(t)
+			e := r.store.entries[key]
+			e.Decision = tt.doc
+			r.store.entries[key] = e
+			_, ok, tr := chain.Decide(context.Background(), req)
+			fromCache := tr.Engine == DecisionCacheName
+			if !ok {
+				t.Fatal("the engine must answer when the entry is refused")
+			}
+			if fromCache != tt.served {
+				t.Errorf("served from cache = %v, want %v (engine calls %d)", fromCache, tt.served, r.engine.calls)
+			}
+		})
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,15 +32,15 @@ func demoResolver() PrincipalResolver {
 		case "":
 			return Principal{}, false, nil
 		case "good":
-			return Principal{ID: "demo-session:s1", Product: "datatug-demo"}, true, nil
+			return Principal{ID: "demo-session-s1", Product: "datatug-demo"}, true, nil
 		case "second":
-			return Principal{ID: "demo-session:s2", Product: "datatug-demo"}, true, nil
+			return Principal{ID: "demo-session-s2", Product: "datatug-demo"}, true, nil
 		case "reserved":
 			return Principal{ID: aicloud.GlobalAllowanceUserID, Product: "datatug-demo"}, true, nil
 		case "no-id":
 			return Principal{Product: "datatug-demo"}, true, nil
 		case "no-product":
-			return Principal{ID: "demo-session:s3"}, true, nil
+			return Principal{ID: "demo-session-s3"}, true, nil
 		default: // "expired" and anything else: ours, but not valid
 			return Principal{}, false, errors.New("demo token expired: secret-detail")
 		}
@@ -175,12 +176,12 @@ func TestPrincipal_userContextForANonFirebaseCaller(t *testing.T) {
 	if firebase.Load() != 0 {
 		t.Errorf("the Firebase check ran %d times for a principal", firebase.Load())
 	}
-	if got := rig.usage.used[rig.usage.key("demo-session:s1", "datatug-demo")]; got != 60 {
+	if got := rig.usage.used[rig.usage.key("demo-session-s1", "datatug-demo")]; got != 60 {
 		t.Errorf("tokens metered for the principal = %d, want 60", got)
 	}
 	var sawUser bool
 	for _, e := range rig.sink.events {
-		if e.UserID == "demo-session:s1" && e.Product == "datatug-demo" {
+		if e.UserID == "demo-session-s1" && e.Product == "datatug-demo" {
 			sawUser = true
 		}
 	}
@@ -238,10 +239,13 @@ func TestPrincipal_refusals(t *testing.T) {
 		{"invalid credentials", "expired", "datatug-demo", "", nil, http.StatusUnauthorized, ai.ErrCodeAuth},
 		{"resolver returned no id", "no-id", "datatug-demo", "", nil, http.StatusUnauthorized, ai.ErrCodeAuth},
 		{"resolver returned no product", "no-product", "datatug-demo", "", nil, http.StatusUnauthorized, ai.ErrCodeAuth},
-		{"reserved caller id", "reserved", "datatug-demo", "", nil, http.StatusForbidden, ai.ErrCodeInvalid},
+		{"reserved caller id", "reserved", "datatug-demo", "", nil, http.StatusUnauthorized, ai.ErrCodeAuth},
 		{"another product than the pinned one", "good", "datatug", "", nil, http.StatusForbidden, ai.ErrCodeInvalid},
 		{"a product this deployment does not serve", "good", "nope", "", nil, http.StatusForbidden, ai.ErrCodeInvalid},
 		{"no product at all", "good", "", "", nil, http.StatusForbidden, ai.ErrCodeInvalid},
+		{"the pinned product in another case", "good", "Datatug-Demo", "", nil, http.StatusForbidden, ai.ErrCodeInvalid},
+		{"the pinned product with a trailing space", "good", "datatug-demo ", "", nil, http.StatusForbidden, ai.ErrCodeInvalid},
+		{"a look-alike product (unicode hyphen)", "good", "datatug\u2010demo", "", nil, http.StatusForbidden, ai.ErrCodeInvalid},
 		{"bad origin", "good", "datatug-demo", "https://evil.example", nil, http.StatusForbidden, ""},
 		{"body too small", "good", "datatug-demo", "", func(r *http.Request) { r.ContentLength = 1 }, http.StatusBadRequest, ai.ErrCodeInvalid},
 		{"body too large", "good", "datatug-demo", "", func(r *http.Request) { r.ContentLength = maxDecisionBodyBytes + 1 }, http.StatusBadRequest, ai.ErrCodeInvalid},
@@ -417,7 +421,7 @@ func TestDecision_globalDailyCap(t *testing.T) {
 	if got := rig.usage.used[global]; got != 120 {
 		t.Fatalf("global used = %d, want 120 (both callers count)", got)
 	}
-	if rig.usage.used[rig.usage.key("demo-session:s1", "datatug-demo")] != 60 {
+	if rig.usage.used[rig.usage.key("demo-session-s1", "datatug-demo")] != 60 {
 		t.Errorf("per-caller usage is kept separately: %+v", rig.usage.used)
 	}
 
@@ -655,5 +659,39 @@ func TestDecision_telemetryCarriesCandidatesAndCacheHit(t *testing.T) {
 	got = detectionPayloads(t, rig.sink)
 	if len(got) != 1 || got[0]["candidates_before"] != float64(2) || got[0]["candidates_after"] != float64(2) {
 		t.Fatalf("abstained: %v", got)
+	}
+}
+
+// errDecider is a provider that always fails with err.
+type errDecider struct {
+	name string
+	err  error
+}
+
+func (e errDecider) Name() string { return e.name }
+func (e errDecider) Decide(context.Context, decision.Request) (decision.Decision, bool, error) {
+	return decision.Decision{}, false, e.err
+}
+
+// Whatever kind of failure an engine reports, its text stays out of the response.
+func TestDecision_traceHidesEveryKindOfEngineFailureText(t *testing.T) {
+	withFirebase(t, "")
+	for _, e := range []error{
+		fmt.Errorf("typesafe: 401 key sk-SECRETKEY refused: %w", decision.ErrAuth),
+		fmt.Errorf("budget SECRET-BUDGET: %w", decision.ErrBudget),
+		fmt.Errorf("https://internal.host/SECRETPATH: %w", decision.ErrMisconfigured),
+		fmt.Errorf("SECRET-QUOTA: %w", decision.ErrQuota),
+		fmt.Errorf("SECRET-UNAVAILABLE: %w", decision.ErrUnavailable),
+		fmt.Errorf("SECRET-REJECTED: %w", decision.ErrInvalidRequest),
+		errors.New("prompt was: SECRET-PROMPT"),
+	} {
+		pol := decision.NarrowingPolicy()
+		rig := newDemoRig(t, func(c *Config, _ *demoRig) {
+			c.NonAccountDecisions = map[string]decision.Chain{"datatug-demo": {Policy: &pol, Providers: []decision.Provider{errDecider{aicloud.ProviderJev, e}}}}
+		})
+		rr := serve(rig.h.Decision, decisionHTTPRequest("good", "datatug-demo", "q"))
+		if strings.Contains(rr.Body.String(), "SECRET") {
+			t.Errorf("the trace leaks %v: %s", e, rr.Body.String())
+		}
 	}
 }

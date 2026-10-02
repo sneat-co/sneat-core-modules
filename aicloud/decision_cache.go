@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/strongo/aichat/ai/decision"
@@ -36,9 +37,25 @@ const (
 // hit (hero-demo design, layer 2).
 const DefaultDecisionCacheTTL = 30 * 24 * time.Hour
 
+// DefaultDecisionCacheMaxAge is the longest an entry lives from the moment it was
+// stored, however often it is hit: a sliding TTL alone would keep a popular
+// answer (and the model version that produced it) alive indefinitely.
+const DefaultDecisionCacheMaxAge = 90 * 24 * time.Hour
+
+// touchTimeout bounds the background write that records a hit.
+const touchTimeout = 2 * time.Second
+
 // DecisionCacheEntry is the stored form of one cached decision. It holds no
 // question text: the key is a hash, and a decision that carries text extracted
 // from the question (slots, a reference expression) is never stored.
+//
+// It does hold the option ids of the request's taxonomy that the decision picked
+// and scored (Decision.Scores keys, the chosen module and intent). The taxonomy is
+// supplied by the caller, so an id can be a caller's own name (a table or field of
+// a private schema). That is why the cache is enabled per product
+// (DecisionCacheConfig.Products) and only for products whose taxonomy is public or
+// shared, such as the public demo project; do not enable it for a product whose
+// option ids are private to one user.
 //
 // Decision is JSON, the wire form of decision.Decision. A decision that was
 // stored and read back is NOT actionable (aichat v0.7.0): CachingProvider
@@ -67,8 +84,10 @@ type DecisionCacheStore interface {
 	Get(ctx context.Context, key string) (entry DecisionCacheEntry, found bool, err error)
 	// Put stores entry under key, replacing any earlier one.
 	Put(ctx context.Context, key string, entry DecisionCacheEntry) error
-	// Touch records a hit: it increments the hit count, sets the last-hit time
-	// to now and the expiry to expiresAt. Touching a missing entry is not an error.
+	// Touch records a refresh of a hit: it increments the hit count, sets the
+	// last-hit time to now and the expiry to expiresAt. Touching a missing entry is
+	// not an error. CachingProvider refreshes only when the expiry would move by a
+	// meaningful amount, so the hit count counts refreshes, not every hit.
 	Touch(ctx context.Context, key string, now, expiresAt time.Time) error
 }
 
@@ -83,16 +102,25 @@ type DecisionCacheConfig struct {
 	// selected is stored.
 	Policy decision.SelectionPolicy
 	// Engine and Model identify the engine whose answers are cached, and are part
-	// of the key. Engine defaults to Inner.Name(). Pin Model to a version
-	// ("jev-1.13.0"), not an alias that moves: a moved alias would keep serving
-	// the old model's answers.
+	// of the key. Engine defaults to Inner.Name(). Model is REQUIRED (a key that
+	// does not name the model would keep serving an old model's answers after an
+	// upgrade): pin it to a version ("jev-1.13.0"), not an alias that moves.
 	Engine string
 	Model  string
 	// TTL is how long an entry lives after its last hit; zero means
 	// DefaultDecisionCacheTTL.
 	TTL time.Duration
-	// Products limits caching to these products; empty means every product.
-	// Other products pass straight through to Inner.
+	// MaxAge is the longest an entry lives from the time it was stored, however
+	// often it is hit; zero means DefaultDecisionCacheMaxAge.
+	MaxAge time.Duration
+	// RefreshGain is how much a hit must extend an entry's expiry before the hit
+	// is written back (in the background); zero means TTL/2. It keeps a hit off
+	// the write path: a hot entry is rewritten at most once per RefreshGain.
+	RefreshGain time.Duration
+	// Products lists the products whose decisions are cached. It is REQUIRED: a
+	// stored entry holds option ids from the caller's taxonomy (see
+	// DecisionCacheEntry), so caching is opt-in per product, never "every
+	// product". Other products pass straight through to Inner.
 	Products []string
 	// Now returns the current time; defaults to time.Now.
 	Now func() time.Time
@@ -115,16 +143,34 @@ type CachingProvider struct {
 	engine   string
 	model    string
 	ttl      time.Duration
+	maxAge   time.Duration
+	gain     time.Duration
 	products map[string]bool
 	now      func() time.Time
+	// async runs a background task (the write that records a hit); a seam so
+	// tests can run it inline.
+	async func(func())
+	// flights are the misses in progress, by key: a concurrent identical miss
+	// waits for the first instead of asking the engine again.
+	mu      sync.Mutex
+	flights map[string]*flight
 	// marshal is the JSON encoder used to digest the request; a seam so the
 	// error path is testable.
 	marshal func(any) ([]byte, error)
 }
 
+// flight is one miss in progress. ok is set before done is closed when the
+// leader's answer is one every waiter may be served.
+type flight struct {
+	done chan struct{}
+	d    decision.Decision
+	ok   bool
+}
+
 var (
 	_ decision.TracedProvider = (*CachingProvider)(nil)
 	_ decision.Provider       = (*CachingProvider)(nil)
+	_ SpendReserving          = (*CachingProvider)(nil)
 )
 
 // NewCachingProvider builds a CachingProvider from cfg, applying defaults.
@@ -135,6 +181,12 @@ func NewCachingProvider(cfg DecisionCacheConfig) (*CachingProvider, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("aicloud: decision cache needs a store")
 	}
+	if cfg.Model == "" {
+		return nil, errors.New("aicloud: decision cache needs the engine's model version (it is part of the key)")
+	}
+	if len(cfg.Products) == 0 {
+		return nil, errors.New("aicloud: decision cache needs the products it may cache (entries hold the caller's taxonomy ids)")
+	}
 	policy := cfg.Policy
 	if policy == (decision.SelectionPolicy{}) {
 		policy = decision.NarrowingPolicy()
@@ -144,14 +196,22 @@ func NewCachingProvider(cfg DecisionCacheConfig) (*CachingProvider, error) {
 	}
 	c := &CachingProvider{
 		inner: cfg.Inner, store: cfg.Store, engine: cfg.Engine, model: cfg.Model,
-		ttl: cfg.TTL, now: cfg.Now, marshal: json.Marshal,
-		judge: decision.Chain{Policy: &policy},
+		ttl: cfg.TTL, maxAge: cfg.MaxAge, gain: cfg.RefreshGain, now: cfg.Now, marshal: json.Marshal,
+		judge:   decision.Chain{Policy: &policy},
+		async:   func(f func()) { go f() },
+		flights: map[string]*flight{},
 	}
 	if c.engine == "" {
 		c.engine = cfg.Inner.Name()
 	}
 	if c.ttl <= 0 {
 		c.ttl = DefaultDecisionCacheTTL
+	}
+	if c.maxAge <= 0 {
+		c.maxAge = DefaultDecisionCacheMaxAge
+	}
+	if c.gain <= 0 {
+		c.gain = c.ttl / 2
 	}
 	if c.now == nil {
 		c.now = time.Now
@@ -163,17 +223,19 @@ func NewCachingProvider(cfg DecisionCacheConfig) (*CachingProvider, error) {
 		// classification) as every combinator, so a miss lists the engine that ran.
 		c.traced = compose.Single(cfg.Inner, compose.WithName(cfg.Inner.Name()))
 	}
-	if len(cfg.Products) > 0 {
-		c.products = make(map[string]bool, len(cfg.Products))
-		for _, p := range cfg.Products {
-			c.products[p] = true
-		}
+	c.products = make(map[string]bool, len(cfg.Products))
+	for _, p := range cfg.Products {
+		c.products[p] = true
 	}
 	return c, nil
 }
 
 // Name implements decision.Provider.
 func (c *CachingProvider) Name() string { return DecisionCacheName }
+
+// ReservesSpend implements SpendReserving: the cache reserves spend (ReserveSpend)
+// right before it asks the wrapped engine, and never on a hit.
+func (c *CachingProvider) ReservesSpend() bool { return true }
 
 // DecisionTimeout forwards the wrapped provider's own timeout (0 when it has
 // none, which leaves decision.Chain its default), so the cache never shortens
@@ -196,34 +258,108 @@ func (c *CachingProvider) Decide(ctx context.Context, req decision.Request) (dec
 // provider's own report, so the chain's trace lists the engines that really ran.
 func (c *CachingProvider) DecideTraced(ctx context.Context, req decision.Request) (decision.Decision, bool, decision.Report, error) {
 	key, cacheable := c.key(req)
-	if cacheable {
-		start := c.now()
-		if d, hit := c.lookup(ctx, key, req, start); hit {
-			return d, true, decision.Report{
-				Engine: DecisionCacheName,
-				Attempts: []decision.Attempt{{
-					Provider: DecisionCacheName, Outcome: decision.AttemptDecided, Latency: c.now().Sub(start),
-				}},
-			}, nil
-		}
+	if !cacheable {
+		return c.callEngine(ctx, req)
 	}
-	d, ok, rep, err := c.traced.DecideTraced(ctx, req)
-	if cacheable && err == nil && ok {
-		c.save(ctx, key, req, d, rep)
+	start := c.now()
+	f, leader := c.join(key)
+	if !leader {
+		// An identical request is already being answered (read from the store, or
+		// asked of the engine): wait for it rather than pay for a second answer. If
+		// it did not produce one worth sharing, ask the engine ourselves.
+		select {
+		case <-f.done:
+			if f.ok {
+				return f.d, true, c.hitReport(start), nil
+			}
+		case <-ctx.Done():
+			return decision.Decision{}, false, decision.Report{}, ctx.Err()
+		}
+		return c.callEngine(ctx, req)
+	}
+	defer c.leave(key, f)
+	// Only the leader reads the store, so a request that arrives just after the
+	// previous leader stored its answer finds it here instead of asking again.
+	if d, hit := c.lookup(ctx, key, req, start); hit {
+		f.d, f.ok = d, true
+		return d, true, c.hitReport(start), nil
+	}
+	d, ok, rep, err := c.callEngine(ctx, req)
+	if err == nil && ok {
+		if judged, storable := c.save(ctx, key, req, d, rep); storable {
+			f.d, f.ok = judged, true
+		}
 	}
 	return d, ok, rep, err
 }
 
+// callEngine asks the wrapped engine, after reserving the spend it will cost: a
+// request that is over a ceiling never reaches the engine, while a cache hit (which
+// never gets here) is served regardless.
+func (c *CachingProvider) callEngine(ctx context.Context, req decision.Request) (decision.Decision, bool, decision.Report, error) {
+	if err := ReserveSpend(ctx); err != nil {
+		return decision.Decision{}, false, decision.Report{}, err
+	}
+	return c.traced.DecideTraced(ctx, req)
+}
+
+// hitReport is the report of an answer served without asking an engine.
+func (c *CachingProvider) hitReport(start time.Time) decision.Report {
+	return decision.Report{
+		Engine: DecisionCacheName,
+		Attempts: []decision.Attempt{{
+			Provider: DecisionCacheName, Outcome: decision.AttemptDecided, Latency: c.now().Sub(start),
+		}},
+	}
+}
+
+// join registers a miss in progress for key. leader is true for the first caller,
+// which must call leave when it is done; later callers get the first's flight.
+func (c *CachingProvider) join(key string) (f *flight, leader bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if f, ok := c.flights[key]; ok {
+		return f, false
+	}
+	f = &flight{done: make(chan struct{})}
+	c.flights[key] = f
+	return f, true
+}
+
+// leave ends the leader's flight and wakes its waiters.
+func (c *CachingProvider) leave(key string, f *flight) {
+	c.mu.Lock()
+	delete(c.flights, key)
+	c.mu.Unlock()
+	close(f.done)
+}
+
+// expiry is when an entry created at created, touched at now, expires: the TTL
+// after now, but never later than MaxAge after it was stored.
+func (c *CachingProvider) expiry(created, now time.Time) time.Time {
+	return minTime(now.Add(c.ttl), created.Add(c.maxAge))
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
 // lookup returns the cached decision for key, re-judged. Anything short of a
 // decision the policy still selects (no entry, an error, an expired or
-// undecodable entry, a refusal) is a miss.
+// undecodable entry, a refusal, an answer that names an option the request's
+// taxonomy does not have) is a miss.
 func (c *CachingProvider) lookup(ctx context.Context, key string, req decision.Request, now time.Time) (decision.Decision, bool) {
 	entry, found, err := c.store.Get(ctx, key)
 	if err != nil {
 		logus.Warningf(ctx, "aicloud: decision cache read failed: %v", err)
 		return decision.Decision{}, false
 	}
-	if !found || !now.Before(entry.ExpiresAt) {
+	// An entry is expired past its TTL or past its maximum age; a missing time
+	// (a damaged entry) reads as expired.
+	if !found || !now.Before(entry.ExpiresAt) || !now.Before(entry.CreatedAt.Add(c.maxAge)) {
 		return decision.Decision{}, false
 	}
 	var stored decision.Decision
@@ -234,26 +370,58 @@ func (c *CachingProvider) lookup(ctx context.Context, key string, req decision.R
 	// A decoded decision is not actionable: judge it again, under the current
 	// policy and the current request's taxonomy.
 	d, ok := c.judge.Rejudge(stored, req.Taxonomy)
-	if !ok || !cacheable(d) {
+	if !ok || !cacheable(d) || !scoresKnown(d, req.Taxonomy) {
 		return decision.Decision{}, false
 	}
-	if err := c.store.Touch(ctx, key, now, now.Add(c.ttl)); err != nil {
-		logus.Warningf(ctx, "aicloud: decision cache hit not recorded: %v", err)
+	if next := c.expiry(entry.CreatedAt, now); next.Sub(entry.ExpiresAt) >= c.gain {
+		// Record the hit in the background and only when it extends the entry
+		// meaningfully: the answer does not wait for a write, and a hot entry is
+		// not rewritten on every hit.
+		bg := context.WithoutCancel(ctx)
+		c.async(func() {
+			bg, cancel := context.WithTimeout(bg, touchTimeout)
+			defer cancel()
+			if err := c.store.Touch(bg, key, now, next); err != nil {
+				logus.Warningf(bg, "aicloud: decision cache hit not recorded: %v", err)
+			}
+		})
 	}
 	return d, true
 }
 
+// scoresKnown reports whether every score key of d names an option of the
+// taxonomy: a module, an intent (bare, for a choose:<role> request), a
+// module/intent pair, or the engine's "other". A stored answer with any other key
+// was not produced for this taxonomy.
+func scoresKnown(d decision.Decision, t decision.Taxonomy) bool {
+	known := map[string]bool{"other": true}
+	for _, m := range t.Modules {
+		known[m.Name] = true
+		for _, in := range m.Intents {
+			known[in], known[m.Name+"/"+in] = true, true
+		}
+	}
+	for k := range d.Scores {
+		if !known[k] {
+			return false
+		}
+	}
+	return true
+}
+
 // save stores d if it passes: valid for the request's taxonomy, selected by the
-// policy, calibrated, and free of text taken from the question.
-func (c *CachingProvider) save(ctx context.Context, key string, req decision.Request, d decision.Decision, rep decision.Report) {
+// policy, calibrated, and free of text taken from the question. It returns the
+// judged decision and whether it is storable (a failed write still leaves it
+// storable, so concurrent identical requests may share it).
+func (c *CachingProvider) save(ctx context.Context, key string, req decision.Request, d decision.Decision, rep decision.Report) (decision.Decision, bool) {
 	judged, ok := c.judge.Rejudge(d, req.Taxonomy)
 	if !ok || !cacheable(judged) {
-		return
+		return decision.Decision{}, false
 	}
 	data, err := c.marshal(judged)
 	if err != nil {
 		logus.Warningf(ctx, "aicloud: decision cache could not encode a decision: %v", err)
-		return
+		return judged, true
 	}
 	now := c.now()
 	engine := rep.Engine
@@ -262,11 +430,12 @@ func (c *CachingProvider) save(ctx context.Context, key string, req decision.Req
 	}
 	entry := DecisionCacheEntry{
 		Product: req.Product, Engine: engine, Model: judged.Model, Decision: string(data),
-		CreatedAt: now, LastHitAt: now, ExpiresAt: now.Add(c.ttl),
+		CreatedAt: now, LastHitAt: now, ExpiresAt: c.expiry(now, now),
 	}
 	if err := c.store.Put(ctx, key, entry); err != nil {
 		logus.Warningf(ctx, "aicloud: decision cache write failed: %v", err)
 	}
+	return judged, true
 }
 
 // cacheable reports whether a judged decision may be shared across callers: a
@@ -288,7 +457,7 @@ func cacheable(d decision.Decision) bool {
 // interaction id and client context are not: they do not change the answer.
 // Text is normalised exactly as the request-alias layer does (rules.Normalize).
 func (c *CachingProvider) key(req decision.Request) (string, bool) {
-	if len(c.products) > 0 && !c.products[req.Product] {
+	if !c.products[req.Product] {
 		return "", false
 	}
 	text := rules.Normalize(req.Text)

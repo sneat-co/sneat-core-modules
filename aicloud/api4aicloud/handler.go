@@ -99,6 +99,11 @@ type Config struct {
 	// PingInterval is how often an idle chat stream gets an SSE ": ping"
 	// comment. Defaults to 15s.
 	PingInterval time.Duration
+	// MeterFailureCooldown is how long decisions from non-account principals are
+	// refused (503) after a write to the usage store failed, so an outage of the
+	// store cannot turn into unmetered spending. Defaults to 30s. Accounts keep
+	// serving when a meter write fails, as before.
+	MeterFailureCooldown time.Duration
 	// MaxOutputTokens is the hard ceiling on ChatRequest.MaxTokens this
 	// service ever forwards upstream (still further capped by the caller's
 	// remaining allowance — see cappedMaxTokens). Defaults to
@@ -112,6 +117,7 @@ type Config struct {
 type Handler struct {
 	cfg      Config
 	products map[string]bool
+	breaker  meterBreaker
 }
 
 // NewHandler builds a Handler from cfg, applying defaults.
@@ -124,6 +130,9 @@ func NewHandler(cfg Config) *Handler {
 	}
 	if len(cfg.Products) == 0 {
 		cfg.Products = []string{"sneat", "datatug"}
+	}
+	if cfg.MeterFailureCooldown <= 0 {
+		cfg.MeterFailureCooldown = defaultMeterFailureCooldown
 	}
 	if cfg.MaxOutputTokens <= 0 {
 		cfg.MaxOutputTokens = defaultMaxOutputTokens
