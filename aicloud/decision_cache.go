@@ -154,17 +154,25 @@ type CachingProvider struct {
 	// waits for the first instead of asking the engine again.
 	mu      sync.Mutex
 	flights map[string]*flight
+	// touching are the keys with a hit being recorded in the background: one
+	// in-flight write per key.
+	touching map[string]bool
 	// marshal is the JSON encoder used to digest the request; a seam so the
 	// error path is testable.
 	marshal func(any) ([]byte, error)
 }
 
-// flight is one miss in progress. ok is set before done is closed when the
-// leader's answer is one every waiter may be served.
+// flight is one request in progress for a key. Before done is closed the leader
+// sets shared when it got an answer (or an abstention) from the engine without an
+// error: d and ok are then what every waiter already waiting is served, whether or
+// not the answer is one worth storing (an uncertain answer is shared for this
+// flight only, never stored). An error is not shared: each waiter asks again,
+// because it carries the leader's own refusal or failure, not an answer.
 type flight struct {
-	done chan struct{}
-	d    decision.Decision
-	ok   bool
+	done   chan struct{}
+	d      decision.Decision
+	ok     bool
+	shared bool
 }
 
 var (
@@ -199,7 +207,7 @@ func NewCachingProvider(cfg DecisionCacheConfig) (*CachingProvider, error) {
 		ttl: cfg.TTL, maxAge: cfg.MaxAge, gain: cfg.RefreshGain, now: cfg.Now, marshal: json.Marshal,
 		judge:   decision.Chain{Policy: &policy},
 		async:   func(f func()) { go f() },
-		flights: map[string]*flight{},
+		flights: map[string]*flight{}, touching: map[string]bool{},
 	}
 	if c.engine == "" {
 		c.engine = cfg.Inner.Name()
@@ -266,11 +274,11 @@ func (c *CachingProvider) DecideTraced(ctx context.Context, req decision.Request
 	if !leader {
 		// An identical request is already being answered (read from the store, or
 		// asked of the engine): wait for it rather than pay for a second answer. If
-		// it did not produce one worth sharing, ask the engine ourselves.
+		// it ended in an error rather than an answer, ask the engine ourselves.
 		select {
 		case <-f.done:
-			if f.ok {
-				return f.d, true, c.hitReport(start), nil
+			if f.shared {
+				return f.d, f.ok, c.sharedReport(start, f.ok), nil
 			}
 		case <-ctx.Done():
 			return decision.Decision{}, false, decision.Report{}, ctx.Err()
@@ -281,16 +289,20 @@ func (c *CachingProvider) DecideTraced(ctx context.Context, req decision.Request
 	// Only the leader reads the store, so a request that arrives just after the
 	// previous leader stored its answer finds it here instead of asking again.
 	if d, hit := c.lookup(ctx, key, req, start); hit {
-		f.d, f.ok = d, true
+		f.d, f.ok, f.shared = d, true, true
 		return d, true, c.hitReport(start), nil
 	}
 	d, ok, rep, err := c.callEngine(ctx, req)
-	if err == nil && ok {
+	if err != nil {
+		return d, ok, rep, err
+	}
+	f.d, f.ok, f.shared = d, ok, true
+	if ok {
 		if judged, storable := c.save(ctx, key, req, d, rep); storable {
-			f.d, f.ok = judged, true
+			f.d = judged
 		}
 	}
-	return d, ok, rep, err
+	return d, ok, rep, nil
 }
 
 // callEngine asks the wrapped engine, after reserving the spend it will cost: a
@@ -310,6 +322,19 @@ func (c *CachingProvider) hitReport(start time.Time) decision.Report {
 		Attempts: []decision.Attempt{{
 			Provider: DecisionCacheName, Outcome: decision.AttemptDecided, Latency: c.now().Sub(start),
 		}},
+	}
+}
+
+// sharedReport is the report of an answer taken from the request that was already
+// asking the engine: no engine ran for this caller.
+func (c *CachingProvider) sharedReport(start time.Time, answered bool) decision.Report {
+	outcome := decision.AttemptDecided
+	if !answered {
+		outcome = decision.AttemptAbstained
+	}
+	return decision.Report{
+		Engine:   DecisionCacheName,
+		Attempts: []decision.Attempt{{Provider: DecisionCacheName, Outcome: outcome, Latency: c.now().Sub(start)}},
 	}
 }
 
@@ -377,8 +402,12 @@ func (c *CachingProvider) lookup(ctx context.Context, key string, req decision.R
 		// Record the hit in the background and only when it extends the entry
 		// meaningfully: the answer does not wait for a write, and a hot entry is
 		// not rewritten on every hit.
+		if !c.beginTouch(key) {
+			return d, true // a write for this key is already on its way
+		}
 		bg := context.WithoutCancel(ctx)
 		c.async(func() {
+			defer c.endTouch(key)
 			bg, cancel := context.WithTimeout(bg, touchTimeout)
 			defer cancel()
 			if err := c.store.Touch(bg, key, now, next); err != nil {
@@ -387,6 +416,24 @@ func (c *CachingProvider) lookup(ctx context.Context, key string, req decision.R
 		})
 	}
 	return d, true
+}
+
+// beginTouch claims the background write that records a hit on key; false when
+// one is already in flight.
+func (c *CachingProvider) beginTouch(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.touching[key] {
+		return false
+	}
+	c.touching[key] = true
+	return true
+}
+
+func (c *CachingProvider) endTouch(key string) {
+	c.mu.Lock()
+	delete(c.touching, key)
+	c.mu.Unlock()
 }
 
 // scoresKnown reports whether every score key of d names an option of the

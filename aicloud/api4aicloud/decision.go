@@ -81,12 +81,18 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	globalLimit := h.cfg.Limits.GlobalDailyTokensFor(product)
 
 	// Spending by a caller that is not an account is only ever allowed under a
-	// meter: with no usage store, or for a cool-down after a meter write failed,
-	// it is refused (fail closed). An account keeps the pre-existing behaviour: a
-	// meter write that fails is logged and the answer still served.
-	if principal != nil && (h.cfg.Usage == nil || h.breaker.isOpen(now)) {
-		logf(r, "aicloud: non-account decision refused: the meter is unavailable for product=%s", product)
+	// meter: with no usage store it is refused (fail closed), as it is by the meter
+	// breaker after repeated meter write failures (see spendGate). A request body
+	// over the product's limit is refused before anything is spent. An account keeps
+	// the pre-existing behaviour: a meter write that fails is logged and the answer
+	// still served.
+	if principal != nil && h.cfg.Usage == nil {
+		logf(r, "aicloud: non-account decision refused: there is no usage store for product=%s", product)
 		httpRefusal(w, spendUnavailable)
+		return
+	}
+	if principal != nil && int64(len(body)) > h.cfg.Limits.NonAccountRequestBytesFor(product) {
+		writeErrorResponse(w, http.StatusRequestEntityTooLarge, ai.ErrCodeInvalid, "the request is too large")
 		return
 	}
 	// An allowance document is named "<product>_<user>_<day>": a product with a
@@ -139,9 +145,14 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	// decision cache) serves hits for free, even when a ceiling is reached; for
 	// any other chain the gate is reserved here, before the chain.
 	gate := &spendGate{
-		usage: h.cfg.Usage, principal: principal, interactionID: req.InteractionID, product: product, now: now,
-		estimate: h.cfg.Limits.DecisionCallEstimateFor(product), globalLimit: globalLimit,
+		usage: h.cfg.Usage, principal: principal, interactionID: req.InteractionID, question: questionDigest(req), product: product, now: now,
+		// What a call is assumed to cost grows with the request, so a large request
+		// cannot reserve (or be charged) a flat estimate.
+		estimate: h.cfg.Limits.DecisionCallEstimateForRequest(product, len(body)), globalLimit: globalLimit,
 		logf: func(format string, args ...any) { logf(r, format, args...) },
+	}
+	if principal != nil {
+		gate.breakerOpen = func() bool { return h.breaker.isOpen(now) }
 	}
 	decideCtx = aicloud.WithSpendReserver(decideCtx, engineReserver{gate})
 	if !chainReservesSpend(chain) {
@@ -160,8 +171,15 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	decideCtx = aicloud.WithDecisionEventObserver(decideCtx, func(ev ai.Event, err error) { captured.observe(ev, err, h.cfg.Now().UTC()) })
 
 	d, ok, trace := chain.Decide(decideCtx, req)
+	// Meter what ran before anything else, refused or not: a refusal says the
+	// provider that asked for spend was refused, not that nothing else ran.
+	usage, tokens := engineSpend(&captured, trace, gate.engineAsked(), gate.estimate, freeProviders(chain))
+	if h.cfg.Usage != nil {
+		h.meter(context.WithoutCancel(ctxWithUser), r, principal, gate, userID, product, tokens, limit, globalLimit, now)
+	}
 	if why := gate.refusalOf(); why != spendAllowed {
-		// A provider asked for spend at its engine and was refused: nothing ran.
+		// A provider asked for spend at its engine and was refused: nothing it
+		// guards ran.
 		httpRefusal(w, why)
 		return
 	}
@@ -200,11 +218,6 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		logf(r, "aicloud: decision chain exceeded its %s server-side timeout for product=%s user=%s", decisionTimeout, product, userID)
 	}
 
-	usage, tokens := engineSpend(&captured, trace, gate.engineAsked(), gate.estimate)
-	if h.cfg.Usage != nil {
-		h.meter(context.WithoutCancel(ctxWithUser), r, principal, gate, userID, product, tokens, limit, globalLimit, now)
-	}
-
 	resp := decisionResponse{DecisionResponse: cloudproto.DecisionResponse{Decided: decided}, Trace: newDecisionTrace(trace)}
 	if decided {
 		resp.Decision = d
@@ -223,34 +236,42 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 // is logged; for a non-account principal it also opens the meter breaker, so a
 // failing meter cannot turn into unmetered spending (see Decision).
 func (h *Handler) meter(ctx context.Context, r *http.Request, principal *Principal, gate *spendGate, userID, product string, tokens, limit, globalLimit int64, now time.Time) {
-	failed := false
+	attempted, failed := false, false
+	write := func(err error, what string) {
+		attempted = true
+		if err != nil {
+			logf(r, "aicloud: decision %s failed for product=%s: %v", what, product, err)
+			failed = true
+		}
+	}
 	if tokens > 0 {
 		// M2: only record usage when there is any — an abstained/never-called
 		// chain has nothing to bill, and a zero-token write would just be noise
 		// in the allowance ledger.
-		if _, err := h.cfg.Usage.Consume(ctx, userID, product, tokens, limit, now); err != nil {
-			logf(r, "aicloud: decision usage record failed for product=%s user=%s: %v", product, userID, err)
-			failed = true
-		}
+		_, err := h.cfg.Usage.Consume(ctx, userID, product, tokens, limit, now)
+		write(err, "usage record")
 	}
 	if globalLimit > 0 {
 		if reserved := gate.reservedTokens(); reserved > 0 {
+			// Settling writes the global document only when the real figure differs
+			// from what was reserved, which keeps writes to that one document to one
+			// per engine call plus one more when the estimate was off.
 			if delta := tokens - reserved; delta != 0 {
-				if err := h.cfg.Usage.(aicloud.ReservingUsageStore).Settle(ctx, aicloud.GlobalAllowanceUserID, product, delta, now); err != nil {
-					logf(r, "aicloud: decision global settlement failed for product=%s: %v", product, err)
-					failed = true
-				}
+				write(h.cfg.Usage.(aicloud.ReservingUsageStore).Settle(ctx, aicloud.GlobalAllowanceUserID, product, delta, now), "global settlement")
 			}
 		} else if tokens > 0 {
-			if _, err := h.cfg.Usage.Consume(ctx, aicloud.GlobalAllowanceUserID, product, tokens, globalLimit, now); err != nil {
-				logf(r, "aicloud: decision global usage record failed for product=%s: %v", product, err)
-				failed = true
-			}
+			_, err := h.cfg.Usage.Consume(ctx, aicloud.GlobalAllowanceUserID, product, tokens, globalLimit, now)
+			write(err, "global usage record")
 		}
 	}
-	if failed && principal != nil {
-		h.breaker.trip(now, h.cfg.MeterFailureCooldown)
+	if principal == nil || !attempted {
+		return
 	}
+	if failed {
+		h.breaker.failure(now, h.cfg.MeterFailureThreshold, h.cfg.MeterFailureWindow, h.cfg.MeterFailureCooldown)
+		return
+	}
+	h.breaker.success()
 }
 
 // capturedDecisionInference accumulates what aicloud.MeteringLLMProvider

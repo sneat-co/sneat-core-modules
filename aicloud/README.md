@@ -71,34 +71,55 @@ unset, `POST /v0/ai/decision` behaves exactly as before (Firebase only, one chai
   together per UTC day, in addition to the per-caller allowance. It is counted in a
   reserved allowance document (`aicloud.GlobalAllowanceUserID`, `_all`); a caller whose
   ID is `_all` is refused.
-  - **Reserved before the call, settled after.** The handler reserves
-    `Limits.DecisionCallEstimateFor(product)` (default 1000 tokens, per product
-    overridable) against the global document atomically
-    (`aicloud.ReservingUsageStore.Reserve`, one backend transaction in
-    `facade4aicloud.Store`: add only if `used + estimate <= cap`), runs the engine, then
-    settles to the real usage (`Settle`: refund or top-up). The global counter therefore
-    never exceeds the cap while calls cost no more than the estimate, and exceeds it by
-    at most the top-ups of calls in flight otherwise (measured in
-    `TestDecision_globalCapUnderConcurrency`: 400 concurrent calls, overshoot 0 when
-    calls cost 420 against an estimate of 1000; 1000 = 2 reservations x 500 when calls
-    cost 1500). A store that cannot reserve falls back to check-then-meter, whose
-    overshoot is not bounded. What stays unproven without Firestore: that Firestore
-    serialises two transactions on one document; the check-and-add logic is tested
-    against a transactional seam and on the in-memory database, which is not
-    concurrency-faithful.
-  - **A silent engine cannot bypass a cap.** An engine that ran (a `jev` attempt that
-    was made, or a provider that reserved spend before running one) and reported no
-    usage is charged the estimate, against the caller's allowance and the global
-    ceiling. (aichat v0.7.0's typesafe client reports usage only on an abstained
-    attempt; a decided call is charged the estimate until the pin carries the aichat
-    release that reports usage on every attempt.) Usage reported on trace attempts is
-    added to an LLM inference observed through the metering provider, so a hedged call
-    that used both engines meters both.
+  - **Reserved before the call, settled after.** The handler reserves an estimate
+    against the global document atomically (`aicloud.ReservingUsageStore.Reserve`,
+    one backend transaction in `facade4aicloud.Store`: add only if
+    `used + estimate <= cap`), runs the engine, then settles to the real usage
+    (`Settle`: refund or top-up). The estimate is
+    `Limits.DecisionCallEstimateForRequest`: the larger of the configured
+    per-call estimate (default 1000 tokens, per product overridable) and what the request
+    itself would cost, `ceil(request bytes / 4) + 500`, so a large request cannot reserve
+    a flat 1000. A non-account principal's request body is also bounded
+    (`Limits.NonAccountRequestBytesFor`, default 16 KB, per product overridable): larger
+    is a 413 before anything is spent. The global counter never exceeds the cap while
+    calls cost no more than their estimate, and exceeds it by at most the top-ups of calls
+    in flight otherwise. Measured (`TestDecision_globalCapUnderConcurrentLargeRequests`:
+    500 concurrent ~15 KB requests, cap 100,000, reservation about 4,230 tokens): overshoot
+    0 when calls cost 3,830; 86,120 (bound: 23 in flight x 4,230 top-up = 97,313) when
+    calls cost twice their estimate. A store that cannot reserve falls back to
+    check-then-meter, whose overshoot is not bounded.
+  - **Write rate and what is unproven.** An engine call writes the `_all` document once
+    to reserve and once to settle (only when the real usage differs from the reservation,
+    which is the normal case: two writes per engine-served miss), plus one per-caller
+    write; cache hits write nothing there. Firestore sustains roughly one write per second
+    to a single document, so expect the `_all` document to be the contention point above
+    about one engine-served miss per second; if that bites, shard the counter. Not proven
+    without Firestore: that it serialises two transactions on one document, and its abort
+    and retry rate under that contention; the check-and-add logic is tested against a
+    transactional seam and the in-memory database, which is not concurrency-faithful.
+  - **A silent engine cannot bypass a cap, whatever it is called.** Usage reported on a
+    trace attempt is metered (the real Jev reports it on every attempt since aichat
+    v0.8.0), added to an LLM inference observed through the metering provider so a hedged
+    call that used both meters both. Any attempt that was made and reports no usage (a
+    cancelled hedge or race loser, a call that timed out, an engine that reports nothing) is
+    charged the estimate, against the caller's allowance and the global ceiling; the
+    exceptions are the cache's own attempt and a deterministic provider of the chain
+    (`decision.DeterministicProvider`), which cost nothing, and each observed LLM
+    inference, which accounts for one unreported attempt (it is that call). A provider that
+    reserved spend and left no trace is charged one estimate.
   - **Fail closed for non-account callers.** With no `Config.Usage` a principal is
-    refused (503); after any meter write fails (per-caller or global) decisions from
-    principals are refused for `Config.MeterFailureCooldown` (default 30s, injected
-    clock, in-process like the rate limiter). Accounts keep today's behaviour: a failed
-    meter write is logged and the answer served. An unreadable counter is a 503.
+    refused (503). After `Config.MeterFailureThreshold` (default 3) consecutive requests
+    whose usage-store writes failed, each within `MeterFailureWindow` (1 minute) of the
+    last, decisions from principals that would spend are refused (503) for
+    `MeterFailureCooldown` (30s, injected clock, in-process like the rate limiter); one
+    transient failure does not lock anyone out, cache hits (which cost nothing) are still
+    served while it is open, the first call after the cool-down is a probe that re-opens
+    it if it fails, and a request whose writes all land closes it. Accounts keep today's
+    behaviour: a failed meter write is logged and the answer served. An unreadable
+    counter is a 503. A chain for non-account callers (`Config.NonAccountDecisions`) must
+    be a single provider that stops at an exhausted allowance or budget
+    (`Config.Validate`, enforced by `NewHandler`), because a second provider beside the
+    cache would run unreserved.
   - **Cache hits are free.** A chain with a `decision-cache` (it implements
     `aicloud.SpendReserving`) reserves at the engine, on a miss only, so a hit is served
     even when the ceiling is reached and a miss at the ceiling is a 429 that never reaches
@@ -109,11 +130,18 @@ unset, `POST /v0/ai/decision` behaves exactly as before (Firebase only, one chai
     from user and a principal's document cannot be another product's (account document
     names are unchanged). A global ceiling on a product whose name has a `_` is refused
     (503): its `_all` document name could collide with an account of another product.
-- **`Principal.Admit(ctx, interactionID)`** (optional) is called once per request, after
-  validation and before the engine runs (not for a cache hit), so a host can charge a
-  demo session once per new interaction ID. An error wrapping `ErrPrincipalLimit` is a
-  429 quota, any other error a 503. Unset is a no-op. The origin and content-length
-  checks run before the resolver.
+- **`Principal.Admit(ctx, interactionID, question)`** (optional) is called once per
+  request, after validation and after the ceiling admitted it (so at the ceiling no
+  session is charged for a call that cannot run; a reservation is released if Admit
+  refuses), and before the engine runs (not for a cache hit or a request served from an
+  identical one already in flight). A host that charges per interaction (a demo session's
+  question budget) does it here. The interaction ID is supplied by the client, so it can
+  be reused for any number of different questions: an authoriser must not let one ID stand
+  for unlimited distinct questions. `question` is a hex SHA-256 of the product, the
+  normalised question text and the taxonomy, the same for every caller asking the same
+  question, so the authoriser can charge per distinct question. An error wrapping
+  `ErrPrincipalLimit` is a 429 quota, any other error a 503. Unset is a no-op. The origin
+  and content-length checks run before the resolver.
 - **`decided` follows the verdict**: `Decided` is the chain's `ok` **and**
   `Decision.Actionable()`, so a chain with `KeepNonSelected` that returns a decision the
   policy refused reports `decided: false` (the verdict still reaches the client in
@@ -154,8 +182,11 @@ wired**: nothing in this module builds one.
   `aiCloudDecisionCache` (`facade4aicloud.DecisionCacheStore`); enable a Firestore TTL
   policy on its `expiresAt` field. The sweep is lazy, so the reader also checks
   `expiresAt` and the maximum age.
-- **Single-flight**: concurrent identical misses in one process ask the engine once;
-  the others wait and are served its answer (a hit report, no reservation).
+- **Single-flight**: concurrent identical requests in one process ask the engine once;
+  those already waiting are served its answer (a hit report, no reservation, no `Admit`),
+  including an uncertain answer or an abstention, which is shared for that flight only and
+  never stored. An error is not shared: each waiter asks again. A background hit write is
+  de-duplicated per key (one in flight).
 - **A stored answer is validated on read**: besides the re-judging, every `scores` key
   must name an option of the request's taxonomy (or the engine's `other`); a document
   with an unknown key is a miss.

@@ -41,11 +41,19 @@ type Principal struct {
 	// product's document (account IDs keep their existing document names).
 	Product string
 	// Admit, when set, is called once per request, after the request is validated
-	// and before an engine runs (so not for a cache hit), with the client's
-	// interaction ID. A host that charges per interaction (a demo session's
-	// question budget) does it here: return an error wrapping ErrPrincipalLimit to
-	// refuse with 429 quota, any other error to refuse with 503. Unset is a no-op.
-	Admit func(ctx context.Context, interactionID string) error
+	// and the product's ceiling has admitted it, and before an engine runs (so not
+	// for a cache hit), with the client's interaction ID and a digest of the
+	// question. A host that charges per interaction (a demo session's question
+	// budget) does it here. The interaction ID is supplied by the client: a
+	// client can reuse one ID for any number of different questions, so an
+	// authoriser that treats a repeated ID as free must not let one ID stand for
+	// unlimited distinct questions. question is a hex SHA-256 of the product, the
+	// normalised question text and the taxonomy (the same question gives the same
+	// value for every caller), so the authoriser can charge per distinct question
+	// as well. Return an error wrapping ErrPrincipalLimit to refuse with 429
+	// quota, any other error to refuse with 503; a refusal also releases the
+	// ceiling reservation. Unset is a no-op.
+	Admit func(ctx context.Context, interactionID, question string) error
 }
 
 // ErrPrincipalLimit is what Principal.Admit returns (or wraps) when the principal

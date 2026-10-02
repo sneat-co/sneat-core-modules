@@ -566,11 +566,11 @@ func TestChat_upstreamNotConfigured(t *testing.T) {
 func TestDecision_decides(t *testing.T) {
 	withAuth(t, "u1")
 	chain := decision.Chain{Providers: []decision.Provider{
-		fakeDecider{name: "rules", ok: true, d: decision.Decision{
+		deterministicDecider{fakeDecider{name: "rules", ok: true, d: decision.Decision{
 			Module:      decision.Scored{Value: "calendar", Confidence: 0.9},
 			Intent:      decision.Scored{Value: "create", Confidence: 0.9},
 			Interaction: decision.InteractionCommand,
-		}},
+		}}},
 	}}
 	usage := newFakeUsageStore()
 	h := newTestHandler(t, nil, chain, usage)

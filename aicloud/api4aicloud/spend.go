@@ -4,6 +4,10 @@ package api4aicloud
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sync"
@@ -12,11 +16,16 @@ import (
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/strongo/aichat/ai"
 	"github.com/strongo/aichat/ai/decision"
+	"github.com/strongo/aichat/ai/decision/rules"
 )
 
-// defaultMeterFailureCooldown is how long non-account decisions are refused after
-// a meter write failed (Config.MeterFailureCooldown).
-const defaultMeterFailureCooldown = 30 * time.Second
+// Defaults of the meter breaker (Config.MeterFailureThreshold, MeterFailureWindow,
+// MeterFailureCooldown).
+const (
+	defaultMeterFailureThreshold = 3
+	defaultMeterFailureWindow    = time.Minute
+	defaultMeterFailureCooldown  = 30 * time.Second
+)
 
 // spendRefusal says why a request may not spend on an engine.
 type spendRefusal int
@@ -32,21 +41,27 @@ const (
 // paid engine (CachingProvider, on a miss) reserves through it, and for a chain
 // with no such provider the handler reserves before the chain runs.
 //
-// Reserving does, once per request and in this order: call Principal.Admit (the
-// host's per-interaction charge), then reserve the per-call estimate against the
-// product's global ceiling, atomically (aicloud.ReservingUsageStore). The
-// reservation is settled to the real usage after the call, so what is counted is
-// the real usage while what is admitted is bounded by cap plus top-ups of calls
-// that cost more than the estimate.
+// Reserving does, once per request and in this order: refuse if the meter breaker
+// is open; reserve the per-call estimate against the product's global ceiling,
+// atomically (aicloud.ReservingUsageStore); then call Principal.Admit (the host's
+// per-interaction charge), releasing the reservation if Admit refuses. The ceiling
+// is checked first so that at the ceiling no session is charged for a call that
+// never reaches an engine. The reservation is settled to the real usage after the
+// call, so what is counted is the real usage while what is admitted is bounded by
+// cap plus top-ups of calls that cost more than the estimate.
 type spendGate struct {
 	usage         aicloud.UsageStore
 	principal     *Principal
 	interactionID string
+	question      string
 	product       string
 	now           time.Time
 	estimate      int64
 	globalLimit   int64
-	logf          func(format string, args ...any)
+	// breakerOpen, when set (for a non-account principal), reports that the meter
+	// breaker is open: nothing that would spend is admitted.
+	breakerOpen func() bool
+	logf        func(format string, args ...any)
 
 	mu       sync.Mutex
 	done     bool
@@ -79,8 +94,15 @@ func (g *spendGate) engineAsked() bool {
 }
 
 func (g *spendGate) admit(ctx context.Context) spendRefusal {
+	if g.breakerOpen != nil && g.breakerOpen() {
+		return spendUnavailable
+	}
+	if why := g.reserveGlobal(ctx); why != spendAllowed {
+		return why
+	}
 	if g.principal != nil && g.principal.Admit != nil {
-		if err := g.principal.Admit(ctx, g.interactionID); err != nil {
+		if err := g.principal.Admit(ctx, g.interactionID, g.question); err != nil {
+			g.release(ctx)
 			if errors.Is(err, ErrPrincipalLimit) {
 				return spendQuota
 			}
@@ -88,6 +110,11 @@ func (g *spendGate) admit(ctx context.Context) spendRefusal {
 			return spendUnavailable
 		}
 	}
+	return spendAllowed
+}
+
+// reserveGlobal reserves the estimate against the product's global ceiling.
+func (g *spendGate) reserveGlobal(ctx context.Context) spendRefusal {
 	if g.globalLimit <= 0 || g.usage == nil {
 		return spendAllowed
 	}
@@ -116,6 +143,19 @@ func (g *spendGate) admit(ctx context.Context) spendRefusal {
 	return spendAllowed
 }
 
+// release gives back a reservation of a request that was then refused. If the
+// refund cannot be written the reservation stays counted (conservative).
+func (g *spendGate) release(ctx context.Context) {
+	reserved := g.reserved
+	g.reserved = 0
+	if reserved == 0 {
+		return
+	}
+	if err := g.usage.(aicloud.ReservingUsageStore).Settle(ctx, aicloud.GlobalAllowanceUserID, g.product, -reserved, g.now); err != nil {
+		g.logf("aicloud: decision reservation release failed for product=%s: %v", g.product, err)
+	}
+}
+
 // engineReserver is the aicloud.SpendReserver put in the request context: the
 // gate, noting that the reservation was asked for by a provider about to run an
 // engine, not made up front by the handler.
@@ -124,9 +164,11 @@ type engineReserver struct{ g *spendGate }
 // Reserve implements aicloud.SpendReserver.
 func (e engineReserver) Reserve(ctx context.Context) error {
 	err := e.g.Reserve(ctx)
-	e.g.mu.Lock()
-	e.g.byEngine = true
-	e.g.mu.Unlock()
+	if err == nil {
+		e.g.mu.Lock()
+		e.g.byEngine = true // the engine is about to run; a refused one never does
+		e.g.mu.Unlock()
+	}
 	return err
 }
 
@@ -158,12 +200,17 @@ func chainReservesSpend(c decision.Chain) bool {
 	return false
 }
 
-// meterBreaker refuses non-account decisions for a cool-down after a meter write
-// failed, so an outage of the allowance store cannot turn into unmetered, uncapped
-// spending. State is per instance and in memory, like the rate limiter.
+// meterBreaker refuses spending by non-account callers for a cool-down after
+// the meter failed several times in a row, so an outage of the allowance store
+// cannot turn into unmetered, uncapped spending, while one transient failure (a
+// contended write) does not shut anonymous callers out. Only calls that would
+// spend are refused: a cache hit costs nothing and is still served. A success
+// closes it at once. State is per instance and in memory, like the rate limiter.
 type meterBreaker struct {
-	mu    sync.Mutex
-	until time.Time
+	mu       sync.Mutex
+	fails    int       // consecutive failures, each within the window of the last
+	lastFail time.Time // when the latest failure happened
+	until    time.Time // open until
 }
 
 func (b *meterBreaker) isOpen(now time.Time) bool {
@@ -172,12 +219,31 @@ func (b *meterBreaker) isOpen(now time.Time) bool {
 	return now.Before(b.until)
 }
 
-func (b *meterBreaker) trip(now time.Time, cooldown time.Duration) {
+// failure records one failed request. After threshold consecutive failures, none
+// further apart than window, the breaker opens for cooldown. After the cool-down
+// the next call is let through as a probe: it fails again (re-opening at once, as
+// the failures are still consecutive) or succeeds (closing it).
+func (b *meterBreaker) failure(now time.Time, threshold int, window, cooldown time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if until := now.Add(cooldown); until.After(b.until) {
-		b.until = until
+	if b.fails > 0 && now.Sub(b.lastFail) > window {
+		b.fails = 0
 	}
+	b.fails++
+	b.lastFail = now
+	if b.fails >= threshold {
+		if until := now.Add(cooldown); until.After(b.until) {
+			b.until = until
+		}
+	}
+}
+
+// success records a request whose meter writes all landed: the failures were not
+// consecutive after all, and the breaker closes.
+func (b *meterBreaker) success() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.fails, b.until = 0, time.Time{}
 }
 
 // billedAttempt reports whether an attempt with this outcome may have cost the
@@ -195,30 +261,33 @@ func billedAttempt(outcome string) bool {
 // engineSpend is what one decision call consumed, to meter it. usage is what the
 // engines reported (for the response); tokens is what to charge: the reported
 // tokens, plus the per-call estimate for every engine that ran and reported none,
-// so a silent engine can never bypass a cap.
+// so a silent engine can never bypass a cap, whatever it is called.
 //
-//   - An LLM inference observed through the metering provider (captured) is counted
-//     once; a trace attempt of the llm-decider that also carries usage is skipped.
-//   - Usage reported on trace attempts (the real Jev) is added, so a hedged call
-//     that used both engines meters both.
-//   - An attempt of the real Jev (provider "jev") that was made and reported no
-//     usage is charged the estimate, unless an LLM inference was observed in the
-//     same call (then "jev" may be the LLM emulator that name used to stand for,
-//     already counted).
+//   - Usage reported on a trace attempt is added (the real Jev reports it on every
+//     attempt it made, since aichat v0.8.0), and an LLM inference observed through
+//     the metering provider (captured) is added too, so a hedged call that used
+//     both meters both. An llm-decider attempt that also carries usage is skipped
+//     when an inference was observed: it is the same call.
+//   - An attempt that was made (billedAttempt) and carries no usage is silent, unless
+//     free says its provider costs nothing (the cache, a deterministic provider).
+//     Each observed LLM inference accounts for one silent attempt (it is that call);
+//     every other silent attempt is charged the estimate. This is how a cancelled
+//     hedge or race loser, or a call that timed out, which report no usage, are
+//     charged.
 //   - If a provider reserved spend (an engine was about to run) and nothing at all
 //     was reported or observed, one estimate is charged.
-func engineSpend(captured *capturedDecisionInference, trace decision.Trace, engineAsked bool, estimate int64) (usage *ai.Usage, tokens int64) {
+func engineSpend(captured *capturedDecisionInference, trace decision.Trace, engineAsked bool, estimate int64, free func(provider string) bool) (usage *ai.Usage, tokens int64) {
 	tokens = captured.tokens()
-	llmObserved := len(captured.calls) > 0
+	llmCalls := len(captured.calls)
 	if captured.usage != nil {
 		u := *captured.usage
 		usage = &u
 	}
-	var estimated int64
+	silent := 0
 	for _, a := range trace.Attempts {
 		switch {
 		case a.Usage != nil:
-			if llmObserved && a.Provider == aicloud.ProviderLLMDecider {
+			if llmCalls > 0 && a.Provider == aicloud.ProviderLLMDecider {
 				continue // already counted from the metering provider
 			}
 			if usage == nil {
@@ -227,14 +296,43 @@ func engineSpend(captured *capturedDecisionInference, trace decision.Trace, engi
 			usage.InputTokens += int64(a.Usage.InputTokens)
 			usage.OutputTokens += int64(a.Usage.OutputTokens)
 			tokens += int64(a.Usage.InputTokens) + int64(a.Usage.OutputTokens)
-		case a.Provider == aicloud.ProviderJev && !llmObserved && billedAttempt(a.Outcome):
-			estimated += estimate
+		case billedAttempt(a.Outcome) && !free(a.Provider):
+			silent++
 		}
 	}
-	if usage == nil && estimated == 0 && engineAsked && !llmObserved {
+	estimated := int64(max(silent-llmCalls, 0)) * estimate
+	if usage == nil && estimated == 0 && engineAsked && llmCalls == 0 {
 		estimated = estimate
 	}
 	return usage, tokens + estimated
+}
+
+// freeProviders returns the test of whether a trace attempt's provider costs
+// nothing to run: the decision cache, and any deterministic provider of the chain
+// (a rule table declares itself with decision.DeterministicProvider).
+func freeProviders(c decision.Chain) func(string) bool {
+	free := map[string]bool{aicloud.DecisionCacheName: true}
+	for _, p := range c.Providers {
+		if dp, ok := p.(decision.DeterministicProvider); ok && dp.IsDeterministic() {
+			free[p.Name()] = true
+		}
+	}
+	return func(provider string) bool { return free[provider] }
+}
+
+// questionDigest identifies a question for Principal.Admit: a hex SHA-256 of the
+// product, the normalised text and the taxonomy. The same question gives the same
+// digest for every caller and every interaction ID.
+func questionDigest(req decision.Request) string {
+	taxonomy, _ := json.Marshal(req.Taxonomy)
+	h := sha256.New()
+	for _, part := range []string{req.Product, rules.Normalize(req.Text), string(taxonomy)} {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(part)))
+		h.Write(n[:])
+		h.Write([]byte(part))
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // httpRefusal answers a refused spend: 429 quota, or 503 when it could not be checked.

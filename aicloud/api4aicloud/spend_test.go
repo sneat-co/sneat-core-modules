@@ -40,6 +40,8 @@ type reservingStore struct {
 	reserves, settles     int
 	refusedReserves       int
 	peakGlobal            int64
+	// the smallest and largest reservation made
+	minReserved, maxReserved int64
 }
 
 func newReservingStore() *reservingStore { return &reservingStore{fakeUsageStore: newFakeUsageStore()} }
@@ -63,6 +65,10 @@ func (s *reservingStore) Reserve(_ context.Context, userID, product string, toke
 	}
 	s.used[k] += tokens
 	s.reserves++
+	if s.reserves == 1 || tokens < s.minReserved {
+		s.minReserved = tokens
+	}
+	s.maxReserved = max(s.maxReserved, tokens)
 	s.notePeak(userID, product)
 	return ai.Allowance{Unit: "tokens", Used: s.used[k], Limit: limit}, true, nil
 }
@@ -92,7 +98,7 @@ type discardTelemetry struct{}
 func (discardTelemetry) Publish(context.Context, telemetry.Event) error { return nil }
 
 // idResolver reads the principal's ID from the demo header; admit may be nil.
-func idResolver(product string, admit func(context.Context, string) error) PrincipalResolver {
+func idResolver(product string, admit func(context.Context, string, string) error) PrincipalResolver {
 	return PrincipalResolverFunc(func(r *http.Request) (Principal, bool, error) {
 		v := r.Header.Get(demoHeader)
 		if v == "" {
@@ -104,7 +110,7 @@ func idResolver(product string, admit func(context.Context, string) error) Princ
 
 // spendConfig is a demo configuration: one non-account chain, a global ceiling.
 func spendConfig(usage aicloud.UsageStore, chain decision.Chain, globalCap int64) Config {
-	return Config{
+	cfg := Config{
 		Telemetry:           discardTelemetry{},
 		Usage:               usage,
 		Limits:              aicloud.Limits{DefaultDailyTokens: testDailyTokens, PerProductDailyTokens: map[string]int64{"datatug-demo": 1_000_000}, PerProductGlobalDailyTokens: map[string]int64{"datatug-demo": globalCap}},
@@ -113,6 +119,10 @@ func spendConfig(usage aicloud.UsageStore, chain decision.Chain, globalCap int64
 		DecisionPrincipal:   idResolver("datatug-demo", nil),
 		NonAccountDecisions: map[string]decision.Chain{"datatug-demo": chain},
 	}
+	if len(chain.Providers) == 0 {
+		cfg.NonAccountDecisions = nil // a test that only needs the account side
+	}
+	return cfg
 }
 
 func narrowChain(ps ...decision.Provider) decision.Chain {
@@ -128,14 +138,19 @@ func post(h *Handler, id, text string) *httptest.ResponseRecorder {
 	return serve(h.Decision, decisionHTTPRequest(id, "datatug-demo", text))
 }
 
+// deterministicDecider declares itself exact logic (like rules.Provider): it
+// costs nothing, so a call it answers is not charged an estimate.
+type deterministicDecider struct{ fakeDecider }
+
+func (deterministicDecider) IsDeterministic() bool { return true }
+
 // ---- B1: a silent engine is charged an estimate; the real Jev client ----
 
 // aichatReportsDecidedUsage says whether the pinned strongo/aichat reports the
-// usage of a DECIDED Jev call on its trace (v0.7.0 does not: only an abstained
-// attempt carries it). Flip it to true when the pin is bumped to the release that
-// reports usage on every attempt, and the test below then asserts exact usage
-// instead of the estimate.
-const aichatReportsDecidedUsage = false
+// usage of a DECIDED Jev call on its trace: v0.7.0 does not (only an abstained
+// attempt carries it), v0.8.0 reports it on every attempt. With false the test
+// below asserts the estimate a silent engine is charged instead of exact usage.
+const aichatReportsDecidedUsage = true
 
 // realTypesafeAPI answers like TypeSafe's API: 420 tokens per call.
 type realTypesafeAPI struct{ calls atomic.Int32 }
@@ -227,13 +242,13 @@ func TestDecision_estimateIsConfigurable(t *testing.T) {
 	silent := usageDecider{name: aicloud.ProviderJev, d: clearAnswer(), ok: true, calls: new(atomic.Int32)}
 	usage := newReservingStore()
 	cfg := spendConfig(usage, narrowChain(silent), 100_000)
-	cfg.Limits.PerProductDecisionCallEstimate = map[string]int64{"datatug-demo": 250}
+	cfg.Limits.PerProductDecisionCallEstimate = map[string]int64{"datatug-demo": 2500}
 	h := NewHandler(cfg)
 	if rr := post(h, "demo-session-a", "q"); rr.Code != http.StatusOK {
 		t.Fatalf("status %d", rr.Code)
 	}
-	if got := usage.globalUsed("datatug-demo"); got != 250 {
-		t.Errorf("global = %d, want the configured 250", got)
+	if got := usage.globalUsed("datatug-demo"); got != 2500 {
+		t.Errorf("global = %d, want the configured 2500", got)
 	}
 }
 
@@ -272,7 +287,7 @@ func TestDecision_reservationIsSettledToTheRealUsage(t *testing.T) {
 	})
 	t.Run("a reservation for a call that never ran an engine is refunded in full", func(t *testing.T) {
 		usage := newReservingStore()
-		rules := fakeDecider{name: "rules", ok: true, d: clearAnswer()}
+		rules := deterministicDecider{fakeDecider{name: "rules", ok: true, d: clearAnswer()}}
 		h := NewHandler(spendConfig(usage, narrowChain(rules), 100_000))
 		if rr := post(h, "demo-session-a", "q"); rr.Code != http.StatusOK {
 			t.Fatal(rr.Body.String())
@@ -290,6 +305,7 @@ func TestDecision_aFailedSettlementKeepsTheReservationAndTripsTheBreaker(t *test
 	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
 	cfg := spendConfig(usage, narrowChain(jevWithUsage(new(atomic.Int32), 400, 20)), 100_000)
 	cfg.Now = func() time.Time { return now }
+	cfg.MeterFailureThreshold = 1
 	h := NewHandler(cfg)
 	if rr := post(h, "demo-session-a", "q"); rr.Code != http.StatusOK {
 		t.Fatalf("the call that hit the failure is answered: %d", rr.Code)
@@ -451,8 +467,12 @@ func TestDecision_cacheHitsAreServedWhenTheCeilingIsReached(t *testing.T) {
 func TestPrincipal_admitIsCalledOncePerCacheMiss(t *testing.T) {
 	withFirebase(t, "")
 	ctx, _ := sneatcoretesting.SetupMemoryDB(t)
-	var admitted []string
-	admit := func(_ context.Context, id string) error { admitted = append(admitted, id); return nil }
+	var admitted, questions []string
+	admit := func(_ context.Context, id, question string) error {
+		admitted = append(admitted, id)
+		questions = append(questions, question)
+		return nil
+	}
 	jev := &fakeJev{d: jevAnswer(), usage: &decision.Usage{InputTokens: 400, OutputTokens: 20}}
 	cfg := spendConfig(newReservingStore(), cachedChain(t, jev), 100_000)
 	cfg.DecisionPrincipal = idResolver("datatug-demo", admit)
@@ -479,14 +499,14 @@ func TestPrincipal_admitRefusals(t *testing.T) {
 	withFirebase(t, "")
 	tests := []struct {
 		name   string
-		admit  func(context.Context, string) error
+		admit  func(context.Context, string, string) error
 		status int
 		code   string
 	}{
-		{"limit reached", func(context.Context, string) error {
+		{"limit reached", func(context.Context, string, string) error {
 			return fmt.Errorf("session over its questions: %w", ErrPrincipalLimit)
 		}, http.StatusTooManyRequests, ai.ErrCodeQuota},
-		{"cannot be checked", func(context.Context, string) error { return errors.New("firestore down") }, http.StatusServiceUnavailable, ai.ErrCodeUpstream},
+		{"cannot be checked", func(context.Context, string, string) error { return errors.New("firestore down") }, http.StatusServiceUnavailable, ai.ErrCodeUpstream},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -507,8 +527,8 @@ func TestPrincipal_admitRefusals(t *testing.T) {
 				if rr.Code != tt.status || errorCodeOf(t, rr) != tt.code {
 					t.Fatalf("%s: status=%d: %s", shape, rr.Code, rr.Body.String())
 				}
-				if calls.Load() != 0 || jev.calls != 0 || usage.reserves != 0 {
-					t.Errorf("%s: a refused admission must not reach the engine or reserve spend", shape)
+				if calls.Load() != 0 || jev.calls != 0 || usage.globalUsed("datatug-demo") != 0 {
+					t.Errorf("%s: a refused admission must not reach the engine, and must release its reservation (global=%d)", shape, usage.globalUsed("datatug-demo"))
 				}
 			}
 		})
@@ -570,7 +590,7 @@ func TestPrincipal_aMeterWriteFailureOpensTheBreakerForACooldown(t *testing.T) {
 			now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
 			cfg := spendConfig(usage, chain, 100_000)
 			cfg.Now = func() time.Time { return now }
-			cfg.MeterFailureCooldown = time.Minute
+			cfg.MeterFailureThreshold, cfg.MeterFailureCooldown = 1, time.Minute
 			h := NewHandler(cfg)
 
 			if rr := post(h, "demo-session-a", "q1"); rr.Code != http.StatusOK {
@@ -620,24 +640,63 @@ func TestDecision_anAccountIsStillServedWhenTheMeterWriteFails(t *testing.T) {
 }
 
 func TestMeterBreaker(t *testing.T) {
-	var b meterBreaker
+	const threshold, window, cooldown = 3, time.Minute, 30 * time.Second
 	t0 := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
+	var b meterBreaker
 	if b.isOpen(t0) {
 		t.Fatal("starts closed")
 	}
-	b.trip(t0, time.Minute)
-	if !b.isOpen(t0.Add(59*time.Second)) || b.isOpen(t0.Add(time.Minute)) {
-		t.Error("open for exactly the cool-down")
+	// Fewer failures than the threshold leave it closed.
+	b.failure(t0, threshold, window, cooldown)
+	b.failure(t0.Add(time.Second), threshold, window, cooldown)
+	if b.isOpen(t0.Add(2 * time.Second)) {
+		t.Fatal("two failures are not three")
 	}
-	b.trip(t0, 10*time.Second) // a shorter trip never shortens an open breaker
-	if !b.isOpen(t0.Add(30 * time.Second)) {
-		t.Error("a later, shorter trip must not close it early")
+	// A success breaks the run: the next two failures do not open it either.
+	b.success()
+	b.failure(t0.Add(3*time.Second), threshold, window, cooldown)
+	b.failure(t0.Add(4*time.Second), threshold, window, cooldown)
+	if b.isOpen(t0.Add(5 * time.Second)) {
+		t.Fatal("a success resets the count")
+	}
+	// The third consecutive failure opens it for the cool-down, exactly.
+	b.failure(t0.Add(5*time.Second), threshold, window, cooldown)
+	if !b.isOpen(t0.Add(5*time.Second)) || !b.isOpen(t0.Add(34*time.Second)) || b.isOpen(t0.Add(35*time.Second)) {
+		t.Fatal("open for exactly the cool-down")
+	}
+	// After the cool-down the next call is a probe: a failure re-opens it at once
+	// (the failures are still consecutive), a success closes it.
+	probe := t0.Add(40 * time.Second)
+	b.failure(probe, threshold, window, cooldown)
+	if !b.isOpen(probe) {
+		t.Fatal("a failed probe re-opens it")
+	}
+	b.success()
+	if b.isOpen(probe) {
+		t.Fatal("a success closes it at once")
+	}
+	// Failures further apart than the window are not consecutive.
+	var c meterBreaker
+	c.failure(t0, threshold, window, cooldown)
+	c.failure(t0.Add(2*time.Minute), threshold, window, cooldown)
+	c.failure(t0.Add(4*time.Minute), threshold, window, cooldown)
+	if c.isOpen(t0.Add(4 * time.Minute)) {
+		t.Fatal("failures spread over minutes do not open it")
+	}
+	// A later, shorter cool-down never shortens an open breaker.
+	var d meterBreaker
+	for i := 0; i < 3; i++ {
+		d.failure(t0, threshold, window, time.Minute)
+	}
+	d.failure(t0, threshold, window, 10*time.Second)
+	if !d.isOpen(t0.Add(30 * time.Second)) {
+		t.Fatal("it must stay open for the longer cool-down")
 	}
 }
 
 func TestNewHandler_meterFailureCooldownDefault(t *testing.T) {
-	if h := NewHandler(Config{}); h.cfg.MeterFailureCooldown != 30*time.Second {
-		t.Errorf("default cool-down = %v", h.cfg.MeterFailureCooldown)
+	if h := NewHandler(Config{}); h.cfg.MeterFailureCooldown != 30*time.Second || h.cfg.MeterFailureThreshold != 3 || h.cfg.MeterFailureWindow != time.Minute {
+		t.Errorf("defaults = %d / %v / %v", h.cfg.MeterFailureThreshold, h.cfg.MeterFailureWindow, h.cfg.MeterFailureCooldown)
 	}
 	if h := NewHandler(Config{MeterFailureCooldown: time.Minute}); h.cfg.MeterFailureCooldown != time.Minute {
 		t.Errorf("cool-down = %v", h.cfg.MeterFailureCooldown)

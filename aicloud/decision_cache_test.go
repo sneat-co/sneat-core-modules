@@ -986,14 +986,20 @@ func TestCachingProvider_singleFlight(t *testing.T) {
 }
 
 type gatedEngine struct {
-	calls atomic.Int32
-	gate  chan struct{}
+	calls  atomic.Int32
+	gate   chan struct{}
+	custom bool // answer with d and ok instead of a clear calibrated decision
+	d      decision.Decision
+	ok     bool
 }
 
 func (g *gatedEngine) Name() string { return ProviderJev }
 func (g *gatedEngine) Decide(context.Context, decision.Request) (decision.Decision, bool, error) {
 	g.calls.Add(1)
 	<-g.gate
+	if g.custom {
+		return g.d, g.ok, nil
+	}
 	return jevDecision(), true, nil
 }
 
@@ -1013,7 +1019,7 @@ func TestCachingProvider_aWaiterIsServedTheLeadersAnswerOrAsksItself(t *testing.
 		f.d, f.ok = jevDecision(), true
 		r.cache.leave(key, f)
 		// Simulate the waiter: the flight is already finished with an answer.
-		f2 := &flight{done: make(chan struct{}), d: jevDecision(), ok: true}
+		f2 := &flight{done: make(chan struct{}), d: jevDecision(), ok: true, shared: true}
 		close(f2.done)
 		r.cache.mu.Lock()
 		r.cache.flights[key] = f2
@@ -1027,7 +1033,7 @@ func TestCachingProvider_aWaiterIsServedTheLeadersAnswerOrAsksItself(t *testing.
 	t.Run("leader failed: the waiter asks the engine itself", func(t *testing.T) {
 		r := newCacheRig(t, nil)
 		key, _ := r.cache.key(req)
-		f2 := &flight{done: make(chan struct{})} // ok == false
+		f2 := &flight{done: make(chan struct{})} // shared == false: the leader ended in an error
 		close(f2.done)
 		r.cache.mu.Lock()
 		r.cache.flights[key] = f2
@@ -1087,5 +1093,111 @@ func TestCachingProvider_storedScoresMustNameTheRequestsOptions(t *testing.T) {
 				t.Errorf("served from cache = %v, want %v (engine calls %d)", fromCache, tt.served, r.engine.calls)
 			}
 		})
+	}
+}
+
+// An answer that is not worth storing (uncertain, or an abstention) is still shared
+// with the requests already waiting on the same flight: it is not stored.
+func TestCachingProvider_nonStorableAnswersAreSharedWithWaitersButNotStored(t *testing.T) {
+	uncertain := jevDecision()
+	uncertain.Scores = map[string]float64{"Invoice.Total": 0.55, "Invoice.Tax": 0.45}
+	uncertain.Intent.Confidence = 0.55
+	for _, tc := range []struct {
+		name string
+		d    decision.Decision
+		ok   bool
+	}{{"uncertain", uncertain, true}, {"abstained", decision.Decision{}, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newCacheRig(t, nil)
+			gate := make(chan struct{})
+			eng := &gatedEngine{gate: gate, custom: true, d: tc.d, ok: tc.ok}
+			c, err := NewCachingProvider(DecisionCacheConfig{Inner: eng, Store: r.store, Engine: ProviderJev, Model: "jev-1.13.0", Products: []string{"datatug-demo"}, Now: r.clock.now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			const n = 100
+			var wg sync.WaitGroup
+			var answered atomic.Int32
+			for i := 0; i < n; i++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					d, ok, rep, err := c.DecideTraced(context.Background(), cacheRequest("the canonical demo question"))
+					if err == nil && ok == tc.ok && d.Module.Value == tc.d.Module.Value {
+						answered.Add(1)
+					}
+					if tc.ok == false && ok == false && len(rep.Attempts) == 1 && rep.Attempts[0].Outcome != decision.AttemptAbstained && rep.Engine == DecisionCacheName {
+						t.Errorf("a shared abstention reports as one: %+v", rep.Attempts)
+					}
+				}()
+			}
+			for eng.calls.Load() == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			time.Sleep(200 * time.Millisecond) // let the waiters join the flight
+			close(gate)
+			wg.Wait()
+			// A caller that arrives after the leader left asks again (nothing was
+			// stored), so the bound is the leader plus whoever missed the flight: far
+			// fewer than n, where without sharing it would be n.
+			if calls := eng.calls.Load(); calls > n/2 {
+				t.Errorf("engine calls = %d for %d identical cold requests that ended without a storable answer", calls, n)
+			}
+			if answered.Load() != n {
+				t.Errorf("answered %d of %d", answered.Load(), n)
+			}
+			if r.store.puts != 0 {
+				t.Errorf("a non-storable answer must not be stored (puts=%d)", r.store.puts)
+			}
+		})
+	}
+}
+
+func TestCachingProvider_sharedReportOfAnAbstention(t *testing.T) {
+	r := newCacheRig(t, nil)
+	rep := r.cache.sharedReport(cacheT0, false)
+	if rep.Engine != DecisionCacheName || len(rep.Attempts) != 1 || rep.Attempts[0].Outcome != decision.AttemptAbstained {
+		t.Errorf("report = %+v", rep)
+	}
+	if rep := r.cache.sharedReport(cacheT0, true); rep.Attempts[0].Outcome != decision.AttemptDecided {
+		t.Errorf("report = %+v", rep)
+	}
+}
+
+// One background write per key at a time: a burst of hits past TTL/2 on a hot entry
+// does not start a write per hit.
+func TestCachingProvider_oneInFlightHitRecordPerKey(t *testing.T) {
+	r := newCacheRig(t, nil)
+	var started atomic.Int32
+	release := make(chan struct{})
+	var wg sync.WaitGroup
+	r.cache.async = func(f func()) {
+		started.Add(1)
+		wg.Add(1)
+		go func() { defer wg.Done(); <-release; f() }()
+	}
+	req := cacheRequest("measure")
+	_, _, _ = r.cache.Decide(context.Background(), req)
+	r.clock.t = cacheT0.Add(20 * 24 * time.Hour)
+	for i := 0; i < 50; i++ {
+		if _, ok, _, err := r.cache.DecideTraced(context.Background(), req); !ok || err != nil {
+			t.Fatalf("hit %d: ok=%v err=%v", i, ok, err)
+		}
+	}
+	if started.Load() != 1 {
+		t.Errorf("background writes started = %d, want 1 for one key", started.Load())
+	}
+	close(release)
+	wg.Wait()
+	if r.store.touches != 1 {
+		t.Errorf("touches = %d", r.store.touches)
+	}
+	// Once it is done the key can be recorded again.
+	if !r.cache.beginTouch("k") || r.cache.beginTouch("k") {
+		t.Error("beginTouch claims a key once")
+	}
+	r.cache.endTouch("k")
+	if !r.cache.beginTouch("k") {
+		t.Error("a finished write releases the key")
 	}
 }

@@ -117,3 +117,43 @@ func TestLimits_DecisionCallEstimateFor(t *testing.T) {
 		t.Error("the default estimate must be non-zero")
 	}
 }
+
+func TestLimits_DecisionCallEstimateForRequest(t *testing.T) {
+	l := Limits{DecisionCallEstimateTokens: 1000}
+	tests := []struct {
+		bytes int
+		want  int64
+	}{
+		{0, 1000},                // the configured estimate is the floor
+		{400, 1000},              // 100 + 500 = 600 < 1000
+		{2_000, 1000},            // 500 + 500 = 1000
+		{2_001, 1001},            // rounded up: 501 + 500
+		{16 * 1024, 4096 + 500},  // a full 16 KB request
+		{64 * 1024, 16384 + 500}, // a 64 KB request reserves what it will cost
+		{-5, 1000},               // nonsense is the floor
+	}
+	for _, tt := range tests {
+		if got := l.DecisionCallEstimateForRequest("p", tt.bytes); got != tt.want {
+			t.Errorf("bytes=%d: got %d, want %d", tt.bytes, got, tt.want)
+		}
+	}
+	l.PerProductDecisionCallEstimate = map[string]int64{"big": 9000}
+	if got := l.DecisionCallEstimateForRequest("big", 100); got != 9000 {
+		t.Errorf("a per-product estimate is the floor too: %d", got)
+	}
+}
+
+func TestLimits_NonAccountRequestBytesFor(t *testing.T) {
+	l := Limits{NonAccountRequestBytes: 8192, PerProductNonAccountRequestBytes: map[string]int64{"demo": 4096, "zero": 0, "neg": -1}}
+	for product, want := range map[string]int64{"demo": 4096, "other": 8192, "zero": 8192, "neg": 8192} {
+		if got := l.NonAccountRequestBytesFor(product); got != want {
+			t.Errorf("%s: got %d, want %d", product, got, want)
+		}
+	}
+	if got := (Limits{}).NonAccountRequestBytesFor("p"); got != 16*1024 {
+		t.Errorf("default = %d", got)
+	}
+	if DefaultNonAccountRequestBytes != 16*1024 {
+		t.Error("the default maximum body for a non-account principal is 16 KB")
+	}
+}

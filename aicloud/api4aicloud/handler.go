@@ -8,6 +8,7 @@ package api4aicloud
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -99,11 +100,17 @@ type Config struct {
 	// PingInterval is how often an idle chat stream gets an SSE ": ping"
 	// comment. Defaults to 15s.
 	PingInterval time.Duration
-	// MeterFailureCooldown is how long decisions from non-account principals are
-	// refused (503) after a write to the usage store failed, so an outage of the
-	// store cannot turn into unmetered spending. Defaults to 30s. Accounts keep
-	// serving when a meter write fails, as before.
-	MeterFailureCooldown time.Duration
+	// MeterFailureThreshold is how many consecutive requests whose usage-store
+	// writes failed (each no further apart than MeterFailureWindow) open the meter
+	// breaker, which then refuses (503) the decisions of non-account principals that
+	// would spend, for MeterFailureCooldown, so an outage of the store cannot turn
+	// into unmetered spending while one contended write does not lock anonymous
+	// callers out. Cache hits cost nothing and are still served. A request whose
+	// writes all land closes the breaker. Defaults: 3, 1 minute, 30 seconds.
+	// Accounts keep serving when a meter write fails, as before.
+	MeterFailureThreshold int
+	MeterFailureWindow    time.Duration
+	MeterFailureCooldown  time.Duration
 	// MaxOutputTokens is the hard ceiling on ChatRequest.MaxTokens this
 	// service ever forwards upstream (still further capped by the caller's
 	// remaining allowance — see cappedMaxTokens). Defaults to
@@ -121,7 +128,13 @@ type Handler struct {
 }
 
 // NewHandler builds a Handler from cfg, applying defaults.
+//
+// It panics on a configuration Validate rejects: a wiring mistake that would leave
+// anonymous traffic unmetered must stop the host at startup, not serve.
 func NewHandler(cfg Config) *Handler {
+	if err := cfg.Validate(); err != nil {
+		panic(err)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -130,6 +143,12 @@ func NewHandler(cfg Config) *Handler {
 	}
 	if len(cfg.Products) == 0 {
 		cfg.Products = []string{"sneat", "datatug"}
+	}
+	if cfg.MeterFailureThreshold <= 0 {
+		cfg.MeterFailureThreshold = defaultMeterFailureThreshold
+	}
+	if cfg.MeterFailureWindow <= 0 {
+		cfg.MeterFailureWindow = defaultMeterFailureWindow
 	}
 	if cfg.MeterFailureCooldown <= 0 {
 		cfg.MeterFailureCooldown = defaultMeterFailureCooldown
@@ -142,6 +161,24 @@ func NewHandler(cfg Config) *Handler {
 		products[p] = true
 	}
 	return &Handler{cfg: cfg, products: products}
+}
+
+// Validate reports a configuration that cannot be served safely. A chain for
+// non-account callers must be a single provider (the decision cache around the
+// engine strategy, or the engine alone) and must stop at an exhausted allowance or
+// budget (the zero decision.StopPolicy): a second provider beside the cache would
+// run unreserved, and a chain that falls through a refusal would hand an anonymous
+// call to it.
+func (c Config) Validate() error {
+	for product, chain := range c.NonAccountDecisions {
+		switch {
+		case len(chain.Providers) != 1:
+			return fmt.Errorf("api4aicloud: the non-account decision chain for product %q must have exactly one provider, has %d", product, len(chain.Providers))
+		case chain.StopOnQuota == decision.FallThrough:
+			return fmt.Errorf("api4aicloud: the non-account decision chain for product %q must stop at an exhausted allowance or budget (StopOnQuota)", product)
+		}
+	}
+	return nil
 }
 
 // RegisterHttpRoutes registers the three cloudproto endpoints under /v0/ai/.

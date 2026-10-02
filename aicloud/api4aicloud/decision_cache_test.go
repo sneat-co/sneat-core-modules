@@ -227,6 +227,10 @@ func TestEngineSpend(t *testing.T) {
 		{"Jev reporting usage", &capturedDecisionInference{}, []decision.Attempt{jevUsed}, true, 420, &ai.Usage{InputTokens: 400, OutputTokens: 20}},
 		{"a hedged call: an observed LLM and a reporting Jev are both metered", llm(), []decision.Attempt{jevUsed, {Provider: "llm-decider", Outcome: decision.AttemptDecided}}, true, 450, &ai.Usage{InputTokens: 410, OutputTokens: 40}},
 		{"an llm-decider attempt that carries usage is not counted twice", llm(), []decision.Attempt{{Provider: "llm-decider", Outcome: decision.AttemptDecided, Usage: &decision.Usage{InputTokens: 10, OutputTokens: 20}}}, false, 30, &ai.Usage{InputTokens: 10, OutputTokens: 20}},
+		{"the cache's own attempt is free", &capturedDecisionInference{}, []decision.Attempt{{Provider: "decision-cache", Outcome: decision.AttemptDecided}}, false, 0, nil},
+		{"a silent engine is charged whatever it is called: typesafe", &capturedDecisionInference{}, []decision.Attempt{{Provider: "typesafe", Outcome: decision.AttemptDecided}}, true, est, nil},
+		{"a silent engine is charged whatever it is called: jev-eu", &capturedDecisionInference{}, []decision.Attempt{{Provider: "jev-eu", Outcome: decision.AttemptAbstained}}, true, est, nil},
+		{"two silent engines, one of them the observed LLM call: one estimate", llm(), []decision.Attempt{{Provider: "emulator", Outcome: decision.AttemptDecided}, {Provider: "typesafe", Outcome: decision.AttemptCancelled}}, true, 30 + est, &ai.Usage{InputTokens: 10, OutputTokens: 20}},
 		{"a silent Jev that decided is charged the estimate", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptDecided)}, true, est, nil},
 		{"a silent Jev that abstained", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptAbstained)}, true, est, nil},
 		{"a silent Jev that failed", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptError)}, true, est, nil},
@@ -234,7 +238,7 @@ func TestEngineSpend(t *testing.T) {
 		{"a silent hedge loser that was cancelled", &capturedDecisionInference{}, []decision.Attempt{jevUsed, jevSilent(decision.AttemptCancelled)}, true, 420 + est, &ai.Usage{InputTokens: 400, OutputTokens: 20}},
 		{"a Jev that was never called costs nothing", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptUnavailable)}, false, 0, nil},
 		{"a Jev refused by its budget costs nothing", &capturedDecisionInference{}, []decision.Attempt{jevSilent(decision.AttemptBudget)}, false, 0, nil},
-		{"a silent Jev beside an observed LLM is not guessed at", llm(), []decision.Attempt{jevSilent(decision.AttemptAbstained)}, true, 30, &ai.Usage{InputTokens: 10, OutputTokens: 20}},
+		{"a silent attempt that is the observed LLM call is not charged twice", llm(), []decision.Attempt{jevSilent(decision.AttemptAbstained)}, true, 30, &ai.Usage{InputTokens: 10, OutputTokens: 20}},
 		{"an engine was asked for but no attempt names it", &capturedDecisionInference{}, nil, true, est, nil},
 		{"an engine was asked for, an LLM was observed", llm(), nil, true, 30, &ai.Usage{InputTokens: 10, OutputTokens: 20}},
 		{"an engine was asked for and a reporting engine ran", &capturedDecisionInference{}, []decision.Attempt{{Provider: "other", Outcome: decision.AttemptDecided, Usage: &decision.Usage{InputTokens: 5}}}, true, 5, &ai.Usage{InputTokens: 5}},
@@ -242,7 +246,7 @@ func TestEngineSpend(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			before := tt.captured.usage
-			usage, tokens := engineSpend(tt.captured, decision.Trace{Attempts: tt.attempts}, tt.asked, est)
+			usage, tokens := engineSpend(tt.captured, decision.Trace{Attempts: tt.attempts}, tt.asked, est, func(p string) bool { return p == "rules" || p == aicloud.DecisionCacheName })
 			if tokens != tt.wantTokens {
 				t.Errorf("tokens = %d, want %d", tokens, tt.wantTokens)
 			}
