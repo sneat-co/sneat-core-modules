@@ -29,7 +29,7 @@ require (
 	github.com/sneat-co/sneat-go-core v0.71.3
 	github.com/sneat-co/sneat-translations v0.10.11
 	github.com/stretchr/testify v1.12.1
-	github.com/strongo/aichat v0.4.0
+	github.com/strongo/aichat v0.7.0
 	github.com/strongo/delaying v0.2.8
 	github.com/strongo/i18n v0.8.23
 	github.com/strongo/logus v0.4.6
@@ -82,6 +82,7 @@ require (
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
 	github.com/strongo/analytics v0.2.10 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
+	github.com/tuigoff/tuigoff v0.4.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/detectors/gcp v1.44.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.68.0 // indirect
