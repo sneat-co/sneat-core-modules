@@ -44,6 +44,169 @@ chain-wide abstention is `DecisionResponse{Decided: false}` with the error
 logged, **never** an HTTP 500 — decisions are optional, and callers fall
 back to their own main-LLM path.
 
+### Non-account callers, per-product chains, global cap and trace
+
+All of this is **dark until configured**: with `Config.DecisionPrincipal`,
+`ProductDecisions`, `NonAccountDecisions` and `Limits.PerProductGlobalDailyTokens`
+unset, `POST /v0/ai/decision` behaves exactly as before (Firebase only, one chain).
+
+- **`Config.DecisionPrincipal`** (`api4aicloud.PrincipalResolver`) lets the host serve
+  a caller that is not an account (an anonymous demo visitor) from its own
+  credentials, before the Firebase path. It returns a `Principal{ID, Product}`; the
+  handler builds the user context with `facade.NewContextWithUserID`, so the
+  allowance, rate limiter and telemetry work on the principal ID as on a user ID. A
+  request without the resolver's credentials falls through to Firebase; a resolver
+  error is a 401 and Firebase is not tried. A principal is **pinned to its product**
+  (any other, or none, is a 403) and reaches **only** `/v0/ai/decision`: `/v0/ai/chat`,
+  `/usage` and `/interactions` stay Firebase-only and answer it 401.
+- **Which engines serve whom.** `Config.Decisions` serves accounts; `ProductDecisions`
+  overrides it per product for accounts; `NonAccountDecisions` maps a product to the
+  chain for a principal pinned to it. A principal whose product has no entry is
+  refused and never falls back to the account chain, so the founder's rule (anonymous
+  visitors get Jev only, no paid LLM backup; signed-in users keep the backup under
+  their own allowance) is a configuration, not a convention:
+  `Decisions` = `cache(hedged(jev, llm-decider))`, `NonAccountDecisions["datatug-demo"]`
+  = `cache(single(jev))`.
+- **`Limits.PerProductGlobalDailyTokens`** caps what all callers of a product consume
+  together per UTC day, in addition to the per-caller allowance. It is counted in a
+  reserved allowance document (`aicloud.GlobalAllowanceUserID`, `_all`); a caller whose
+  ID is `_all` is refused.
+  - **Reserved before the call, settled after.** The handler reserves an estimate
+    against the global document atomically (`aicloud.ReservingUsageStore.Reserve`,
+    one backend transaction in `facade4aicloud.Store`: add only if
+    `used + estimate <= cap`), runs the engine, then settles to the real usage
+    (`Settle`: refund or top-up). The estimate is
+    `Limits.DecisionCallEstimateForRequest`: the larger of the configured
+    per-call estimate (default 1000 tokens, per product overridable) and what the request
+    itself would cost, `ceil(request bytes / 4) + 500`, so a large request cannot reserve
+    a flat 1000. A non-account principal's request body is also bounded
+    (`Limits.NonAccountRequestBytesFor`, default 16 KB, per product overridable): larger
+    is a 413 before anything is spent. The global counter never exceeds the cap while
+    calls cost no more than their estimate, and exceeds it by at most the top-ups of calls
+    in flight otherwise. Measured (`TestDecision_globalCapUnderConcurrentLargeRequests`:
+    500 concurrent ~15 KB requests, cap 100,000, reservation about 4,230 tokens): overshoot
+    0 when calls cost 3,830; 86,120 (bound: 23 in flight x 4,230 top-up = 97,313) when
+    calls cost twice their estimate. A store that cannot reserve falls back to
+    check-then-meter, whose overshoot is not bounded.
+  - **Write rate and what is unproven.** An engine call writes the `_all` document once
+    to reserve and once to settle (only when the real usage differs from the reservation,
+    which is the normal case: two writes per engine-served miss), plus one per-caller
+    write; cache hits write nothing there. Firestore sustains roughly one write per second
+    to a single document, so expect the `_all` document to be the contention point above
+    about one engine-served miss per second; if that bites, shard the counter. Not proven
+    without Firestore: that it serialises two transactions on one document, and its abort
+    and retry rate under that contention; the check-and-add logic is tested against a
+    transactional seam and the in-memory database, which is not concurrency-faithful.
+  - **A silent engine cannot bypass a cap, whatever it is called.** Usage reported on a
+    trace attempt is metered (the real Jev reports it on every attempt since aichat
+    v0.8.0), added to an LLM inference observed through the metering provider so a hedged
+    call that used both meters both. Any attempt that was made and reports no usage (a
+    cancelled hedge or race loser, a call that timed out, an engine that reports nothing) is
+    charged the estimate, against the caller's allowance and the global ceiling; the
+    exceptions are the cache's own attempt and a deterministic provider of the chain
+    (`decision.DeterministicProvider`), which cost nothing, and each observed LLM
+    inference, which accounts for one unreported attempt (it is that call). A provider that
+    reserved spend and left no trace is charged one estimate.
+  - **Fail closed for non-account callers.** With no `Config.Usage` a principal is
+    refused (503). After `Config.MeterFailureThreshold` (default 3) consecutive requests
+    whose usage-store writes failed, each within `MeterFailureWindow` (1 minute) of the
+    last, decisions from principals that would spend are refused (503) for
+    `MeterFailureCooldown` (30s, injected clock, in-process like the rate limiter); one
+    transient failure does not lock anyone out, cache hits (which cost nothing) are still
+    served while it is open, the first call after the cool-down is a probe that re-opens
+    it if it fails, and a request whose writes all land closes it. Accounts keep today's
+    behaviour: a failed meter write is logged and the answer served. An unreadable
+    counter is a 503. A chain for non-account callers (`Config.NonAccountDecisions`) must
+    be a single provider that stops at an exhausted allowance or budget
+    (`Config.Validate`, enforced by `NewHandler`), because a second provider beside the
+    cache would run unreserved.
+  - **Cache hits are free.** A chain with a `decision-cache` (it implements
+    `aicloud.SpendReserving`) reserves at the engine, on a miss only, so a hit is served
+    even when the ceiling is reached and a miss at the ceiling is a 429 that never reaches
+    the engine. A chain without one is reserved before it runs.
+  - **Principal IDs.** An ID is `[A-Za-z0-9_-]`, at most 128 characters, never `_all` in
+    any case; a principal's product has no `_`. An allowance document is named
+    `<product>_<user>_<day>`, so with no `_` in the product the first `_` splits product
+    from user and a principal's document cannot be another product's (account document
+    names are unchanged). A global ceiling on a product whose name has a `_` is refused
+    (503): its `_all` document name could collide with an account of another product.
+- **`Principal.Admit(ctx, interactionID, question)`** (optional) is called once per
+  request, after validation and after the ceiling admitted it (so at the ceiling no
+  session is charged for a call that cannot run; a reservation is released if Admit
+  refuses), and before the engine runs (not for a cache hit or a request served from an
+  identical one already in flight). A host that charges per interaction (a demo session's
+  question budget) does it here. The interaction ID is supplied by the client, so it can
+  be reused for any number of different questions: an authoriser must not let one ID stand
+  for unlimited distinct questions. `question` is a hex SHA-256 of the product, the
+  normalised question text and the taxonomy, the same for every caller asking the same
+  question, so the authoriser can charge per distinct question. An error wrapping
+  `ErrPrincipalLimit` is a 429 quota, any other error a 503. Unset is a no-op. The origin
+  and content-length checks run before the resolver.
+- **`decided` follows the verdict**: `Decided` is the chain's `ok` **and**
+  `Decision.Actionable()`, so a chain with `KeepNonSelected` that returns a decision the
+  policy refused reports `decided: false` (the verdict still reaches the client in
+  `trace.outcome`, and the decision itself is not returned).
+- **Response `trace`** (additive): `decidedBy`, `engine`, `strategy`, `fallbackFired`,
+  `hedgeFired`, `calibrated`, `provenance`, `outcome` (the selection policy's verdict:
+  selected, uncertain, none, unscored...), `cacheHit`, `stoppedBy` and `attempts`
+  (provider, outcome, latency, usage; an engine's error text is not included).
+- **Telemetry** `detection` events (`telemetry.DetectionPayload`) gain
+  `candidates_before`, `candidates_after` and `cache_hit`.
+
+### Decision cache (`decision-cache`)
+
+`aicloud.CachingProvider` (`NewCachingProvider`) is a decorator over the engine
+strategy, not a chain provider: a chain provider never sees the next provider's
+answer, so it could not fill itself. Wire it as
+`decision.Chain{Providers: {cache(hedged(jev, llm-decider))}}`. It is **dark until
+wired**: nothing in this module builds one.
+
+- **Key**: SHA-256 of product, a digest of the taxonomy, the engine and its model
+  version, the normalised text (`rules.Normalize`), and digests of `state`, `recent`
+  and `context`. `context` is in the key because the engine reads it; request time,
+  time zone, interaction id and client context are not. `DecisionCacheConfig.Model` is
+  **required** (pin a version, `jev-1.13.0`, not an alias that moves). Normalisation
+  lower-cases and collapses whitespace, as the request-alias layer does by design: two
+  questions that differ only in case or spacing share an answer.
+- **Opt-in per product**: `DecisionCacheConfig.Products` is **required**. A stored entry
+  holds the taxonomy option ids the decision picked and scored (the `scores` keys,
+  module and intent), and the taxonomy is supplied by the caller, so an id can be a
+  caller's own name (a table or field of a private schema). Enable the cache only for
+  products whose taxonomy is public or shared, such as the public demo project.
+- **TTL**: 30 days since the last hit, capped at 90 days from when the entry was stored
+  (`DefaultDecisionCacheMaxAge`; a sliding TTL alone would keep a popular answer, and
+  the model that produced it, alive forever). A hit is recorded in the background, and
+  only when it extends the expiry by at least `RefreshGain` (default TTL/2), so a hit
+  does not wait for a write and a hot entry is not rewritten on every hit; the hit
+  count therefore counts refreshes. Entries live in the top-level Firestore collection
+  `aiCloudDecisionCache` (`facade4aicloud.DecisionCacheStore`); enable a Firestore TTL
+  policy on its `expiresAt` field. The sweep is lazy, so the reader also checks
+  `expiresAt` and the maximum age.
+- **Single-flight**: concurrent identical requests in one process ask the engine once;
+  those already waiting are served its answer (a hit report, no reservation, no `Admit`),
+  including an uncertain answer or an abstention, which is shared for that flight only and
+  never stored. An error is not shared: each waiter asks again. A background hit write is
+  de-duplicated per key (one in flight).
+- **A stored answer is validated on read**: besides the re-judging, every `scores` key
+  must name an option of the request's taxonomy (or the engine's `other`); a document
+  with an unknown key is a miss.
+- **Stores no question text.** Only a *calibrated* decision the selection policy
+  *selected* is stored, after `decision.Validate`. A decision that carries slots or a
+  reference expression (the visitor's own words) is not stored, nor is a self-reported
+  (LLM-decider) or deterministic answer.
+- **A hit is re-judged, never trusted.** aichat v0.7.0 makes a decoded or stored
+  decision non-actionable; the cache runs `decision.Chain.Rejudge` on every hit under
+  its own policy and the request's taxonomy. A stored decision the policy no longer
+  accepts is a miss.
+- A store error is logged and treated as a miss: the cache never fails a decision.
+- It forwards the wrapped provider's `DecisionTimeout()` and, on a miss, its report
+  (so the trace lists the engines that ran). On a hit the report names
+  `decision-cache`, the response has `model: "decision-cache"` and no usage.
+
+Telemetry names the detection method of each trace attempt explicitly: `jev`,
+`llm-decider` and `decision-cache` map to themselves, anything else is `unknown`
+(`api4aicloud.detectionMethod`); there is no substring matching.
+
 ## Tool calling, reasoning and provider state
 
 `ai.ChatRequest.Tools`/`ToolChoice`/`Reasoning` and

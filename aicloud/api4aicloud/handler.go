@@ -8,6 +8,7 @@ package api4aicloud
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -58,8 +59,25 @@ type Config struct {
 	// LLM streams chat completions (typically an *aicloud.Router).
 	LLM ai.LLMProvider
 	// Decisions is the ordered chain of decision providers; the first that
-	// decides wins (see decision.Chain).
+	// decides wins (see decision.Chain). It serves account callers.
 	Decisions decision.Chain
+	// ProductDecisions overrides Decisions for account callers of the named
+	// products (for example a product whose chain wraps a paid backup engine).
+	// Optional.
+	ProductDecisions map[string]decision.Chain
+	// DecisionPrincipal, when set, lets POST /v0/ai/decision serve a caller that
+	// is not an account (an anonymous demo visitor) from its own credentials,
+	// before the Firebase path is tried. Unset, nothing changes: the endpoint is
+	// Firebase-only. A principal reaches only the decision endpoint, only for its
+	// own product, and only through NonAccountDecisions.
+	DecisionPrincipal PrincipalResolver
+	// NonAccountDecisions maps a product to the chain that serves a non-account
+	// principal pinned to it. A principal whose product has no entry here is
+	// refused: it never falls back to Decisions or ProductDecisions. This is the
+	// one place that says what an anonymous caller may be served by, so a chain
+	// that includes a paid backup engine (the LLM decider) cannot reach anonymous
+	// traffic by omission: give the product an entry with Jev alone.
+	NonAccountDecisions map[string]decision.Chain
 	// Usage reads and records the caller's daily token allowance.
 	Usage aicloud.UsageStore
 	// Limits is the free daily token allowance policy.
@@ -82,6 +100,17 @@ type Config struct {
 	// PingInterval is how often an idle chat stream gets an SSE ": ping"
 	// comment. Defaults to 15s.
 	PingInterval time.Duration
+	// MeterFailureThreshold is how many consecutive requests whose usage-store
+	// writes failed (each no further apart than MeterFailureWindow) open the meter
+	// breaker, which then refuses (503) the decisions of non-account principals that
+	// would spend, for MeterFailureCooldown, so an outage of the store cannot turn
+	// into unmetered spending while one contended write does not lock anonymous
+	// callers out. Cache hits cost nothing and are still served. A request whose
+	// writes all land closes the breaker. Defaults: 3, 1 minute, 30 seconds.
+	// Accounts keep serving when a meter write fails, as before.
+	MeterFailureThreshold int
+	MeterFailureWindow    time.Duration
+	MeterFailureCooldown  time.Duration
 	// MaxOutputTokens is the hard ceiling on ChatRequest.MaxTokens this
 	// service ever forwards upstream (still further capped by the caller's
 	// remaining allowance — see cappedMaxTokens). Defaults to
@@ -95,10 +124,17 @@ type Config struct {
 type Handler struct {
 	cfg      Config
 	products map[string]bool
+	breaker  meterBreaker
 }
 
 // NewHandler builds a Handler from cfg, applying defaults.
+//
+// It panics on a configuration Validate rejects: a wiring mistake that would leave
+// anonymous traffic unmetered must stop the host at startup, not serve.
 func NewHandler(cfg Config) *Handler {
+	if err := cfg.Validate(); err != nil {
+		panic(err)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -108,6 +144,15 @@ func NewHandler(cfg Config) *Handler {
 	if len(cfg.Products) == 0 {
 		cfg.Products = []string{"sneat", "datatug"}
 	}
+	if cfg.MeterFailureThreshold <= 0 {
+		cfg.MeterFailureThreshold = defaultMeterFailureThreshold
+	}
+	if cfg.MeterFailureWindow <= 0 {
+		cfg.MeterFailureWindow = defaultMeterFailureWindow
+	}
+	if cfg.MeterFailureCooldown <= 0 {
+		cfg.MeterFailureCooldown = defaultMeterFailureCooldown
+	}
 	if cfg.MaxOutputTokens <= 0 {
 		cfg.MaxOutputTokens = defaultMaxOutputTokens
 	}
@@ -116,6 +161,24 @@ func NewHandler(cfg Config) *Handler {
 		products[p] = true
 	}
 	return &Handler{cfg: cfg, products: products}
+}
+
+// Validate reports a configuration that cannot be served safely. A chain for
+// non-account callers must be a single provider (the decision cache around the
+// engine strategy, or the engine alone) and must stop at an exhausted allowance or
+// budget (the zero decision.StopPolicy): a second provider beside the cache would
+// run unreserved, and a chain that falls through a refusal would hand an anonymous
+// call to it.
+func (c Config) Validate() error {
+	for product, chain := range c.NonAccountDecisions {
+		switch {
+		case len(chain.Providers) != 1:
+			return fmt.Errorf("api4aicloud: the non-account decision chain for product %q must have exactly one provider, has %d", product, len(chain.Providers))
+		case chain.StopOnQuota == decision.FallThrough:
+			return fmt.Errorf("api4aicloud: the non-account decision chain for product %q must stop at an exhausted allowance or budget (StopOnQuota)", product)
+		}
+	}
+	return nil
 }
 
 // RegisterHttpRoutes registers the three cloudproto endpoints under /v0/ai/.
