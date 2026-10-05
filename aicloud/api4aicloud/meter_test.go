@@ -104,7 +104,7 @@ func TestMeter_liveUUIDRefusesReboundPayerAndRevokedMembership(t *testing.T) {
 	r.resolver.mu.Unlock()
 	rr := r.chat(call{text: "q", id: idOne, account: "team-1"})
 	ref := r.refusal(rr, http.StatusConflict)
-	if ref.Error.Code != aicloud.ReasonQuestionContextChanged || !strings.Contains(ref.Error.Message, "fresh ID") || strings.Contains(rr.Body.String(), "\"limit\"") {
+	if ref.Error.Code != aicloud.ReasonQuestionContextChanged || !strings.Contains(ref.Error.Message, "fresh UUID") || strings.Contains(rr.Body.String(), "\"limit\"") {
 		t.Fatalf("changed payer refusal = %s", rr.Body.String())
 	}
 	if r.modelCalls() != 1 || r.used("acct-pro") != 1 {
@@ -126,6 +126,82 @@ func TestMeter_liveUUIDRefusesReboundPayerAndRevokedMembership(t *testing.T) {
 	}
 	if c, _ := r.readCount("team-1", "2026-10"); c.Used != 1 {
 		t.Fatalf("Team count changed: %+v", c)
+	}
+}
+
+func TestMeter_liveUUIDContextChangePrecedesModelClassRefusal(t *testing.T) {
+	r := newMeterRig(t, nil)
+	r.answer(r.chat(call{text: "q", id: idOne}))
+	r.resolver.mu.Lock()
+	r.resolver.def = aicloud.Payer{
+		AccountID: "team-1", Kind: "organisation", Plan: "team", MonthlyLimit: 7,
+		Models: []string{"m-dear"}, Trusted: true,
+	}
+	r.resolver.mu.Unlock()
+	rr := r.chat(call{text: "q", id: idOne, account: "team-1"})
+	ref := r.refusal(rr, http.StatusConflict)
+	if ref.Error.Code != aicloud.ReasonQuestionContextChanged || strings.Contains(rr.Body.String(), `"limit"`) {
+		t.Fatalf("changed payer must precede model_class: %s", rr.Body.String())
+	}
+	if r.modelCalls() != 1 || r.used("acct-pro") != 1 {
+		t.Fatal("changed payer reached the model or changed the original count")
+	}
+	if _, found := r.readCount("team-1", "2026-10"); found {
+		t.Fatal("changed payer got a count")
+	}
+}
+
+func TestMeter_legacyDigestPayerChangeHasAnActionable409(t *testing.T) {
+	r := newMeterRig(t, nil)
+	r.answer(r.chat(call{text: "same message"}))
+	r.resolver.mu.Lock()
+	r.resolver.def = aicloud.Payer{
+		AccountID: "team-1", Kind: "organisation", Plan: "team", MonthlyLimit: 7,
+		Models: []string{"m-fast"}, Trusted: true,
+	}
+	r.resolver.mu.Unlock()
+	rr := r.chat(call{text: "same message", account: "team-1"})
+	ref := r.refusal(rr, http.StatusConflict)
+	message := ref.Error.Message
+	for _, action := range []string{"fresh UUID", "own AI key", "new message", "wait"} {
+		if !strings.Contains(message, action) {
+			t.Fatalf("legacy recovery missing %q: %s", action, message)
+		}
+	}
+	if strings.Contains(rr.Body.String(), `"limit"`) || r.modelCalls() != 1 || r.used("acct-pro") != 1 {
+		t.Fatalf("legacy changed payer refusal changed state: %s", rr.Body.String())
+	}
+	if _, found := r.readCount("team-1", "2026-10"); found {
+		t.Fatal("changed payer got a count")
+	}
+	r.answer(r.chat(call{text: "genuinely new message", account: "team-1"}))
+	if r.modelCalls() != 2 || r.used("team-1") != 1 {
+		t.Fatal("a new legacy digest did not start a counted question")
+	}
+}
+
+func TestMeter_unreadableLiveContextFailsClosedBeforeModel(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) {
+		r.store = &scriptedStore{contextChanged: func(context.Context, aicloud.AdmitRequest) (bool, error) {
+			return false, errors.New("question history unreadable")
+		}}
+	})
+	rr := r.chat(call{text: "q", id: idOne})
+	if rr.Code != http.StatusServiceUnavailable || r.modelCalls() != 0 || r.used("acct-pro") != 0 {
+		t.Fatalf("unreadable live context = %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestMeter_transactionalContextCheckCatchesAConcurrentRebind(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) {
+		r.store = &scriptedStore{admit: func(context.Context, aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
+			return aicloud.AdmitResult{Refusal: aicloud.ReasonQuestionContextChanged}, nil
+		}}
+	})
+	rr := r.chat(call{text: "q", id: idOne})
+	ref := r.refusal(rr, http.StatusConflict)
+	if ref.Error.Code != aicloud.ReasonQuestionContextChanged || strings.Contains(rr.Body.String(), `"limit"`) || r.modelCalls() != 0 {
+		t.Fatalf("racing payer binding = %s", rr.Body.String())
 	}
 }
 

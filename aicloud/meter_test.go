@@ -122,6 +122,10 @@ func TestMeter_Validate(t *testing.T) {
 
 type nopQuestionStore struct{}
 
+func (nopQuestionStore) ContextChanged(context.Context, AdmitRequest) (bool, error) {
+	return false, nil
+}
+
 func (nopQuestionStore) Admit(context.Context, AdmitRequest) (AdmitResult, error) {
 	return AdmitResult{}, nil
 }

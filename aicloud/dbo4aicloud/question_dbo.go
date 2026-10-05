@@ -81,6 +81,24 @@ type CounterSegment struct {
 	ID         string `json:"id" firestore:"id"`
 }
 
+// AdmissionIntent is the immutable admission policy for one attempted model
+// call. A stable call ID cannot be replayed with a different kind, model weight,
+// ceiling, or call bound while keeping its original counter charge.
+type AdmissionIntent struct {
+	Kind             string    `json:"kind" firestore:"kind"`
+	Weight           int64     `json:"weight" firestore:"weight"`
+	Limit            int64     `json:"limit" firestore:"limit"`
+	DailyLimit       int64     `json:"dailyLimit" firestore:"dailyLimit"`
+	Free             bool      `json:"free" firestore:"free"`
+	FreeFirstMonth   int64     `json:"freeFirstMonth" firestore:"freeFirstMonth"`
+	FreeLaterMonths  int64     `json:"freeLaterMonths" firestore:"freeLaterMonths"`
+	MaxChatCalls     int       `json:"maxChatCalls" firestore:"maxChatCalls"`
+	MaxDecisionCalls int       `json:"maxDecisionCalls" firestore:"maxDecisionCalls"`
+	WindowNanos      int64     `json:"windowNanos" firestore:"windowNanos"`
+	Enforce          bool      `json:"enforce" firestore:"enforce"`
+	ResetsAt         time.Time `json:"resetsAt" firestore:"resetsAt"`
+}
+
 // QuestionCallDbo retains admission state after its question key starts a new
 // generation. A future money guard can fill MoneyCounters at admission; settlement
 // must use these recorded paths and the recorded period, never the wall clock.
@@ -98,6 +116,7 @@ type QuestionCallDbo struct {
 	CountCounter      []CounterSegment   `json:"countCounter" firestore:"countCounter"`
 	DayCounter        []CounterSegment   `json:"dayCounter" firestore:"dayCounter"`
 	MoneyCounters     [][]CounterSegment `json:"moneyCounters,omitempty" firestore:"moneyCounters,omitempty"`
+	Intent            AdmissionIntent    `json:"intent" firestore:"intent"`
 	WeightAdded       int64              `json:"weightAdded" firestore:"weightAdded"`
 	QuestionAdded     bool               `json:"questionAdded" firestore:"questionAdded"`
 	HasLaterCall      bool               `json:"hasLaterCall,omitempty" firestore:"hasLaterCall,omitempty"`
@@ -109,7 +128,7 @@ func (v *QuestionCallDbo) Validate() error {
 	case v.V != CallVersion, v.CallID == "", v.GenerationID == "", v.Generation < 1, v.QuestionID == "",
 		v.Product == "", v.UserID == "", v.AccountID == "", v.AdmissionPeriodID == "",
 		v.AdmittedAt.IsZero(), len(v.CountCounter) == 0, len(v.DayCounter) == 0,
-		v.WeightAdded < 0:
+		v.WeightAdded < 0, v.Intent.Kind == "", v.Intent.Weight < 1, v.Intent.ResetsAt.IsZero():
 		return validation.NewErrBadRecordFieldValue("questionCall", "invalid admission")
 	}
 	for _, path := range append([][]CounterSegment{v.CountCounter, v.DayCounter}, v.MoneyCounters...) {

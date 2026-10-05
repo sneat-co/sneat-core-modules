@@ -462,6 +462,10 @@ type QuestionCount struct {
 // QuestionStore counts a question once at its first admitted call, at the heaviest
 // weight among its admitted calls. See facade4aicloud.QuestionStore for the data store.
 type QuestionStore interface {
+	// ContextChanged reports whether a live generation under this key is bound to
+	// another payer or product. It reads no counters and writes nothing. Admit
+	// checks the binding again in its transaction to cover concurrent admissions.
+	ContextChanged(ctx context.Context, req AdmitRequest) (bool, error)
 	// Admit admits one model call, in one transaction: if the call is the first of its
 	// question it counts the question against the account and the person's day, unless a
 	// limit refuses it, and records the month of the person's first admitted question if

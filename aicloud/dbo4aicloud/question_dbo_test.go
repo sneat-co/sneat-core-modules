@@ -50,6 +50,7 @@ func TestQuestionCallDbo_ValidateAdmissionReference(t *testing.T) {
 		AdmissionPeriodID: "2026-10", AdmittedAt: time.Date(2026, 10, 31, 23, 59, 0, 0, time.UTC),
 		CountCounter: []CounterSegment{{Collection: "accounts", ID: "a1"}, {Collection: "usage", ID: "2026-10"}},
 		DayCounter:   []CounterSegment{{Collection: "days", ID: "2026-10-31"}},
+		Intent:       AdmissionIntent{Kind: "chat", Weight: 1, ResetsAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
 	}
 	if err := base.Validate(); err != nil {
 		t.Fatal(err)

@@ -448,15 +448,26 @@ func capturedLogs(t *testing.T) func() string {
 // asked. A call with no script goes to inner, if there is one, else answers with
 // nothing.
 type scriptedStore struct {
-	inner    aicloud.QuestionStore
-	admit    func(context.Context, aicloud.AdmitRequest) (aicloud.AdmitResult, error)
-	count    func(context.Context, *record.Key) (aicloud.QuestionCount, error)
-	first    func(ctx context.Context, product, userID string) (string, error)
-	giveBack func(context.Context, aicloud.GiveBackRequest) error
+	inner          aicloud.QuestionStore
+	contextChanged func(context.Context, aicloud.AdmitRequest) (bool, error)
+	admit          func(context.Context, aicloud.AdmitRequest) (aicloud.AdmitResult, error)
+	count          func(context.Context, *record.Key) (aicloud.QuestionCount, error)
+	first          func(ctx context.Context, product, userID string) (string, error)
+	giveBack       func(context.Context, aicloud.GiveBackRequest) error
 
 	mu     sync.Mutex
 	admits []aicloud.AdmitRequest
 	gives  []aicloud.GiveBackRequest
+}
+
+func (s *scriptedStore) ContextChanged(ctx context.Context, req aicloud.AdmitRequest) (bool, error) {
+	if s.contextChanged != nil {
+		return s.contextChanged(ctx, req)
+	}
+	if s.inner != nil {
+		return s.inner.ContextChanged(ctx, req)
+	}
+	return false, nil
 }
 
 func (s *scriptedStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (aicloud.AdmitResult, error) {

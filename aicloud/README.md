@@ -57,7 +57,10 @@ zero selects the `DefaultMax...` constants): the next call under the key starts,
 counts, a new question. A question counts once, when its first model call is admitted.
 Within that lifetime its first resolved payer account and product remain bound. A
 different payer or product gets `question_context_changed` (409) before a model call;
-the client can start a new question with a fresh UUID or use its own key. UUID keys
+the client can start a new question with a fresh UUID or use its own key. A client
+without UUIDs can send a genuinely new message or wait for the bounded generation
+to end. The live binding is read before model and allowance refusals, then checked
+again in the admission transaction. UUID keys
 are shared across a user's products, while legacy digests remain product-specific.
 Counted: a question the person abandons at any moment, and one that fails after output
 began. Not counted: a request refused before any model call, and a question whose only
@@ -115,7 +118,7 @@ answer. A transaction that lost its race and its retries answers 429 `rate_limit
 `Retry-After`; the host passes the backend's lost-race recogniser to `NewQuestionStore` (for
 Firestore, gRPC `Aborted`), and with none such an error is a 503.
 
-**Checks, in order** (enforce only): rate limiter; payer; a missing output ceiling (503); a
+**Checks, in order** (enforce only): rate limiter; payer; live question binding (409); a missing output ceiling (503); a
 free payer whose sign-in is not trusted (403 `unverified`); a model the table does not know or
 the plan does not include (403 `model_class`); input over the ceiling (413 `too_large`); the
 free numbers, for a free payer; then the count: the account's month (429 `monthly`, also when
@@ -157,7 +160,7 @@ records, all written by the server only:
 |--------|-------|-------|
 | the account's count for a month | at the key `Meter.CountKey` returns (the host decides where an account's records live) | `v`, `periodId`, `used`, `questions`, `byMember`, `capped`, `resetsAt`, `updatedAt` (field names are a contract) |
 | the question | top-level `aiCloudQuestions`, one per user and UUID key or product, user and legacy digest | the account and product bound to the current generation, calls admitted, whether it was given back, times; never a text |
-| the admitted call | top-level `aiCloudQuestionCalls`, one per stable call ID | immutable generation, UTC admission period, exact count/day counter paths, and release state; a reserved field accepts future money counter references |
+| the admitted call | top-level `aiCloudQuestionCalls`, one per stable call ID | immutable generation, UTC admission period, exact count/day and reserved money counter paths, admission intent (call kind, weight and applicable bounds), and release state; an altered replay of a call ID is refused |
 | the person's day | top-level `aiCloudQuestionDays`, one per product, user and day | questions started that day |
 | the person's first month | top-level `aiCloudQuestionPeople`, one per product and user | the month of the first question admitted under enforcing, written once with that question |
 

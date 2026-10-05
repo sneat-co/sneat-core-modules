@@ -403,6 +403,130 @@ func TestQuestionStore_callIDIsIdempotentAndCannotCrossIdentity(t *testing.T) {
 	}
 }
 
+func TestQuestionStore_callIDRejectsAlteredAdmissionIntent(t *testing.T) {
+	base := admitReq("u1", "k1")
+	base.CallID = "stable-intent"
+	base.MoneyCounterKeys = []*record.Key{countKeyOf("money", base.PeriodID)}
+	for _, tc := range []struct {
+		name   string
+		change func(*aicloud.AdmitRequest)
+	}{
+		{"kind", func(r *aicloud.AdmitRequest) { r.Kind = aicloud.CallDecision }},
+		{"weight", func(r *aicloud.AdmitRequest) { r.Weight = 4 }},
+		{"count path", func(r *aicloud.AdmitRequest) { r.CountKey = countKeyOf("other", r.PeriodID) }},
+		{"money path", func(r *aicloud.AdmitRequest) { r.MoneyCounterKeys = []*record.Key{countKeyOf("another", r.PeriodID)} }},
+		{"money paths omitted", func(r *aicloud.AdmitRequest) { r.MoneyCounterKeys = nil }},
+		{"missing count path", func(r *aicloud.AdmitRequest) { r.CountKey = nil }},
+		{"missing money path", func(r *aicloud.AdmitRequest) { r.MoneyCounterKeys = []*record.Key{nil} }},
+		{"limit", func(r *aicloud.AdmitRequest) { r.Limit = 1 }},
+		{"call bound", func(r *aicloud.AdmitRequest) { r.MaxChatCalls++ }},
+		{"admission instant", func(r *aicloud.AdmitRequest) { r.Now = r.Now.Add(time.Minute) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			first := f.admit(base)
+			if same := f.admit(base); !same.Admitted || same.CallID != first.CallID || same.GenerationID != first.GenerationID {
+				t.Fatalf("identical replay = %+v", same)
+			}
+			changed := base
+			tc.change(&changed)
+			if res, err := f.s.Admit(f.ctx, changed); err == nil || res.Admitted {
+				t.Fatalf("altered replay = %+v, %v", res, err)
+			}
+			if c, _ := f.count("a1", base.PeriodID); c.Used != 1 || c.Questions != 1 {
+				t.Fatalf("altered replay changed count: %+v", c)
+			}
+			if call, _ := f.call(base.CallID); call.GenerationID != first.GenerationID || call.Intent.Weight != 1 || len(call.MoneyCounters) != 1 {
+				t.Fatalf("altered replay changed call: %+v", call)
+			}
+		})
+	}
+}
+
+func TestQuestionStore_callIDCannotReplayAcrossGeneration(t *testing.T) {
+	f := newFixture(t)
+	first := admitReq("u1", "k1")
+	first.CallID, first.MaxChatCalls = "old-call", 1
+	f.admit(first)
+	next := first
+	next.CallID = "new-call"
+	if res := f.admit(next); !res.Counted || res.Generation != 2 {
+		t.Fatalf("second generation = %+v", res)
+	}
+	if res, err := f.s.Admit(f.ctx, first); err == nil || res.Admitted {
+		t.Fatalf("old call replay after new generation = %+v, %v", res, err)
+	}
+	if c, _ := f.count("a1", first.PeriodID); c.Used != 2 || c.Questions != 2 {
+		t.Fatalf("generation replay changed count: %+v", c)
+	}
+}
+
+func TestQuestionStore_callIDReplayNeedsReadableGeneration(t *testing.T) {
+	f := newFixture(t)
+	req := admitReq("u1", "k1")
+	req.CallID = "stable-call"
+	f.admit(req)
+	boom := errors.New("question history unreadable")
+	f.faulty(func(k *record.Key) error {
+		if k.Collection() == dbo4aicloud.QuestionCollection {
+			return boom
+		}
+		return nil
+	}, func(*record.Key) error { return nil })
+	if res, err := f.s.Admit(f.ctx, req); res.Admitted || !errors.Is(err, boom) {
+		t.Fatalf("replay with unreadable generation = %+v, %v", res, err)
+	}
+}
+
+func TestQuestionStore_contextCheckRespectsLiveGeneration(t *testing.T) {
+	f := newFixture(t)
+	req := admitReq("u1", "k1")
+	changed := req
+	changed.AccountID = "team-1"
+	check := func(r aicloud.AdmitRequest, want bool) {
+		t.Helper()
+		got, err := f.s.ContextChanged(f.ctx, r)
+		if err != nil || got != want {
+			t.Fatalf("ContextChanged = %v, %v; want %v", got, err, want)
+		}
+	}
+	check(changed, false) // no generation yet
+	f.admit(req)
+	check(req, false)
+	check(changed, true)
+	product := req
+	product.Key = "i-123e4567-e89b-12d3-a456-426614174000"
+	firstUUID := req
+	firstUUID.Key = product.Key
+	f.admit(firstUUID)
+	product.Product = "another"
+	check(product, true)
+	changed.MaxChatCalls = 1 // the admitted chat has used this generation's cap
+	check(changed, false)
+	changed = req
+	changed.AccountID = "team-1"
+	changed.Now = req.Now.Add(req.Window + time.Second)
+	check(changed, false)
+}
+
+func TestQuestionStore_contextCheckFailsClosedOnUnreadableOrInvalidHistory(t *testing.T) {
+	boom := errors.New("question read failed")
+	f := newFixture(t)
+	req := admitReq("u1", "k1")
+	f.s.read = func(context.Context, record.Record) error { return boom }
+	if changed, err := f.s.ContextChanged(f.ctx, req); changed || !errors.Is(err, boom) {
+		t.Fatalf("unreadable question = %v, %v", changed, err)
+	}
+	f = newFixture(t)
+	f.s.read = func(_ context.Context, rec record.Record) error {
+		*rec.Data().(*dbo4aicloud.QuestionDbo) = dbo4aicloud.QuestionDbo{V: 0}
+		return nil
+	}
+	if changed, err := f.s.ContextChanged(f.ctx, req); changed || err == nil {
+		t.Fatalf("invalid question = %v, %v", changed, err)
+	}
+}
+
 func TestQuestionStore_missingOrUnreadableCallHistoryFailsClosed(t *testing.T) {
 	boom := errors.New("call record unavailable")
 	for _, heavier := range []bool{false, true} {

@@ -66,6 +66,24 @@ func readRecord(ctx context.Context, rec record.Record) error {
 	return db.Get(ctx, rec)
 }
 
+// ContextChanged checks a live generation before model and quota refusals. The
+// transactional check in Admit remains authoritative if another call races it.
+func (s *QuestionStore) ContextChanged(ctx context.Context, req aicloud.AdmitRequest) (bool, error) {
+	q := newQuestionRecord(req.Product, req.UserID, req.Key)
+	qd := q.Data().(*dbo4aicloud.QuestionDbo)
+	err := s.read(ctx, q)
+	if record.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err = qd.Validate(); err != nil {
+		return false, err
+	}
+	return !startsNewQuestion(qd, true, req) && (qd.AccountID != req.AccountID || qd.Product != req.Product), nil
+}
+
 // Admit implements aicloud.QuestionStore.
 func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
 	if req.PeriodID != aicloud.PeriodID(req.Now) || !req.ResetsAt.Equal(aicloud.PeriodResetsAt(req.Now)) {
@@ -87,6 +105,22 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 			}
 			if oldCall.Product != req.Product || oldCall.UserID != req.UserID || oldCall.AccountID != req.AccountID || oldCall.AdmissionPeriodID != req.PeriodID || oldCall.QuestionID != dbo4aicloud.QuestionDocID(req.Product, req.UserID, req.Key) {
 				return errors.New("aicloud: call ID belongs to another admission")
+			}
+			same, err := sameAdmissionIntent(oldCall, req)
+			if err != nil {
+				return err
+			}
+			if !same {
+				return errors.New("aicloud: call ID has a different admission intent")
+			}
+			q := newQuestionRecord(req.Product, req.UserID, req.Key)
+			qd := q.Data().(*dbo4aicloud.QuestionDbo)
+			foundQ, err := load(ctx, tx, q, qd)
+			if err != nil {
+				return err
+			}
+			if !foundQ || qd.Generation != oldCall.Generation || oldCall.GenerationID != fmt.Sprintf("%s:%d", oldCall.QuestionID, qd.Generation) {
+				return errors.New("aicloud: call ID belongs to an earlier question generation")
 			}
 			res = aicloud.AdmitResult{Admitted: true, CallID: oldCall.CallID, GenerationID: oldCall.GenerationID, Generation: oldCall.Generation, AdmissionPeriodID: oldCall.AdmissionPeriodID, Counted: oldCall.QuestionAdded}
 			return nil

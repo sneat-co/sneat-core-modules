@@ -255,6 +255,23 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		logf(r, "aicloud: question meter could not tell who pays (product=%s user=%s): %v", c.product, c.userID, err)
 		return nil, meterUnavailable(w, enforce)
 	}
+	chatCalls, decisionCalls, window := m.CallCaps()
+	questionKey := aicloud.QuestionKey(c.userID, c.product, c.interactionID, c.text)
+	if enforce {
+		changed, err := m.Store.ContextChanged(ctx, aicloud.AdmitRequest{
+			Product: c.product, UserID: c.userID, Key: questionKey, Kind: c.kind,
+			AccountID: payer.AccountID, MaxChatCalls: chatCalls, MaxDecisionCalls: decisionCalls,
+			Window: window, Now: c.now,
+		})
+		if err != nil {
+			logf(r, "aicloud: question meter could not check the live payer (product=%s user=%s): %v", c.product, c.userID, err)
+			return nil, meterUnavailable(w, true)
+		}
+		if changed {
+			writeQuestionContextChanged(w)
+			return nil, false
+		}
+	}
 
 	// The model the call runs on, and what a question on it counts for. A model that is not
 	// in the table, or that the plan does not include, is never counted at some default
@@ -293,7 +310,6 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		free = &allowances
 	}
 
-	chatCalls, decisionCalls, window := m.CallCaps()
 	periodID := aicloud.PeriodID(c.now)
 	countKey := accountCountKey(m, payer, periodID, enforce)
 	if countKey == nil {
@@ -301,7 +317,7 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		return nil, meterUnavailable(w, enforce)
 	}
 	req := aicloud.AdmitRequest{
-		Product: c.product, UserID: c.userID, Key: aicloud.QuestionKey(c.userID, c.product, c.interactionID, c.text), Kind: c.kind,
+		Product: c.product, UserID: c.userID, Key: questionKey, Kind: c.kind,
 		AccountID: payer.AccountID, CountKey: countKey, PeriodID: periodID, ResetsAt: aicloud.PeriodResetsAt(c.now),
 		Limit: payer.MonthlyLimit, Free: free, DailyLimit: m.DailyQuestions, Weight: weighted.Weight,
 		MaxChatCalls: chatCalls, MaxDecisionCalls: decisionCalls, Window: window,
@@ -319,8 +335,7 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 	}
 	if enforce && !res.Admitted {
 		if res.Refusal == aicloud.ReasonQuestionContextChanged {
-			writeErrorResponse(w, http.StatusConflict, aicloud.ReasonQuestionContextChanged,
-				"This question is tied to a different paying account or product. Start a new question with a fresh ID for this account, or use your own AI key.")
+			writeQuestionContextChanged(w)
 			return nil, false
 		}
 		writeRefusal(w, m, payer, res.Refusal, res.Capped, &res, c.now)
@@ -336,6 +351,11 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		q.allowance = &ai.Allowance{Unit: unitQuestions, Used: used, Limit: res.Limit, ResetsAt: req.ResetsAt}
 	}
 	return q, true
+}
+
+func writeQuestionContextChanged(w http.ResponseWriter) {
+	writeErrorResponse(w, http.StatusConflict, aicloud.ReasonQuestionContextChanged,
+		"This question is tied to a different paying account or product. Start a new question with a fresh UUID for this account, or use your own AI key. If your client sends no UUID, send a genuinely new message or wait for this question's bounded generation to end.")
 }
 
 // refusalFigures reads the monthly allowance before a refusal whose reason did not
