@@ -280,6 +280,9 @@ func TestTableRouter_ceilings(t *testing.T) {
 	if e := firstError(r, at); e != nil {
 		t.Fatalf("a request at the ceiling was refused: %+v", e)
 	}
+	if got := len(p.openai.calls()); got != calls+1 {
+		t.Errorf("a request exactly at the ceiling did not reach the provider (%d calls, want %d)", got, calls+1)
+	}
 	over := ai.ChatRequest{
 		Product:  "datatug",
 		System:   "ss",
