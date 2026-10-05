@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"iter"
+	"slices"
 
 	"github.com/strongo/aichat/ai"
 )
@@ -16,12 +17,20 @@ import (
 // Upstream. When Upstream is nil, Stream reports ai.ErrCodeUpstream
 // immediately (the "no key configured" case: the route stays registered and
 // answers 503-shaped errors instead of failing to start).
+//
+// A Router built by NewRouter has one upstream and one default for every
+// product. A Router built by NewTableRouter (router_table.go) holds a table of
+// models, each served by its own provider, with settings per product; it is the
+// same type, so the handler and the host see no difference.
 type Router struct {
 	Upstream     ai.LLMProvider
 	DefaultModel string
 	// AllowedModels is the set of concrete model IDs callers may request
 	// explicitly, in addition to DefaultModel (always allowed).
 	AllowedModels map[string]bool
+
+	// table is set by NewTableRouter; nil for a Router built by NewRouter.
+	table *modelTable
 }
 
 // NewRouter builds a Router. allowedModels need not include defaultModel.
@@ -36,21 +45,104 @@ func NewRouter(upstream ai.LLMProvider, defaultModel string, allowedModels ...st
 // Name implements ai.LLMProvider.
 func (r *Router) Name() string { return "sneat-cloud-router" }
 
-// Stream implements ai.LLMProvider.
+// Stream implements ai.LLMProvider. A request that names no model gets the
+// product's default; a request that names a model is sent to that model's
+// provider, or refused. Nothing is ever sent to a different model or provider
+// than the one the request resolved to: when the upstream fails, its error is
+// what the caller gets.
 func (r *Router) Stream(ctx context.Context, req ai.ChatRequest) iter.Seq2[ai.Event, error] {
-	model := req.Model
+	rt, e := r.route(req.Product, req.Model)
+	if e != nil {
+		return errorStream(e)
+	}
+	req.Model = rt.info.ID
+	if e := rt.ceilings.apply(&req); e != nil {
+		return errorStream(e)
+	}
+	return rt.upstream.Stream(ctx, req)
+}
+
+// routed is where a request goes: the model it runs on, the upstream that serves
+// it and the product's ceilings (zero for a Router built by NewRouter).
+type routed struct {
+	info     ModelInfo
+	upstream ai.LLMProvider
+	ceilings ceilings
+}
+
+// route resolves a request's model. The error is the one Stream yields: the
+// invalid code for a model that is not served (not in the product's list, or its
+// provider has no key), the upstream code when the default's upstream is not
+// configured.
+func (r *Router) route(product, requested string) (routed, *ai.Error) {
+	if r.table != nil {
+		return r.table.route(product, requested)
+	}
+	explicit := requested != "" && requested != ai.ModelAuto
+	model := requested
 	switch {
-	case model == "" || model == ai.ModelAuto:
-		req.Model = r.DefaultModel
+	case !explicit:
+		model = r.DefaultModel
 	case model == r.DefaultModel || r.AllowedModels[model]:
 		// explicit and allowed
 	default:
-		return errorStream(&ai.Error{Code: ai.ErrCodeInvalid, Message: fmt.Sprintf("model %q is not available", model)})
+		return routed{}, notServed(model)
 	}
 	if r.Upstream == nil {
-		return errorStream(&ai.Error{Code: ai.ErrCodeUpstream, Message: "no AI upstream is configured"})
+		return routed{}, errNoUpstream()
 	}
-	return r.Upstream.Stream(ctx, req)
+	return routed{info: ModelInfo{ID: model, Default: model == r.DefaultModel}, upstream: r.Upstream}, nil
+}
+
+// Resolve reports the model a request of product naming requested ("" or
+// ai.ModelAuto for none) would run on, or the *ai.Error Stream would yield for
+// it. It sends nothing. The question meter uses it to apply the weight of the
+// model a question runs on.
+func (r *Router) Resolve(product, requested string) (ModelInfo, *ai.Error) {
+	rt, e := r.route(product, requested)
+	return rt.info, e
+}
+
+// Models lists the models a caller of product may request, in a stable order:
+// the product's default is flagged. A model whose provider has no key is not
+// listed. For a Router built by NewRouter the list is the default and the
+// allowlist, with no class.
+func (r *Router) Models(product string) []ModelInfo {
+	if r.table != nil {
+		return r.table.models(product)
+	}
+	var out []ModelInfo
+	if r.DefaultModel != "" {
+		out = append(out, ModelInfo{ID: r.DefaultModel, Default: true})
+	}
+	var rest []string
+	for m, ok := range r.AllowedModels {
+		if ok && m != r.DefaultModel {
+			rest = append(rest, m)
+		}
+	}
+	slices.Sort(rest)
+	for _, m := range rest {
+		out = append(out, ModelInfo{ID: m})
+	}
+	return out
+}
+
+// ModelCatalog is what a handler or a meter needs from the router: the models a
+// product may request, and what a request would run on. *Router implements it.
+type ModelCatalog interface {
+	Models(product string) []ModelInfo
+	Resolve(product, requested string) (ModelInfo, *ai.Error)
+}
+
+var _ ModelCatalog = (*Router)(nil)
+
+func notServed(model string) *ai.Error {
+	return &ai.Error{Code: ai.ErrCodeInvalid, Message: fmt.Sprintf("model %q is not available", model)}
+}
+
+func errNoUpstream() *ai.Error {
+	return &ai.Error{Code: ai.ErrCodeUpstream, Message: "no AI upstream is configured"}
 }
 
 // errorStream yields the fatal (ev, err) pair the aichat contract defines —

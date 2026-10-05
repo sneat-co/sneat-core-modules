@@ -13,7 +13,8 @@
 //
 //   - LLM (ai.LLMProvider) — the upstream model router. See Router, which
 //     resolves ai.ModelAuto/"" to a configured default model and rejects
-//     models outside an explicit allowlist.
+//     models outside an explicit allowlist, or (NewTableRouter) reaches several
+//     providers at once, one per model, with settings per product.
 //   - Decisions (decision.Chain) — an ordered chain of decision.Provider;
 //     the first provider that decides wins (see the founder's addendum: a
 //     deterministic rules provider can run before an LLM-backed one).
