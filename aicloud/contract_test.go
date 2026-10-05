@@ -17,13 +17,12 @@ import (
 // revision named in README. A change to the source is adopted deliberately.
 func TestContractFixturesMatchChecksums(t *testing.T) {
 	dir := filepath.Join("testdata", "contract")
-	manifest, err := os.Open(filepath.Join(dir, "CHECKSUMS"))
+	manifest, err := os.ReadFile(filepath.Join(dir, "CHECKSUMS"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer manifest.Close()
 	seen := map[string]bool{}
-	scan := bufio.NewScanner(manifest)
+	scan := bufio.NewScanner(strings.NewReader(string(manifest)))
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
 		if len(fields) != 2 || seen[fields[1]] || filepath.Base(fields[1]) != fields[1] {
