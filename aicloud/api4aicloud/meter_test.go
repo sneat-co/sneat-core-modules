@@ -96,6 +96,52 @@ func TestMeter_aQuestionIsCountedOnceAcrossItsCalls(t *testing.T) {
 	}
 }
 
+func TestMeter_liveUUIDRefusesReboundPayerAndRevokedMembership(t *testing.T) {
+	r := newMeterRig(t, nil)
+	r.answer(r.chat(call{text: "q", id: idOne}))
+	r.resolver.mu.Lock()
+	r.resolver.def = aicloud.Payer{AccountID: "team-1", Kind: "organisation", Plan: "team", MonthlyLimit: 7, Models: []string{"m-fast"}, Trusted: true}
+	r.resolver.mu.Unlock()
+	rr := r.chat(call{text: "q", id: idOne, account: "team-1"})
+	ref := r.refusal(rr, http.StatusConflict)
+	if ref.Error.Code != aicloud.ReasonQuestionContextChanged || !strings.Contains(ref.Error.Message, "fresh ID") || strings.Contains(rr.Body.String(), "\"limit\"") {
+		t.Fatalf("changed payer refusal = %s", rr.Body.String())
+	}
+	if r.modelCalls() != 1 || r.used("acct-pro") != 1 {
+		t.Fatal("changed payer reached model or changed original count")
+	}
+	if _, found := r.readCount("team-1", "2026-10"); found {
+		t.Fatal("changed payer got a count")
+	}
+	// A revoked membership can resolve back to personal, but cannot resume the
+	// Team-bound live generation either.
+	r.answer(r.chat(call{text: "new", id: idTwo, account: "team-1"}))
+	r.resolver.mu.Lock()
+	r.resolver.def = proPayer
+	r.resolver.mu.Unlock()
+	rr = r.chat(call{text: "new", id: idTwo})
+	ref = r.refusal(rr, http.StatusConflict)
+	if ref.Error.Code != aicloud.ReasonQuestionContextChanged || r.modelCalls() != 2 {
+		t.Fatalf("revoked membership = %s", rr.Body.String())
+	}
+	if c, _ := r.readCount("team-1", "2026-10"); c.Used != 1 {
+		t.Fatalf("Team count changed: %+v", c)
+	}
+}
+
+func TestMeter_liveUUIDRefusesProductSwitch(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) {
+		r.cfg = func(c *Config) { c.Meters["sneat"] = r.meter }
+	})
+	r.answer(r.chat(call{text: "q", id: idOne}))
+	rr := r.chat(call{text: "q", id: idOne, product: "sneat"})
+	if ref := r.refusal(rr, http.StatusConflict); ref.Error.Code != aicloud.ReasonQuestionContextChanged || r.modelCalls() != 1 {
+		t.Fatalf("product switch = %s", rr.Body.String())
+	}
+	// A legacy digest intentionally includes the product. It has a separate key.
+	r.answer(r.chat(call{text: "legacy", product: "sneat"}))
+}
+
 // What a question counts for is the weight of the model it runs on, from the meter's table;
 // the number of questions asked is not weighted.
 func TestMeter_aQuestionCountsForTheWeightOfItsModel(t *testing.T) {
@@ -159,17 +205,20 @@ func TestMeter_aHeavierCallThatCannotFitLeavesTheQuestionAvailableToALighterMode
 	}
 }
 
-func TestMeter_aHeavierCallAcrossMonthsUpdatesTheOriginalCountAndReportsTheCurrentOne(t *testing.T) {
+func TestMeter_aHeavierCallAcrossMonthsChargesCurrentCount(t *testing.T) {
 	r := newMeterRig(t, func(r *meterRig) { r.resolver.def.Models = []string{"m-fast", "m-dear"} })
 	id := "00000000-0000-4000-8000-000000000063"
 	r.clock = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
 	r.decide(call{id: id, text: "q"})
 	r.clock = r.clock.Add(15 * time.Second)
-	if got := r.answer(r.chat(call{id: id, text: "q", model: "m-dear"})); got.Used != 0 || got.Limit != 7 {
+	if got := r.answer(r.chat(call{id: id, text: "q", model: "m-dear"})); got.Used != 3 || got.Limit != 7 {
 		t.Fatalf("the answer shows the current month: %+v", got)
 	}
-	if c, _ := r.readCount("acct-pro", "2026-10"); c.Used != 4 || c.Questions != 1 {
+	if c, _ := r.readCount("acct-pro", "2026-10"); c.Used != 1 || c.Questions != 1 {
 		t.Errorf("original count = %+v", c)
+	}
+	if c, _ := r.readCount("acct-pro", "2026-11"); c.Used != 3 || c.Questions != 0 {
+		t.Errorf("admission count = %+v", c)
 	}
 }
 
@@ -581,7 +630,7 @@ func TestMeter_atTheLimitTheBodyTellsWhatToDo(t *testing.T) {
 }
 
 func TestMeter_aMemberWhoCannotUpgradeIsToldWhoCan(t *testing.T) {
-	member := aicloud.Payer{AccountID: "team-1", AccountTitle: "Example Org", Kind: "organisation", Plan: "team", MonthlyLimit: 0, Trusted: true, CanUpgrade: false}
+	member := aicloud.Payer{AccountID: "team-1", AccountTitle: "Example Org", Kind: "organisation", Plan: "team", MonthlyLimit: 0, Models: []string{"m-fast"}, Trusted: true, CanUpgrade: false}
 	r := newMeterRig(t, func(r *meterRig) { r.resolver.def = member })
 	rr := r.chat(call{text: "q"})
 	ref := r.refusal(rr, http.StatusTooManyRequests)
@@ -720,10 +769,14 @@ func TestMeter_theModelAPlanIncludes(t *testing.T) {
 	if r.modelCalls() != 3 {
 		t.Errorf("model calls = %d", r.modelCalls())
 	}
-	// A plan that lists no model serves the default and nothing named.
+	// A plan that lists no model cannot serve even the implicit default.
 	r2 := newMeterRig(t, func(r *meterRig) { r.resolver.def.Models = nil })
-	r2.answer(r2.chat(call{text: "q"}))
+	r2.refusal(r2.chat(call{text: "q"}), http.StatusForbidden)
+	r2.refusal(r2.chat(call{text: "q-auto", model: ai.ModelAuto}), http.StatusForbidden)
 	r2.refusal(r2.chat(call{text: "q2", model: "m-fast"}), http.StatusForbidden)
+	if r2.modelCalls() != 0 {
+		t.Fatal("disallowed default reached provider")
+	}
 }
 
 func TestMeter_theInputCeilingIsAboutTheEstimateOfOneCall(t *testing.T) {

@@ -86,7 +86,7 @@ func TestQuestionStore_laterHeavierCallRefusedWhenDifferenceExceedsWhatIsLeft(t 
 	}
 }
 
-func TestQuestionStore_laterHeavierCallKeepsOriginalMonth(t *testing.T) {
+func TestQuestionStore_laterHeavierCallChargesAdmissionMonth(t *testing.T) {
 	f := newFixture(t)
 	first := admitReq("u1", "k1")
 	first.Kind = aicloud.CallDecision
@@ -95,35 +95,70 @@ func TestQuestionStore_laterHeavierCallKeepsOriginalMonth(t *testing.T) {
 	later := inNovember(admitReq("u1", "k1"))
 	later.Now = time.Date(2026, 11, 1, 0, 0, 5, 0, time.UTC)
 	later.Weight = 4
-	if res := f.admit(later); !res.Admitted || res.Counted || res.Used != 0 {
+	if res := f.admit(later); !res.Admitted || res.Counted || res.Used != 3 || res.AdmissionPeriodID != "2026-11" {
 		t.Fatalf("heavier across month = %+v", res)
 	}
-	if c, _ := f.count("a1", "2026-10"); c.Used != 4 || c.Questions != 1 {
+	if c, _ := f.count("a1", "2026-10"); c.Used != 1 || c.Questions != 1 {
 		t.Errorf("original month = %+v", c)
 	}
-	if _, found := f.count("a1", "2026-11"); found {
-		t.Error("the next month gained a count")
+	if c, found := f.count("a1", "2026-11"); !found || c.Used != 3 || c.Questions != 0 {
+		t.Errorf("the admission month gets only the delta: %+v", c)
 	}
 }
 
-func TestQuestionStore_laterHeavierCallFailsClosedIfOriginalCountCannotBeRead(t *testing.T) {
+func TestQuestionStore_crossMonthHeavierRefusesAgainstAdmissionMonth(t *testing.T) {
+	f := newFixture(t)
+	first := admitReq("u1", "k1")
+	first.Kind = aicloud.CallDecision
+	first.Now = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
+	f.admit(first)
+	later := inNovember(admitReq("u1", "k1"))
+	later.Now = time.Date(2026, 11, 1, 0, 0, 5, 0, time.UTC)
+	later.Weight, later.Limit = 4, 3
+	f.seed(later.CountKey, &dbo4aicloud.QuestionCountDbo{V: 1, PeriodID: later.PeriodID, Used: 1, Questions: 1, ResetsAt: later.ResetsAt})
+	if got := f.admit(later); got.Admitted || got.Refusal != aicloud.ReasonMonthly || got.Used != 1 || got.Limit != 3 {
+		t.Fatalf("refusal must use November: %+v", got)
+	}
+	if oct, _ := f.count("a1", "2026-10"); oct.Used != 1 || oct.Questions != 1 {
+		t.Fatalf("October changed: %+v", oct)
+	}
+	if nov, _ := f.count("a1", "2026-11"); nov.Used != 1 || nov.Questions != 1 {
+		t.Fatalf("November changed: %+v", nov)
+	}
+	if q, _ := f.question("u1", "k1"); q.Weight != 1 || q.ChatCalls != 0 {
+		t.Fatalf("question changed: %+v", q)
+	}
+}
+
+func TestQuestionStore_crossMonthFreeDeltaUsesLaterAllowance(t *testing.T) {
+	f := newFixture(t)
+	first := freeReq("u1", "k1", 5, 2)
+	first.Kind = aicloud.CallDecision
+	first.Now = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
+	f.admit(first)
+	later := inNovember(freeReq("u1", "k1", 5, 2))
+	later.Now = time.Date(2026, 11, 1, 0, 0, 5, 0, time.UTC)
+	later.Weight = 3 // positive difference 2 fits the later allowance
+	if got := f.admit(later); !got.Admitted || got.Limit != 2 || got.Used != 2 {
+		t.Fatalf("later allowance = %+v", got)
+	}
+	if oct, _ := f.count("a1", "2026-10"); oct.Used != 1 || oct.Questions != 1 {
+		t.Fatalf("October = %+v", oct)
+	}
+	if nov, _ := f.count("a1", "2026-11"); nov.Used != 2 || nov.Questions != 0 {
+		t.Fatalf("November = %+v", nov)
+	}
+}
+
+func TestQuestionStore_laterHeavierCallFailsClosedIfAdmissionCountCannotBeRead(t *testing.T) {
 	boom := errors.New("read failed")
 	for name, mutate := range map[string]func(*fixture, *aicloud.AdmitRequest){
-		"no key builder": func(_ *fixture, r *aicloud.AdmitRequest) { r.CountKeyForPeriod = nil },
-		"nil original key": func(_ *fixture, r *aicloud.AdmitRequest) {
-			r.CountKeyForPeriod = func(string) *record.Key { return nil }
-		},
-		"missing original count": func(_ *fixture, r *aicloud.AdmitRequest) {
-			r.CountKeyForPeriod = func(string) *record.Key { return countKeyOf("other", "2026-10") }
-		},
 		"count for another period": func(f *fixture, r *aicloud.AdmitRequest) {
-			key := countKeyOf("other", "2026-10")
-			f.seed(key, &dbo4aicloud.QuestionCountDbo{V: 1, PeriodID: "2026-09", Used: 1, Questions: 1, ResetsAt: r.ResetsAt})
-			r.CountKeyForPeriod = func(string) *record.Key { return key }
+			f.seed(r.CountKey, &dbo4aicloud.QuestionCountDbo{V: 1, PeriodID: "2026-09", Used: 1, Questions: 1, ResetsAt: r.ResetsAt})
 		},
 		"read error": func(f *fixture, _ *aicloud.AdmitRequest) {
 			f.faulty(func(k *record.Key) error {
-				if k.Collection() == "usage" {
+				if k.Collection() == "usage" && k.ID == "2026-11" {
 					return boom
 				}
 				return nil
@@ -134,13 +169,14 @@ func TestQuestionStore_laterHeavierCallFailsClosedIfOriginalCountCannotBeRead(t 
 			f := newFixture(t)
 			first := admitReq("u1", "k1")
 			first.Kind = aicloud.CallDecision
+			first.Now = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
 			f.admit(first)
 			later := inNovember(admitReq("u1", "k1"))
-			later.Now = first.Now.Add(time.Minute)
+			later.Now = time.Date(2026, 11, 1, 0, 0, 5, 0, time.UTC)
 			later.Weight = 4
 			mutate(f, &later)
 			if res, err := f.s.Admit(f.ctx, later); err == nil || res.Admitted {
-				t.Fatalf("a missing or unreadable original count must fail closed: %+v, %v", res, err)
+				t.Fatalf("an unreadable admission count must fail closed: %+v, %v", res, err)
 			}
 			if c, _ := f.count("a1", "2026-10"); c.Used != 1 {
 				t.Errorf("original count changed: %+v", c)
@@ -229,6 +265,7 @@ func TestQuestionStore_laterHeavierFreeCallUsesTheFirstMonthAndRepairsAbsentMemb
 
 func giveBackReq(r aicloud.AdmitRequest, res aicloud.AdmitResult) aicloud.GiveBackRequest {
 	return aicloud.GiveBackRequest{
+		CallID:  res.CallID,
 		Product: r.Product, UserID: r.UserID, Key: r.Key, AccountID: r.AccountID, CountKey: r.CountKey,
 		PeriodID: r.PeriodID, ResetsAt: r.ResetsAt, Generation: res.Generation, Now: r.Now,
 	}
@@ -266,6 +303,207 @@ func (f *fixture) question(user, key string) (*dbo4aicloud.QuestionDbo, bool) {
 	f.t.Helper()
 	d := &dbo4aicloud.QuestionDbo{}
 	return d, f.get(record.NewKeyWithID(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("p", user, key)), d)
+}
+
+func (f *fixture) call(id string) (*dbo4aicloud.QuestionCallDbo, bool) {
+	f.t.Helper()
+	d := &dbo4aicloud.QuestionCallDbo{}
+	return d, f.get(record.NewKeyWithID(dbo4aicloud.QuestionCallCollection, id), d)
+}
+
+func TestQuestionStore_UUIDBindingAndGenerationReuse(t *testing.T) {
+	f := newFixture(t)
+	key := "i-11111111-1111-4111-8111-111111111111"
+	first := admitReq("u1", key)
+	firstResult := f.admit(first)
+	changed := first
+	changed.Product, changed.AccountID, changed.CountKey = "other", "a2", countKeyOf("a2", first.PeriodID)
+	if got := f.admit(changed); got.Admitted || got.Refusal != aicloud.ReasonQuestionContextChanged {
+		t.Fatalf("live UUID rebound: %+v", got)
+	}
+	if _, found := f.count("a2", first.PeriodID); found {
+		t.Fatal("changed context charged another payer")
+	}
+	if q, _ := f.question("u1", key); q.Product != "p" || q.AccountID != "a1" {
+		t.Fatalf("binding changed: %+v", q)
+	}
+	otherUser := admitReq("u2", key)
+	if got := f.admit(otherUser); !got.Admitted || !got.Counted {
+		t.Fatalf("another user must have an independent key: %+v", got)
+	}
+	changed.Now = first.Now.Add(first.Window + time.Nanosecond)
+	if got := f.admit(changed); !got.Admitted || !got.Counted || got.Generation != 2 || got.GenerationID == firstResult.GenerationID {
+		t.Fatalf("bounded generation did not rebind after expiry: %+v", got)
+	}
+	if prior, found := f.call(firstResult.CallID); !found || prior.GenerationID != firstResult.GenerationID || prior.AccountID != "a1" {
+		t.Fatalf("old admission mutated: %+v", prior)
+	}
+}
+
+func TestQuestionStore_crossMonthAdmissionReferencesSurviveReuseAndLateRelease(t *testing.T) {
+	f := newFixture(t)
+	first := admitReq("u1", "i-11111111-1111-4111-8111-111111111112")
+	first.Now = time.Date(2026, 10, 31, 23, 59, 59, 0, time.UTC)
+	old := f.admit(first)
+	newReq := inNovember(first)
+	newReq.Now = time.Date(2026, 11, 1, 0, 11, 0, 0, time.UTC)
+	newGen := f.admit(newReq)
+	if newGen.Generation != 2 || newGen.GenerationID == old.GenerationID {
+		t.Fatalf("generation = %+v", newGen)
+	}
+	call, found := f.call(old.CallID)
+	if !found || call.AdmissionPeriodID != "2026-10" || call.QuestionAdded != true || call.CountCounter[1].ID != "2026-10" || len(call.DayCounter) == 0 {
+		t.Fatalf("old call admission reference = %+v", call)
+	}
+	late := giveBackReq(first, old)
+	late.CountKey, late.PeriodID, late.ResetsAt = newReq.CountKey, first.PeriodID, newReq.ResetsAt // untrusted completion-time refs cannot redirect release
+	late.Now = newReq.Now
+	if err := f.s.GiveBack(f.ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.GiveBack(f.ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	if oct, _ := f.count("a1", "2026-10"); oct.Used != 0 || oct.Questions != 0 {
+		t.Fatalf("old count = %+v", oct)
+	}
+	if nov, _ := f.count("a1", "2026-11"); nov.Used != 1 || nov.Questions != 1 {
+		t.Fatalf("new count changed = %+v", nov)
+	}
+	if q, _ := f.question("u1", first.Key); q.Generation != 2 || q.GivenBack {
+		t.Fatalf("new generation changed = %+v", q)
+	}
+}
+
+func TestQuestionStore_callIDIsIdempotentAndCannotCrossIdentity(t *testing.T) {
+	f := newFixture(t)
+	r := admitReq("u1", "k1")
+	r.CallID = "stable-call"
+	r.MoneyCounterKeys = []*record.Key{countKeyOf("money", r.PeriodID)}
+	first := f.admit(r)
+	if again := f.admit(r); !again.Admitted || again.CallID != first.CallID || again.Generation != first.Generation {
+		t.Fatalf("call replay = %+v", again)
+	}
+	if c, _ := f.count("a1", r.PeriodID); c.Used != 1 || c.Questions != 1 {
+		t.Fatalf("replay counted twice: %+v", c)
+	}
+	if call, found := f.call(r.CallID); !found || len(call.MoneyCounters) != 1 || call.MoneyCounters[0][1].ID != r.PeriodID {
+		t.Fatalf("money reference = %+v", call)
+	}
+	other := r
+	other.UserID = "u2"
+	if _, err := f.s.Admit(f.ctx, other); err == nil {
+		t.Fatal("cross-user call ID collision admitted")
+	}
+	if err := f.s.GiveBack(f.ctx, giveBackReq(r, first)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Admit(f.ctx, r); err == nil {
+		t.Fatal("released call ID was readmitted")
+	}
+}
+
+func TestQuestionStore_missingOrUnreadableCallHistoryFailsClosed(t *testing.T) {
+	boom := errors.New("call record unavailable")
+	for _, heavier := range []bool{false, true} {
+		t.Run(fmt.Sprint("heavier=", heavier), func(t *testing.T) {
+			f := newFixture(t)
+			first := admitReq("u1", "k1")
+			admitted := f.admit(first)
+			later := admitReq("u1", "k1")
+			if heavier {
+				later.Weight = 2
+			}
+			f.faulty(func(k *record.Key) error {
+				if k.Collection() == dbo4aicloud.QuestionCallCollection && k.ID == admitted.CallID {
+					return boom
+				}
+				return nil
+			}, func(*record.Key) error { return nil })
+			if _, err := f.s.Admit(f.ctx, later); !errors.Is(err, boom) {
+				t.Fatalf("history read error = %v", err)
+			}
+			if c, _ := f.count("a1", first.PeriodID); c.Used != 1 {
+				t.Fatalf("call admitted without history: %+v", c)
+			}
+		})
+	}
+	missing := newFixture(t)
+	r := admitReq("u1", "k1")
+	first := missing.admit(r)
+	if err := missing.db.RunReadwriteTransaction(missing.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Delete(ctx, record.NewKeyWithID(dbo4aicloud.QuestionCallCollection, first.CallID))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := missing.s.Admit(missing.ctx, r); err == nil {
+		t.Fatal("missing first call record allowed a later call")
+	}
+	historical := newFixture(t)
+	historical.admit(r)
+	q, _ := historical.question("u1", "k1")
+	q.FirstCallID = "" // old valid question records did not have call references
+	historical.seed(newQuestionRecord(r.Product, r.UserID, r.Key).Key(), q)
+	if got := historical.admit(r); !got.Admitted || got.Counted {
+		t.Fatalf("historical live question = %+v", got)
+	}
+}
+
+func TestQuestionStore_unpersistableAdmissionReferenceFailsClosed(t *testing.T) {
+	for _, later := range []bool{false, true} {
+		t.Run(fmt.Sprint("later=", later), func(t *testing.T) {
+			f := newFixture(t)
+			r := admitReq("u1", "k1")
+			if later {
+				f.admit(r)
+			}
+			r.MoneyCounterKeys = []*record.Key{nil}
+			if got, err := f.s.Admit(f.ctx, r); err == nil || got.Admitted {
+				t.Fatalf("unpersistable money reference = %+v, %v", got, err)
+			}
+			if c, found := f.count("a1", r.PeriodID); later && (!found || c.Used != 1) || !later && found {
+				t.Fatalf("count changed: %+v", c)
+			}
+		})
+	}
+}
+
+func TestQuestionStore_rejectsCompletionMonthAsAdmissionMonth(t *testing.T) {
+	f := newFixture(t)
+	r := admitReq("u1", "k1")
+	r.Now = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := f.s.Admit(f.ctx, r); err == nil {
+		t.Fatal("October counter accepted for a November admission")
+	}
+	if _, found := f.count("a1", "2026-10"); found {
+		t.Fatal("mismatched period charged")
+	}
+}
+
+func TestQuestionStore_callRecordWriteFailureRollsBackAdmission(t *testing.T) {
+	boom := errors.New("call write failed")
+	for _, later := range []bool{false, true} {
+		t.Run(fmt.Sprint("later=", later), func(t *testing.T) {
+			f := newFixture(t)
+			r := admitReq("u1", "k1")
+			firstCallID := ""
+			if later {
+				firstCallID = f.admit(r).CallID
+			}
+			f.faulty(func(*record.Key) error { return nil }, func(k *record.Key) error {
+				if k.Collection() == dbo4aicloud.QuestionCallCollection && k.ID != firstCallID {
+					return boom
+				}
+				return nil
+			})
+			if _, err := f.s.Admit(f.ctx, r); !errors.Is(err, boom) {
+				t.Fatalf("call write error = %v", err)
+			}
+			if c, found := f.count("a1", r.PeriodID); later && (!found || c.Used != 1) || !later && found {
+				t.Fatalf("rolled-back count = %+v", c)
+			}
+		})
+	}
 }
 
 func (f *fixture) day(user, day string) (*dbo4aicloud.QuestionDayDbo, bool) {
@@ -461,10 +699,10 @@ func TestQuestionStore_aQuestionBelongsToTheAccountThatPaidForIt(t *testing.T) {
 	f.admit(admitReq("u1", "k1"))
 	other := admitReq("u1", "k1")
 	other.AccountID, other.CountKey = "a2", countKeyOf("a2", "2026-10")
-	if res := f.admit(other); !res.Counted || res.Generation != 2 {
-		t.Fatalf("the same text for another account is a new question: %+v", res)
+	if res := f.admit(other); res.Admitted || res.Refusal != aicloud.ReasonQuestionContextChanged {
+		t.Fatalf("the live question refuses another account: %+v", res)
 	}
-	if c, ok := f.count("a2", "2026-10"); !ok || c.Used != 1 {
+	if c, ok := f.count("a2", "2026-10"); ok || c.Used != 0 {
 		t.Errorf("a2 count = %+v", c)
 	}
 	if c, _ := f.count("a1", "2026-10"); c.Used != 1 {
@@ -744,16 +982,20 @@ func TestQuestionStore_aPayingAccountUsesItsOwnLimit(t *testing.T) {
 
 func TestQuestionStore_aLaterCallReportsTheLimitThatApplies(t *testing.T) {
 	f := newFixture(t)
-	f.admit(freeReq("u1", "k1", 5, 2))
-	res := f.admit(freeReq("u1", "k1", 5, 2))
+	first := freeReq("u1", "k1", 5, 2)
+	first.Now = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
+	f.admit(first)
+	res := f.admit(first)
 	if !res.Admitted || res.Counted || !res.UsedKnown || res.Limit != 5 || res.Used != 1 {
 		t.Fatalf("a later call in the first month: %+v", res)
 	}
-	f.admit(freeReq("u1", "k2", 5, 2))
+	second := freeReq("u1", "k2", 5, 2)
+	second.Now = first.Now
+	f.admit(second)
 	// A call of the first question again in a later month (inside its window) is told that
 	// month's limit.
 	later := inNovember(freeReq("u1", "k1", 5, 2))
-	later.Now = qNow.Add(time.Minute) // still inside the window; only the month is the next one's
+	later.Now = time.Date(2026, 11, 1, 0, 0, 5, 0, time.UTC)
 	if res := f.admit(later); res.Counted || res.Limit != 2 {
 		t.Fatalf("a later call in a later month: %+v", res)
 	}
@@ -799,6 +1041,14 @@ func TestQuestionStore_giveBack(t *testing.T) {
 	f := newFixture(t)
 	r := admitReq("u1", "k1")
 	res := f.admit(r)
+	withoutReference := giveBackReq(r, res)
+	withoutReference.CallID = ""
+	if err := f.s.GiveBack(f.ctx, withoutReference); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := f.count("a1", "2026-10"); c.Used != 1 {
+		t.Fatalf("unreferenced give-back released count: %+v", c)
+	}
 	gb := giveBackReq(r, res)
 	if err := f.s.GiveBack(f.ctx, gb); err != nil {
 		t.Fatal(err)
@@ -828,10 +1078,10 @@ func TestQuestionStore_giveBack(t *testing.T) {
 
 	// A call admitted after a give-back counts the question again, and the day too.
 	again := f.admit(r)
-	if !again.Counted || again.Generation != 1 || again.Used != 1 || again.DayUsed != 2 {
+	if !again.Counted || again.Generation != 2 || again.Used != 1 || again.DayUsed != 2 {
 		t.Fatalf("after a give-back: %+v", again)
 	}
-	if q, _ := f.question("u1", "k1"); q.GivenBack || q.OpenCalls != 1 || q.ChatCalls != 2 {
+	if q, _ := f.question("u1", "k1"); q.GivenBack || q.OpenCalls != 1 || q.ChatCalls != 1 {
 		t.Errorf("question = %+v", q)
 	}
 }
@@ -841,10 +1091,10 @@ func TestQuestionStore_giveBackNeverTakesAQuestionToZeroWhenAnotherCallWasAdmitt
 	chat := admitReq("u1", "k1")
 	dec := chat
 	dec.Kind = aicloud.CallDecision
-	f.admit(dec)
+	decRes := f.admit(dec)
 	chatRes := f.admit(chat)
 	// The decision call fails while the chat call of the same question is admitted.
-	if err := f.s.GiveBack(f.ctx, giveBackReq(dec, aicloud.AdmitResult{Generation: 1})); err != nil {
+	if err := f.s.GiveBack(f.ctx, giveBackReq(dec, decRes)); err != nil {
 		t.Fatal(err)
 	}
 	if c, _ := f.count("a1", "2026-10"); c.Used != 1 {
@@ -924,11 +1174,11 @@ func TestQuestionStore_giveBackWhenTheCountIsGone(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.GiveBack(f.ctx, giveBackReq(r, res)); err != nil {
-		t.Fatal(err)
+	if err := f.s.GiveBack(f.ctx, giveBackReq(r, res)); err == nil {
+		t.Fatal("missing admission count must fail closed")
 	}
-	if c, ok := f.count("a1", "2026-10"); !ok || c.Used != 0 || c.V != 1 {
-		t.Errorf("count = %+v", c)
+	if _, ok := f.count("a1", "2026-10"); ok {
+		t.Error("missing count must not be recreated")
 	}
 }
 
@@ -993,13 +1243,13 @@ func TestQuestionStore_unreadableOrCorruptRecordsFailClosed(t *testing.T) {
 
 	t.Run("give-back reads the same", func(t *testing.T) {
 		f := newFixture(t)
-		f.admit(good)
+		goodRes := f.admit(good)
 		f.seed(good.CountKey, &rawRecord{V: 9, PeriodID: "2026-10"})
-		if err := f.s.GiveBack(f.ctx, giveBackReq(good, aicloud.AdmitResult{Generation: 1})); err == nil {
+		if err := f.s.GiveBack(f.ctx, giveBackReq(good, goodRes)); err == nil {
 			t.Error("expected an error")
 		}
 		f.seed(record.NewKeyWithID(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("p", "u1", "k1")), &rawRecord{V: 9})
-		if err := f.s.GiveBack(f.ctx, giveBackReq(good, aicloud.AdmitResult{Generation: 1})); err == nil {
+		if err := f.s.GiveBack(f.ctx, giveBackReq(good, goodRes)); err == nil {
 			t.Error("expected an error")
 		}
 	})
@@ -1063,6 +1313,7 @@ func TestQuestionStore_aDataStoreErrorIsAnErrorAndNothingIsCounted(t *testing.T)
 	none := func(*record.Key) error { return nil }
 
 	for name, tc := range map[string]struct{ get, set func(*record.Key) error }{
+		"reading the call":     {only(dbo4aicloud.QuestionCallCollection), none},
 		"reading the question": {only(dbo4aicloud.QuestionCollection), none},
 		"reading the count":    {only("usage"), none},
 		"reading the day":      {only(dbo4aicloud.QuestionDayCollection), none},
@@ -1094,6 +1345,8 @@ func TestQuestionStore_aDataStoreErrorIsAnErrorAndNothingIsCounted(t *testing.T)
 	})
 
 	for name, tc := range map[string]struct{ get, set func(*record.Key) error }{
+		"give-back reading the call":     {only(dbo4aicloud.QuestionCallCollection), none},
+		"give-back writing the call":     {none, only(dbo4aicloud.QuestionCallCollection)},
 		"give-back reading the question": {only(dbo4aicloud.QuestionCollection), none},
 		"give-back reading the count":    {only("usage"), none},
 		"give-back writing the question": {none, only(dbo4aicloud.QuestionCollection)},
@@ -1118,7 +1371,7 @@ func TestQuestionStore_noDatabaseIsAnError(t *testing.T) {
 	if _, err := s.Admit(ctx, admitReq("u1", "k1")); !errors.Is(err, boom) {
 		t.Errorf("Admit: %v", err)
 	}
-	if err := s.GiveBack(ctx, giveBackReq(admitReq("u1", "k1"), aicloud.AdmitResult{Generation: 1})); !errors.Is(err, boom) {
+	if err := s.GiveBack(ctx, giveBackReq(admitReq("u1", "k1"), aicloud.AdmitResult{Generation: 1, CallID: "test-call"})); !errors.Is(err, boom) {
 		t.Errorf("GiveBack: %v", err)
 	}
 	if _, err := s.Count(ctx, countKeyOf("a1", "2026-10")); !errors.Is(err, boom) {
@@ -1142,7 +1395,7 @@ func TestQuestionStore_aLostRaceIsContention(t *testing.T) {
 	if _, err := f.s.Admit(f.ctx, admitReq("u1", "k1")); !errors.Is(err, aicloud.ErrContended) {
 		t.Errorf("Admit: %v", err)
 	}
-	if err := f.s.GiveBack(f.ctx, giveBackReq(admitReq("u1", "k1"), aicloud.AdmitResult{Generation: 1})); !errors.Is(err, aicloud.ErrContended) {
+	if err := f.s.GiveBack(f.ctx, giveBackReq(admitReq("u1", "k1"), aicloud.AdmitResult{Generation: 1, CallID: "test-call"})); !errors.Is(err, aicloud.ErrContended) {
 		t.Errorf("GiveBack: %v", err)
 	}
 	// An adapter that already says so is believed without a test.

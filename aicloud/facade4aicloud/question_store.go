@@ -9,6 +9,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/google/uuid"
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/sneat-co/sneat-core-modules/aicloud/dbo4aicloud"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -23,10 +24,10 @@ const questionTxAttempts = 5
 //
 // A question is counted in one transaction that reads the question's record, the
 // account's count (at the key the host names), the person's day record and the record of
-// the person's first month, then writes the first three, and the fourth when it is not
-// there yet (and the meter enforces). Later calls of the same question read and write only
-// the question's record, so a pooled count is written once per question, not once per
-// model call. The records are server-only (see dbo4aicloud).
+// the person's first month, then writes those records and an immutable admission
+// record. Later calls write the question and their own admission record; only a
+// heavier call changes a pooled count, by the positive difference. The records are
+// server-only (see dbo4aicloud).
 //
 // Build one with NewQuestionStore.
 type QuestionStore struct {
@@ -67,9 +68,29 @@ func readRecord(ctx context.Context, rec record.Record) error {
 
 // Admit implements aicloud.QuestionStore.
 func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
+	if req.PeriodID != aicloud.PeriodID(req.Now) || !req.ResetsAt.Equal(aicloud.PeriodResetsAt(req.Now)) {
+		return aicloud.AdmitResult{}, errors.New("aicloud: admission period does not match UTC call time")
+	}
+	if req.CallID == "" {
+		req.CallID = uuid.NewString()
+	}
 	var res aicloud.AdmitResult
 	err := s.run(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		res = aicloud.AdmitResult{} // the worker may run again on contention
+		callRec := newCallRecord(req.CallID)
+		oldCall := callRec.Data().(*dbo4aicloud.QuestionCallDbo)
+		if found, err := load(ctx, tx, callRec, oldCall); err != nil {
+			return err
+		} else if found {
+			if oldCall.GivenBack {
+				return errors.New("aicloud: a released call ID cannot be readmitted")
+			}
+			if oldCall.Product != req.Product || oldCall.UserID != req.UserID || oldCall.AccountID != req.AccountID || oldCall.AdmissionPeriodID != req.PeriodID || oldCall.QuestionID != dbo4aicloud.QuestionDocID(req.Product, req.UserID, req.Key) {
+				return errors.New("aicloud: call ID belongs to another admission")
+			}
+			res = aicloud.AdmitResult{Admitted: true, CallID: oldCall.CallID, GenerationID: oldCall.GenerationID, Generation: oldCall.Generation, AdmissionPeriodID: oldCall.AdmissionPeriodID, Counted: oldCall.QuestionAdded}
+			return nil
+		}
 		q := newQuestionRecord(req.Product, req.UserID, req.Key)
 		qd := q.Data().(*dbo4aicloud.QuestionDbo)
 		foundQ, err := load(ctx, tx, q, qd)
@@ -78,10 +99,17 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 		}
 
 		if !startsNewQuestion(qd, foundQ, req) && !qd.GivenBack {
+			if qd.AccountID != req.AccountID || qd.Product != req.Product {
+				res.Refusal = aicloud.ReasonQuestionContextChanged
+				return nil
+			}
 			if req.Weight <= qd.Weight {
+				if err := s.markFirstCallHasLater(ctx, tx, qd); err != nil {
+					return err
+				}
 				addCall(qd, req)
 				res = aicloud.AdmitResult{Admitted: true, Generation: qd.Generation}
-				return tx.Set(ctx, q)
+				return s.writeAdmission(ctx, tx, q, req, &res, 0, false)
 			}
 			return s.increaseQuestionWeight(ctx, tx, q, qd, req, &res)
 		}
@@ -109,7 +137,14 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 		if res, firstQuestion = countQuestion(qd, foundQ, cd, dd, pd, foundP, req); !res.Admitted {
 			return nil // refused: nothing is written
 		}
-		writes := []record.Record{q, c, d}
+		qd.FirstCallID = req.CallID
+		call, err := admissionCall(req, q, qd.Generation, req.CountKey, d.Key(), req.Weight, true)
+		if err != nil {
+			return err
+		}
+		res.CallID, res.GenerationID, res.AdmissionPeriodID = call.CallID, call.GenerationID, call.AdmissionPeriodID
+		callRec = record.NewRecordWithData(callRec.Key(), call)
+		writes := []record.Record{q, c, d, callRec}
 		if firstQuestion {
 			writes = append(writes, p)
 		}
@@ -136,27 +171,17 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 }
 
 // increaseQuestionWeight charges only the difference between a question's old weight
-// and a heavier model's weight. The question and its original month's count change in
-// one transaction. A refusal leaves the original question and count untouched.
+// and a heavier model's weight. The difference belongs to this call's UTC
+// admission month. A refusal leaves both the question and count untouched.
 func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.ReadwriteTransaction, q record.Record, qd *dbo4aicloud.QuestionDbo, req aicloud.AdmitRequest, res *aicloud.AdmitResult) error {
-	key := req.CountKey
-	if qd.PeriodID != req.PeriodID {
-		if req.CountKeyForPeriod == nil {
-			return errors.New("aicloud: no count key for the question's original period")
-		}
-		key = req.CountKeyForPeriod(qd.PeriodID)
-		if key == nil {
-			return errors.New("aicloud: the question's original count has no key")
-		}
-	}
-	c := record.NewRecordWithData(key, &dbo4aicloud.QuestionCountDbo{})
+	c := record.NewRecordWithData(req.CountKey, &dbo4aicloud.QuestionCountDbo{})
 	cd := c.Data().(*dbo4aicloud.QuestionCountDbo)
 	found, err := load(ctx, tx, c, cd)
 	if err != nil {
 		return err
 	}
-	if !found || cd.PeriodID != qd.PeriodID {
-		return errors.New("aicloud: the question's original count is missing")
+	if found && cd.PeriodID != req.PeriodID {
+		return errors.New("aicloud: the admission count has another period")
 	}
 	limit := req.Limit
 	if req.Free != nil {
@@ -165,7 +190,7 @@ func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.Readw
 		if _, err = load(ctx, tx, p, pd); err != nil {
 			return err
 		}
-		limit = req.Free.LimitFor(pd.FirstPeriodID, qd.PeriodID)
+		limit = req.Free.LimitFor(pd.FirstPeriodID, req.PeriodID)
 	}
 	delta := req.Weight - qd.Weight
 	*res = aicloud.AdmitResult{Generation: qd.Generation, UsedKnown: true, Used: cd.Used, Limit: limit, Capped: cd.Capped}
@@ -173,33 +198,70 @@ func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.Readw
 		res.Refusal = aicloud.ReasonMonthly
 		return nil
 	}
+	if err = s.markFirstCallHasLater(ctx, tx, qd); err != nil {
+		return err
+	}
 	addCall(qd, req)
 	qd.Weight = req.Weight
+	cd.V, cd.PeriodID, cd.ResetsAt = dbo4aicloud.CountVersion, req.PeriodID, req.ResetsAt.UTC()
 	cd.Used += delta
 	if cd.ByMember == nil {
 		cd.ByMember = map[string]int64{}
 	}
-	if previous, ok := cd.ByMember[req.UserID]; ok {
-		cd.ByMember[req.UserID] = previous + delta
-	} else {
+	if _, foundMember := cd.ByMember[req.UserID]; !foundMember && cd.Questions > 0 && qd.PeriodID == req.PeriodID {
+		// Older valid counters may predate per-member attribution. The live
+		// question's already admitted weight is known in this same period.
 		cd.ByMember[req.UserID] = req.Weight
+	} else {
+		cd.ByMember[req.UserID] += delta
 	}
 	cd.UpdatedAt = req.Now.UTC()
 	if err = errors.Join(qd.Validate(), cd.Validate()); err != nil {
 		return err
 	}
-	if err = tx.Set(ctx, q); err != nil {
-		return err
-	}
 	if err = tx.Set(ctx, c); err != nil {
 		return err
 	}
-	res.Admitted, res.Used = true, cd.Used
-	if qd.PeriodID != req.PeriodID {
-		// The delta belongs to the question's original month, but the answer's
-		// allowance describes the month in which this call was made.
-		res.UsedKnown = false
+	if err = s.writeAdmission(ctx, tx, q, req, res, delta, false); err != nil {
+		return err
 	}
+	res.Admitted, res.Used = true, cd.Used
+	return nil
+}
+
+func (s *QuestionStore) markFirstCallHasLater(ctx context.Context, tx dal.ReadwriteTransaction, q *dbo4aicloud.QuestionDbo) error {
+	if q.FirstCallID == "" {
+		return nil
+	} // historical record before per-call admissions
+	first := newCallRecord(q.FirstCallID)
+	data := first.Data().(*dbo4aicloud.QuestionCallDbo)
+	found, err := load(ctx, tx, first, data)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return errors.New("aicloud: first admission record is missing")
+	}
+	if data.HasLaterCall {
+		return nil
+	}
+	data.HasLaterCall = true
+	return tx.Set(ctx, first)
+}
+
+func (s *QuestionStore) writeAdmission(ctx context.Context, tx dal.ReadwriteTransaction, q record.Record, req aicloud.AdmitRequest, res *aicloud.AdmitResult, weight int64, first bool) error {
+	call, err := admissionCall(req, q, q.Data().(*dbo4aicloud.QuestionDbo).Generation, req.CountKey,
+		newDayRecord(req.Product, req.UserID, dayKey(req.Now)).Key(), weight, first)
+	if err != nil {
+		return err
+	}
+	if err = tx.Set(ctx, q); err != nil {
+		return err
+	}
+	if err = tx.Set(ctx, record.NewRecordWithData(record.NewKeyWithID(dbo4aicloud.QuestionCallCollection, req.CallID), call)); err != nil {
+		return err
+	}
+	res.CallID, res.GenerationID, res.AdmissionPeriodID = call.CallID, call.GenerationID, call.AdmissionPeriodID
 	return nil
 }
 
@@ -223,39 +285,61 @@ func (s *QuestionStore) reportLaterCall(ctx context.Context, req aicloud.AdmitRe
 
 // GiveBack implements aicloud.QuestionStore.
 func (s *QuestionStore) GiveBack(ctx context.Context, req aicloud.GiveBackRequest) error {
+	if req.CallID == "" {
+		return nil
+	}
 	err := s.run(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		callRec := newCallRecord(req.CallID)
+		call := callRec.Data().(*dbo4aicloud.QuestionCallDbo)
+		foundCall, err := load(ctx, tx, callRec, call)
+		if err != nil {
+			return err
+		}
+		if !foundCall || call.GivenBack || !call.QuestionAdded || call.HasLaterCall {
+			return nil
+		}
+		if call.Product != req.Product || call.UserID != req.UserID || call.AccountID != req.AccountID ||
+			call.AdmissionPeriodID != req.PeriodID || call.GenerationID != fmt.Sprintf("%s:%d", call.QuestionID, req.Generation) {
+			return nil
+		}
 		q := newQuestionRecord(req.Product, req.UserID, req.Key)
 		qd := q.Data().(*dbo4aicloud.QuestionDbo)
 		found, err := load(ctx, tx, q, qd)
 		if err != nil {
 			return err
 		}
-		if !found || qd.GivenBack || qd.OpenCalls != 1 || qd.Generation != req.Generation ||
-			qd.AccountID != req.AccountID || qd.PeriodID != req.PeriodID {
-			return nil // not this call's to give back: another call was admitted, or it is gone
+		if !found || fmt.Sprint(q.Key().ID) != call.QuestionID {
+			return nil
 		}
-		c := record.NewRecordWithData(req.CountKey, &dbo4aicloud.QuestionCountDbo{})
+		countKey := keyFromPath(call.CountCounter)
+		c := record.NewRecordWithData(countKey, &dbo4aicloud.QuestionCountDbo{})
 		cd := c.Data().(*dbo4aicloud.QuestionCountDbo)
-		if _, err = load(ctx, tx, c, cd); err != nil {
+		foundCount, err := load(ctx, tx, c, cd)
+		if err != nil {
 			return err
 		}
-		cd.V, cd.PeriodID = dbo4aicloud.CountVersion, req.PeriodID
-		if cd.ResetsAt.IsZero() {
-			cd.ResetsAt = req.ResetsAt
+		if !foundCount || cd.PeriodID != call.AdmissionPeriodID || cd.Used < call.WeightAdded || cd.Questions < 1 || cd.ByMember[call.UserID] < call.WeightAdded {
+			return errors.New("aicloud: admission counter cannot be safely released")
 		}
-		cd.Used = max(cd.Used-qd.Weight, 0)
-		cd.Questions = max(cd.Questions-1, 0)
-		if left := cd.ByMember[req.UserID] - qd.Weight; left > 0 {
-			cd.ByMember[req.UserID] = left
+		cd.Used -= call.WeightAdded
+		cd.Questions--
+		if left := cd.ByMember[call.UserID] - call.WeightAdded; left > 0 {
+			cd.ByMember[call.UserID] = left
 		} else {
-			delete(cd.ByMember, req.UserID)
+			delete(cd.ByMember, call.UserID)
 		}
 		cd.UpdatedAt = req.Now.UTC()
-		qd.GivenBack, qd.OpenCalls, qd.LastAt = true, 0, req.Now.UTC()
-		if err = tx.Set(ctx, q); err != nil {
+		call.GivenBack = true
+		if qd.Generation == req.Generation {
+			qd.GivenBack, qd.OpenCalls, qd.LastAt = true, 0, req.Now.UTC()
+			if err = tx.Set(ctx, q); err != nil {
+				return err
+			}
+		}
+		if err = tx.Set(ctx, c); err != nil {
 			return err
 		}
-		return tx.Set(ctx, c)
+		return tx.Set(ctx, callRec)
 	})
 	return s.classify(err)
 }
@@ -348,13 +432,13 @@ func newDayRecord(product, userID, day string) record.Record {
 }
 
 // startsNewQuestion says the call is not another call of the question on record: there
-// is none, it was paid for by another account, its time or the calls of its kind it may
+// is none, it was given back, its time or the calls of its kind it may
 // have are used up. The call then starts, and counts, a new question under the same key.
 // The month is not asked: a question in progress when a month ends was counted in the
 // month it began in, and its later calls only add calls.
 func startsNewQuestion(q *dbo4aicloud.QuestionDbo, found bool, req aicloud.AdmitRequest) bool {
 	switch {
-	case !found, q.AccountID != req.AccountID:
+	case !found, q.GivenBack:
 		return true
 	case req.Now.Sub(q.FirstAt) > req.Window:
 		return true

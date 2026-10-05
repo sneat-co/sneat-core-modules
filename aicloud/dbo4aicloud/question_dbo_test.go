@@ -43,9 +43,40 @@ func TestQuestionDbo_Validate(t *testing.T) {
 	}
 }
 
+func TestQuestionCallDbo_ValidateAdmissionReference(t *testing.T) {
+	base := QuestionCallDbo{
+		V: CallVersion, CallID: "call-1", GenerationID: "question:1", Generation: 1,
+		QuestionID: "question", Product: "p", UserID: "u1", AccountID: "a1",
+		AdmissionPeriodID: "2026-10", AdmittedAt: time.Date(2026, 10, 31, 23, 59, 0, 0, time.UTC),
+		CountCounter: []CounterSegment{{Collection: "accounts", ID: "a1"}, {Collection: "usage", ID: "2026-10"}},
+		DayCounter:   []CounterSegment{{Collection: "days", ID: "2026-10-31"}},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	missing := base
+	missing.CallID = ""
+	if err := missing.Validate(); err == nil {
+		t.Fatal("call without stable ID accepted")
+	}
+	badPath := base
+	badPath.MoneyCounters = [][]CounterSegment{{{Collection: "money", ID: ""}}}
+	if err := badPath.Validate(); err == nil {
+		t.Fatal("invalid money counter reference accepted")
+	}
+	emptyPath := base
+	emptyPath.MoneyCounters = [][]CounterSegment{{}}
+	if err := emptyPath.Validate(); err == nil {
+		t.Fatal("empty money counter reference accepted")
+	}
+}
+
 func TestQuestionDocID(t *testing.T) {
 	if got, want := QuestionDocID("p", "u1", "d-abc"), "p_u1_d-abc"; got != want {
 		t.Errorf("QuestionDocID = %q, want %q", got, want)
+	}
+	if got := QuestionDocID("p", "u1", "i-valid"); got != QuestionDocID("other", "u1", "i-valid") || got == QuestionDocID("p", "u2", "i-valid") {
+		t.Fatalf("UUID identity must be product-independent and user-scoped: %s", got)
 	}
 }
 

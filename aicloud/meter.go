@@ -278,6 +278,8 @@ const (
 	ReasonMonthly = "monthly"
 	// ReasonDaily: the person has started as many questions today as one person may.
 	ReasonDaily = "daily"
+	// ReasonQuestionContextChanged: a live question is bound to its first payer and product.
+	ReasonQuestionContextChanged = "question_context_changed"
 	// ReasonUnverified: a free allowance needs a sign-in that is trusted.
 	ReasonUnverified = "unverified"
 	// ReasonModelClass: the plan does not include the requested model.
@@ -310,9 +312,8 @@ type Payer struct {
 	// read for a paying payer only: a free payer's limit comes from the meter's
 	// FreeAllowances.
 	MonthlyLimit int64
-	// Models are the names of the models, and ModelClasses the classes, the plan includes
-	// besides the product's default: a client may name a model of the table that is in
-	// either. A client that names no model gets the product's default and is always served.
+	// Models are the names of the models, and ModelClasses the classes, the plan includes:
+	// the resolved model, including the default, must be in either list.
 	Models       []string
 	ModelClasses []string
 	// Free says the payer is on the free allowance of a person.
@@ -378,11 +379,17 @@ type AdmitRequest struct {
 	// Key is the question key (see QuestionKey).
 	Key  string
 	Kind CallKind
+	// CallID is a stable identity for this attempted model call, including transaction retries.
+	// The store makes one when omitted by an internal caller.
+	CallID string
 	// AccountID, CountKey, PeriodID and ResetsAt say where the call is counted.
 	AccountID string
 	CountKey  *record.Key
-	// CountKeyForPeriod resolves the same account's count in a prior period. A later
-	// heavier call of a question begun in that period adds its weight difference there.
+	// MoneyCounterKeys are reserved admission reference slots for the later money
+	// guard. This meter persists their exact paths but does not reserve money.
+	MoneyCounterKeys []*record.Key
+	// CountKeyForPeriod is retained for host compatibility; a positive difference is
+	// charged only to CountKey for this call's admission period.
 	CountKeyForPeriod func(periodID string) *record.Key
 	PeriodID          string
 	ResetsAt          time.Time
@@ -409,8 +416,11 @@ type AdmitRequest struct {
 // AdmitResult is what became of an AdmitRequest.
 type AdmitResult struct {
 	Admitted bool
-	// Refusal is ReasonMonthly or ReasonDaily when the call was not admitted.
+	// Refusal is ReasonMonthly, ReasonDaily or ReasonQuestionContextChanged.
 	Refusal string
+	// CallID and GenerationID identify the immutable admission record used by later
+	// settlement. AdmissionPeriodID never changes if completion crosses a UTC month.
+	CallID, GenerationID, AdmissionPeriodID string
 	// Capped says the account is stopped for the period (the reason of a refusal).
 	Capped bool
 	// Counted says the call started a new question. A later heavier call can increase
@@ -429,6 +439,8 @@ type AdmitResult struct {
 
 // GiveBackRequest gives a counted question back after its only call failed.
 type GiveBackRequest struct {
+	// CallID locates the immutable admission record and its exact counters.
+	CallID               string
 	Product, UserID, Key string
 	AccountID            string
 	CountKey             *record.Key

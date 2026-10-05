@@ -10,10 +10,14 @@ import (
 )
 
 // QuestionCollection is the top-level collection of question records: one per
-// (product, user, question key). It is server-only: no document carries a `userIDs` or
+// (user, UUID question key) or (product, user, legacy digest). It is server-only: no document carries a `userIDs` or
 // `spaceIDs` field, so no client can read it. A record holds identifiers, counts and
 // times, never the text of a question or of an answer.
 const QuestionCollection = "aiCloudQuestions"
+
+// QuestionCallCollection stores immutable admission references and mutable settlement
+// state, one document per admitted model call. It is server-only.
+const QuestionCallCollection = "aiCloudQuestionCalls"
 
 // QuestionDayCollection is the top-level collection of a person's questions for a UTC
 // day: one per (product, user, day), whichever account pays. Server-only, like
@@ -31,6 +35,7 @@ const (
 	QuestionVersion = 1
 	CountVersion    = 1
 	PersonVersion   = 1
+	CallVersion     = 1
 )
 
 // QuestionDbo is the record of one question: the calls admitted under its key and the
@@ -46,6 +51,8 @@ type QuestionDbo struct {
 	Weight int64 `json:"weight" firestore:"weight"`
 	// Generation counts the questions that have used this key, from 1.
 	Generation int `json:"generation" firestore:"generation"`
+	// FirstCallID belongs to the first admitted call of this generation.
+	FirstCallID string `json:"firstCallId,omitempty" firestore:"firstCallId,omitempty"`
 	// ChatCalls and DecisionCalls are the calls admitted in this generation.
 	ChatCalls     int `json:"chatCalls" firestore:"chatCalls"`
 	DecisionCalls int `json:"decisionCalls" firestore:"decisionCalls"`
@@ -58,9 +65,64 @@ type QuestionDbo struct {
 	LastAt    time.Time `json:"lastAt" firestore:"lastAt"`
 }
 
-// QuestionDocID is the document ID of a question: (product, user, question key).
+// QuestionDocID keeps UUID questions shared across a user's products, so a live
+// generation cannot silently switch product. Legacy digests remain product-bound.
 func QuestionDocID(product, userID, key string) string {
+	if strings.HasPrefix(key, "i-") {
+		return DocID("uuid", userID, key)
+	}
 	return DocID(product, userID, key)
+}
+
+// CounterSegment is one exact datastore key component. Counter paths are persisted
+// structurally rather than reconstructed from a completion-time payer or period.
+type CounterSegment struct {
+	Collection string `json:"collection" firestore:"collection"`
+	ID         string `json:"id" firestore:"id"`
+}
+
+// QuestionCallDbo retains admission state after its question key starts a new
+// generation. A future money guard can fill MoneyCounters at admission; settlement
+// must use these recorded paths and the recorded period, never the wall clock.
+type QuestionCallDbo struct {
+	V                 int                `json:"v" firestore:"v"`
+	CallID            string             `json:"callId" firestore:"callId"`
+	GenerationID      string             `json:"generationId" firestore:"generationId"`
+	Generation        int                `json:"generation" firestore:"generation"`
+	QuestionID        string             `json:"questionId" firestore:"questionId"`
+	Product           string             `json:"product" firestore:"product"`
+	UserID            string             `json:"userId" firestore:"userId"`
+	AccountID         string             `json:"accountId" firestore:"accountId"`
+	AdmissionPeriodID string             `json:"admissionPeriodId" firestore:"admissionPeriodId"`
+	AdmittedAt        time.Time          `json:"admittedAt" firestore:"admittedAt"`
+	CountCounter      []CounterSegment   `json:"countCounter" firestore:"countCounter"`
+	DayCounter        []CounterSegment   `json:"dayCounter" firestore:"dayCounter"`
+	MoneyCounters     [][]CounterSegment `json:"moneyCounters,omitempty" firestore:"moneyCounters,omitempty"`
+	WeightAdded       int64              `json:"weightAdded" firestore:"weightAdded"`
+	QuestionAdded     bool               `json:"questionAdded" firestore:"questionAdded"`
+	HasLaterCall      bool               `json:"hasLaterCall,omitempty" firestore:"hasLaterCall,omitempty"`
+	GivenBack         bool               `json:"givenBack,omitempty" firestore:"givenBack,omitempty"`
+}
+
+func (v *QuestionCallDbo) Validate() error {
+	switch {
+	case v.V != CallVersion, v.CallID == "", v.GenerationID == "", v.Generation < 1, v.QuestionID == "",
+		v.Product == "", v.UserID == "", v.AccountID == "", v.AdmissionPeriodID == "",
+		v.AdmittedAt.IsZero(), len(v.CountCounter) == 0, len(v.DayCounter) == 0,
+		v.WeightAdded < 0:
+		return validation.NewErrBadRecordFieldValue("questionCall", "invalid admission")
+	}
+	for _, path := range append([][]CounterSegment{v.CountCounter, v.DayCounter}, v.MoneyCounters...) {
+		if len(path) == 0 {
+			return validation.NewErrBadRecordFieldValue("questionCall", "empty counter reference")
+		}
+		for _, part := range path {
+			if part.Collection == "" || part.ID == "" {
+				return validation.NewErrBadRecordFieldValue("questionCall", "invalid counter reference")
+			}
+		}
+	}
+	return nil
 }
 
 // Validate reports whether the record is well-formed enough to persist.

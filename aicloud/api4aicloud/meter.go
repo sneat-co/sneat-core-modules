@@ -219,6 +219,7 @@ func (q *admittedQuestion) giveBack(ctx context.Context) {
 	}
 	q.gaveBack = true
 	err := q.m.Store.GiveBack(context.WithoutCancel(ctx), aicloud.GiveBackRequest{
+		CallID:  q.res.CallID,
 		Product: q.call.product, UserID: q.call.userID, Key: q.req.Key,
 		AccountID: q.req.AccountID, CountKey: q.req.CountKey, PeriodID: q.req.PeriodID, ResetsAt: q.req.ResetsAt,
 		Generation: q.res.Generation, Now: q.call.now,
@@ -306,7 +307,6 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		MaxChatCalls: chatCalls, MaxDecisionCalls: decisionCalls, Window: window,
 		Enforce: enforce, Now: c.now,
 	}
-	req.CountKeyForPeriod = func(period string) *record.Key { return accountCountKey(m, payer, period, enforce) }
 	res, err := m.Store.Admit(ctx, req)
 	if err != nil {
 		if enforce && errors.Is(err, aicloud.ErrContended) {
@@ -318,6 +318,11 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		return nil, meterUnavailable(w, enforce)
 	}
 	if enforce && !res.Admitted {
+		if res.Refusal == aicloud.ReasonQuestionContextChanged {
+			writeErrorResponse(w, http.StatusConflict, aicloud.ReasonQuestionContextChanged,
+				"This question is tied to a different paying account or product. Start a new question with a fresh ID for this account, or use your own AI key.")
+			return nil, false
+		}
 		writeRefusal(w, m, payer, res.Refusal, res.Capped, &res, c.now)
 		return nil, false
 	}
@@ -385,15 +390,15 @@ func meterUnavailable(w http.ResponseWriter, enforce bool) (ok bool) {
 
 // pricedModel is the model a call runs on, with its row of the table, and whether the
 // call may run on it at all: the table knows it with a weight, and the plan includes it.
-// A request that names no model (or "auto") runs on the product's default, which every
-// plan includes. A model that is named must be in the plan by its name or its class.
+// A request that names no model (or "auto") runs on the product's default. The
+// resolved model must be in the payer's plan, whether the client named it or not.
 func pricedModel(m *aicloud.Meter, payer aicloud.Payer, named string) (w aicloud.ModelWeight, usable bool) {
 	model := m.ModelFor(named)
 	w, known := m.WeightOf(model)
 	if !known {
 		return w, false
 	}
-	return w, named == "" || named == ai.ModelAuto || payer.IncludesModel(model, w)
+	return w, payer.IncludesModel(model, w)
 }
 
 // preAdmission is the checks that need no count, in the order they apply, and the reason

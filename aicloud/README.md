@@ -55,6 +55,10 @@ client chooses the key and can reuse it, so a key covers a bounded number of cha
 decision calls and time (`Meter.MaxChatCalls`, `MaxDecisionCalls`, `QuestionWindow`;
 zero selects the `DefaultMax...` constants): the next call under the key starts, and
 counts, a new question. A question counts once, when its first model call is admitted.
+Within that lifetime its first resolved payer account and product remain bound. A
+different payer or product gets `question_context_changed` (409) before a model call;
+the client can start a new question with a fresh UUID or use its own key. UUID keys
+are shared across a user's products, while legacy digests remain product-specific.
 Counted: a question the person abandons at any moment, and one that fails after output
 began. Not counted: a request refused before any model call, and a question whose only
 call fails before any output, which is **given back**. A give-back happens only if that
@@ -76,14 +80,17 @@ that is not an account (a `Principal` of the decision endpoint) is never metered
 a table the host configures (`Meter.Models`: model, class, weight) with the product's
 default model (`Meter.DefaultModel`, the value the router resolves for the product when
 a request names none; it must be in the table). `used` is weighted; `questions` is not.
-A request that names no model, or `auto`, runs on the default and is always served. A
-model that is named must be in the table with a weight of at least 1 and in the payer's
+A request that names no model, or `auto`, runs on the default only when the payer
+includes it. Every model must be in the table with a weight of at least 1 and in the payer's
 plan, by its name (`Payer.Models`) or by its class (`Payer.ModelClasses`); any other is
 refused with `model_class`, 403, and nothing is counted or sent to a model. There is never
 a default weight for a model the table does not know, and while observing such a call is
 served and left uncounted. A decision call names no model: it counts at the default
 model's weight. A later heavier call adds only the difference, so a question keeps its
 heaviest admitted weight; a give-back returns the counted weight.
+The first weight belongs to the first admission UTC month; a later positive difference
+belongs to the later call's admission UTC month. The unweighted question is counted
+only once, in the first month.
 `Meter.Validate` refuses a meter that is on with no table, a default missing from it, a
 model with no name or a weight below 1.
 
@@ -143,22 +150,26 @@ refused limit lifts: the month's end, or the day's), both for a refusal about a 
 `ownKeyWorks`, `canUpgrade` and `upgradeUrl` (only when the caller can upgrade). Clients ignore
 fields they do not know.
 
-**Storage** (`aicloud.QuestionStore`, implemented by `facade4aicloud.QuestionStore`). Four
+**Storage** (`aicloud.QuestionStore`, implemented by `facade4aicloud.QuestionStore`). Five
 records, all written by the server only:
 
 | Record | Where | Holds |
 |--------|-------|-------|
 | the account's count for a month | at the key `Meter.CountKey` returns (the host decides where an account's records live) | `v`, `periodId`, `used`, `questions`, `byMember`, `capped`, `resetsAt`, `updatedAt` (field names are a contract) |
-| the question | top-level `aiCloudQuestions`, one per product, user and question key | the account that paid, calls admitted, whether it was given back, times; never a text |
+| the question | top-level `aiCloudQuestions`, one per user and UUID key or product, user and legacy digest | the account and product bound to the current generation, calls admitted, whether it was given back, times; never a text |
+| the admitted call | top-level `aiCloudQuestionCalls`, one per stable call ID | immutable generation, UTC admission period, exact count/day counter paths, and release state; a reserved field accepts future money counter references |
 | the person's day | top-level `aiCloudQuestionDays`, one per product, user and day | questions started that day |
 | the person's first month | top-level `aiCloudQuestionPeople`, one per product and user | the month of the first question admitted under enforcing, written once with that question |
 
 The first call of a question runs one transaction that reads the question, the count, the day
 and the person's first month, then writes the first three and the fourth when it is not there
-yet. A later call using the same or a lighter model writes only the question. A heavier call
-raises the count in the same transaction as the question, without adding to `questions` or
-the person's day. A question in progress when a month ends keeps its count in the month it
-began in; later calls do not start another question in the new month. A damaged record
+yet. Every admitted call writes its own admission record. A heavier call
+raises its admission month's weighted count in the same transaction as the question,
+without adding to `questions` or the person's day. A question in progress when a month
+ends keeps its base question and first weight in the month it began; a heavier later
+call charges only its positive difference to the later month. Settlement and proven
+give-back use the call's saved admission reference, even after a new question generation.
+A damaged record
 (unknown version, negative number) fails the call instead of being counted from. A product whose name contains `_` cannot have a meter that is on
 (`Config.Validate`): the records are named `<product>_<user>_...`, and one product's name could
 run into another's.
@@ -166,7 +177,7 @@ run into another's.
 Not here: the cost of a question and a money guard, and the free budget.
 
 The client contract fixtures in `testdata/contract/` are copied from
-`datatug/backend` main at `de9d85293dab437c25c13c50bd72d64cca7c44fc`.
+`datatug/backend` main at `18e4c0351316976c2ac57445db2a684105df9648`.
 `CHECKSUMS` pins the copied bytes; the contract tests check them. The contract's
 model rule counts the heaviest weight among a question's admitted calls: a
 later heavier call adds only the difference to `used`, while `questions` stays
