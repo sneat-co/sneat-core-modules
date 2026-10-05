@@ -49,6 +49,37 @@ func TestQuestionDocID(t *testing.T) {
 	}
 }
 
+func validPerson() *QuestionPersonDbo {
+	return &QuestionPersonDbo{V: PersonVersion, Product: "p", UserID: "u1", FirstPeriodID: "2026-10", FirstAt: time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)}
+}
+
+func TestQuestionPersonDbo_Validate(t *testing.T) {
+	if err := validPerson().Validate(); err != nil {
+		t.Fatalf("a valid record must pass: %v", err)
+	}
+	for name, mutate := range map[string]func(*QuestionPersonDbo){
+		"version":        func(v *QuestionPersonDbo) { v.V = 0 },
+		"product":        func(v *QuestionPersonDbo) { v.Product = " " },
+		"userID":         func(v *QuestionPersonDbo) { v.UserID = "" },
+		"first period":   func(v *QuestionPersonDbo) { v.FirstPeriodID = "" },
+		"first question": func(v *QuestionPersonDbo) { v.FirstAt = time.Time{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := validPerson()
+			mutate(v)
+			if err := v.Validate(); err == nil {
+				t.Error("expected an error")
+			}
+		})
+	}
+}
+
+func TestPersonDocID(t *testing.T) {
+	if got, want := PersonDocID("p", "u1"), "p_u1"; got != want {
+		t.Errorf("PersonDocID = %q, want %q", got, want)
+	}
+}
+
 func validDay() *QuestionDayDbo {
 	return &QuestionDayDbo{Product: "p", UserID: "u1", Day: "2026-10-05", Questions: 3}
 }

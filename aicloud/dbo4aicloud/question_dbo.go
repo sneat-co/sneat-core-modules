@@ -20,11 +20,17 @@ const QuestionCollection = "aiCloudQuestions"
 // QuestionCollection.
 const QuestionDayCollection = "aiCloudQuestionDays"
 
+// QuestionPersonCollection is the top-level collection holding, for each person of a
+// product, the month of their first admitted question: one per (product, user), beside
+// QuestionDayCollection. Server-only, like QuestionCollection.
+const QuestionPersonCollection = "aiCloudQuestionPeople"
+
 // Versions of the documents below. A reader that meets another value refuses the
 // document rather than guess.
 const (
 	QuestionVersion = 1
 	CountVersion    = 1
+	PersonVersion   = 1
 )
 
 // QuestionDbo is the record of one question: the calls admitted under its key and the
@@ -108,6 +114,42 @@ func (v *QuestionDayDbo) Validate() error {
 		return validation.NewErrRecordIsMissingRequiredField("day")
 	case v.Questions < 0:
 		return validation.NewErrBadRecordFieldValue("questions", "must not be negative")
+	}
+	return nil
+}
+
+// QuestionPersonDbo is what is kept of a person for one product: the calendar month (UTC)
+// of their first admitted question under enforcing. It is written once, in the same
+// transaction as that question, and never changed: a question that is given back leaves
+// it, and a person who asked while the meter only observed has none. A free person has
+// one allowance for that month and another for every later month.
+type QuestionPersonDbo struct {
+	V             int       `json:"v" firestore:"v"`
+	Product       string    `json:"product" firestore:"product"`
+	UserID        string    `json:"userID" firestore:"userID"`
+	FirstPeriodID string    `json:"firstPeriodId" firestore:"firstPeriodId"`
+	FirstAt       time.Time `json:"firstAt" firestore:"firstAt"`
+}
+
+// PersonDocID is the document ID of a person: (product, user). A product with a '_' in
+// its name could name the person of another product, so a meter refuses such a product.
+func PersonDocID(product, userID string) string {
+	return product + "_" + userID
+}
+
+// Validate reports whether the record is well-formed enough to persist.
+func (v *QuestionPersonDbo) Validate() error {
+	switch {
+	case v.V != PersonVersion:
+		return validation.NewErrBadRecordFieldValue("v", "unknown version")
+	case strings.TrimSpace(v.Product) == "":
+		return validation.NewErrRecordIsMissingRequiredField("product")
+	case strings.TrimSpace(v.UserID) == "":
+		return validation.NewErrRecordIsMissingRequiredField("userID")
+	case strings.TrimSpace(v.FirstPeriodID) == "":
+		return validation.NewErrRecordIsMissingRequiredField("firstPeriodId")
+	case v.FirstAt.IsZero():
+		return validation.NewErrRecordIsMissingRequiredField("firstAt")
 	}
 	return nil
 }

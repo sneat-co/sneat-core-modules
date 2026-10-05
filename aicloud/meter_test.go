@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dal-go/record"
+	"github.com/strongo/aichat/ai"
 )
 
 func TestParseMeterMode(t *testing.T) {
@@ -83,17 +84,27 @@ func TestMeter_Validate(t *testing.T) {
 	complete := func() *Meter {
 		return &Meter{
 			Mode: MeterObserve, Resolver: resolverStub{}, Store: nopQuestionStore{},
-			CountKey: func(account, period string) *record.Key { return record.NewKeyWithID("c", account+period) },
+			CountKey:       func(account, period string) *record.Key { return record.NewKeyWithID("c", account+period) },
+			FreeAllowances: FreeAllowanceSettingsFunc(func(context.Context, string) (FreeAllowances, error) { return FreeAllowances{}, nil }),
+			Models:         map[string]ModelWeight{"m-fast": {Class: "fast", Weight: 1}, "m-dear": {Class: "dear", Weight: 4}},
+			DefaultModel:   "m-fast",
 		}
 	}
 	if err := complete().Validate(); err != nil {
 		t.Errorf("a complete meter is valid: %v", err)
 	}
 	for name, mutate := range map[string]func(*Meter){
-		"unknown mode": func(m *Meter) { m.Mode = "on" },
-		"resolver":     func(m *Meter) { m.Resolver = nil },
-		"store":        func(m *Meter) { m.Store = nil },
-		"count key":    func(m *Meter) { m.CountKey = nil },
+		"unknown mode":               func(m *Meter) { m.Mode = "on" },
+		"resolver":                   func(m *Meter) { m.Resolver = nil },
+		"store":                      func(m *Meter) { m.Store = nil },
+		"count key":                  func(m *Meter) { m.CountKey = nil },
+		"free allowances":            func(m *Meter) { m.FreeAllowances = nil },
+		"an empty table of models":   func(m *Meter) { m.Models = nil },
+		"a default model not listed": func(m *Meter) { m.DefaultModel = "m-other" },
+		"no default model":           func(m *Meter) { m.DefaultModel = "" },
+		"a weight of zero":           func(m *Meter) { m.Models["m-dear"] = ModelWeight{Class: "dear"} },
+		"a negative weight":          func(m *Meter) { m.Models["m-dear"] = ModelWeight{Class: "dear", Weight: -2} },
+		"a model with no name":       func(m *Meter) { m.Models[" "] = ModelWeight{Weight: 1} },
 	} {
 		m := complete()
 		mutate(m)
@@ -118,12 +129,111 @@ func (nopQuestionStore) GiveBack(context.Context, GiveBackRequest) error { retur
 func (nopQuestionStore) Count(context.Context, *record.Key) (QuestionCount, error) {
 	return QuestionCount{}, nil
 }
+func (nopQuestionStore) FirstPeriod(context.Context, string, string) (string, error) { return "", nil }
 
-func TestMeter_Weight_neverBelowOne(t *testing.T) {
-	for in, want := range map[int64]int64{-3: 1, 0: 1, 1: 1, 4: 4} {
-		if got := (&Meter{Weight: in}).EffectiveWeight(); got != want {
-			t.Errorf("weight %d -> %d, want %d", in, got, want)
+func TestMeter_On(t *testing.T) {
+	for name, tc := range map[string]struct {
+		m    *Meter
+		want bool
+	}{
+		"no meter": {nil, false}, "unset": {&Meter{}, false}, "off": {&Meter{Mode: MeterOff}, false},
+		"unknown": {&Meter{Mode: "on"}, false}, "observe": {&Meter{Mode: MeterObserve}, true}, "enforce": {&Meter{Mode: MeterEnforce}, true},
+	} {
+		if got := tc.m.On(); got != tc.want {
+			t.Errorf("%s: On = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+func TestMeter_models(t *testing.T) {
+	m := &Meter{DefaultModel: "m-fast", Models: map[string]ModelWeight{
+		"m-fast": {Class: "fast", Weight: 1}, "m-dear": {Class: "dear", Weight: 4}, "m-free": {Class: "dear"}, "m-neg": {Weight: -1},
+	}}
+	// A request that names no model, or "auto", runs on the product's default.
+	for _, named := range []string{"", ai.ModelAuto} {
+		if got := m.ModelFor(named); got != "m-fast" {
+			t.Errorf("ModelFor(%q) = %q", named, got)
+		}
+	}
+	if got := m.ModelFor("m-dear"); got != "m-dear" {
+		t.Errorf("a named model runs on itself: %q", got)
+	}
+	// Each model weighs what the table says; a model the table does not know, or lists with
+	// a weight below 1, has none: it is never counted at a default.
+	for model, want := range map[string]struct {
+		w  ModelWeight
+		ok bool
+	}{
+		"m-fast": {ModelWeight{"fast", 1}, true}, "m-dear": {ModelWeight{"dear", 4}, true},
+		"m-free": {ModelWeight{"dear", 0}, false}, "m-neg": {ModelWeight{"", -1}, false}, "m-unknown": {ModelWeight{}, false},
+	} {
+		if w, ok := m.WeightOf(model); w != want.w || ok != want.ok {
+			t.Errorf("WeightOf(%q) = %+v, %v; want %+v, %v", model, w, ok, want.w, want.ok)
+		}
+	}
+}
+
+func TestPayer_IncludesModel(t *testing.T) {
+	p := Payer{Models: []string{"m-named"}, ModelClasses: []string{"fast"}}
+	for name, tc := range map[string]struct {
+		model string
+		w     ModelWeight
+		want  bool
+	}{
+		"by name":               {"m-named", ModelWeight{Class: "dear", Weight: 4}, true},
+		"by class":              {"m-other", ModelWeight{Class: "fast", Weight: 1}, true},
+		"neither":               {"m-other", ModelWeight{Class: "dear", Weight: 4}, false},
+		"a model with no class": {"m-other", ModelWeight{Weight: 1}, false},
+	} {
+		if got := p.IncludesModel(tc.model, tc.w); got != tc.want {
+			t.Errorf("%s: IncludesModel = %v, want %v", name, got, tc.want)
+		}
+	}
+	// A payer that lists no class includes no model by class, even one with no class.
+	if (Payer{}).IncludesModel("m", ModelWeight{}) {
+		t.Error("a payer that lists nothing includes nothing")
+	}
+}
+
+func TestFreeAllowances_LimitFor(t *testing.T) {
+	f := FreeAllowances{FirstMonth: 11, LaterMonths: 7}
+	for name, tc := range map[string]struct {
+		first, period string
+		want          int64
+	}{
+		"no first month recorded yet": {"", "2026-10", 11},
+		"the first month":             {"2026-10", "2026-10", 11},
+		"a later month":               {"2026-10", "2026-11", 7},
+		"a later year":                {"2026-10", "2027-10", 7},
+	} {
+		if got := f.LimitFor(tc.first, tc.period); got != tc.want {
+			t.Errorf("%s: LimitFor = %d, want %d", name, got, tc.want)
+		}
+	}
+	// Nothing set admits nothing: there is no default number.
+	if got := (FreeAllowances{}).LimitFor("", "2026-10"); got != 0 {
+		t.Errorf("an unset number is zero: %d", got)
+	}
+}
+
+func TestFreeAllowanceSettingsFunc(t *testing.T) {
+	var asked string
+	var port FreeAllowanceSettings = FreeAllowanceSettingsFunc(func(_ context.Context, product string) (FreeAllowances, error) {
+		asked = product
+		return FreeAllowances{FirstMonth: 5, LaterMonths: 2}, nil
+	})
+	got, err := port.FreeAllowances(context.Background(), "p")
+	if err != nil || asked != "p" || got != (FreeAllowances{FirstMonth: 5, LaterMonths: 2}) {
+		t.Errorf("FreeAllowances = %+v, %v (asked %q)", got, err, asked)
+	}
+}
+
+func TestMeter_ObserveTimeoutOrDefault(t *testing.T) {
+	if got := (&Meter{}).ObserveTimeoutOrDefault(); got != DefaultObserveTimeout {
+		t.Errorf("default = %s", got)
+	}
+	if got := (&Meter{ObserveTimeout: time.Second}).ObserveTimeoutOrDefault(); got != time.Second {
+		t.Errorf("configured = %s", got)
 	}
 }
 

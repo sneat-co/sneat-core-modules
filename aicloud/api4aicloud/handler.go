@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sneat-co/sneat-core-modules/aicloud"
@@ -178,6 +179,11 @@ func (c Config) Validate() error {
 	for product, m := range c.Meters {
 		if err := m.Validate(); err != nil {
 			return fmt.Errorf("api4aicloud: the question meter of product %q: %w", product, err)
+		}
+		// The question and person records are named "<product>_<user>_...": a product with a
+		// '_' in it could name the record of another product's user.
+		if m.On() && strings.Contains(product, "_") {
+			return fmt.Errorf("api4aicloud: the question meter of product %q cannot run: its name contains '_'", product)
 		}
 	}
 	for product, chain := range c.NonAccountDecisions {

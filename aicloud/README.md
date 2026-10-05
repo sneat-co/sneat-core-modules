@@ -63,38 +63,87 @@ decision call that fails while the chat call of the same question was admitted l
 the question at one, never zero. The person's day count keeps a given-back admission.
 
 **Who pays.** The host supplies a `PayerResolver`: from who the caller is it returns the
-`Payer` (account, kind, plan, monthly limit, models the plan includes, whether it is a
-free payer, whether the sign-in is trusted, and a money ceiling for the money guard that
-is not part of this package). The meter reads two hints from the request, `X-AI-Project`
-and `X-AI-Account`, and hands them to the resolver as *hints*: a hint only selects among
-accounts the resolver has proved the caller belongs to, and a wrong one must be ignored.
-A plan, a limit or a role is never read from the request. A caller that is not an account
-(a `Principal` of the decision endpoint) is never metered.
+`Payer` (account, kind, plan, monthly limit, the models and model classes the plan
+includes, whether it is a free payer, whether the sign-in is trusted, and a money ceiling for
+the money guard that is not part of this package). The meter reads two hints from the
+request, `X-AI-Project` and `X-AI-Account`, and hands them to the resolver as *hints*: a
+hint is an identifier (`[A-Za-z0-9_-]`, at most 128 characters; anything else is ignored),
+and it only selects among accounts the resolver has proved the caller belongs to; a wrong
+one must be ignored. A plan, a limit or a role is never read from the request. A caller
+that is not an account (a `Principal` of the decision endpoint) is never metered.
 
-**Zero admits nothing.** In a meter a limit of zero refuses (the monthly limit, the day's
-questions, the input ceiling), and a missing output ceiling refuses every chat call with
-503: the existing token store's "0 means no ceiling" is deliberately not used. `Weight`
-(how many questions a question counts for) is never below 1. A payer that cannot be
-established, a count that cannot be read or written, or a count that fails its own
-validation answers 503 and counts nothing, never an uncounted answer. A transaction that
-lost its race and its retries answers 429 `rate_limited` with `Retry-After`.
+**The weight of a model.** A question counts for the weight of the model it runs on, from
+a table the host configures (`Meter.Models`: model, class, weight) with the product's
+default model (`Meter.DefaultModel`, the value the router resolves for the product when
+a request names none; it must be in the table). `used` is weighted; `questions` is not.
+A request that names no model, or `auto`, runs on the default and is always served. A
+model that is named must be in the table with a weight of at least 1 and in the payer's
+plan, by its name (`Payer.Models`) or by its class (`Payer.ModelClasses`); any other is
+refused with `model_class`, 403, and nothing is counted or sent to a model. There is never
+a default weight for a model the table does not know, and while observing such a call is
+served and left uncounted. A decision call names no model: it counts at the default
+model's weight. A later heavier call adds only the difference, so a question keeps its
+heaviest admitted weight; a give-back returns the counted weight.
+`Meter.Validate` refuses a meter that is on with no table, a default missing from it, a
+model with no name or a weight below 1.
 
-**Checks, in order** (enforce only): rate limiter; payer; a free payer whose sign-in is
-not trusted (403 `unverified`); a model the plan does not include (403 `model_class`;
-none or `auto` is the default and always included); input over the ceiling (413
-`too_large`); then the count: the account's month (429 `monthly`, also when the account
-is `capped`), then the person's day (429 `daily`). The output ceiling caps
+**A free person's two allowances.** A free payer's limit is not in the plan: it comes from
+a small port, `Meter.FreeAllowances` (`aicloud.FreeAllowanceSettings`), which says how
+many questions a free person may ask in the calendar month (UTC) of their first admitted
+question and in every later month. This package has no constant for either number: the
+host reads them from wherever it keeps its run-time settings. Zero or a missing number
+admits nothing, a port that cannot be read answers 503 with nothing counted, and a paying
+account never reads the port. The month of a person's first admitted question is written
+once, in the same transaction as that question, in a server-only record (below), and never
+rewritten: a question that is given back leaves it (it was admitted), and a question that
+is only observed does not start it. The limit on the last stream event, on
+`GET /v0/ai/usage` and in a refusal is the number that applies to the month asked in.
+
+**Zero admits nothing.** In a meter a limit of zero refuses (the monthly limit, a free
+number, the day's questions, the input ceiling), and a missing output ceiling refuses every
+call with 503: the existing token store's "0 means no ceiling" is deliberately not used. A
+payer that cannot be established, free numbers or a count that cannot be read or written, or
+a record that fails its own validation answers 503 and counts nothing, never an uncounted
+answer. A transaction that lost its race and its retries answers 429 `rate_limited` with
+`Retry-After`; the host passes the backend's lost-race recogniser to `NewQuestionStore` (for
+Firestore, gRPC `Aborted`), and with none such an error is a 503.
+
+**Checks, in order** (enforce only): rate limiter; payer; a missing output ceiling (503); a
+free payer whose sign-in is not trusted (403 `unverified`); a model the table does not know or
+the plan does not include (403 `model_class`); input over the ceiling (413 `too_large`); the
+free numbers, for a free payer; then the count: the account's month (429 `monthly`, also when
+the account is `capped`), then the person's day (429 `daily`). The output ceiling caps
 `ChatRequest.MaxTokens`.
+
+**The input ceiling** is held to the meter's own figure, all the characters of the request as
+it is forwarded over four (a decision call: its body), so a field the model is sent cannot be
+left out of it: a response schema, the names and scopes of the context, the IDs of tool calls
+and any field the request type gains. It is deliberately not the estimate the token allowance
+uses, which stays as it is.
+
+**Observing is bounded in time.** While a meter only observes, saying who pays and counting a
+call may take at most `Meter.ObserveTimeout` (a short default) in all; past it the call is
+served uncounted and one line is logged, so a slow resolver or data store cannot slow a call
+that is not refused anyway. Enforcing has no such bound. Observed questions are counted at
+`Meter.CountKey` like any other, so they count against the month in which enforcing starts; a
+host that does not want that gives `Meter.ObserveCountKey` a key of its own, and enforcing then
+starts from nothing.
+
+**A decision that ran no engine still counts.** A decision request is admitted, and counts the
+question, before its chain runs; it is given back only when the chain fails, times out or is
+refused for spend. So a decision answered with no engine call (a deterministic provider, a
+cache hit) and followed by no chat call leaves one question counted.
 
 **The refusal body.** `error.code` is `quota` (monthly, daily) or `invalid` (the rest), as
 released clients already understand; `error.message` is a full sentence (`Meter.
 RefusalMessage` replaces the default); a sibling `limit` object carries `v`, `reason`,
-`capped`, `unit`, `payer`, `accountId`, `accountTitle`, `plan`, `used`/`limit`/`left`
-(the account's month) and `resetsAt` (when the refused limit lifts: the month's end, or the
-day's), both for a refusal about a count only, `ownKeyWorks`, `canUpgrade` and `upgradeUrl`
-(only when the caller can upgrade). Clients ignore fields they do not know.
+`capped`, `unit`, `payer`, `accountId`, `accountTitle`, `plan` (always present, empty if the
+resolver left them empty), `used`/`limit`/`left` (the account's month) and `resetsAt` (when the
+refused limit lifts: the month's end, or the day's), both for a refusal about a count only,
+`ownKeyWorks`, `canUpgrade` and `upgradeUrl` (only when the caller can upgrade). Clients ignore
+fields they do not know.
 
-**Storage** (`aicloud.QuestionStore`, implemented by `facade4aicloud.QuestionStore`). Three
+**Storage** (`aicloud.QuestionStore`, implemented by `facade4aicloud.QuestionStore`). Four
 records, all written by the server only:
 
 | Record | Where | Holds |
@@ -102,15 +151,27 @@ records, all written by the server only:
 | the account's count for a month | at the key `Meter.CountKey` returns (the host decides where an account's records live) | `v`, `periodId`, `used`, `questions`, `byMember`, `capped`, `resetsAt`, `updatedAt` (field names are a contract) |
 | the question | top-level `aiCloudQuestions`, one per product, user and question key | the account that paid, calls admitted, whether it was given back, times; never a text |
 | the person's day | top-level `aiCloudQuestionDays`, one per product, user and day | questions started that day |
+| the person's first month | top-level `aiCloudQuestionPeople`, one per product and user | the month of the first question admitted under enforcing, written once with that question |
 
-The first call of a question runs one transaction that reads the question, the count and
-the day, then writes all three; later calls read and write only the question's record, so
-a pooled count is written once per question, not once per model call. A damaged record
-(unknown version, negative number) fails the call instead of being counted from. Set
-`QuestionStore.Contended` to recognise the backend's lost-race error (for Firestore, gRPC
-`Aborted`); unset, such an error is an ordinary 503.
+The first call of a question runs one transaction that reads the question, the count, the day
+and the person's first month, then writes the first three and the fourth when it is not there
+yet. A later call using the same or a lighter model writes only the question. A heavier call
+raises the count in the same transaction as the question, without adding to `questions` or
+the person's day. A question in progress when a month ends keeps its count in the month it
+began in; later calls do not start another question in the new month. A damaged record
+(unknown version, negative number) fails the call instead of being counted from. A product whose name contains `_` cannot have a meter that is on
+(`Config.Validate`): the records are named `<product>_<user>_...`, and one product's name could
+run into another's.
 
 Not here: the cost of a question and a money guard, and the free budget.
+
+The client contract fixtures in `testdata/contract/` are copied from
+`datatug/backend` main at `de9d85293dab437c25c13c50bd72d64cca7c44fc`.
+`CHECKSUMS` pins the copied bytes; the contract tests check them. The contract's
+model rule counts the heaviest weight among a question's admitted calls: a
+later heavier call adds only the difference to `used`, while `questions` stays
+at one. If the difference does not fit, that call is refused and the question
+keeps its prior count; a lighter model can still be used.
 
 ## Model routing
 

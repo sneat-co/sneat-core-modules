@@ -8,7 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
+	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,8 +30,9 @@ const (
 	HeaderAccount = "X-AI-Account"
 )
 
-// maxHintLen bounds a hint: it is an identifier, not free text. A longer one is ignored.
-const maxHintLen = 128
+// hintPattern is what a hint may look like: an identifier, as a principal's ID is. Anything
+// else, a longer one included, is ignored.
+var hintPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // unitQuestions is the unit of a metered allowance.
 const unitQuestions = "questions"
@@ -55,21 +57,19 @@ type meterLimit struct {
 	Reason       string `json:"reason"`
 	Capped       bool   `json:"capped"`
 	Unit         string `json:"unit"`
-	Payer        string `json:"payer,omitempty"`
-	AccountID    string `json:"accountId,omitempty"`
-	AccountTitle string `json:"accountTitle,omitempty"`
-	Plan         string `json:"plan,omitempty"`
-	// Used, Limit and Left are the account's questions for the month, and ResetsAt is when
-	// the refused limit starts again (the month's end, or the day's). They are present for a
-	// refusal that is about a count (the month or the day), absent for one that is not (a
-	// sign-in, a model, a size).
-	Used        *int64     `json:"used,omitempty"`
-	Limit       *int64     `json:"limit,omitempty"`
-	Left        *int64     `json:"left,omitempty"`
+	Payer        string `json:"payer"`
+	AccountID    string `json:"accountId"`
+	AccountTitle string `json:"accountTitle"`
+	Plan         string `json:"plan"`
+	// The monthly figures are present for every refusal. ResetsAt is present only
+	// where a calendar reset ends the refusal.
+	Used        *int64     `json:"used"`
+	Limit       *int64     `json:"limit"`
+	Left        *int64     `json:"left"`
 	ResetsAt    *time.Time `json:"resetsAt,omitempty"`
 	OwnKeyWorks bool       `json:"ownKeyWorks"`
 	CanUpgrade  bool       `json:"canUpgrade"`
-	UpgradeURL  string     `json:"upgradeUrl,omitempty"`
+	UpgradeURL  string     `json:"upgradeUrl"`
 }
 
 // refusalStatus is the HTTP status and cloudproto code of a refusal's reason.
@@ -90,10 +90,58 @@ const reasonMisconfigured = "misconfigured"
 // hintOf is a client's hint from a header, or "" if it is absent or not an identifier.
 func hintOf(r *http.Request, name string) string {
 	hint := strings.TrimSpace(r.Header.Get(name))
-	if len(hint) > maxHintLen {
+	if !hintPattern.MatchString(hint) {
 		return ""
 	}
 	return hint
+}
+
+// requestChars is the size, in characters, of everything a value carries: every string,
+// every byte slice (a raw JSON field) and every map key and value, however deep. A request
+// is measured with it before it is forwarded, so a field no one thought of still counts:
+// the figure the input ceiling is held to cannot miss a field the model is sent, now or
+// when the request type gains one.
+func requestChars(v reflect.Value) int {
+	switch v.Kind() {
+	case reflect.String:
+		return v.Len()
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return v.Len()
+		}
+		n := 0
+		for i := range v.Len() {
+			n += requestChars(v.Index(i))
+		}
+		return n
+	case reflect.Map:
+		n := 0
+		for it := v.MapRange(); it.Next(); {
+			n += requestChars(it.Key()) + requestChars(it.Value())
+		}
+		return n
+	case reflect.Struct:
+		n := 0
+		for i := range v.NumField() {
+			n += requestChars(v.Field(i))
+		}
+		return n
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return 0
+		}
+		return requestChars(v.Elem())
+	}
+	return 0
+}
+
+// meterInputTokens is the estimated input of a chat call for the input ceiling: all the
+// characters of the request as it is forwarded, over the estimate's characters per token.
+// It is deliberately not estimatedInputChars, which leaves out fields the model is sent
+// (a response schema, the names of the context, the IDs of tool calls); that estimate
+// serves the token allowance and stays as it is.
+func meterInputTokens(req ai.ChatRequest) int64 {
+	return int64(requestChars(reflect.ValueOf(req)) / estimatedCharsPerToken)
 }
 
 // meterAt is the meter of a product and the mode it runs in at now. The mode is
@@ -121,9 +169,9 @@ type questionCall struct {
 	kind            aicloud.CallKind
 	// interactionID and text make the question key.
 	interactionID, text string
-	// model is the model the client named (chat only).
+	// model is the model the client named (chat only); a decision call names none.
 	model string
-	// inputTokens is the estimated input of the call.
+	// inputTokens is the estimated input of the call, by the meter's own figure.
 	inputTokens int64
 	now         time.Time
 }
@@ -186,12 +234,18 @@ func (q *admittedQuestion) giveBack(ctx context.Context) {
 // answered the request: the call must not go on.
 //
 // Observing counts and refuses nothing: whatever the meter cannot do is logged, and the
-// call is served as it would be with no meter.
+// call is served as it would be with no meter. Observing is also bounded in time (see
+// aicloud.Meter.ObserveTimeout), so a slow resolver or data store cannot slow the call.
 func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx context.Context, m *aicloud.Meter, mode aicloud.MeterMode, c questionCall) (q *admittedQuestion, ok bool) {
 	if mode == aicloud.MeterOff {
 		return nil, true
 	}
 	enforce := mode == aicloud.MeterEnforce
+	if !enforce {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, m.ObserveTimeoutOrDefault())
+		defer cancel()
+	}
 	payer, err := m.Resolver.ResolvePayer(ctx, aicloud.PayerRequest{
 		UserID: c.userID, Product: c.product,
 		ProjectHint: hintOf(r, HeaderProject), AccountHint: hintOf(r, HeaderAccount), Now: c.now,
@@ -201,22 +255,46 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		return nil, meterUnavailable(w, enforce)
 	}
 
+	// The model the call runs on, and what a question on it counts for. A model that is not
+	// in the table, or that the plan does not include, is never counted at some default
+	// weight: enforcing refuses it, observing serves it uncounted.
+	weighted, modelUsable := pricedModel(m, payer, c.model)
 	if enforce {
-		switch reason := preAdmission(m, payer, c); reason {
+		switch reason := preAdmission(m, payer, c, modelUsable); reason {
 		case "":
 		case reasonMisconfigured:
 			logf(r, "aicloud: the question meter of product=%s has no output ceiling: nothing is admitted", c.product)
 			writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
 			return nil, false
 		default:
-			writeRefusal(w, m, payer, reason, false, nil, c.now)
+			figures, err := refusalFigures(ctx, m, payer, c)
+			if err != nil {
+				logf(r, "aicloud: question meter could not read refusal figures (product=%s user=%s): %v", c.product, c.userID, err)
+				return nil, meterUnavailable(w, true)
+			}
+			writeRefusal(w, m, payer, reason, figures.Capped, &figures, c.now)
 			return nil, false
 		}
+	} else if !modelUsable {
+		logf(r, "aicloud: an observed question is not counted: its model is not in the meter's table or not in the plan (product=%s user=%s)", c.product, c.userID)
+		return nil, true
+	}
+
+	// A free person's numbers are read now, after the checks that need no count, and never
+	// for a paying account. Observing refuses nothing, so it has no use for them.
+	var free *aicloud.FreeAllowances
+	if payer.Free && enforce {
+		allowances, err := m.FreeAllowances.FreeAllowances(ctx, c.product)
+		if err != nil {
+			logf(r, "aicloud: the free allowances could not be read (product=%s user=%s): %v", c.product, c.userID, err)
+			return nil, meterUnavailable(w, enforce)
+		}
+		free = &allowances
 	}
 
 	chatCalls, decisionCalls, window := m.CallCaps()
 	periodID := aicloud.PeriodID(c.now)
-	countKey := accountCountKey(m, payer, periodID)
+	countKey := accountCountKey(m, payer, periodID, enforce)
 	if countKey == nil {
 		logf(r, "aicloud: the question meter has nowhere to count (product=%s user=%s): the payer has no account or the host gave no count key", c.product, c.userID)
 		return nil, meterUnavailable(w, enforce)
@@ -224,10 +302,11 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 	req := aicloud.AdmitRequest{
 		Product: c.product, UserID: c.userID, Key: aicloud.QuestionKey(c.userID, c.product, c.interactionID, c.text), Kind: c.kind,
 		AccountID: payer.AccountID, CountKey: countKey, PeriodID: periodID, ResetsAt: aicloud.PeriodResetsAt(c.now),
-		Limit: payer.MonthlyLimit, DailyLimit: m.DailyQuestions, Weight: m.EffectiveWeight(),
+		Limit: payer.MonthlyLimit, Free: free, DailyLimit: m.DailyQuestions, Weight: weighted.Weight,
 		MaxChatCalls: chatCalls, MaxDecisionCalls: decisionCalls, Window: window,
 		Enforce: enforce, Now: c.now,
 	}
+	req.CountKeyForPeriod = func(period string) *record.Key { return accountCountKey(m, payer, period, enforce) }
 	res, err := m.Store.Admit(ctx, req)
 	if err != nil {
 		if enforce && errors.Is(err, aicloud.ErrContended) {
@@ -247,18 +326,49 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 	if res.UsedKnown {
 		used := res.Used
 		if res.Capped {
-			used = max(used, payer.MonthlyLimit)
+			used = max(used, res.Limit)
 		}
-		q.allowance = &ai.Allowance{Unit: unitQuestions, Used: used, Limit: payer.MonthlyLimit, ResetsAt: req.ResetsAt}
+		q.allowance = &ai.Allowance{Unit: unitQuestions, Used: used, Limit: res.Limit, ResetsAt: req.ResetsAt}
 	}
 	return q, true
 }
 
+// refusalFigures reads the monthly allowance before a refusal whose reason did not
+// need the count. The contract still gives the person the current weighted figures.
+func refusalFigures(ctx context.Context, m *aicloud.Meter, payer aicloud.Payer, c questionCall) (aicloud.AdmitResult, error) {
+	period := aicloud.PeriodID(c.now)
+	key := accountCountKey(m, payer, period, true)
+	if key == nil {
+		return aicloud.AdmitResult{}, errors.New("the payer has no count key")
+	}
+	limit := payer.MonthlyLimit
+	if payer.Free {
+		allowances, err := m.FreeAllowances.FreeAllowances(ctx, c.product)
+		if err != nil {
+			return aicloud.AdmitResult{}, err
+		}
+		first, err := m.Store.FirstPeriod(ctx, c.product, c.userID)
+		if err != nil {
+			return aicloud.AdmitResult{}, err
+		}
+		limit = allowances.LimitFor(first, period)
+	}
+	count, err := m.Store.Count(ctx, key)
+	if err != nil {
+		return aicloud.AdmitResult{}, err
+	}
+	return aicloud.AdmitResult{UsedKnown: true, Used: count.Used, Limit: limit, Capped: count.Capped}, nil
+}
+
 // accountCountKey is where the payer's count for the period lives, or nil if it cannot be
-// said: a payer with no account, or a host that gave no key. Nothing is counted then.
-func accountCountKey(m *aicloud.Meter, payer aicloud.Payer, periodID string) *record.Key {
+// said: a payer with no account, or a host that gave no key. Nothing is counted then. A
+// question that is only observed is counted at the meter's ObserveCountKey when it has one.
+func accountCountKey(m *aicloud.Meter, payer aicloud.Payer, periodID string, enforce bool) *record.Key {
 	if payer.AccountID == "" {
 		return nil
+	}
+	if !enforce && m.ObserveCountKey != nil {
+		return m.ObserveCountKey(payer.AccountID, periodID)
 	}
 	return m.CountKey(payer.AccountID, periodID)
 }
@@ -273,26 +383,33 @@ func meterUnavailable(w http.ResponseWriter, enforce bool) (ok bool) {
 	return !enforce
 }
 
+// pricedModel is the model a call runs on, with its row of the table, and whether the
+// call may run on it at all: the table knows it with a weight, and the plan includes it.
+// A request that names no model (or "auto") runs on the product's default, which every
+// plan includes. A model that is named must be in the plan by its name or its class.
+func pricedModel(m *aicloud.Meter, payer aicloud.Payer, named string) (w aicloud.ModelWeight, usable bool) {
+	model := m.ModelFor(named)
+	w, known := m.WeightOf(model)
+	if !known {
+		return w, false
+	}
+	return w, named == "" || named == ai.ModelAuto || payer.IncludesModel(model, w)
+}
+
 // preAdmission is the checks that need no count, in the order they apply, and the reason
 // of the first that fails. A limit of zero admits nothing.
-func preAdmission(m *aicloud.Meter, payer aicloud.Payer, c questionCall) string {
+func preAdmission(m *aicloud.Meter, payer aicloud.Payer, c questionCall, modelUsable bool) string {
 	switch {
-	case c.kind == aicloud.CallChat && m.MaxOutputTokens <= 0:
+	case m.MaxOutputTokens <= 0:
 		return reasonMisconfigured
 	case payer.Free && !payer.Trusted:
 		return aicloud.ReasonUnverified
-	case c.kind == aicloud.CallChat && !modelAllowed(payer, c.model):
+	case !modelUsable:
 		return aicloud.ReasonModelClass
 	case m.MaxInputTokens <= 0, c.inputTokens > m.MaxInputTokens:
 		return aicloud.ReasonTooLarge
 	}
 	return ""
-}
-
-// modelAllowed says the payer's plan includes the model a client named. No model, or
-// "auto", is the product's default, which every plan includes.
-func modelAllowed(payer aicloud.Payer, model string) bool {
-	return model == "" || model == ai.ModelAuto || slices.Contains(payer.Models, model)
 }
 
 // writeRefusal answers a request the meter refused. counted is what the store said when it
@@ -304,12 +421,10 @@ func writeRefusal(w http.ResponseWriter, m *aicloud.Meter, payer aicloud.Payer, 
 		Payer: payer.Kind, AccountID: payer.AccountID, AccountTitle: payer.AccountTitle, Plan: payer.Plan,
 		OwnKeyWorks: true, CanUpgrade: payer.CanUpgrade,
 	}
-	if payer.CanUpgrade {
-		l.UpgradeURL = m.UpgradeURL
-	}
+	l.UpgradeURL = m.UpgradeURL
 	ref := aicloud.Refusal{Reason: reason, Capped: capped, Payer: payer, UpgradeURL: l.UpgradeURL}
 	if counted != nil {
-		used, limit, resetsAt := counted.Used, payer.MonthlyLimit, aicloud.PeriodResetsAt(now)
+		used, limit, resetsAt := counted.Used, counted.Limit, aicloud.PeriodResetsAt(now)
 		if reason == aicloud.ReasonDaily {
 			resetsAt = aicloud.DayResetsAt(now) // the month's figures, and when the day's limit lifts
 		}
@@ -317,8 +432,11 @@ func writeRefusal(w http.ResponseWriter, m *aicloud.Meter, payer aicloud.Payer, 
 			used = max(used, limit)
 		}
 		left := max(limit-used, 0)
-		l.Used, l.Limit, l.Left, l.ResetsAt = &used, &limit, &left, &resetsAt
-		ref.ResetsAt = resetsAt
+		l.Used, l.Limit, l.Left = &used, &limit, &left
+		if reason == aicloud.ReasonMonthly || reason == aicloud.ReasonDaily {
+			l.ResetsAt = &resetsAt
+			ref.ResetsAt = resetsAt
+		}
 	}
 	message := defaultRefusalMessage(ref)
 	if m.RefusalMessage != nil {
@@ -376,32 +494,45 @@ func decisionFailed(decided bool, trace decision.Trace) bool {
 
 // questionAllowance is the allowance of the caller's payer, in questions, for GET
 // /v0/ai/usage. ok is false when it could not be established, and the request has been
-// answered.
+// answered. A free person's limit is the number of their first month or of a later one,
+// as for admission, so the figure is the one a question would be held to now.
 func (h *Handler) questionAllowance(w http.ResponseWriter, r *http.Request, ctx context.Context, m *aicloud.Meter, product, userID string, now time.Time) (allowance *ai.Allowance, ok bool) {
+	fail := func(format string, args ...any) (*ai.Allowance, bool) {
+		logf(r, format, args...)
+		writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
+		return nil, false
+	}
 	payer, err := m.Resolver.ResolvePayer(ctx, aicloud.PayerRequest{
 		UserID: userID, Product: product,
 		ProjectHint: hintOf(r, HeaderProject), AccountHint: hintOf(r, HeaderAccount), Now: now,
 	})
 	if err != nil {
-		logf(r, "aicloud: usage could not tell who pays (product=%s user=%s): %v", product, userID, err)
-		writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
-		return nil, false
+		return fail("aicloud: usage could not tell who pays (product=%s user=%s): %v", product, userID, err)
 	}
-	countKey := accountCountKey(m, payer, aicloud.PeriodID(now))
+	period := aicloud.PeriodID(now)
+	countKey := accountCountKey(m, payer, period, true)
 	if countKey == nil {
-		logf(r, "aicloud: usage has nowhere to count (product=%s user=%s): the payer has no account or the host gave no count key", product, userID)
-		writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
-		return nil, false
+		return fail("aicloud: usage has nowhere to count (product=%s user=%s): the payer has no account or the host gave no count key", product, userID)
+	}
+	limit := payer.MonthlyLimit
+	if payer.Free {
+		allowances, err := m.FreeAllowances.FreeAllowances(ctx, product)
+		if err != nil {
+			return fail("aicloud: usage could not read the free allowances (product=%s user=%s): %v", product, userID, err)
+		}
+		first, err := m.Store.FirstPeriod(ctx, product, userID)
+		if err != nil {
+			return fail("aicloud: usage could not read the first month of product=%s user=%s: %v", product, userID, err)
+		}
+		limit = allowances.LimitFor(first, period)
 	}
 	count, err := m.Store.Count(ctx, countKey)
 	if err != nil {
-		logf(r, "aicloud: usage count read failed for product=%s user=%s: %v", product, userID, err)
-		writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
-		return nil, false
+		return fail("aicloud: usage count read failed for product=%s user=%s: %v", product, userID, err)
 	}
 	used := count.Used
 	if count.Capped {
-		used = max(used, payer.MonthlyLimit)
+		used = max(used, limit)
 	}
-	return &ai.Allowance{Unit: unitQuestions, Used: used, Limit: payer.MonthlyLimit, ResetsAt: aicloud.PeriodResetsAt(now)}, true
+	return &ai.Allowance{Unit: unitQuestions, Used: used, Limit: limit, ResetsAt: aicloud.PeriodResetsAt(now)}, true
 }

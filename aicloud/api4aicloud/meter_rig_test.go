@@ -40,11 +40,54 @@ var (
 		AccountID: "acct-pro", AccountTitle: "Pro Person", Kind: "personal", Plan: "pro",
 		MonthlyLimit: 7, Models: []string{"m-fast"}, Trusted: true, CanUpgrade: true,
 	}
+	// A free payer's MonthlyLimit is never read: its limit is the meter's free allowance. It
+	// is set to a number no test expects, so that a limit taken from it would be seen.
 	freePayer = aicloud.Payer{
 		AccountID: "acct-free", AccountTitle: "Free Person", Kind: "personal", Plan: "free",
-		MonthlyLimit: 3, Models: []string{"m-fast"}, Free: true, Trusted: true, CanUpgrade: true,
+		MonthlyLimit: 99, Models: []string{"m-fast"}, Free: true, Trusted: true, CanUpgrade: true,
 	}
 )
+
+// The table of models of the tests: a fast model every plan includes by default, and a
+// dearer one that counts four.
+func rigModels() map[string]aicloud.ModelWeight {
+	return map[string]aicloud.ModelWeight{
+		"m-fast": {Class: "fast", Weight: 1},
+		"m-dear": {Class: "dear", Weight: 4},
+	}
+}
+
+const rigDefaultModel = "m-fast"
+
+// freeSettings is the port of the free allowances, a double a test scripts, remembering how
+// often it was read.
+type freeSettings struct {
+	mu         sync.Mutex
+	allowances aicloud.FreeAllowances
+	err        error
+	reads      int
+}
+
+func (f *freeSettings) FreeAllowances(_ context.Context, _ string) (aicloud.FreeAllowances, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reads++
+	return f.allowances, f.err
+}
+
+func (f *freeSettings) read() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
+// testMeter is a meter that can run, over a store the test supplies.
+func testMeter(mode aicloud.MeterMode, resolver aicloud.PayerResolver, store aicloud.QuestionStore) *aicloud.Meter {
+	return &aicloud.Meter{
+		Mode: mode, Resolver: resolver, Store: store, CountKey: rigCountKey,
+		FreeAllowances: &freeSettings{}, Models: rigModels(), DefaultModel: rigDefaultModel,
+	}
+}
 
 // recordingResolver answers who pays for each caller and remembers what it was asked.
 type recordingResolver struct {
@@ -101,6 +144,7 @@ type meterRig struct {
 	llm      *countingLLM
 	tokens   *recordingUsage
 	resolver *recordingResolver
+	free     *freeSettings
 	store    aicloud.QuestionStore
 	meter    *aicloud.Meter
 	chain    decision.Chain
@@ -137,7 +181,8 @@ func newMeterRig(t *testing.T, mutate func(*meterRig)) *meterRig {
 		llm:      &countingLLM{inner: simpleLLM("hello", "m-fast")},
 		tokens:   newRecordingUsage(),
 		resolver: &recordingResolver{def: proPayer, byUser: map[string]aicloud.Payer{}},
-		store:    facade4aicloud.NewQuestionStore(),
+		free:     &freeSettings{allowances: aicloud.FreeAllowances{FirstMonth: 3, LaterMonths: 2}},
+		store:    facade4aicloud.NewQuestionStore(nil),
 		chain: decision.Chain{Providers: []decision.Provider{
 			deterministicDecider{fakeDecider{name: "rules", ok: true, d: decision.Decision{
 				Module: decision.Scored{Value: "calendar", Confidence: 0.9}, Interaction: decision.InteractionCommand,
@@ -146,6 +191,7 @@ func newMeterRig(t *testing.T, mutate func(*meterRig)) *meterRig {
 	}
 	r.meter = &aicloud.Meter{
 		Mode: aicloud.MeterEnforce, Resolver: r.resolver, CountKey: rigCountKey,
+		FreeAllowances: r.free, Models: rigModels(), DefaultModel: rigDefaultModel,
 		DailyQuestions: 17, MaxInputTokens: 600, MaxOutputTokens: 300, UpgradeURL: "https://upgrade.test/plans",
 	}
 	if mutate != nil {
@@ -179,6 +225,8 @@ type call struct {
 	product    string
 	headers    map[string]string
 	requestCtx context.Context
+	// edit changes the chat request before it is sent, to set a field the call does not name.
+	edit func(*ai.ChatRequest)
 }
 
 func (r *meterRig) request(method, path string, body []byte, c call) *http.Request {
@@ -214,7 +262,11 @@ func (r *meterRig) chat(c call) *httptest.ResponseRecorder {
 	if msgs == nil {
 		msgs = []ai.Message{{Role: ai.RoleUser, Text: c.text}}
 	}
-	body, _ := json.Marshal(ai.ChatRequest{Product: product, InteractionID: c.id, Model: c.model, MaxTokens: c.maxTokens, Messages: msgs})
+	chatReq := ai.ChatRequest{Product: product, InteractionID: c.id, Model: c.model, MaxTokens: c.maxTokens, Messages: msgs}
+	if c.edit != nil {
+		c.edit(&chatReq)
+	}
+	body, _ := json.Marshal(chatReq)
 	rr := httptest.NewRecorder()
 	r.h.Chat(rr, r.request(http.MethodPost, "/v0/ai/chat", body, c))
 	return rr
@@ -317,12 +369,23 @@ func (r *meterRig) readDay(user string) int64 {
 	return d.Questions
 }
 
+// firstMonth is the month recorded as a person's first, or "" if none is.
+func (r *meterRig) firstMonth(user string) string {
+	r.t.Helper()
+	d := &dbo4aicloud.QuestionPersonDbo{}
+	key := record.NewKeyWithID(dbo4aicloud.QuestionPersonCollection, dbo4aicloud.PersonDocID("datatug", user))
+	if err := r.db.Get(r.ctx, record.NewRecordWithData(key, d)); err != nil && !record.IsNotFound(err) {
+		r.t.Fatal(err)
+	}
+	return d.FirstPeriodID
+}
+
 // everythingStored is every record the meter stores, as text: the questions, the days
 // and the counts of the accounts named.
 func (r *meterRig) everythingStored(accounts ...string) string {
 	r.t.Helper()
 	var parts []string
-	for _, collection := range []string{dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDayCollection} {
+	for _, collection := range []string{dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDayCollection, dbo4aicloud.QuestionPersonCollection} {
 		query := dal.From(dal.NewRootCollectionRef(collection, "")).NewQuery().
 			SelectIntoRecord(func() record.Record {
 				return record.NewRecordWithData(record.NewIncompleteKey(collection, reflect.String, nil), new(map[string]any)).SetError(nil)
@@ -388,6 +451,7 @@ type scriptedStore struct {
 	inner    aicloud.QuestionStore
 	admit    func(context.Context, aicloud.AdmitRequest) (aicloud.AdmitResult, error)
 	count    func(context.Context, *record.Key) (aicloud.QuestionCount, error)
+	first    func(ctx context.Context, product, userID string) (string, error)
 	giveBack func(context.Context, aicloud.GiveBackRequest) error
 
 	mu     sync.Mutex
@@ -429,6 +493,16 @@ func (s *scriptedStore) Count(ctx context.Context, key *record.Key) (aicloud.Que
 		return s.inner.Count(ctx, key)
 	}
 	return aicloud.QuestionCount{}, nil
+}
+
+func (s *scriptedStore) FirstPeriod(ctx context.Context, product, userID string) (string, error) {
+	switch {
+	case s.first != nil:
+		return s.first(ctx, product, userID)
+	case s.inner != nil:
+		return s.inner.FirstPeriod(ctx, product, userID)
+	}
+	return "", nil
 }
 
 // blockingLLM starts a stream and never produces output until the request is cancelled.

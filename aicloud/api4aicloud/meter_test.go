@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/sneat-co/sneat-core-modules/aicloud/dbo4aicloud"
 	"github.com/strongo/aichat/ai"
+	"github.com/strongo/aichat/ai/cloudproto"
 )
 
 const (
@@ -93,15 +96,221 @@ func TestMeter_aQuestionIsCountedOnceAcrossItsCalls(t *testing.T) {
 	}
 }
 
-func TestMeter_aQuestionCountsForItsWeight(t *testing.T) {
-	r := newMeterRig(t, func(r *meterRig) { r.meter.Weight = 4 })
-	if got := r.answer(r.chat(call{text: "q"})); got.Used != 4 {
+// What a question counts for is the weight of the model it runs on, from the meter's table;
+// the number of questions asked is not weighted.
+func TestMeter_aQuestionCountsForTheWeightOfItsModel(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) { r.resolver.def.Models = []string{"m-fast", "m-dear"} })
+	if got := r.answer(r.chat(call{text: "q1", model: "m-fast"})); got.Used != 1 {
+		t.Fatalf("a fast model counts one: %+v", got)
+	}
+	if got := r.answer(r.chat(call{text: "q2", model: "m-dear"})); got.Used != 5 {
+		t.Fatalf("a dear model counts its own weight on top: %+v", got)
+	}
+	c, _ := r.readCount("acct-pro", "2026-10")
+	if c.Used != 5 || c.Questions != 2 || c.ByMember["u1"] != 5 {
+		t.Errorf("count = %+v: used is weighted, questions are not", c)
+	}
+	if q, _ := r.readQuestion("u1", aicloud.QuestionKey("u1", "datatug", "", "q2")); q.Weight != 4 {
+		t.Errorf("the question keeps the weight it counted: %+v", q)
+	}
+	// Another dear question does not fit in 7: 5 + 4 > 7. A fast one still does.
+	ref := r.refusal(r.chat(call{text: "q3", model: "m-dear"}), http.StatusTooManyRequests)
+	if ref.Limit.Reason != aicloud.ReasonMonthly || *ref.Limit.Used != 5 {
+		t.Errorf("refusal = %+v", ref)
+	}
+	if got := r.answer(r.chat(call{text: "q4", model: "m-fast"})); got.Used != 6 {
 		t.Fatalf("allowance = %+v", got)
 	}
-	// 4 + 4 does not fit in 7.
-	ref := r.refusal(r.chat(call{text: "q2"}), http.StatusTooManyRequests)
-	if ref.Limit.Reason != aicloud.ReasonMonthly {
+	// A fast question that fails is given back.
+	r.llm.inner = &fakeLLM{err: errors.New("down")}
+	r.chat(call{text: "q5", model: "m-fast"})
+	if r.used("acct-pro") != 6 {
+		t.Errorf("used = %d", r.used("acct-pro"))
+	}
+}
+
+func TestMeter_aLaterHeavierModelAddsOnlyItsWeightDifference(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) { r.resolver.def.Models = []string{"m-fast", "m-dear"} })
+	id := "00000000-0000-4000-8000-000000000061"
+	if rr := r.decide(call{id: id, text: "q"}); rr.Code != http.StatusOK {
+		t.Fatalf("decision: %d %s", rr.Code, rr.Body.String())
+	}
+	if got := r.answer(r.chat(call{id: id, text: "q", model: "m-dear"})); got.Used != 4 {
+		t.Fatalf("a heavier call raises the question's weight to four: %+v", got)
+	}
+	if c, _ := r.readCount("acct-pro", "2026-10"); c.Used != 4 || c.Questions != 1 {
+		t.Errorf("count = %+v", c)
+	}
+}
+
+func TestMeter_aHeavierCallThatCannotFitLeavesTheQuestionAvailableToALighterModel(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) {
+		r.resolver.def.Models = []string{"m-fast", "m-dear"}
+		r.resolver.def.MonthlyLimit = 2
+	})
+	id := "00000000-0000-4000-8000-000000000062"
+	r.decide(call{id: id, text: "q"})
+	ref := r.refusal(r.chat(call{id: id, text: "q", model: "m-dear"}), http.StatusTooManyRequests)
+	if ref.Limit.Reason != aicloud.ReasonMonthly || *ref.Limit.Used != 1 || *ref.Limit.Left != 1 || r.modelCalls() != 0 {
+		t.Fatalf("heavier call must be refused before the model runs: %+v", ref)
+	}
+	if got := r.answer(r.chat(call{id: id, text: "q", model: "m-fast"})); got.Used != 1 {
+		t.Errorf("lighter call still fits: %+v", got)
+	}
+}
+
+func TestMeter_aHeavierCallAcrossMonthsUpdatesTheOriginalCountAndReportsTheCurrentOne(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) { r.resolver.def.Models = []string{"m-fast", "m-dear"} })
+	id := "00000000-0000-4000-8000-000000000063"
+	r.clock = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
+	r.decide(call{id: id, text: "q"})
+	r.clock = r.clock.Add(15 * time.Second)
+	if got := r.answer(r.chat(call{id: id, text: "q", model: "m-dear"})); got.Used != 0 || got.Limit != 7 {
+		t.Fatalf("the answer shows the current month: %+v", got)
+	}
+	if c, _ := r.readCount("acct-pro", "2026-10"); c.Used != 4 || c.Questions != 1 {
+		t.Errorf("original count = %+v", c)
+	}
+}
+
+func TestMeter_aPreAdmissionRefusalFailsClosedWhenItsFiguresCannotBeRead(t *testing.T) {
+	boom := errors.New("counter unavailable")
+	r := newMeterRig(t, func(r *meterRig) {
+		r.store = &scriptedStore{count: func(context.Context, *record.Key) (aicloud.QuestionCount, error) {
+			return aicloud.QuestionCount{}, boom
+		}}
+	})
+	rr := r.chat(call{text: "q", model: "unknown"})
+	if rr.Code != http.StatusServiceUnavailable || r.modelCalls() != 0 {
+		t.Fatalf("an unreadable allowance fails closed: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestRefusalFiguresRequiresTheSettingsAndCount(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+	call := questionCall{product: "datatug", userID: "u1", now: now}
+	boom := errors.New("down")
+	for name, tc := range map[string]struct {
+		payer aicloud.Payer
+		key   func(string, string) *record.Key
+		free  aicloud.FreeAllowanceSettings
+		store *scriptedStore
+		fail  bool
+	}{
+		"no account":                {payer: aicloud.Payer{}, key: rigCountKey, store: &scriptedStore{}, fail: true},
+		"free settings unavailable": {payer: freePayer, key: rigCountKey, free: aicloud.FreeAllowanceSettingsFunc(func(context.Context, string) (aicloud.FreeAllowances, error) { return aicloud.FreeAllowances{}, boom }), store: &scriptedStore{}, fail: true},
+		"first month unavailable":   {payer: freePayer, key: rigCountKey, free: &freeSettings{allowances: aicloud.FreeAllowances{FirstMonth: 3}}, store: &scriptedStore{first: func(context.Context, string, string) (string, error) { return "", boom }}, fail: true},
+		"count unavailable": {payer: proPayer, key: rigCountKey, store: &scriptedStore{count: func(context.Context, *record.Key) (aicloud.QuestionCount, error) {
+			return aicloud.QuestionCount{}, boom
+		}}, fail: true},
+		"free figures": {payer: freePayer, key: rigCountKey, free: &freeSettings{allowances: aicloud.FreeAllowances{FirstMonth: 3, LaterMonths: 2}}, store: &scriptedStore{first: func(context.Context, string, string) (string, error) { return "2026-09", nil }, count: func(context.Context, *record.Key) (aicloud.QuestionCount, error) {
+			return aicloud.QuestionCount{Used: 1}, nil
+		}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &aicloud.Meter{CountKey: tc.key, FreeAllowances: tc.free, Store: tc.store}
+			got, err := refusalFigures(ctx, m, tc.payer, call)
+			if tc.fail {
+				if err == nil {
+					t.Fatalf("expected refusal figures to fail: %+v", got)
+				}
+				return
+			}
+			if err != nil || got.Limit != 2 || got.Used != 1 {
+				t.Fatalf("figures = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestMeter_aGivenBackQuestionReturnsItsWeight(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) { r.resolver.def.Models = []string{"m-dear"} })
+	r.llm.inner = &fakeLLM{err: errors.New("down")}
+	r.chat(call{text: "q", model: "m-dear"})
+	if r.used("acct-pro") != 0 {
+		t.Errorf("used = %d, want 0 after the weight is given back", r.used("acct-pro"))
+	}
+}
+
+// A request that names no model counts at the weight of the product's default model.
+func TestMeter_aRequestThatNamesNoModelCountsTheDefaultModelsWeight(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) {
+		r.meter.Models["m-fast"] = aicloud.ModelWeight{Class: "fast", Weight: 2}
+	})
+	for i, model := range []string{"", ai.ModelAuto} {
+		if got := r.answer(r.chat(call{text: "q" + model, model: model})); got.Used != int64(2*(i+1)) {
+			t.Fatalf("model %q: %+v", model, got)
+		}
+	}
+	// A decision call runs on no model the client names: it counts the default's weight too.
+	r.decide(call{text: "a decision"})
+	if r.used("acct-pro") != 6 {
+		t.Errorf("used = %d, want 6", r.used("acct-pro"))
+	}
+}
+
+// A model the table does not know is refused and nothing is counted, whatever the plan
+// lists: there is never a default weight.
+func TestMeter_aModelTheTableDoesNotKnowIsRefusedAndNothingIsCounted(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) {
+		r.resolver.def.Models = []string{"m-fast", "m-unlisted"}
+		r.resolver.def.ModelClasses = []string{"fast", "dear"}
+	})
+	ref := r.refusal(r.chat(call{text: "q", model: "m-unlisted"}), http.StatusForbidden)
+	if ref.Limit.Reason != aicloud.ReasonModelClass || ref.Error.Code != ai.ErrCodeInvalid {
 		t.Errorf("refusal = %+v", ref)
+	}
+	if r.modelCalls() != 0 || r.used("acct-pro") != 0 || r.readDay("u1") != 0 {
+		t.Error("nothing is sent to a model and nothing is counted")
+	}
+}
+
+// A model of the table that the plan does not include is refused; the plan names its
+// models by name or by class.
+func TestMeter_aModelOutsideThePayersSetIsRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		payer  func(*aicloud.Payer)
+		status int
+	}{
+		"no models listed":                {func(p *aicloud.Payer) { p.Models = nil }, http.StatusForbidden},
+		"another model listed":            {func(p *aicloud.Payer) { p.Models = []string{"m-fast"} }, http.StatusForbidden},
+		"another class listed":            {func(p *aicloud.Payer) { p.Models, p.ModelClasses = nil, []string{"fast"} }, http.StatusForbidden},
+		"the model listed by name":        {func(p *aicloud.Payer) { p.Models = []string{"m-dear"} }, http.StatusOK},
+		"the model listed by its class":   {func(p *aicloud.Payer) { p.Models, p.ModelClasses = nil, []string{"dear"} }, http.StatusOK},
+		"the model's name in the classes": {func(p *aicloud.Payer) { p.Models, p.ModelClasses = nil, []string{"m-dear"} }, http.StatusForbidden},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMeterRig(t, func(r *meterRig) { tc.payer(&r.resolver.def) })
+			rr := r.chat(call{text: "q", model: "m-dear"})
+			if rr.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", rr.Code, tc.status, rr.Body.String())
+			}
+			if tc.status == http.StatusForbidden && (r.modelCalls() != 0 || r.used("acct-pro") != 0) {
+				t.Error("a refusal sends nothing to a model and counts nothing")
+			}
+		})
+	}
+}
+
+// Observing refuses nothing, and never counts a made-up weight: a call whose model is not
+// in the table or not in the plan is served and left uncounted, with a line in the log.
+func TestMeter_observingServesAModelItCannotWeighAndCountsNothing(t *testing.T) {
+	logs := capturedLogs(t)
+	r := newMeterRig(t, func(r *meterRig) { r.meter.Mode = aicloud.MeterObserve })
+	for _, model := range []string{"m-unlisted", "m-dear"} { // unknown; known but not in the plan
+		if rr := r.chat(call{text: "q " + model, model: model}); rr.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", model, rr.Code, rr.Body.String())
+		}
+	}
+	if r.used("acct-pro") != 0 {
+		t.Errorf("nothing is counted at a made-up weight: used = %d", r.used("acct-pro"))
+	}
+	if r.modelCalls() != 2 {
+		t.Errorf("model calls = %d", r.modelCalls())
+	}
+	if got := logs(); !strings.Contains(got, "not counted") || strings.Contains(got, "m-unlisted") {
+		t.Errorf("one line says why, without the client's words: %q", got)
 	}
 }
 
@@ -156,6 +365,194 @@ func TestMeter_aCrowdOfUnverifiedSignInsIsRefusedBeforeAnythingIsSpent(t *testin
 	}
 }
 
+// ---- a free person's two allowances ----
+
+func TestMeter_aFreePersonHasOneAllowanceForTheFirstMonthAndAnotherAfterIt(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) {
+		r.resolver.def = freePayer
+		r.free.allowances = aicloud.FreeAllowances{FirstMonth: 3, LaterMonths: 2}
+	})
+	if r.firstMonth("u1") != "" {
+		t.Fatal("nothing is recorded before the first question")
+	}
+	// The first month: three, then the body says what is used up.
+	for i := 1; i <= 3; i++ {
+		got := r.answer(r.chat(call{text: fmt.Sprintf("q%d", i)}))
+		if got.Used != int64(i) || got.Limit != 3 {
+			t.Fatalf("question %d of the first month: %+v", i, got)
+		}
+	}
+	if r.firstMonth("u1") != "2026-10" {
+		t.Errorf("first month = %q", r.firstMonth("u1"))
+	}
+	ref := r.refusal(r.chat(call{text: "q4"}), http.StatusTooManyRequests)
+	if l := ref.Limit; l.Reason != aicloud.ReasonMonthly || *l.Limit != 3 || *l.Used != 3 || *l.Left != 0 || l.Plan != "free" {
+		t.Errorf("limit = %+v", l)
+	}
+	// The usage endpoint and the refusal say the same number.
+	if got := usageLimit(t, r.usage(call{})); got != 3 {
+		t.Errorf("usage limit in the first month = %d", got)
+	}
+
+	// The next month: the later number, whatever was used.
+	r.clock = nov1.Add(time.Hour)
+	if got := usageLimit(t, r.usage(call{})); got != 2 {
+		t.Errorf("usage limit in a later month = %d", got)
+	}
+	for i := 1; i <= 2; i++ {
+		got := r.answer(r.chat(call{text: fmt.Sprintf("n%d", i)}))
+		if got.Used != int64(i) || got.Limit != 2 {
+			t.Fatalf("question %d of the later month: %+v", i, got)
+		}
+	}
+	ref = r.refusal(r.chat(call{text: "n3"}), http.StatusTooManyRequests)
+	if *ref.Limit.Limit != 2 || *ref.Limit.Used != 2 {
+		t.Errorf("limit = %+v", ref.Limit)
+	}
+	// The first month was written once, with the first question, and not again.
+	if r.firstMonth("u1") != "2026-10" {
+		t.Errorf("first month = %q", r.firstMonth("u1"))
+	}
+	// Another person's first month is their own: this month is theirs.
+	if got := r.answer(r.chat(call{user: "u2", text: "q"})); got.Limit != 3 {
+		t.Errorf("a new person in a later month has a first month of their own: %+v", got)
+	}
+	if r.firstMonth("u2") != "2026-11" {
+		t.Errorf("u2 first month = %q", r.firstMonth("u2"))
+	}
+}
+
+// usageLimit is the limit on the allowance of GET /v0/ai/usage.
+func usageLimit(t *testing.T, rr *httptest.ResponseRecorder) int64 {
+	t.Helper()
+	var resp cloudproto.UsageResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil || rr.Code != http.StatusOK || resp.Allowance == nil {
+		t.Fatalf("usage: %d %s", rr.Code, rr.Body.String())
+	}
+	return resp.Allowance.Limit
+}
+
+// A later call of a free person's question reports the limit that applies, as the first did.
+func TestMeter_aLaterCallOfAFreeQuestionReportsTheSameLimit(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) { r.resolver.def = freePayer })
+	r.answer(r.chat(call{text: "q", id: idOne}))
+	if got := r.answer(r.chat(call{text: "q", id: idOne})); got.Limit != 3 || got.Used != 1 {
+		t.Errorf("allowance = %+v", got)
+	}
+}
+
+func TestMeter_theFreeNumbersAreNeverANoCeiling(t *testing.T) {
+	for name, allowances := range map[string]aicloud.FreeAllowances{
+		"both unset":         {},
+		"the first is zero":  {FirstMonth: 0, LaterMonths: 5},
+		"the first negative": {FirstMonth: -1, LaterMonths: 5},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMeterRig(t, func(r *meterRig) { r.resolver.def = freePayer; r.free.allowances = allowances })
+			ref := r.refusal(r.chat(call{text: "q"}), http.StatusTooManyRequests)
+			if ref.Limit.Reason != aicloud.ReasonMonthly || *ref.Limit.Limit > 0 {
+				t.Errorf("refusal = %+v", ref)
+			}
+			if r.modelCalls() != 0 || r.firstMonth("u1") != "" {
+				t.Error("nothing is served, counted or recorded")
+			}
+		})
+	}
+	// Zero in a later month admits nothing either, though the first month had room.
+	r := newMeterRig(t, func(r *meterRig) {
+		r.resolver.def = freePayer
+		r.free.allowances = aicloud.FreeAllowances{FirstMonth: 2, LaterMonths: 0}
+	})
+	r.answer(r.chat(call{text: "q"}))
+	r.clock = nov1
+	r.refusal(r.chat(call{text: "q2"}), http.StatusTooManyRequests)
+}
+
+func TestMeter_aFreeAllowanceThatCannotBeReadAdmitsNothing(t *testing.T) {
+	logs := capturedLogs(t)
+	r := newMeterRig(t, func(r *meterRig) { r.resolver.def = freePayer; r.free.err = errors.New("settings down") })
+	for what, rr := range map[string]*httptest.ResponseRecorder{"chat": r.chat(call{text: "q"}), "decision": r.decide(call{text: "q"}), "usage": r.usage(call{})} {
+		if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), `"code":"upstream"`) || strings.Contains(rr.Body.String(), "settings down") {
+			t.Errorf("%s: %d %s", what, rr.Code, rr.Body.String())
+		}
+	}
+	if r.modelCalls() != 0 || r.used("acct-free") != 0 || r.firstMonth("u1") != "" {
+		t.Error("nothing is served, counted or recorded")
+	}
+	if !strings.Contains(logs(), "settings down") {
+		t.Errorf("the failure is logged: %q", logs())
+	}
+}
+
+func TestMeter_aFirstMonthThatCannotBeReadAnswers503(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) {
+		r.resolver.def = freePayer
+		r.store = &scriptedStore{inner: r.store, first: func(context.Context, string, string) (string, error) { return "", errors.New("down") }}
+	})
+	if rr := r.usage(call{}); rr.Code != http.StatusServiceUnavailable {
+		t.Errorf("usage: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+// Only a free payer's numbers come from the port. Every refusal carries the monthly
+// figures, so even a pre-admission refusal reads the free settings.
+func TestMeter_theFreeAllowancesAreReadForFreeRefusalFigures(t *testing.T) {
+	r := newMeterRig(t, nil) // a Pro payer
+	r.answer(r.chat(call{text: "q"}))
+	r.decide(call{text: "q2"})
+	r.usage(call{})
+	if r.free.read() != 0 {
+		t.Errorf("a paying account read the free allowances %d times", r.free.read())
+	}
+
+	unverified := freePayer
+	unverified.Trusted = false
+	for name, c := range map[string]struct {
+		payer  aicloud.Payer
+		call   call
+		status int
+	}{
+		"unverified":    {unverified, call{text: "q"}, http.StatusForbidden},
+		"a model":       {freePayer, call{text: "q", model: "m-unlisted"}, http.StatusForbidden},
+		"a large input": {freePayer, call{text: strings.Repeat("x", 4000)}, http.StatusRequestEntityTooLarge},
+	} {
+		r2 := newMeterRig(t, func(r *meterRig) { r.resolver.def = c.payer })
+		r2.refusal(r2.chat(c.call), c.status)
+		if r2.free.read() != 1 {
+			t.Errorf("%s: a free refusal read the allowances %d times, want 1", name, r2.free.read())
+		}
+	}
+}
+
+// Observing refuses nothing, so it has no use for the free numbers, and it does not start a
+// person's first month: that starts with the first question admitted under enforcing.
+func TestMeter_observingDoesNotStartAFirstMonth(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) {
+		r.meter.Mode = aicloud.MeterObserve
+		r.resolver.def = freePayer
+		r.free.err = errors.New("not asked")
+	})
+	if rr := r.chat(call{text: "q"}); rr.Code != http.StatusOK {
+		t.Fatalf("%d %s", rr.Code, rr.Body.String())
+	}
+	if r.firstMonth("u1") != "" || r.free.read() != 0 {
+		t.Errorf("first month %q, reads %d", r.firstMonth("u1"), r.free.read())
+	}
+	if r.used("acct-free") != 1 {
+		t.Errorf("the observed question is counted: %d", r.used("acct-free"))
+	}
+}
+
+// A question given back leaves the first month it started: the question was admitted.
+func TestMeter_aGivenBackFirstQuestionLeavesTheFirstMonth(t *testing.T) {
+	r := newMeterRig(t, func(r *meterRig) { r.resolver.def = freePayer })
+	r.llm.inner = &fakeLLM{err: errors.New("down")}
+	r.chat(call{text: "q"})
+	if r.used("acct-free") != 0 || r.firstMonth("u1") != "2026-10" {
+		t.Errorf("used %d, first month %q", r.used("acct-free"), r.firstMonth("u1"))
+	}
+}
+
 // ---- the limit ----
 
 func TestMeter_atTheLimitTheBodyTellsWhatToDo(t *testing.T) {
@@ -188,7 +585,7 @@ func TestMeter_aMemberWhoCannotUpgradeIsToldWhoCan(t *testing.T) {
 	r := newMeterRig(t, func(r *meterRig) { r.resolver.def = member })
 	rr := r.chat(call{text: "q"})
 	ref := r.refusal(rr, http.StatusTooManyRequests)
-	if ref.Limit.CanUpgrade || ref.Limit.UpgradeURL != "" || !ref.Limit.OwnKeyWorks || ref.Limit.Payer != "organisation" || ref.Limit.AccountTitle != "Example Org" {
+	if ref.Limit.CanUpgrade || ref.Limit.UpgradeURL != r.meter.UpgradeURL || !ref.Limit.OwnKeyWorks || ref.Limit.Payer != "organisation" || ref.Limit.AccountTitle != "Example Org" {
 		t.Errorf("limit = %+v", ref.Limit)
 	}
 	if !strings.Contains(ref.Error.Message, "administrator") || strings.Contains(ref.Error.Message, "upgrade.test") {
@@ -262,13 +659,13 @@ func TestMeter_everyRefusalHasItsStatusAndCode(t *testing.T) {
 	unverified := freePayer
 	unverified.Trusted = false
 	type tc struct {
-		name       string
-		mutate     func(*meterRig)
-		c          call
-		status     int
-		code       string
-		reason     string
-		hasFigures bool
+		name     string
+		mutate   func(*meterRig)
+		c        call
+		status   int
+		code     string
+		reason   string
+		hasReset bool
 	}
 	for _, tc := range []tc{
 		{"month used up", func(r *meterRig) { r.resolver.def.MonthlyLimit = 0 }, call{text: "q"}, 429, "quota", aicloud.ReasonMonthly, true},
@@ -287,9 +684,11 @@ func TestMeter_everyRefusalHasItsStatusAndCode(t *testing.T) {
 			var raw map[string]map[string]any
 			_ = json.Unmarshal(rr.Body.Bytes(), &raw)
 			_, hasUsed := raw["limit"]["used"]
+			_, hasLimit := raw["limit"]["limit"]
+			_, hasLeft := raw["limit"]["left"]
 			_, hasResets := raw["limit"]["resetsAt"]
-			if hasUsed != tc.hasFigures || hasResets != tc.hasFigures {
-				t.Errorf("figures present = %v/%v, want %v: %s", hasUsed, hasResets, tc.hasFigures, rr.Body.String())
+			if !hasUsed || !hasLimit || !hasLeft || hasResets != tc.hasReset {
+				t.Errorf("figures present = %v/%v/%v, reset = %v: %s", hasUsed, hasLimit, hasLeft, hasResets, rr.Body.String())
 			}
 			if r.modelCalls() != 0 || r.used("acct-pro")+r.used("acct-free") != 0 {
 				t.Error("a refusal sends nothing to a model and counts nothing")
@@ -329,8 +728,11 @@ func TestMeter_theModelAPlanIncludes(t *testing.T) {
 
 func TestMeter_theInputCeilingIsAboutTheEstimateOfOneCall(t *testing.T) {
 	r := newMeterRig(t, nil)
-	r.answer(r.chat(call{text: strings.Repeat("x", 2400)})) // exactly 600 estimated tokens
-	r.refusal(r.chat(call{text: strings.Repeat("y", 2404)}), http.StatusRequestEntityTooLarge)
+	// The call carries its product ("datatug") and the role of its message ("user") besides
+	// the text: 11 characters, counted with all the rest.
+	const envelope = len("datatug") + len("user")
+	r.answer(r.chat(call{text: strings.Repeat("x", 2400-envelope)})) // exactly 600 estimated tokens
+	r.refusal(r.chat(call{text: strings.Repeat("y", 2404-envelope)}), http.StatusRequestEntityTooLarge)
 	// The system prompt and every message count, not only the last.
 	r.refusal(r.chat(call{messages: []ai.Message{
 		{Role: ai.RoleUser, Text: strings.Repeat("a", 2000)},
@@ -353,13 +755,13 @@ func TestMeter_theOutputCeilingCapsWhatTheModelIsAsked(t *testing.T) {
 
 func TestMeter_aLimitOfZeroAdmitsNothing(t *testing.T) {
 	freeNone, proNone := freePayer, proPayer
-	freeNone.MonthlyLimit, proNone.MonthlyLimit = 0, 0
+	proNone.MonthlyLimit = 0
 	for name, tc := range map[string]struct {
 		mutate func(*meterRig)
 		status int
 		reason string
 	}{
-		"the free number is zero": {func(r *meterRig) { r.resolver.def = freeNone }, 429, aicloud.ReasonMonthly},
+		"the free number is zero": {func(r *meterRig) { r.resolver.def = freeNone; r.free.allowances = aicloud.FreeAllowances{} }, 429, aicloud.ReasonMonthly},
 		"a paid record says zero": {func(r *meterRig) { r.resolver.def = proNone }, 429, aicloud.ReasonMonthly},
 		"no questions a day":      {func(r *meterRig) { r.meter.DailyQuestions = 0 }, 429, aicloud.ReasonDaily},
 		"no input accepted":       {func(r *meterRig) { r.meter.MaxInputTokens = 0 }, 413, aicloud.ReasonTooLarge},
@@ -383,16 +785,13 @@ func TestMeter_aLimitOfZeroAdmitsNothing(t *testing.T) {
 
 	t.Run("no output ceiling", func(t *testing.T) {
 		r := newMeterRig(t, func(r *meterRig) { r.meter.MaxOutputTokens = 0 })
-		rr := r.chat(call{text: "q"})
-		if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), `"code":"upstream"`) {
-			t.Fatalf("%d %s", rr.Code, rr.Body.String())
+		for what, rr := range map[string]*httptest.ResponseRecorder{"chat": r.chat(call{text: "q"}), "decision": r.decide(call{text: "q"})} {
+			if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), `"code":"upstream"`) {
+				t.Fatalf("%s: %d %s", what, rr.Code, rr.Body.String())
+			}
 		}
 		if r.modelCalls() != 0 || r.used("acct-pro") != 0 {
 			t.Error("a misconfigured meter admits nothing")
-		}
-		// A decision call has no output ceiling to be missing.
-		if rr := r.decide(call{text: "q"}); rr.Code != http.StatusOK {
-			t.Errorf("decision: %d %s", rr.Code, rr.Body.String())
 		}
 	})
 }
@@ -504,6 +903,75 @@ func TestMeter_hintsGoToTheResolverAsHints(t *testing.T) {
 	}
 }
 
+func TestMeter_aHintThatIsNotAnIdentifierIsIgnored(t *testing.T) {
+	for hint, want := range map[string]string{
+		"proj-1":                 "proj-1",
+		"Team_9-b":               "Team_9-b",
+		"  padded  ":             "padded",
+		"a/b":                    "",
+		"has space":              "",
+		"../up":                  "",
+		"a.b":                    "",
+		"caf\u00e9":              "",
+		"":                       "",
+		strings.Repeat("a", 128): strings.Repeat("a", 128),
+		strings.Repeat("a", 129): "",
+	} {
+		r := newMeterRig(t, nil)
+		r.answer(r.chat(call{text: "q", project: hint, account: hint}))
+		a := r.resolver.asked()[0]
+		if a.ProjectHint != want || a.AccountHint != want {
+			t.Errorf("hint %q reached the resolver as %q and %q, want %q", hint, a.ProjectHint, a.AccountHint, want)
+		}
+	}
+}
+
+func TestRequestChars(t *testing.T) {
+	type inner struct {
+		S string
+		B json.RawMessage
+	}
+	type sample struct {
+		Str    string
+		Bytes  []byte
+		Arr    [2]byte
+		Strs   []string
+		Map    map[string]string
+		Ptr    *inner
+		NilPtr *inner
+		Any    any
+		NilAny any
+		Num    int
+		Flag   bool
+		Nested []inner
+	}
+	v := sample{
+		Str: "abc", Bytes: []byte("de"), Arr: [2]byte{1, 2}, Strs: []string{"f", "gh"},
+		Map: map[string]string{"ij": "klm"}, Ptr: &inner{S: "n", B: json.RawMessage("op")}, Any: "qrs",
+		Num: 99999, Flag: true, Nested: []inner{{S: "t"}, {B: json.RawMessage("uv")}},
+	}
+	// 3 + 2 + 2 + 3 + 5 + 3 + 3 + 3: strings, bytes, array bytes, slices, a map's keys and
+	// values, a pointer, an interface and a slice of structs; numbers and flags carry nothing.
+	if got := requestChars(reflect.ValueOf(v)); got != 24 {
+		t.Errorf("requestChars = %d, want 24", got)
+	}
+	if got := requestChars(reflect.ValueOf(inner{})); got != 0 {
+		t.Errorf("an empty value is 0: %d", got)
+	}
+}
+
+func TestMeterInputTokens(t *testing.T) {
+	req := ai.ChatRequest{Product: "p", System: strings.Repeat("s", 40), Messages: []ai.Message{{Role: ai.RoleUser, Text: strings.Repeat("m", 35)}}, ResponseSchema: json.RawMessage(strings.Repeat("x", 100))}
+	// 1 + 40 + 4 + 35 + 100 = 180 characters, 4 to a token.
+	if got := meterInputTokens(req); got != 45 {
+		t.Errorf("meterInputTokens = %d, want 45", got)
+	}
+	// It is not the estimate that serves the token allowance, which leaves the schema out.
+	if got := int64(estimatedInputChars(req) / estimatedCharsPerToken); got != 18 {
+		t.Errorf("the estimate of the token allowance changed: %d", got)
+	}
+}
+
 func TestMeter_theRateLimiterStillComesFirst(t *testing.T) {
 	limiter := aicloud.NewRateLimiter(1, 0)
 	r := newMeterRig(t, func(r *meterRig) {
@@ -570,7 +1038,7 @@ func TestMeter_observingRefusesNothing(t *testing.T) {
 		r.meter.MaxOutputTokens = 0
 	})
 	r.seedCount("acct-free", &dbo4aicloud.QuestionCountDbo{V: 1, PeriodID: "2026-10", Used: 9, Questions: 9, Capped: true, ResetsAt: nov1})
-	for _, c := range []call{{text: "q1"}, {text: "q2", model: "m-slow"}} {
+	for _, c := range []call{{text: "q1"}, {text: "q2", model: "m-slow"}, {text: "q3"}} {
 		rr := r.chat(c)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("observing must serve: %d %s", rr.Code, rr.Body.String())
@@ -580,7 +1048,7 @@ func TestMeter_observingRefusesNothing(t *testing.T) {
 		t.Fatalf("decision: %d", rr.Code)
 	}
 	if got := r.used("acct-free"); got != 11 {
-		t.Errorf("used = %d, want 9 + 2 observed", got)
+		t.Errorf("used = %d, want 9 + 2 observed (the one on a model the table does not know is served uncounted)", got)
 	}
 	// The max-tokens ceiling is not applied while observing: a client sees today's answers.
 	if got := r.llm.last.Load().MaxTokens; got <= 300 {
@@ -588,7 +1056,7 @@ func TestMeter_observingRefusesNothing(t *testing.T) {
 	}
 	// Observing records a give-back like enforcing does.
 	r.llm.inner = &fakeLLM{err: errors.New("down")}
-	r.chat(call{text: "q3"})
+	r.chat(call{text: "q4"})
 	if got := r.used("acct-free"); got != 11 {
 		t.Errorf("a failed question observed is given back: used = %d", got)
 	}
@@ -659,23 +1127,28 @@ func TestMeter_theSwitchToEnforceIsADate(t *testing.T) {
 // ---- a product without the question meter ----
 
 func TestMeter_aProductWithNoMeterOrAnOffMeterIsUntouched(t *testing.T) {
-	for name, mode := range map[string]aicloud.MeterMode{"observing": aicloud.MeterObserve, "enforcing": aicloud.MeterEnforce, "off": aicloud.MeterOff, "unset": ""} {
-		t.Run(name, func(t *testing.T) {
-			neverAsked := aicloud.PayerResolverFunc(func(context.Context, aicloud.PayerRequest) (aicloud.Payer, error) {
-				t.Error("the meter of another product must not be consulted")
-				return aicloud.Payer{}, errors.New("not asked")
-			})
-			got := sneatTranscripts(t, func(cfg *Config) {
-				cfg.Meters = map[string]*aicloud.Meter{"datatug": {
-					Mode: mode, Resolver: neverAsked, Store: &scriptedStore{}, CountKey: rigCountKey,
-				}}
-			})
-			for i := range sneatGolden {
-				if got[i] != sneatGolden[i] {
-					t.Errorf("transcript %d differs.\n--- got ---\n%s\n--- want ---\n%s", i, got[i], sneatGolden[i])
-				}
-			}
+	neverAsked := aicloud.PayerResolverFunc(func(context.Context, aicloud.PayerRequest) (aicloud.Payer, error) {
+		t.Error("the meter of another product, or one that is off, must not be consulted")
+		return aicloud.Payer{}, errors.New("not asked")
+	})
+	check := func(t *testing.T, product string, mode aicloud.MeterMode) {
+		got := sneatTranscripts(t, func(cfg *Config) {
+			cfg.Meters = map[string]*aicloud.Meter{product: testMeter(mode, neverAsked, &scriptedStore{})}
 		})
+		for i := range sneatGolden {
+			if got[i] != sneatGolden[i] {
+				t.Errorf("transcript %d differs.\n--- got ---\n%s\n--- want ---\n%s", i, got[i], sneatGolden[i])
+			}
+		}
+	}
+	// A meter on another product, in every mode, changes nothing about the product driven.
+	for name, mode := range map[string]aicloud.MeterMode{"observing": aicloud.MeterObserve, "enforcing": aicloud.MeterEnforce, "off": aicloud.MeterOff, "unset": ""} {
+		t.Run("another product "+name, func(t *testing.T) { check(t, "datatug", mode) })
+	}
+	// And a meter that is off, or has no mode, on the product that is driven itself, changes
+	// nothing either: the same answers and the same counter writes.
+	for name, mode := range map[string]aicloud.MeterMode{"off": aicloud.MeterOff, "unset": ""} {
+		t.Run("the product itself "+name, func(t *testing.T) { check(t, "sneat", mode) })
 	}
 }
 
@@ -693,8 +1166,52 @@ func TestConfig_Validate_meters(t *testing.T) {
 	if err := (Config{Meters: map[string]*aicloud.Meter{"datatug": ok}}).Validate(); err != nil {
 		t.Errorf("an off meter is valid: %v", err)
 	}
+	// The records of a metered product are named "<product>_<user>_...": a product with a '_'
+	// could name another's. An off meter does not write them.
+	underscore := func(mode aicloud.MeterMode) error {
+		return (Config{Meters: map[string]*aicloud.Meter{"data_tug": testMeter(mode, &recordingResolver{}, &scriptedStore{})}}).Validate()
+	}
+	for _, mode := range []aicloud.MeterMode{aicloud.MeterObserve, aicloud.MeterEnforce} {
+		if err := underscore(mode); err == nil || !strings.Contains(err.Error(), `"data_tug"`) {
+			t.Errorf("a %s meter on a product with a '_': %v", mode, err)
+		}
+	}
+	if err := underscore(aicloud.MeterOff); err != nil {
+		t.Errorf("an off meter on a product with a '_' is fine: %v", err)
+	}
 	err := (Config{Meters: map[string]*aicloud.Meter{"datatug": {Mode: aicloud.MeterEnforce}}}).Validate()
 	if err == nil || !strings.Contains(err.Error(), `"datatug"`) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// ---- the input ceiling holds for every field a call sends to the model ----
+
+func TestMeter_theInputCeilingCountsEveryFieldTheModelIsSent(t *testing.T) {
+	big := strings.Repeat("x", 2600) // about 650 estimated tokens against a ceiling of 600
+	short := ai.Message{Role: ai.RoleUser, Text: "short"}
+	for name, edit := range map[string]func(*ai.ChatRequest){
+		"a response schema":      func(req *ai.ChatRequest) { req.ResponseSchema = json.RawMessage(`"` + big + `"`) },
+		"the name of a context":  func(req *ai.ChatRequest) { req.Context = []ai.ContextBlock{{Name: big}} },
+		"the scope of a context": func(req *ai.ChatRequest) { req.Context = []ai.ContextBlock{{Scope: big}} },
+		"the id of a tool call": func(req *ai.ChatRequest) {
+			req.Messages = []ai.Message{{Role: ai.RoleAssistant, ToolCalls: []ai.ToolCall{{ID: big}}}, short}
+		},
+		"the id of a tool result": func(req *ai.ChatRequest) {
+			req.Messages = []ai.Message{{Role: ai.RoleTool, ToolResults: []ai.ToolResult{{CallID: big}}}, short}
+		},
+		"metadata":                  func(req *ai.ChatRequest) { req.Metadata = map[string]string{"k": big} },
+		"a part of the client info": func(req *ai.ChatRequest) { req.ClientContext = &ai.ClientContext{Locale: big} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMeterRig(t, nil)
+			ref := r.refusal(r.chat(call{messages: []ai.Message{short}, edit: edit}), http.StatusRequestEntityTooLarge)
+			if ref.Limit.Reason != aicloud.ReasonTooLarge {
+				t.Errorf("refusal = %+v", ref)
+			}
+			if r.modelCalls() != 0 || r.used("acct-pro") != 0 {
+				t.Error("a refusal sends nothing to a model and counts nothing")
+			}
+		})
 	}
 }

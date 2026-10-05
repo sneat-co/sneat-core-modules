@@ -9,11 +9,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/dal-go/record"
 	"github.com/google/uuid"
+	"github.com/strongo/aichat/ai"
 )
 
 // MeterMode says how a product's question meter runs.
@@ -55,7 +58,50 @@ const (
 	// DefaultQuestionWindow is how long after its first call a question key covers
 	// further calls.
 	DefaultQuestionWindow = 10 * time.Minute
+	// DefaultObserveTimeout is how long a meter that is only observing may take, in all,
+	// to say who pays and to count a call before the call is served uncounted.
+	DefaultObserveTimeout = 500 * time.Millisecond
 )
+
+// ModelWeight is one row of a meter's table of models: the class a plan names the model
+// by, and how many questions one question on the model counts for.
+type ModelWeight struct {
+	Class  string
+	Weight int64
+}
+
+// FreeAllowances is what a free person may ask: the questions of the calendar month (UTC)
+// of their first admitted question, and of every month after it. Zero admits nothing.
+type FreeAllowances struct {
+	FirstMonth  int64
+	LaterMonths int64
+}
+
+// LimitFor is the questions a free person may ask in period when their first admitted
+// question was in firstPeriod. A person with none recorded yet (firstPeriod is "") is in
+// their first month.
+func (f FreeAllowances) LimitFor(firstPeriod, period string) int64 {
+	if firstPeriod == "" || firstPeriod == period {
+		return f.FirstMonth
+	}
+	return f.LaterMonths
+}
+
+// FreeAllowanceSettings says how many questions a free person may ask. The numbers are
+// settings the host reads at run time from wherever it keeps them: this package has no
+// constant for them, and an unset number is zero, which admits nothing. An error means
+// the numbers could not be established: nothing is counted or served.
+type FreeAllowanceSettings interface {
+	FreeAllowances(ctx context.Context, product string) (FreeAllowances, error)
+}
+
+// FreeAllowanceSettingsFunc adapts a function to a FreeAllowanceSettings.
+type FreeAllowanceSettingsFunc func(ctx context.Context, product string) (FreeAllowances, error)
+
+// FreeAllowances implements FreeAllowanceSettings.
+func (f FreeAllowanceSettingsFunc) FreeAllowances(ctx context.Context, product string) (FreeAllowances, error) {
+	return f(ctx, product)
+}
 
 // Meter is a product's question meter: what is counted, against which account, and
 // the ceilings that apply however many questions are left. The zero value is off.
@@ -80,23 +126,41 @@ type Meter struct {
 	// The host supplies it, because where an account's records live is the host's
 	// decision, not this package's.
 	CountKey func(accountID, periodID string) *record.Key
+	// ObserveCountKey, when set, is the key an observed question is counted at instead of
+	// CountKey. Left unset, a question counted while observing is counted at CountKey
+	// like any other, so it counts against the month in which enforcing starts; a host
+	// that wants enforcing to start from nothing sets this to a key of its own.
+	ObserveCountKey func(accountID, periodID string) *record.Key
+	// FreeAllowances says how many questions a free person may ask. Required: it is read
+	// for a free payer only, never for a paying one.
+	FreeAllowances FreeAllowanceSettings
 
-	// Weight is how many questions one question counts for. Below 1 it counts as 1, so
-	// a missing weight can never make questions free.
-	Weight int64
+	// Models is the table of the models a question may run on: for each, the class a plan
+	// names it by and how many questions one question on it counts for. A model the table
+	// does not know, or lists with a weight below 1, is refused with ReasonModelClass and
+	// nothing is counted: there is never a default weight.
+	Models map[string]ModelWeight
+	// DefaultModel is the model a request that names none (or "auto") runs on. The host
+	// gives it the value it gives the router. It must be in Models.
+	DefaultModel string
 	// DailyQuestions is how many questions one person may start in a UTC day, whichever
 	// account pays. Zero admits nothing.
 	DailyQuestions int64
 	// MaxInputTokens is the largest estimated input of one model call. Zero admits nothing.
 	MaxInputTokens int64
 	// MaxOutputTokens is the ceiling on the output of one model call. Zero refuses every
-	// chat call as misconfigured.
+	// call as misconfigured.
 	MaxOutputTokens int64
 	// MaxChatCalls, MaxDecisionCalls and QuestionWindow bound what one question key
 	// covers. Zero selects the DefaultMax... values: they are structural, not allowances.
 	MaxChatCalls     int
 	MaxDecisionCalls int
 	QuestionWindow   time.Duration
+	// ObserveTimeout bounds, while the meter only observes, how long it may take to say
+	// who pays and to count a call: past it the call is served uncounted, as observing
+	// never refuses or delays a call for long. Zero selects DefaultObserveTimeout. It does
+	// not apply when enforcing.
+	ObserveTimeout time.Duration
 
 	// UpgradeURL is where a person who has run out is sent to get more. Optional.
 	UpgradeURL string
@@ -142,12 +206,54 @@ func (m *Meter) Validate() error {
 		return errors.New("aicloud: a meter needs a QuestionStore")
 	case m.CountKey == nil:
 		return errors.New("aicloud: a meter needs a CountKey")
+	case m.FreeAllowances == nil:
+		return errors.New("aicloud: a meter needs FreeAllowances: the numbers of free questions are never a constant")
+	case len(m.Models) == 0:
+		return errors.New("aicloud: a meter needs a table of models: a question counts for the weight of the model it runs on")
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.Models)) {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("aicloud: a meter's table has a model with no name")
+		}
+		if w := m.Models[name].Weight; w < 1 {
+			return fmt.Errorf("aicloud: model %q has weight %d in a meter's table: a weight is at least 1", name, w)
+		}
+	}
+	if _, ok := m.Models[m.DefaultModel]; !ok {
+		return fmt.Errorf("aicloud: the default model %q of a meter is not in its table", m.DefaultModel)
 	}
 	return nil
 }
 
-// EffectiveWeight is Weight, but never below 1.
-func (m *Meter) EffectiveWeight() int64 { return max(m.Weight, 1) }
+// On says the meter counts: it is observing or enforcing. A nil meter, an unset mode and
+// an unknown one are not on.
+func (m *Meter) On() bool {
+	return m != nil && (m.Mode == MeterObserve || m.Mode == MeterEnforce)
+}
+
+// ModelFor is the model a call runs on: the one the client named, or the product's
+// default when it named none or asked for "auto".
+func (m *Meter) ModelFor(named string) string {
+	if named == "" || named == ai.ModelAuto {
+		return m.DefaultModel
+	}
+	return named
+}
+
+// WeightOf is the table row of a model. ok is false for a model the table does not know,
+// or lists with a weight below 1: such a model is refused, never counted at some default.
+func (m *Meter) WeightOf(model string) (w ModelWeight, ok bool) {
+	w, ok = m.Models[model]
+	return w, ok && w.Weight >= 1
+}
+
+// ObserveTimeoutOrDefault is ObserveTimeout, or DefaultObserveTimeout when unset.
+func (m *Meter) ObserveTimeoutOrDefault() time.Duration {
+	if m.ObserveTimeout > 0 {
+		return m.ObserveTimeout
+	}
+	return DefaultObserveTimeout
+}
 
 // CallCaps is how many chat and decision calls one question key covers and for how
 // long after its first call.
@@ -200,11 +306,15 @@ type Payer struct {
 	Kind string
 	// Plan is the plan the account is on now.
 	Plan string
-	// MonthlyLimit is the account's questions for the month. Zero admits nothing.
+	// MonthlyLimit is the account's questions for the month. Zero admits nothing. It is
+	// read for a paying payer only: a free payer's limit comes from the meter's
+	// FreeAllowances.
 	MonthlyLimit int64
-	// Models are the model names a client may name for this payer. A client that names
-	// no model gets the product's default and is always served.
-	Models []string
+	// Models are the names of the models, and ModelClasses the classes, the plan includes
+	// besides the product's default: a client may name a model of the table that is in
+	// either. A client that names no model gets the product's default and is always served.
+	Models       []string
+	ModelClasses []string
 	// Free says the payer is on the free allowance of a person.
 	Free bool
 	// Trusted says the caller's sign-in is trusted for a free allowance.
@@ -214,6 +324,12 @@ type Payer struct {
 	// SpendCeilingNanoUSD is the most the account's included AI may cost in a month.
 	// It is carried for the money guard; the question meter does not read it.
 	SpendCeilingNanoUSD int64
+}
+
+// IncludesModel says the plan includes a model of the meter's table, by its name or by
+// its class.
+func (p Payer) IncludesModel(name string, w ModelWeight) bool {
+	return slices.Contains(p.Models, name) || (w.Class != "" && slices.Contains(p.ModelClasses, w.Class))
 }
 
 // PayerRequest is what a PayerResolver is asked.
@@ -265,13 +381,20 @@ type AdmitRequest struct {
 	// AccountID, CountKey, PeriodID and ResetsAt say where the call is counted.
 	AccountID string
 	CountKey  *record.Key
-	PeriodID  string
-	ResetsAt  time.Time
+	// CountKeyForPeriod resolves the same account's count in a prior period. A later
+	// heavier call of a question begun in that period adds its weight difference there.
+	CountKeyForPeriod func(periodID string) *record.Key
+	PeriodID          string
+	ResetsAt          time.Time
 	// Limit is the account's questions for the period. DailyLimit is the person's
 	// questions for the day. Zero admits nothing.
 	Limit      int64
 	DailyLimit int64
-	// Weight is what a question counts for.
+	// Free, when set, says the account is a free person's: the limit is Free.FirstMonth in
+	// the month of the person's first admitted question (this period, if none is recorded
+	// yet) and Free.LaterMonths in every month after it, and Limit is not used.
+	Free *FreeAllowances
+	// Weight is what a question counts for: the weight of the model it runs on.
 	Weight int64
 	// MaxChatCalls, MaxDecisionCalls and Window say what one key covers.
 	MaxChatCalls     int
@@ -290,15 +413,17 @@ type AdmitResult struct {
 	Refusal string
 	// Capped says the account is stopped for the period (the reason of a refusal).
 	Capped bool
-	// Counted says the call counted a question: it was the first call of a question.
+	// Counted says the call started a new question. A later heavier call can increase
+	// Used without increasing the number of questions.
 	Counted bool
 	// Generation identifies the question this call belongs to, for GiveBack.
 	Generation int
-	// UsedKnown says Used was read: the account's count for the period after this call
-	// (or, for a refusal, as it stood). DayUsed is the person's questions today, set when
-	// the call counted a question or was refused.
+	// UsedKnown says Used and Limit were read: the account's count for the period after
+	// this call (or, for a refusal, as it stood) and the limit that applied. DayUsed is the
+	// person's questions today, set when the call counted a question or was refused.
 	UsedKnown bool
 	Used      int64
+	Limit     int64
 	DayUsed   int64
 }
 
@@ -322,13 +447,13 @@ type QuestionCount struct {
 	Capped    bool
 }
 
-// QuestionStore counts questions. A question is counted once, when its first model
-// call is admitted; later calls of the same question write only the question's own
-// record. See facade4aicloud.QuestionStore for the implementation over the data store.
+// QuestionStore counts a question once at its first admitted call, at the heaviest
+// weight among its admitted calls. See facade4aicloud.QuestionStore for the data store.
 type QuestionStore interface {
 	// Admit admits one model call, in one transaction: if the call is the first of its
 	// question it counts the question against the account and the person's day, unless a
-	// limit refuses it; a later call only updates the question's record. A transaction
+	// limit refuses it, and records the month of the person's first admitted question if
+	// none is recorded (when enforcing); a later heavier call also raises the count. A transaction
 	// that lost its race and its retries returns ErrContended. A call is never admitted
 	// without being recorded.
 	Admit(ctx context.Context, req AdmitRequest) (AdmitResult, error)
@@ -337,6 +462,9 @@ type QuestionStore interface {
 	GiveBack(ctx context.Context, req GiveBackRequest) error
 	// Count reads an account's count for a period. A count never written is zero.
 	Count(ctx context.Context, key *record.Key) (QuestionCount, error)
+	// FirstPeriod reads the month (PeriodID) of a person's first admitted question under
+	// enforcing, or "" if none is recorded yet.
+	FirstPeriod(ctx context.Context, product, userID string) (string, error)
 }
 
 // QuestionKey identifies one question. It is the client's interaction ID when that is a

@@ -36,6 +36,8 @@ func TestMeter_aQuestionWhoseOnlyCallFailsBeforeOutputIsGivenBack(t *testing.T) 
 	down := errors.New("upstream down")
 	started := ai.Event{Type: ai.EventStarted, Provider: "fake", Model: "m-fast"}
 	delta := ai.Event{Type: ai.EventTextDelta, Text: "partial"}
+	structured := ai.Event{Type: ai.EventStructured, Structured: json.RawMessage(`{"answer":1}`)}
+	toolCall := ai.Event{Type: ai.EventToolCall, ToolCall: &ai.ToolCall{ID: "c1", Name: "run_query"}}
 	for name, tc := range map[string]struct {
 		llm      *fakeLLM
 		wantUsed int64
@@ -46,6 +48,10 @@ func TestMeter_aQuestionWhoseOnlyCallFailsBeforeOutputIsGivenBack(t *testing.T) 
 		"closes after starting, no output":      {&fakeLLM{events: []ai.Event{started}}, 0},
 		"fails in the middle of an answer":      {&fakeLLM{events: []ai.Event{started, delta}, err: down}, 1},
 		"closes in the middle of an answer":     {&fakeLLM{events: []ai.Event{started, delta}}, 1},
+		"fails after a structured answer":       {&fakeLLM{events: []ai.Event{started, structured}, err: down}, 1},
+		"closes after a structured answer":      {&fakeLLM{events: []ai.Event{started, structured}}, 1},
+		"closes after a tool call":              {&fakeLLM{events: []ai.Event{started, toolCall}}, 1},
+		"an empty delta is no output":           {&fakeLLM{events: []ai.Event{started, {Type: ai.EventTextDelta}}}, 0},
 		"a mid-answer warning is not a failure": {&fakeLLM{events: []ai.Event{started, delta, {Type: ai.EventError, Error: &ai.Error{Code: "x"}}, {Type: ai.EventCompleted}}}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -64,6 +70,26 @@ func TestMeter_aQuestionWhoseOnlyCallFailsBeforeOutputIsGivenBack(t *testing.T) 
 				t.Errorf("day = %d, want 1", r.readDay("u1"))
 			}
 		})
+	}
+}
+
+func TestDeliversOutput(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ev   ai.Event
+		want bool
+	}{
+		"text":             {ai.Event{Type: ai.EventTextDelta, Text: "x"}, true},
+		"an empty delta":   {ai.Event{Type: ai.EventTextDelta}, false},
+		"a tool call":      {ai.Event{Type: ai.EventToolCall, ToolCall: &ai.ToolCall{Name: "f"}}, true},
+		"no tool call":     {ai.Event{Type: ai.EventToolCall}, false},
+		"a structured one": {ai.Event{Type: ai.EventStructured, Structured: json.RawMessage(`{}`)}, true},
+		"an empty one":     {ai.Event{Type: ai.EventStructured}, false},
+		"the start":        {ai.Event{Type: ai.EventStarted, Provider: "fake"}, false},
+		"the end":          {ai.Event{Type: ai.EventCompleted}, false},
+	} {
+		if got := deliversOutput(tc.ev); got != tc.want {
+			t.Errorf("%s: deliversOutput = %v, want %v", name, got, tc.want)
+		}
 	}
 }
 
@@ -415,13 +441,10 @@ func (e engineProvider) Decide(ctx context.Context, req decision.Request) (decis
 func TestMeter_aPrincipalIsNotMetered(t *testing.T) {
 	asked := false
 	rig := newDemoRig(t, func(cfg *Config, _ *demoRig) {
-		cfg.Meters = map[string]*aicloud.Meter{"datatug-demo": {
-			Mode: aicloud.MeterEnforce, CountKey: rigCountKey, Store: &scriptedStore{},
-			Resolver: aicloud.PayerResolverFunc(func(context.Context, aicloud.PayerRequest) (aicloud.Payer, error) {
-				asked = true
-				return aicloud.Payer{}, errors.New("not for a principal")
-			}),
-		}}
+		cfg.Meters = map[string]*aicloud.Meter{"datatug-demo": testMeter(aicloud.MeterEnforce, aicloud.PayerResolverFunc(func(context.Context, aicloud.PayerRequest) (aicloud.Payer, error) {
+			asked = true
+			return aicloud.Payer{}, errors.New("not for a principal")
+		}), &scriptedStore{})}
 	})
 	rr := serve(rig.h.Decision, decisionHTTPRequest("good", "datatug-demo", "Which measure is the total?"))
 	if rr.Code != http.StatusOK {
@@ -477,5 +500,121 @@ func TestMeter_noQuestionTextIsStoredSentOrLogged(t *testing.T) {
 	// Positive controls: there was something to find it in.
 	if !strings.Contains(haystacks["stored records"], "datatug_u1_") || !strings.Contains(haystacks["logs"], "user=u1") || len(spy.admits) < 4 || len(spy.gives) != 1 {
 		t.Errorf("the search was vacuous: records %q logs %q admits %d gives %d", haystacks["stored records"], haystacks["logs"], len(spy.admits), len(spy.gives))
+	}
+}
+
+// ---- observing is bounded in time ----
+
+func TestMeter_observingNeverWaitsLongOnTheMeter(t *testing.T) {
+	logs := capturedLogs(t)
+	blockUntilDone := func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }
+	for name, mutate := range map[string]func(*meterRig){
+		"a slow resolver": func(r *meterRig) {
+			r.meter.Resolver = aicloud.PayerResolverFunc(func(ctx context.Context, _ aicloud.PayerRequest) (aicloud.Payer, error) {
+				return aicloud.Payer{}, blockUntilDone(ctx)
+			})
+		},
+		"a slow data store": func(r *meterRig) {
+			r.store = &scriptedStore{admit: func(ctx context.Context, _ aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
+				return aicloud.AdmitResult{}, blockUntilDone(ctx)
+			}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMeterRig(t, func(r *meterRig) {
+				r.meter.Mode = aicloud.MeterObserve
+				r.meter.ObserveTimeout = 5 * time.Millisecond
+				mutate(r)
+			})
+			for what, rr := range map[string]*httptest.ResponseRecorder{"chat": r.chat(call{text: "q"}), "decision": r.decide(call{text: "q"})} {
+				if rr.Code != http.StatusOK {
+					t.Errorf("%s: observing serves what it cannot count: %d %s", what, rr.Code, rr.Body.String())
+				}
+			}
+			if r.modelCalls() != 1 || r.used("acct-pro") != 0 {
+				t.Errorf("model calls %d, used %d: the call is served, uncounted", r.modelCalls(), r.used("acct-pro"))
+			}
+			if !strings.Contains(logs(), "deadline exceeded") {
+				t.Errorf("one line says why: %q", logs())
+			}
+		})
+	}
+}
+
+// The bound is the meter's own: observing has the default unless the host set one, and
+// enforcing has none (a call that cannot be counted is refused, never waited for).
+func TestMeter_theTimeBoundAppliesOnlyWhileObserving(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode    aicloud.MeterMode
+		timeout time.Duration
+		want    time.Duration // 0: no deadline
+	}{
+		"observing, by default": {aicloud.MeterObserve, 0, aicloud.DefaultObserveTimeout},
+		"observing, set":        {aicloud.MeterObserve, 40 * time.Second, 40 * time.Second},
+		"enforcing":             {aicloud.MeterEnforce, 40 * time.Second, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got time.Duration
+			r := newMeterRig(t, func(r *meterRig) {
+				r.meter.Mode, r.meter.ObserveTimeout = tc.mode, tc.timeout
+				r.meter.Resolver = aicloud.PayerResolverFunc(func(ctx context.Context, _ aicloud.PayerRequest) (aicloud.Payer, error) {
+					if deadline, ok := ctx.Deadline(); ok {
+						got = time.Until(deadline)
+					}
+					return proPayer, nil
+				})
+			})
+			r.chat(call{text: "q"})
+			if tc.want == 0 && got != 0 {
+				t.Fatalf("a deadline of %s while enforcing", got)
+			}
+			if tc.want != 0 && (got <= 0 || got > tc.want) {
+				t.Fatalf("the meter's time left = %s, want about %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// ---- what observing counts against ----
+
+// A host that does not want observed questions to count against the month in which
+// enforcing starts gives them a key of their own.
+func TestMeter_observedQuestionsCanBeCountedApartFromEnforcedOnes(t *testing.T) {
+	var switchAt time.Time
+	r := newMeterRig(t, func(r *meterRig) {
+		r.meter.Mode = aicloud.MeterObserve
+		switchAt = r.clock.Add(48 * time.Hour)
+		r.meter.EnforceFrom = switchAt
+		r.meter.ObserveCountKey = func(account, period string) *record.Key { return rigCountKey(account+"-observed", period) }
+	})
+	r.chat(call{text: "q1"})
+	r.chat(call{text: "q2"})
+	if c, _ := r.readCount("acct-pro-observed", "2026-10"); c.Used != 2 {
+		t.Fatalf("observed count = %+v", c)
+	}
+	if _, ok := r.readCount("acct-pro", "2026-10"); ok {
+		t.Error("the enforced count must not be touched while observing")
+	}
+	r.clock = switchAt
+	if got := r.answer(r.chat(call{text: "q3"})); got.Used != 1 {
+		t.Errorf("enforcing starts from nothing: %+v", got)
+	}
+}
+
+// ---- the refusal body keeps the contract's fields ----
+
+func TestMeter_aRefusalKeepsTheContractFieldsEvenWhenTheResolverLeftThemEmpty(t *testing.T) {
+	bare := aicloud.Payer{AccountID: "acct-bare", Free: true} // not trusted; no kind, title or plan
+	r := newMeterRig(t, func(r *meterRig) { r.resolver.def = bare })
+	rr := r.chat(call{text: "q"})
+	r.refusal(rr, http.StatusForbidden)
+	var raw map[string]map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"v", "reason", "capped", "unit", "payer", "accountId", "accountTitle", "plan", "ownKeyWorks", "canUpgrade"} {
+		if _, ok := raw["limit"][field]; !ok {
+			t.Errorf("limit.%s is missing: %s", field, rr.Body.String())
+		}
 	}
 }

@@ -166,7 +166,7 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 	question, ok := h.admitQuestion(w, r, ctxWithUser, meter, mode, questionCall{
 		product: product, userID: userID, kind: aicloud.CallChat,
 		interactionID: req.InteractionID, text: lastUserText(req.Messages), model: req.Model,
-		inputTokens: estimatedInputTokens, now: now,
+		inputTokens: meterInputTokens(req), now: now,
 	})
 	if !ok {
 		return // the meter refused, and the response is written
@@ -335,6 +335,9 @@ func (h *Handler) forwardChatEvent(w http.ResponseWriter, rc *http.ResponseContr
 		return false
 	}
 	ev := item.ev
+	if deliversOutput(ev) {
+		acc.delivered = true
+	}
 	if ev.Type == ai.EventTextDelta {
 		acc.outputChars += len(ev.Text)
 	}
@@ -387,12 +390,29 @@ type usageAccumulator struct {
 	// question is the admitted question of a call the question meter counts, nil
 	// otherwise. It is what a failure before any output gives back.
 	question *admittedQuestion
+	// delivered says output reached the client: text, a tool call or a structured
+	// answer. It is kept apart from outputChars, which only estimates tokens.
+	delivered bool
+}
+
+// deliversOutput says an event carries output to the client: text, a tool call or a
+// structured answer.
+func deliversOutput(ev ai.Event) bool {
+	switch ev.Type {
+	case ai.EventTextDelta:
+		return ev.Text != ""
+	case ai.EventToolCall:
+		return ev.ToolCall != nil
+	case ai.EventStructured:
+		return len(ev.Structured) > 0
+	}
+	return false
 }
 
 // giveBackIfSilent gives the question back when the call failed before it produced any
 // output. After output began the cost was incurred and the question stays counted.
 func (a *usageAccumulator) giveBackIfSilent(ctx context.Context) {
-	if a.outputChars == 0 {
+	if !a.delivered {
 		a.question.giveBack(ctx)
 	}
 }
