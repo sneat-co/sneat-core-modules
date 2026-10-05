@@ -14,7 +14,9 @@ import (
 // This file pins what the router does for a product that has no per-product
 // settings (the Sneat product), before and after the model table existed. The
 // table form with one provider and nothing per product must behave exactly as
-// the plain NewRouter form; both are run through the same assertions.
+// the plain NewRouter form when the table's list for the product is the legacy
+// allowlist; both are run through the same assertions. A product with no list
+// at all may name its default only (router_table_test.go).
 
 // routerUnderTest is the common surface of both construction forms.
 type routerUnderTest struct {
@@ -27,7 +29,7 @@ func legacyAndTableForms() []routerUnderTest {
 		{"NewRouter", func(_ *testing.T, up ai.LLMProvider) *Router {
 			return NewRouter(up, "default-model", "opus-1", "sonnet-1")
 		}},
-		{"NewTableRouter, one provider, nothing per product", func(t *testing.T, up ai.LLMProvider) *Router {
+		{"NewTableRouter, one provider, a list and nothing else per product", func(t *testing.T, up ai.LLMProvider) *Router {
 			r, err := NewTableRouter(TableConfig{
 				Providers: map[string]ai.LLMProvider{"only": up},
 				Models: []ModelSpec{
@@ -36,6 +38,8 @@ func legacyAndTableForms() []routerUnderTest {
 					{ID: "sonnet-1", Provider: "only", Class: ClassFast},
 				},
 				DefaultModel: "default-model",
+				// a product names its list: the legacy allowlist of the host today
+				Products: map[string]ProductPolicy{"sneat": {AllowedModels: []string{"default-model", "opus-1", "sonnet-1"}}},
 			})
 			if err != nil {
 				t.Fatalf("NewTableRouter: %v", err)

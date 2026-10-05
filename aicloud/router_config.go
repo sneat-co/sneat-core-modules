@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/strongo/aichat/ai"
 )
@@ -14,11 +15,12 @@ import (
 // AI_CLOUD_* names: AI_CLOUD_CHAT_MODEL is the router-wide default, as it is for
 // a router with one upstream.
 const (
-	// EnvModels is the model table: comma-separated entries
-	// "<model id>:<provider>:<class>", for example
-	// "deepseek-chat:deepseek:fast,gpt-x-mini:openai:fast". The provider and the
-	// class are the last two fields, so a model ID may itself contain ":". Unset,
-	// the host keeps its router with one upstream.
+	// EnvModels is the model table: entries "<model id>:<provider>:<class>"
+	// separated by ";" (or ",", or white space), for example
+	// "deepseek-chat:deepseek:fast;gpt-x-mini:openai:fast". ";" is the separator
+	// to use where a deploy step joins variables with commas and so cannot carry
+	// one. The provider and the class are the last two fields, so a model ID may
+	// itself contain ":". Unset, the host keeps its router with one upstream.
 	EnvModels = "AI_CLOUD_MODELS"
 	// EnvChatModel is the default model of every product that names none.
 	EnvChatModel = "AI_CLOUD_CHAT_MODEL"
@@ -29,11 +31,14 @@ const (
 const (
 	// EnvSuffixChatModel is the product's default model.
 	EnvSuffixChatModel = "CHAT_MODEL"
-	// EnvSuffixModels is the product's list of allowed models, comma-separated IDs.
+	// EnvSuffixModels is the product's list of allowed models: IDs separated by
+	// ";" (or ",", or white space). Unset: the product's default only.
 	EnvSuffixModels = "MODELS"
-	// EnvSuffixMaxInputTokens is the product's per-call input ceiling.
+	// EnvSuffixMaxInputTokens is the product's per-call input ceiling. Unset: none;
+	// 0 is refused.
 	EnvSuffixMaxInputTokens = "MAX_INPUT_TOKENS"
-	// EnvSuffixMaxOutputTokens is the product's per-call output ceiling.
+	// EnvSuffixMaxOutputTokens is the product's per-call output ceiling. Unset:
+	// none; 0 is refused.
 	EnvSuffixMaxOutputTokens = "MAX_OUTPUT_TOKENS"
 )
 
@@ -53,7 +58,8 @@ func ProductEnvName(product, suffix string) string {
 
 // TableConfigFromEnv reads the model table and the per-product settings of the
 // given products through getenv (a seam: pass os.Getenv). providers is what the
-// host built from the keys it has. ok is false when EnvModels is unset, which
+// host built from the keys it has: an entry for every provider it knows, nil for
+// one it has no key for (see TableConfig.Providers). ok is false when EnvModels is unset, which
 // means the host keeps NewRouter and nothing changes. A value that cannot be
 // read is an error, never silently ignored: these settings decide which provider
 // is paid.
@@ -65,6 +71,9 @@ func TableConfigFromEnv(getenv func(string) string, providers map[string]ai.LLMP
 	models, err := ParseModelTable(raw)
 	if err != nil {
 		return TableConfig{}, true, fmt.Errorf("%s: %w", EnvModels, err)
+	}
+	if strings.TrimSpace(getenv(EnvChatModel)) == "" {
+		return TableConfig{}, true, fmt.Errorf("%s is required when %s is set (the default model of every product that names none)", EnvChatModel, EnvModels)
 	}
 	cfg = TableConfig{
 		Providers:    providers,
@@ -96,7 +105,9 @@ func productPolicyFromEnv(getenv func(string) string, product string) (ProductPo
 	return p, nil
 }
 
-// envCeiling reads a non-negative integer; unset is 0, which means no ceiling.
+// envCeiling reads a positive integer; unset is 0, which means no ceiling. An
+// explicit 0 is refused: a limit of nothing admits nothing and must not be read
+// as "no limit".
 func envCeiling(getenv func(string) string, name string) (int, error) {
 	v := strings.TrimSpace(getenv(name))
 	if v == "" {
@@ -104,7 +115,10 @@ func envCeiling(getenv func(string) string, name string) (int, error) {
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 {
-		return 0, fmt.Errorf("%s: %q is not a non-negative whole number", name, v)
+		return 0, fmt.Errorf("%s: %q is not a whole number above zero", name, v)
+	}
+	if n == 0 {
+		return 0, fmt.Errorf("%s: 0 is not a ceiling; leave the variable unset for none", name)
 	}
 	return n, nil
 }
@@ -119,7 +133,7 @@ func ParseModelTable(s string) ([]ModelSpec, error) {
 		}
 		n := len(parts)
 		out = append(out, ModelSpec{
-			ID:       strings.Join(parts[:n-2], ":"),
+			ID:       strings.TrimSpace(strings.Join(parts[:n-2], ":")),
 			Provider: strings.ToLower(strings.TrimSpace(parts[n-2])),
 			Class:    strings.ToLower(strings.TrimSpace(parts[n-1])),
 		})
@@ -127,14 +141,14 @@ func ParseModelTable(s string) ([]ModelSpec, error) {
 	return out, nil
 }
 
-// splitList splits a comma-separated list, trimming blanks and dropping empty
-// entries.
+// splitList splits a list separated by commas, semicolons or white space,
+// dropping empty entries. A model ID or a provider name contains none of these.
 func splitList(s string) []string {
-	var out []string
-	for _, v := range strings.Split(s, ",") {
-		if v = strings.TrimSpace(v); v != "" {
-			out = append(out, v)
-		}
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == ';' || unicode.IsSpace(r)
+	})
+	if len(fields) == 0 {
+		return nil
 	}
-	return out
+	return fields
 }

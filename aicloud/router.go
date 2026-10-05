@@ -16,7 +16,7 @@ import (
 // and rejects anything else with ai.ErrCodeInvalid — without calling
 // Upstream. When Upstream is nil, Stream reports ai.ErrCodeUpstream
 // immediately (the "no key configured" case: the route stays registered and
-// answers 503-shaped errors instead of failing to start).
+// answers 502-shaped errors instead of failing to start).
 //
 // A Router built by NewRouter has one upstream and one default for every
 // product. A Router built by NewTableRouter (router_table.go) holds a table of
@@ -95,21 +95,30 @@ func (r *Router) route(product, requested string) (routed, *ai.Error) {
 }
 
 // Resolve reports the model a request of product naming requested ("" or
-// ai.ModelAuto for none) would run on, or the *ai.Error Stream would yield for
-// it. It sends nothing. The question meter uses it to apply the weight of the
-// model a question runs on.
-func (r *Router) Resolve(product, requested string) (ModelInfo, *ai.Error) {
+// ai.ModelAuto for none) would run on, or the error Stream would yield for the
+// choice of model (an *ai.Error, reachable with errors.As). It sends nothing and
+// does not apply the product's token ceilings: Stream also refuses a request
+// larger than the product's input ceiling, and Resolve cannot know the size. The
+// question meter uses it to apply the weight of the model a question runs on.
+func (r *Router) Resolve(product, requested string) (ModelInfo, error) {
 	rt, e := r.route(product, requested)
-	return rt.info, e
+	if e != nil {
+		return ModelInfo{}, e
+	}
+	return rt.info, nil
 }
 
 // Models lists the models a caller of product may request, in a stable order:
 // the product's default is flagged. A model whose provider has no key is not
 // listed. For a Router built by NewRouter the list is the default and the
-// allowlist, with no class.
+// allowlist, with no class, and it is empty when there is no upstream (every
+// request is refused then).
 func (r *Router) Models(product string) []ModelInfo {
 	if r.table != nil {
 		return r.table.models(product)
+	}
+	if r.Upstream == nil {
+		return nil
 	}
 	var out []ModelInfo
 	if r.DefaultModel != "" {
@@ -132,7 +141,7 @@ func (r *Router) Models(product string) []ModelInfo {
 // product may request, and what a request would run on. *Router implements it.
 type ModelCatalog interface {
 	Models(product string) []ModelInfo
-	Resolve(product, requested string) (ModelInfo, *ai.Error)
+	Resolve(product, requested string) (ModelInfo, error)
 }
 
 var _ ModelCatalog = (*Router)(nil)

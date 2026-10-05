@@ -4,6 +4,7 @@ package aicloud
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"strings"
@@ -65,6 +66,7 @@ func (p threeProviders) config() TableConfig {
 		},
 		DefaultModel: "ds-fast",
 		Products: map[string]ProductPolicy{
+			"sneat": {AllowedModels: []string{"ds-fast", "oa-fast", "an-cheap"}},
 			"datatug": {
 				DefaultModel:    "oa-fast",
 				AllowedModels:   []string{"ds-fast", "oa-fast"},
@@ -160,18 +162,86 @@ func TestTableRouter_modelOutsideProductListIsRefusedAndNothingIsSent(t *testing
 			t.Errorf("%s was called: %v", u.name, c)
 		}
 	}
-	// the same model is fine for a product that names no list
+	// the same model is fine for a product whose list names it
 	drain(r.Stream(context.Background(), ai.ChatRequest{Product: "sneat", Model: "an-cheap"}))
 	if c := p.anthropic.calls(); len(c) != 1 {
-		t.Errorf("sneat has no list: anthropic calls = %v, want 1", c)
+		t.Errorf("sneat lists an-cheap: anthropic calls = %v, want 1", c)
+	}
+}
+
+// A product with no list of its own may name its default and nothing else, so a
+// product the host forgot to configure never reaches a model it was not given.
+func TestTableRouter_productWithNoListMayNameItsDefaultOnly(t *testing.T) {
+	p := newThree()
+	cfg := p.config()
+	delete(cfg.Products, "sneat")
+	cfg.Products["bare"] = ProductPolicy{MaxOutputTokens: 5}             // an entry, no list
+	cfg.Products["own-default"] = ProductPolicy{DefaultModel: "oa-fast"} // its own default, no list
+	r := mustTable(t, cfg)
+
+	for _, tc := range []struct {
+		product, def string
+		others       []string
+	}{
+		{"sneat", "ds-fast", []string{"oa-fast", "an-cheap"}}, // no entry at all
+		{"never-heard-of", "ds-fast", []string{"oa-fast", "an-cheap"}},
+		{"bare", "ds-fast", []string{"oa-fast", "an-cheap"}},
+		{"own-default", "oa-fast", []string{"ds-fast", "an-cheap"}},
+	} {
+		got := r.Models(tc.product)
+		if len(got) != 1 || got[0].ID != tc.def || !got[0].Default {
+			t.Errorf("%s: models = %+v, want only the default %s", tc.product, got, tc.def)
+		}
+		for _, id := range tc.others {
+			e := firstError(r, ai.ChatRequest{Product: tc.product, Model: id})
+			if e == nil || e.Code != ai.ErrCodeInvalid {
+				t.Errorf("%s naming %s: error = %+v, want code %q", tc.product, id, e, ai.ErrCodeInvalid)
+			}
+			if _, e := r.Resolve(tc.product, id); e == nil {
+				t.Errorf("%s: Resolve(%s) allowed a model outside the default", tc.product, id)
+			}
+		}
+		if _, e := r.Resolve(tc.product, tc.def); e != nil {
+			t.Errorf("%s: its own default is refused: %v", tc.product, e)
+		}
+	}
+	for _, u := range []*namedUpstream{p.deepseek, p.openai, p.anthropic} {
+		if c := u.calls(); len(c) != 0 {
+			t.Errorf("%s was called: %v", u.name, c)
+		}
+	}
+	drain(r.Stream(context.Background(), ai.ChatRequest{Product: "sneat", Model: "ds-fast"}))
+	if c := p.deepseek.calls(); len(c) != 1 {
+		t.Errorf("sneat naming its default: deepseek calls = %v, want 1", c)
+	}
+}
+
+// An ID is looked up exactly: nothing is trimmed, folded or prefix-matched, so a
+// near miss is a model nobody serves and nothing is sent.
+func TestTableRouter_nearMissIDsAreRefusedAndNothingIsSent(t *testing.T) {
+	p := newThree()
+	r := mustTable(t, p.config())
+	for _, id := range []string{"DS-FAST", "ds-fas", "ds-fast-2", " ds-fast", "ds-fast ", "ds-fast\n", "ds-fast\x00", "oa", "deepseek", "ds-fast,oa-fast", "*"} {
+		e := firstError(r, ai.ChatRequest{Product: "sneat", Model: id})
+		if e == nil || e.Code != ai.ErrCodeInvalid {
+			t.Errorf("model %q: error = %+v, want code %q", id, e, ai.ErrCodeInvalid)
+		}
+		if _, e := r.Resolve("sneat", id); e == nil {
+			t.Errorf("Resolve(%q) accepted a near miss", id)
+		}
+	}
+	for _, u := range []*namedUpstream{p.deepseek, p.openai, p.anthropic} {
+		if c := u.calls(); len(c) != 0 {
+			t.Errorf("%s was called: %v", u.name, c)
+		}
 	}
 }
 
 func TestTableRouter_providerWithoutKeyIsNotListedAndNeverReplaced(t *testing.T) {
 	p := newThree()
 	cfg := p.config()
-	delete(cfg.Providers, "anthropic")
-	cfg.Providers["openai"] = nil // a nil entry is "no key" as well
+	cfg.Providers["anthropic"] = nil // a known provider with no key
+	cfg.Providers["openai"] = nil
 	r := mustTable(t, cfg)
 
 	for _, product := range []string{"sneat", "datatug", "unknown-product"} {
@@ -222,6 +292,57 @@ func TestTableRouter_noFallbackWhenTheChosenProviderFails(t *testing.T) {
 	}
 	if c := p.anthropic.calls(); len(c) != 0 {
 		t.Errorf("anthropic was tried after openai failed: %v", c)
+	}
+}
+
+// midStreamFailure starts a stream, delivers some text and then fails.
+type midStreamFailure struct {
+	namedUpstream
+	err error
+}
+
+func (u *midStreamFailure) Stream(_ context.Context, req ai.ChatRequest) iter.Seq2[ai.Event, error] {
+	u.mu.Lock()
+	u.models = append(u.models, req.Model)
+	u.mu.Unlock()
+	return func(yield func(ai.Event, error) bool) {
+		if !yield(ai.Event{Type: ai.EventStarted, Provider: u.name}, nil) {
+			return
+		}
+		if !yield(ai.Event{Type: ai.EventTextDelta, Text: "partial"}, nil) {
+			return
+		}
+		yield(ai.Event{Type: ai.EventError}, u.err)
+	}
+}
+
+func TestTableRouter_noFallbackWhenTheChosenProviderFailsAfterTheStreamStarted(t *testing.T) {
+	p := newThree()
+	boom := &ai.Error{Code: ai.ErrCodeUpstream, Message: "dropped mid-stream"}
+	flaky := &midStreamFailure{namedUpstream: namedUpstream{name: "openai"}, err: boom}
+	cfg := p.config()
+	cfg.Providers["openai"] = flaky
+	r := mustTable(t, cfg)
+
+	var types []ai.EventType
+	var got error
+	for ev, err := range r.Stream(context.Background(), ai.ChatRequest{Product: "sneat", Model: "oa-fast"}) {
+		types = append(types, ev.Type)
+		got = err
+	}
+	if !errors.Is(got, boom) {
+		t.Errorf("err = %v, want the provider's own error", got)
+	}
+	if len(types) != 3 || types[0] != ai.EventStarted || types[1] != ai.EventTextDelta || types[2] != ai.EventError {
+		t.Errorf("events = %v, want started, text, error and then nothing", types)
+	}
+	if c := flaky.calls(); len(c) != 1 {
+		t.Errorf("the failing provider was called %d times, want once (no retry)", len(c))
+	}
+	for _, u := range []*namedUpstream{p.deepseek, p.anthropic} {
+		if c := u.calls(); len(c) != 0 {
+			t.Errorf("%s was tried after the stream failed: %v", u.name, c)
+		}
 	}
 }
 
@@ -312,9 +433,9 @@ func TestTableRouter_modelsAndResolve(t *testing.T) {
 	r := mustTable(t, p.config())
 
 	want := map[string][]ModelInfo{
-		"sneat": {{ID: "ds-fast", Class: ClassFast, Default: true}, {ID: "oa-fast", Class: ClassFast}, {ID: "an-cheap", Class: ClassStandard}},
+		"sneat": {{ID: "ds-fast", Class: ClassFast, Provider: "deepseek", Default: true}, {ID: "oa-fast", Class: ClassFast, Provider: "openai"}, {ID: "an-cheap", Class: ClassStandard, Provider: "anthropic"}},
 		// datatug: its own default and its own list; an-cheap is outside it
-		"datatug": {{ID: "ds-fast", Class: ClassFast}, {ID: "oa-fast", Class: ClassFast, Default: true}},
+		"datatug": {{ID: "ds-fast", Class: ClassFast, Provider: "deepseek"}, {ID: "oa-fast", Class: ClassFast, Provider: "openai", Default: true}},
 	}
 	for product, w := range want {
 		got := r.Models(product)
@@ -328,16 +449,27 @@ func TestTableRouter_modelsAndResolve(t *testing.T) {
 		}
 	}
 
-	info, e := r.Resolve("datatug", "")
-	if e != nil || info.ID != "oa-fast" || info.Class != ClassFast || !info.Default {
-		t.Errorf("Resolve(datatug, none) = %+v, %v", info, e)
+	info, err := r.Resolve("datatug", "")
+	if err != nil || info.ID != "oa-fast" || info.Class != ClassFast || info.Provider != "openai" || !info.Default {
+		t.Errorf("Resolve(datatug, none) = %+v, %v", info, err)
 	}
-	info, e = r.Resolve("sneat", "an-cheap")
-	if e != nil || info.ID != "an-cheap" || info.Class != ClassStandard || info.Default {
-		t.Errorf("Resolve(sneat, an-cheap) = %+v, %v", info, e)
+	info, err = r.Resolve("sneat", "an-cheap")
+	if err != nil || info.ID != "an-cheap" || info.Class != ClassStandard || info.Provider != "anthropic" || info.Default {
+		t.Errorf("Resolve(sneat, an-cheap) = %+v, %v", info, err)
 	}
-	if _, e = r.Resolve("datatug", "an-cheap"); e == nil || e.Code != ai.ErrCodeInvalid {
-		t.Errorf("Resolve(datatug, an-cheap) error = %+v", e)
+	// the refusal is an error that is nil when there is none, and reaches the
+	// *ai.Error through errors.As
+	_, err = r.Resolve("datatug", "an-cheap")
+	var e *ai.Error
+	if !errors.As(err, &e) || e.Code != ai.ErrCodeInvalid {
+		t.Errorf("Resolve(datatug, an-cheap) error = %v", err)
+	}
+	if _, err := r.Resolve("datatug", ""); err != nil {
+		t.Errorf("a resolved model must give a nil error, got %v", err)
+	}
+	// the provider is for the host's own labels, never for a client
+	if b, _ := json.Marshal(info); strings.Contains(string(b), "anthropic") {
+		t.Errorf("ModelInfo leaks the provider on the wire: %s", b)
 	}
 	if n := len(p.deepseek.calls()) + len(p.openai.calls()) + len(p.anthropic.calls()); n != 0 {
 		t.Errorf("Resolve sent %d requests upstream", n)
@@ -360,18 +492,27 @@ func TestRouter_modelsOfASingleUpstreamRouter(t *testing.T) {
 	if len(r.Models("any")) != 3 {
 		t.Error("an allowlist entry set to false must not be listed")
 	}
-	if got := NewRouter(nil, "").Models("any"); len(got) != 0 {
+	if got := NewRouter(&stubUpstream{}, "").Models("any"); len(got) != 0 {
 		t.Errorf("a router with no default lists %+v", got)
 	}
-	info, e := r.Resolve("any", "z")
-	if e != nil || info.ID != "z" || info.Default {
-		t.Errorf("Resolve = %+v, %v", info, e)
+	info, err := r.Resolve("any", "z")
+	if err != nil || info.ID != "z" || info.Default {
+		t.Errorf("Resolve = %+v, %v", info, err)
+	}
+}
+
+// A router with no upstream refuses every request, so it lists nothing a caller
+// could name.
+func TestRouter_noUpstreamListsNoModels(t *testing.T) {
+	if got := NewRouter(nil, "d", "a").Models("any"); got != nil {
+		t.Errorf("a router with no upstream lists %+v", got)
 	}
 }
 
 func TestNewTableRouter_refusesATableThatCannotBeServedSafely(t *testing.T) {
 	ok := func() TableConfig {
 		return TableConfig{
+			Providers:    map[string]ai.LLMProvider{"p": &namedUpstream{name: "p"}},
 			Models:       []ModelSpec{{ID: "a", Provider: "p", Class: ClassFast}, {ID: "b", Provider: "p", Class: ClassStandard}},
 			DefaultModel: "a",
 		}
@@ -382,6 +523,9 @@ func TestNewTableRouter_refusesATableThatCannotBeServedSafely(t *testing.T) {
 		"unknown class":            func(c *TableConfig) { c.Models[0].Class = "premium" },
 		"no class":                 func(c *TableConfig) { c.Models[0].Class = "" },
 		"duplicate model":          func(c *TableConfig) { c.Models[1].ID = "a" },
+		"duplicate under case":     func(c *TableConfig) { c.Models[1].ID = "A" },
+		"the auto model":           func(c *TableConfig) { c.Models[1].ID = ai.ModelAuto },
+		"unknown provider":         func(c *TableConfig) { c.Models[1].Provider = "q" },
 		"default not in the table": func(c *TableConfig) { c.DefaultModel = "zz" },
 		"no default":               func(c *TableConfig) { c.DefaultModel = "" },
 		"product default unknown": func(c *TableConfig) {
@@ -414,6 +558,32 @@ func TestNewTableRouter_refusesATableThatCannotBeServedSafely(t *testing.T) {
 				t.Errorf("got (%v, %v), want an error", r, err)
 			}
 		})
+	}
+}
+
+// A provider the host does not know is a mistake in the table (a typo, a name in
+// the wrong case); a known one with no key is not.
+func TestNewTableRouter_unknownProviderNamesTheModelTheProviderAndTheKnownOnes(t *testing.T) {
+	p := newThree()
+	cfg := p.config()
+	cfg.Models[1].Provider = "opena"
+	_, err := NewTableRouter(cfg)
+	if err == nil {
+		t.Fatal("a model of a provider the host does not know must be an error at start")
+	}
+	for _, want := range []string{`"oa-fast"`, `"opena"`, "anthropic, deepseek, openai"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %s", err, want)
+		}
+	}
+
+	// the same table with that provider known but keyless starts, and the model
+	// is simply unavailable
+	cfg = p.config()
+	cfg.Providers["openai"] = nil
+	r := mustTable(t, cfg)
+	if e := firstError(r, ai.ChatRequest{Product: "sneat", Model: "oa-fast"}); e == nil || e.Code != ai.ErrCodeInvalid {
+		t.Errorf("a model of a known provider with no key: error = %+v", e)
 	}
 }
 

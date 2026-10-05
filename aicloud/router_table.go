@@ -4,6 +4,8 @@ package aicloud
 
 import (
 	"fmt"
+	"sort"
+	"strings"
 
 	"github.com/strongo/aichat/ai"
 )
@@ -30,6 +32,10 @@ type ModelInfo struct {
 	ID      string `json:"id"`
 	Class   string `json:"class,omitempty"`
 	Default bool   `json:"default,omitempty"`
+	// Provider is the name of the provider that serves the model (empty for a
+	// router with one upstream). It is for the host's own labels and cost
+	// records and is never sent to a client.
+	Provider string `json:"-"`
 }
 
 // ProductPolicy is the per-product part of the router's configuration. Every
@@ -39,12 +45,15 @@ type ProductPolicy struct {
 	// Must be a model of the table.
 	DefaultModel string
 	// AllowedModels is the list of table models a caller of this product may
-	// name. Empty means every available model of the table. The product's
-	// default (its own, or the router-wide one it inherits) must be in the list:
-	// the router refuses to start on a list that leaves its own default out.
+	// name. Empty means the product's default only: a product that is not given
+	// a list is never given the whole table. The product's default (its own, or
+	// the router-wide one it inherits) must be in the list: the router refuses
+	// to start on a list that leaves its own default out.
 	AllowedModels []string
 	// MaxInputTokens refuses a request whose estimated input is larger. Zero
-	// means no ceiling here.
+	// means no ceiling here. A caller of the handler reads the refusal as the
+	// "model is not available" 400 (see the README), so leave it unset until the
+	// handler can tell the two apart.
 	MaxInputTokens int
 	// MaxOutputTokens lowers the output ceiling of a request (and sets it for a
 	// request that left it unset). Zero means no ceiling here.
@@ -53,9 +62,11 @@ type ProductPolicy struct {
 
 // TableConfig is the configuration of a Router with several upstreams.
 type TableConfig struct {
-	// Providers maps a provider name to its upstream. A provider with no entry
-	// (or a nil one) has no key configured: its models are not listed and a
-	// request for one is refused, never sent to another provider.
+	// Providers maps a provider name to its upstream. It has an entry for every
+	// provider the host knows, in lower case. A nil entry means "known, but no
+	// key configured": its models are not listed and a request for one is
+	// refused, never sent to another provider. A model that names a provider with
+	// no entry at all is an error at start (a typo, a name in the wrong case).
 	Providers map[string]ai.LLMProvider
 	// Models is the table, in the order clients are shown it.
 	Models []ModelSpec
@@ -63,8 +74,8 @@ type TableConfig struct {
 	// a model of the table.
 	DefaultModel string
 	// Products holds the per-product settings. A product with no entry gets the
-	// router-wide default, every available model and no ceilings: today's
-	// behaviour.
+	// router-wide default as its only model, and no ceilings: it is never given a
+	// model it was not named for.
 	Products map[string]ProductPolicy
 }
 
@@ -80,15 +91,18 @@ type modelTable struct {
 
 type productRules struct {
 	defaultModel string
-	allowed      map[string]bool // nil: every model of the table
+	allowed      map[string]bool // never empty: it holds at least the default
 	ceilings     ceilings
 }
 
 // NewTableRouter builds a Router that reaches several upstreams at the same time,
 // one per model. It returns an error for a table that cannot be served safely
-// (an unnamed, duplicated or misclassified model, a default or allowed model that
-// is not in the table); a provider with no key is not an error: its models are
-// simply unavailable.
+// (an unnamed, duplicated or misclassified model, a model of a provider the host
+// does not know, a default or allowed model that is not in the table); a known
+// provider with no key is not an error: its models are simply unavailable. A
+// host should also call Resolve(product, "") for every product it serves and
+// refuse to start, or say so loudly, on an error: a product whose default has no
+// key answers every request that names no model with the upstream error.
 func NewTableRouter(cfg TableConfig) (*Router, error) {
 	t := &modelTable{
 		providers: make(map[string]ai.LLMProvider, len(cfg.Providers)),
@@ -101,6 +115,7 @@ func NewTableRouter(cfg TableConfig) (*Router, error) {
 			t.providers[name] = up
 		}
 	}
+	byFolded := make(map[string]bool, len(cfg.Models))
 	for _, m := range cfg.Models {
 		switch {
 		case m.ID == "":
@@ -109,10 +124,18 @@ func NewTableRouter(cfg TableConfig) (*Router, error) {
 			return nil, fmt.Errorf("aicloud: model %q has no provider", m.ID)
 		case m.Class != ClassFast && m.Class != ClassStandard:
 			return nil, fmt.Errorf("aicloud: model %q has class %q, want %q or %q", m.ID, m.Class, ClassFast, ClassStandard)
+		case m.ID == ai.ModelAuto:
+			// the adapters replace "auto" with their own configured model, so the
+			// model that ran would not be the one the table and the meter name
+			return nil, fmt.Errorf("aicloud: %q cannot be the ID of a model: it means \"no model named\"", ai.ModelAuto)
 		}
-		if _, dup := t.byID[m.ID]; dup {
-			return nil, fmt.Errorf("aicloud: model %q is in the table twice", m.ID)
+		if _, known := cfg.Providers[m.Provider]; !known {
+			return nil, fmt.Errorf("aicloud: model %q names provider %q, which is not one of this host's providers (%s)", m.ID, m.Provider, strings.Join(providerNames(cfg.Providers), ", "))
 		}
+		if byFolded[strings.ToLower(m.ID)] {
+			return nil, fmt.Errorf("aicloud: model %q is in the table twice (IDs that differ only by case are the same model)", m.ID)
+		}
+		byFolded[strings.ToLower(m.ID)] = true
 		t.byID[m.ID] = m
 	}
 	if _, ok := t.byID[cfg.DefaultModel]; !ok {
@@ -129,6 +152,16 @@ func NewTableRouter(cfg TableConfig) (*Router, error) {
 	return &Router{table: t}, nil
 }
 
+// providerNames lists the names of providers, sorted.
+func providerNames(providers map[string]ai.LLMProvider) []string {
+	names := make([]string, 0, len(providers))
+	for name := range providers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
 func (t *modelTable) rulesFor(product string, p ProductPolicy) (productRules, error) {
 	rules := productRules{defaultModel: t.defaultModel}
 	if p.DefaultModel != "" {
@@ -137,6 +170,7 @@ func (t *modelTable) rulesFor(product string, p ProductPolicy) (productRules, er
 		}
 		rules.defaultModel = p.DefaultModel
 	}
+	rules.allowed = map[string]bool{rules.defaultModel: true}
 	if len(p.AllowedModels) > 0 {
 		rules.allowed = make(map[string]bool, len(p.AllowedModels))
 		for _, id := range p.AllowedModels {
@@ -160,10 +194,10 @@ func (t *modelTable) rules(product string) productRules {
 	if r, ok := t.products[product]; ok {
 		return r
 	}
-	return productRules{defaultModel: t.defaultModel}
+	return productRules{defaultModel: t.defaultModel, allowed: map[string]bool{t.defaultModel: true}}
 }
 
-func (r productRules) allows(id string) bool { return r.allowed == nil || r.allowed[id] }
+func (r productRules) allows(id string) bool { return r.allowed[id] }
 
 // route resolves a request to its model, its provider and its ceilings. A
 // request that names no model gets the product's default; if that model's
@@ -190,7 +224,7 @@ func (t *modelTable) route(product, requested string) (routed, *ai.Error) {
 		return routed{}, errNoUpstream()
 	}
 	return routed{
-		info:     ModelInfo{ID: id, Class: spec.Class, Default: id == rules.defaultModel},
+		info:     ModelInfo{ID: id, Class: spec.Class, Provider: spec.Provider, Default: id == rules.defaultModel},
 		upstream: up,
 		ceilings: rules.ceilings,
 	}, nil
@@ -203,7 +237,7 @@ func (t *modelTable) models(product string) []ModelInfo {
 		if t.providers[spec.Provider] == nil || !rules.allows(spec.ID) {
 			continue
 		}
-		out = append(out, ModelInfo{ID: spec.ID, Class: spec.Class, Default: spec.ID == rules.defaultModel})
+		out = append(out, ModelInfo{ID: spec.ID, Class: spec.Class, Provider: spec.Provider, Default: spec.ID == rules.defaultModel})
 	}
 	return out
 }
@@ -217,7 +251,7 @@ type ceilings struct {
 // apply refuses a request larger than the input ceiling and lowers its output
 // ceiling. Zero ceilings change nothing.
 func (c ceilings) apply(req *ai.ChatRequest) *ai.Error {
-	if c.maxInputTokens > 0 && estimatedInputTokens(*req) > c.maxInputTokens {
+	if c.maxInputTokens > 0 && EstimatedInputTokens(*req) > c.maxInputTokens {
 		return &ai.Error{Code: ai.ErrCodeInvalid, Message: "the request is larger than this product accepts"}
 	}
 	if c.maxOutputTokens > 0 && (req.MaxTokens <= 0 || req.MaxTokens > c.maxOutputTokens) {
@@ -231,9 +265,10 @@ func (c ceilings) apply(req *ai.ChatRequest) *ai.Error {
 // request, not bill it.
 const charsPerToken = 4
 
-// estimatedInputTokens estimates what a request sends upstream, counting the
-// same parts the handler counts.
-func estimatedInputTokens(req ai.ChatRequest) int {
+// EstimatedInputTokens estimates what a request sends upstream, counting the
+// same parts the handler counts (api4aicloud.estimatedInputChars). A test in
+// api4aicloud pins that the two agree.
+func EstimatedInputTokens(req ai.ChatRequest) int {
 	n := len(req.System)
 	for _, c := range req.Context {
 		n += len(c.Text)

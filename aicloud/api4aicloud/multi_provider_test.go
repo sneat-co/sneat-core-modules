@@ -43,7 +43,7 @@ func TestRequestTypes_haveNoFieldThatNamesAnUpstreamOrAKey(t *testing.T) {
 	seen := map[reflect.Type]bool{} // some request types are recursive
 	var check func(path string, typ reflect.Type)
 	check = func(path string, typ reflect.Type) {
-		for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice {
+		for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array || typ.Kind() == reflect.Map {
 			typ = typ.Elem()
 		}
 		if typ.Kind() != reflect.Struct || seen[typ] {
@@ -64,6 +64,7 @@ func TestRequestTypes_haveNoFieldThatNamesAnUpstreamOrAKey(t *testing.T) {
 	}
 	check("ai.ChatRequest", reflect.TypeOf(ai.ChatRequest{}))
 	check("decision.Request", reflect.TypeOf(decision.Request{}))
+	check("cloudproto.InteractionReport", reflect.TypeOf(cloudproto.InteractionReport{}))
 }
 
 // postChat sends body to the chat endpoint of h as user u1 and returns the recorder.
@@ -158,14 +159,17 @@ func TestChat_tableRouterBehindTheHandler(t *testing.T) {
 	withAuth(t, "u1")
 	deepseek, openai := simpleLLM("from deepseek", "ds-fast"), simpleLLM("from openai", "oa-fast")
 	router, err := aicloud.NewTableRouter(aicloud.TableConfig{
-		Providers: map[string]ai.LLMProvider{"deepseek": deepseek, "openai": openai}, // anthropic has no key
+		Providers: map[string]ai.LLMProvider{"deepseek": deepseek, "openai": openai, "anthropic": nil}, // anthropic has no key
 		Models: []aicloud.ModelSpec{
 			{ID: "ds-fast", Provider: "deepseek", Class: aicloud.ClassFast},
 			{ID: "oa-fast", Provider: "openai", Class: aicloud.ClassFast},
 			{ID: "an-cheap", Provider: "anthropic", Class: aicloud.ClassStandard},
 		},
 		DefaultModel: "ds-fast",
-		Products:     map[string]aicloud.ProductPolicy{"datatug": {DefaultModel: "oa-fast", AllowedModels: []string{"oa-fast", "an-cheap"}}},
+		Products: map[string]aicloud.ProductPolicy{
+			"sneat":   {AllowedModels: []string{"ds-fast", "oa-fast", "an-cheap"}},
+			"datatug": {DefaultModel: "oa-fast", AllowedModels: []string{"oa-fast", "an-cheap"}},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -203,5 +207,28 @@ func TestChat_tableRouterBehindTheHandler(t *testing.T) {
 	var catalog aicloud.ModelCatalog = router
 	if got := catalog.Models("datatug"); len(got) != 1 || got[0].ID != "oa-fast" {
 		t.Errorf("datatug models = %+v, want only oa-fast (an-cheap has no key, ds-fast is outside the list)", got)
+	}
+}
+
+// The router's input ceiling and the handler's allowance check estimate a
+// request's input separately; they must give the same number for any request.
+func TestEstimatedInputTokens_routerAndHandlerAgree(t *testing.T) {
+	for _, req := range []ai.ChatRequest{
+		{},
+		{System: "ss", Messages: []ai.Message{{Role: "user", Text: strings.Repeat("x", 401)}}},
+		{
+			System:  "be brief",
+			Context: []ai.ContextBlock{{Text: "ctx"}},
+			Tools:   []ai.Tool{{Name: "n", Description: "d", Schema: []byte(`{"type":"object"}`)}},
+			Messages: []ai.Message{{
+				Role: "assistant", Text: strings.Repeat("y", 1000), ProviderState: []byte("opaque"),
+				ToolCalls:   []ai.ToolCall{{Name: "t", Arguments: []byte(`{"a":1}`)}},
+				ToolResults: []ai.ToolResult{{Content: "result"}},
+			}},
+		},
+	} {
+		if got, want := aicloud.EstimatedInputTokens(req), estimatedInputChars(req)/estimatedCharsPerToken; got != want {
+			t.Errorf("router estimates %d tokens, handler %d, for %+v", got, want, req)
+		}
 	}
 }
