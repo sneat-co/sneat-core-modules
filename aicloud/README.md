@@ -114,11 +114,92 @@ Not here: the cost of a question and a money guard, and the free budget.
 
 ## Model routing
 
-`aicloud.Router` implements `ai.LLMProvider`: it resolves
+`aicloud.Router` implements `ai.LLMProvider`. It has two forms, the same type to
+the handler and the host.
+
+**One upstream (`NewRouter`, today's form).** It resolves
 `ai.ModelAuto`/`""` to a configured default model and rejects any model
 outside an explicit allowlist. When no upstream is configured (e.g. no API
-key at the host), the route still registers and answers a `503` with code
-`"upstream"` per request.
+key at the host), the route still registers and answers a `502` with code
+`"upstream"` per request (`503` is only for a handler with no LLM at all). It has no fallback to another model: a failing
+upstream's error is what the caller gets. A host that sets nothing below keeps
+this form and nothing changes.
+
+**A table of models, one provider each (`NewTableRouter`).** It reaches several
+upstreams at the same time (DeepSeek, OpenAI and Anthropic at launch), each model
+served by its own provider:
+
+- The table is a list of `ModelSpec{ID, Provider, Class}`; `Class` is `fast` or
+  `standard` (the meter weighs by class; the router only carries it). Providers
+  are the host's adapters, keyed by name (lower case), built from the keys it has: the
+  map has an entry for **every provider the host knows**, and a nil entry means "known,
+  no key". A model that names a provider with no entry is an error at start that names
+  the model, the provider and the known providers (a typo is not "no key").
+- A request that names a model goes to that model's provider. A request that
+  names none (`""` or `auto`) gets the product's default.
+- A provider with no key configured makes its models **unavailable**: they are not
+  listed and a request for one is refused with the code the handler uses for a model
+  it does not serve (`invalid`, HTTP 400), never sent to another provider. A request
+  that names no model whose default's provider has no key gets the `upstream` error
+  (HTTP 502), as a router with no upstream does. The host should call
+  `Resolve(product, "")` for every product at start and refuse to start (or say so
+  loudly) on an error, since `Models` then has no entry flagged as the default.
+- **No fallback across providers or models.** When the provider of the chosen
+  model fails, the caller gets that error; nothing is retried elsewhere. (The router
+  has never had a fallback; none was added.)
+- Per product (`ProductPolicy`, all optional): a default model, a list of allowed
+  models (the product's default must be in it; a model outside it is refused and
+  nothing is sent upstream), and per-call ceilings: `MaxInputTokens` refuses a request
+  whose estimated input (the handler's own characters / 4 estimate, exported as
+  `EstimatedInputTokens`) is larger, and `MaxOutputTokens` lowers the output ceiling of
+  a request (and sets it when the request left it unset). **Deny by default:** a product
+  with no list, or with no entry at all, may name its default model only, and
+  `Models(product)` lists only that; it is never given the rest of the table.
+- A request over the input ceiling is answered by the handler as it answers a model it
+  does not serve: HTTP 400, code `invalid`, the text "the requested model is not
+  available" (not a 413 "too large"). Leave `MaxInputTokens` unset until the handler can
+  tell the two refusals apart.
+- The table is validated at construction and immutable afterwards: a model without an
+  ID, provider or known class, a model of an unknown provider, a duplicate (IDs that
+  differ only by case are the same model), the ID `auto` (it means "no model named"),
+  a default or listed model that is not in the table, or a negative ceiling is an
+  error. Model IDs are matched exactly: nothing is trimmed, folded or prefix-matched.
+  Requests share no state.
+- `Router.Models(product)` lists the models a caller of that product may request
+  (`ModelInfo{ID, Class, Default}`: the `ai.models[]` entries of the plan endpoint,
+  without the weight; `Provider` names the supplier for the host's own labels and is
+  never serialised) and `Router.Resolve(product, model)` says what a request would
+  run on, or the `*ai.Error` it would get (as an `error`, use `errors.As`), without
+  sending anything and without the input ceiling, which needs the request. A router
+  with no upstream lists no models. Both are on the
+  `aicloud.ModelCatalog` interface, so a handler or meter can ask for them with a type
+  assertion on `Config.LLM`.
+
+Configuration is read by `TableConfigFromEnv(getenv, providers, products)`; the names
+follow the existing `AI_CLOUD_*` ones:
+
+| Variable | Meaning |
+|---|---|
+| `AI_CLOUD_MODELS` | The table: `<model id>:<provider>:<class>` entries separated by `;` (a comma or white space also works; use `;` where a deploy step joins variables with commas). The provider and class are the last two fields, so an ID may contain `:`. Unset: the one-upstream router is kept. |
+| `AI_CLOUD_CHAT_MODEL` | The default model of every product that names none (existing variable; **required** when `AI_CLOUD_MODELS` is set, and a model of it). |
+| `AI_CLOUD_<PRODUCT>_CHAT_MODEL` | The product's default model. |
+| `AI_CLOUD_<PRODUCT>_MODELS` | The product's allowed models, IDs separated by `;` (a comma or white space also works). Unset: the product's default only. |
+| `AI_CLOUD_<PRODUCT>_MAX_INPUT_TOKENS` | The product's per-call input ceiling. Unset: none. An explicit `0` is an error (leave it unset for none). |
+| `AI_CLOUD_<PRODUCT>_MAX_OUTPUT_TOKENS` | The product's per-call output ceiling. Unset: none. An explicit `0` is an error. |
+
+`<PRODUCT>` is the product upper-cased with every character that is not a letter or
+digit replaced by `_` (`datatug` is `DATATUG`). A value that cannot be read is an
+error, never ignored: these settings decide which provider is paid. The host's own
+wiring and its variables (the provider keys, and which providers to build) are the
+host's, not this package's.
+
+**A person's own key or endpoint never passes through this server.** No route of this
+package takes an upstream address or a provider key from a request: the request types
+have no such field, an unknown field of that kind is ignored like any unknown field,
+the only header read is `X-AI-Product`, and a `model` that is an address is a model it
+does not serve (`invalid`). `ai.ChatRequest.Metadata` is forwarded for diagnostics but
+no adapter reads it. A client with its own key or endpoint calls it from its own
+machine or browser. This is pinned by tests in `api4aicloud/multi_provider_test.go`.
 
 ## Decisions ("Jev")
 
