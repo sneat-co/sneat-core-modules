@@ -333,6 +333,13 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		logf(r, "aicloud: question meter could not count (product=%s user=%s): %v", c.product, c.userID, err)
 		return nil, meterUnavailable(w, enforce)
 	}
+	// A committed admission is a single-use invocation lease. A retry with the
+	// same call ID must not issue a second model request even though its counter
+	// reservation remains valid.
+	if res.Replayed {
+		writeErrorResponse(w, http.StatusConflict, ai.ErrCodeInvalid, "This AI call has already been admitted.")
+		return nil, false
+	}
 	if enforce && !res.Admitted {
 		if res.Refusal == aicloud.ReasonQuestionContextChanged {
 			writeQuestionContextChanged(w)

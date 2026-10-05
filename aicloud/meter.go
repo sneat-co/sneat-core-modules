@@ -388,6 +388,10 @@ type AdmitRequest struct {
 	// MoneyCounterKeys are reserved admission reference slots for the later money
 	// guard. This meter persists their exact paths but does not reserve money.
 	MoneyCounterKeys []*record.Key
+	// RequireMoney is set only by a host that has armed a money guard for this
+	// product. A missing or unproven PaidMoney request then fails closed.
+	RequireMoney bool
+	PaidMoney    *PaidMoneyRequest
 	// CountKeyForPeriod is retained for host compatibility; a positive difference is
 	// charged only to CountKey for this call's admission period.
 	CountKeyForPeriod func(periodID string) *record.Key
@@ -416,6 +420,9 @@ type AdmitRequest struct {
 // AdmitResult is what became of an AdmitRequest.
 type AdmitResult struct {
 	Admitted bool
+	// Replayed distinguishes a call-ID retry from a new invocation lease. The
+	// caller must not invoke an upstream model for a replayed reservation.
+	Replayed bool
 	// Refusal is ReasonMonthly, ReasonDaily or ReasonQuestionContextChanged.
 	Refusal string
 	// CallID and GenerationID identify the immutable admission record used by later
@@ -435,6 +442,26 @@ type AdmitResult struct {
 	Used      int64
 	Limit     int64
 	DayUsed   int64
+}
+
+// PaidMoneyRequest is a fake-injected, pinned maximum cost for one call. The
+// first PL-06b slice chooses no production keys or FX facts. A future trusted
+// host adapter must prove Proven and supply keys in the same database as the
+// QuestionStore transaction. CounterKey must be the sole MoneyCounterKeys key.
+type PaidMoneyRequest struct {
+	Mode, ModelID, BoundID string
+	FenceKey, CounterKey   *record.Key
+	BasisRevision          int64
+	MaxMicroEUR            int64
+	Proven                 bool
+}
+
+// PaidMoneySettlement is a trusted final billing fact for an admitted call.
+// When FinalKnown is false, the full reservation stays outstanding.
+type PaidMoneySettlement struct {
+	CallID            string
+	FinalKnown        bool
+	FinalCostMicroEUR int64
 }
 
 // GiveBackRequest gives a counted question back after its only call failed.
