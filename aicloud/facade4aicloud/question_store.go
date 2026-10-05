@@ -211,6 +211,9 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 	if err != nil {
 		return aicloud.AdmitResult{}, s.classify(err)
 	}
+	if req.RequireMoney && res.Admitted {
+		res.MoneyReserved = true // the transaction committed the call and counter together
+	}
 	if res.Admitted && !res.UsedKnown {
 		// A later call or an idempotent replay did not read the count, and its answer
 		// reports the current figure. These reads are

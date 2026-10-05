@@ -2,12 +2,80 @@ package aicloud
 
 import (
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
 
 func paidTime(year int, month time.Month, day int) time.Time {
 	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+func TestAllocatePaidMonthsAdversarialInputs(t *testing.T) {
+	for name, mutate := range map[string]func(*ConfirmedPayment){
+		"negative payment":        func(p *ConfirmedPayment) { p.ReceivedCents = -1 },
+		"negative line cash":      func(p *ConfirmedPayment) { p.Lines[0].CashCents = -1 },
+		"negative retained tax":   func(p *ConfirmedPayment) { p.Lines[0].RetainedTaxCents = -1 },
+		"tax above retained cash": func(p *ConfirmedPayment) { p.Lines[0].RetainedTaxCents = 10001 },
+		"refund above payment": func(p *ConfirmedPayment) {
+			p.Refunds = []ConfirmedRefund{{ID: "refund", GrossCents: 10001, LineGrossCents: map[string]int64{"datatug": 10001}, AttributionKnown: true}}
+		},
+		"negative refund": func(p *ConfirmedPayment) {
+			p.Refunds = []ConfirmedRefund{{ID: "refund", GrossCents: -1, LineGrossCents: map[string]int64{"datatug": -1}, AttributionKnown: true}}
+		},
+		"negative refund line": func(p *ConfirmedPayment) {
+			p.Refunds = []ConfirmedRefund{{ID: "refund", GrossCents: 100, LineGrossCents: map[string]int64{"datatug": -1}, AttributionKnown: true}}
+		},
+		"duplicate refund": func(p *ConfirmedPayment) {
+			p.Refunds = []ConfirmedRefund{{ID: "refund", GrossCents: 100, LineGrossCents: map[string]int64{"datatug": 100}, AttributionKnown: true}, {ID: "refund", GrossCents: 100, LineGrossCents: map[string]int64{"datatug": 100}, AttributionKnown: true}}
+		},
+		"unknown refund line": func(p *ConfirmedPayment) {
+			p.Refunds = []ConfirmedRefund{{ID: "refund", GrossCents: 100, LineGrossCents: map[string]int64{"other": 100}, AttributionKnown: true}}
+		},
+		"unmatched refund gross": func(p *ConfirmedPayment) {
+			p.Refunds = []ConfirmedRefund{{ID: "refund", GrossCents: 100, LineGrossCents: map[string]int64{"datatug": 50}, AttributionKnown: true}}
+		},
+		"duplicate line beyond cash": func(p *ConfirmedPayment) {
+			p.Lines = append(p.Lines, PaidServiceLine{ID: "other", ProductFamily: "other", StartUTC: paidTime(2026, time.January, 1), EndUTC: paidTime(2026, time.February, 1), CashCents: 1, RetainedTaxKnown: true})
+		},
+		"cash conversion overflow": func(p *ConfirmedPayment) {
+			p.ReceivedCents = math.MaxInt64
+			p.Lines[0].CashCents = math.MaxInt64
+			p.Lines[0].RetainedTaxCents = 0
+		},
+		"month sum overflow": func(p *ConfirmedPayment) {
+			p.ReceivedCents = 1_844_674_407_370_954
+			p.Lines[0].CashCents = p.ReceivedCents / 2
+			p.Lines[0].RetainedTaxCents = 0
+			p.Lines[0].EndUTC = paidTime(2026, time.February, 1)
+			p.Lines = append(p.Lines, PaidServiceLine{ID: "second", ProductFamily: "datatug", StartUTC: paidTime(2026, time.January, 1), EndUTC: paidTime(2026, time.February, 1), CashCents: p.ReceivedCents / 2, RetainedTaxKnown: true})
+		},
+		"non UTC interval": func(p *ConfirmedPayment) {
+			p.Lines[0].StartUTC = p.Lines[0].StartUTC.In(time.FixedZone("UTC offset", 3600))
+		},
+		"fractional second":  func(p *ConfirmedPayment) { p.Lines[0].StartUTC = p.Lines[0].StartUTC.Add(time.Nanosecond) },
+		"excessive interval": func(p *ConfirmedPayment) { p.Lines[0].EndUTC = paidTime(2050, time.January, 1) },
+		"more than 240 month slices": func(p *ConfirmedPayment) {
+			p.Lines[0].EndUTC = p.Lines[0].StartUTC.Add(maxPaidAllocationMonths * 31 * 24 * time.Hour)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := paidFixture()
+			mutate(&p)
+			if got, err := AllocatePaidMonths(p, "datatug"); err == nil || len(got) != 0 {
+				t.Fatalf("invalid facts produced basis: %v, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestAllocatePaidMonthsHalfOpenBoundary(t *testing.T) {
+	p := paidFixture()
+	p.Lines[0].EndUTC = paidTime(2026, time.February, 1)
+	got, err := AllocatePaidMonths(p, "datatug")
+	if err != nil || got["2026-01"] != 80_000_000 || len(got) != 1 {
+		t.Fatalf("month boundary: %v, %v", got, err)
+	}
 }
 
 func paidFixture() ConfirmedPayment {

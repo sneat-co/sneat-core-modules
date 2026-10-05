@@ -115,8 +115,8 @@ type CallPaidMoney struct {
 }
 
 // QuestionCallDbo retains admission state after its question key starts a new
-// generation. A future money guard can fill MoneyCounters at admission; settlement
-// must use these recorded paths and the recorded period, never the wall clock.
+// generation. MoneyCounters identify the counter reserved at admission; settlement
+// uses those recorded paths and the recorded period, never the wall clock.
 type QuestionCallDbo struct {
 	V                 int                `json:"v" firestore:"v"`
 	CallID            string             `json:"callId" firestore:"callId"`

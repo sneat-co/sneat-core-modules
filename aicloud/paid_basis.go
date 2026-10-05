@@ -150,9 +150,6 @@ func splitPaidLine(monthly map[string]int64, start, end time.Time, netMicro int6
 		overlap := next.Unix() - at.Unix()
 		part := new(big.Int).Mul(big.NewInt(netMicro), big.NewInt(overlap))
 		part.Div(part, big.NewInt(duration))
-		if !part.IsInt64() {
-			return fmt.Errorf("%w: month overflow", ErrInvalidPaidReceipt)
-		}
 		period := fmt.Sprintf("%04d-%02d", at.Year(), at.Month())
 		value := part.Int64()
 		if value > math.MaxInt64-monthly[period] {

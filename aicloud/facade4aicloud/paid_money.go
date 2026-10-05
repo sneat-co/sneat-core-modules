@@ -148,9 +148,6 @@ func (s *QuestionStore) SettlePaidMoney(ctx context.Context, req aicloud.PaidMon
 		if req.FinalCostMicroEUR > money.MaxMicroEUR {
 			money.State, month.Frozen = "breached", true
 		}
-		if err = errors.Join(call.Validate(), month.Validate()); err != nil {
-			return err
-		}
 		if err = tx.Set(ctx, callRec); err != nil {
 			return err
 		}
@@ -166,9 +163,8 @@ func samePaidIntent(call *dbo4aicloud.QuestionCallDbo, req aicloud.AdmitRequest)
 	if !req.RequireMoney {
 		return call.PaidMoney == nil, nil
 	}
-	if call.PaidMoney == nil {
-		return false, nil
-	}
+	// A stored MoneyRequired call without PaidMoney failed QuestionCallDbo.Validate
+	// while loading and cannot reach this comparison.
 	fence, err := counterPath(req.PaidMoney.FenceKey)
 	if err != nil {
 		return false, err

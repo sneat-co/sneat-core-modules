@@ -264,3 +264,298 @@ func TestPaidAdmissionMoneyWriteFaultRollsBackQuestion(t *testing.T) {
 		t.Fatal("call committed without money")
 	}
 }
+
+func TestPaidOldGenerationSettlesToOriginalMonthAfterUUIDReuse(t *testing.T) {
+	f := newFixture(t)
+	seedPaidMonth(f, "2026-10", 1000, 0, 0)
+	seedPaidMonth(f, "2026-11", 1000, 0, 0)
+	old := paidRequest("u1", "same-uuid", "old-paid-call", 100)
+	old.MaxChatCalls = 1
+	old.Now = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
+	oldResult := f.admit(old)
+	newCall := inNovember(paidRequest("u1", "same-uuid", "new-paid-call", 100))
+	newCall.MaxChatCalls = 1
+	newCall.Now = time.Date(2026, 11, 1, 0, 0, 5, 0, time.UTC)
+	newCall.MoneyCounterKeys = []*record.Key{moneyMonthKey("2026-11")}
+	newCall.PaidMoney.CounterKey = moneyMonthKey("2026-11")
+	newResult := f.admit(newCall)
+	if !newResult.Counted || oldResult.GenerationID == newResult.GenerationID {
+		t.Fatalf("not a new generation: %+v %+v", oldResult, newResult)
+	}
+	if err := f.s.SettlePaidMoney(f.ctx, aicloud.PaidMoneySettlement{CallID: oldResult.CallID, FinalKnown: true, FinalCostMicroEUR: 60}); err != nil {
+		t.Fatal(err)
+	}
+	if oct := paidMonth(f, "2026-10"); oct.SettledMicroEUR != 60 || oct.OutstandingMicroEUR != 0 {
+		t.Fatalf("old liability moved: %+v", oct)
+	}
+	if nov := paidMonth(f, "2026-11"); nov.SettledMicroEUR != 0 || nov.OutstandingMicroEUR != 100 {
+		t.Fatalf("new generation changed: %+v", nov)
+	}
+	if call, _ := f.call(oldResult.CallID); call.GenerationID != oldResult.GenerationID || call.AdmissionPeriodID != "2026-10" {
+		t.Fatalf("old identity changed: %+v", call)
+	}
+}
+
+func TestPaidGiveBackDoesNotReleaseUnprovenMoney(t *testing.T) {
+	f := newFixture(t)
+	seedPaidMonth(f, "2026-10", 200, 0, 0)
+	req := paidRequest("u1", "k1", "paid-give-back", 100)
+	result := f.admit(req)
+	if err := f.s.GiveBack(f.ctx, giveBackReq(req, result)); err != nil {
+		t.Fatal(err)
+	}
+	if count, _ := f.count("a1", "2026-10"); count.Used != 0 || count.Questions != 0 {
+		t.Fatalf("count not given back: %+v", count)
+	}
+	if month := paidMonth(f, "2026-10"); month.OutstandingMicroEUR != 100 || month.SettledMicroEUR != 0 {
+		t.Fatalf("money released without bill proof: %+v", month)
+	}
+	if call, _ := f.call(result.CallID); !call.GivenBack || call.PaidMoney.State != "reserved" {
+		t.Fatalf("call changed money state: %+v", call)
+	}
+	if err := f.s.SettlePaidMoney(f.ctx, aicloud.PaidMoneySettlement{CallID: result.CallID, FinalKnown: true, FinalCostMicroEUR: 40}); err != nil {
+		t.Fatal(err)
+	}
+	if month := paidMonth(f, "2026-10"); month.OutstandingMicroEUR != 0 || month.SettledMicroEUR != 40 {
+		t.Fatalf("authoritative later bill not recorded: %+v", month)
+	}
+}
+
+func TestPaidRequestRejectsMalformedCounterReferences(t *testing.T) {
+	bad := record.NewKeyWithID("bad", 42)
+	for name, mutate := range map[string]func(*aicloud.AdmitRequest){
+		"money without required guard": func(r *aicloud.AdmitRequest) { r.RequireMoney = false },
+		"invalid month key":            func(r *aicloud.AdmitRequest) { r.PaidMoney.CounterKey = bad },
+		"invalid reference key":        func(r *aicloud.AdmitRequest) { r.MoneyCounterKeys[0] = bad },
+		"different reference key":      func(r *aicloud.AdmitRequest) { r.MoneyCounterKeys[0] = moneyMonthKey("2026-11") },
+		"invalid fence key":            func(r *aicloud.AdmitRequest) { r.PaidMoney.FenceKey = bad },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			seedPaidMonth(f, "2026-10", 200, 0, 0)
+			req := paidRequest("u1", "k1", "malformed", 20)
+			mutate(&req)
+			if res, err := f.s.Admit(f.ctx, req); err == nil || res.Admitted {
+				t.Fatalf("malformed reference admitted: %+v, %v", res, err)
+			}
+			if got := paidMonth(f, "2026-10"); got.OutstandingMicroEUR != 0 {
+				t.Fatalf("malformed reference changed money: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPaidBasisReadFaultsLeaveAllCountersUntouched(t *testing.T) {
+	boom := errors.New("basis read failed")
+	for _, collection := range []string{"testMoneyFences", "months"} {
+		t.Run(collection, func(t *testing.T) {
+			f := newFixture(t)
+			seedPaidMonth(f, "2026-10", 200, 0, 0)
+			f.faulty(func(k *record.Key) error {
+				if k.Collection() == collection {
+					return boom
+				}
+				return nil
+			}, func(*record.Key) error { return nil })
+			if res, err := f.s.Admit(f.ctx, paidRequest("u1", "k1", "read-fault", 20)); !errors.Is(err, boom) || res.Admitted {
+				t.Fatalf("read failure admitted: %+v, %v", res, err)
+			}
+			if got := paidMonth(f, "2026-10"); got.OutstandingMicroEUR != 0 {
+				t.Fatalf("read fault changed money: %+v", got)
+			}
+			if _, found := f.count("a1", "2026-10"); found {
+				t.Fatal("read fault changed count")
+			}
+		})
+	}
+}
+
+func TestPaidSettlementRejectsMissingInconsistentOrUnwritableState(t *testing.T) {
+	for name, prepare := range map[string]func(*fixture) aicloud.PaidMoneySettlement{
+		"empty call ID": func(*fixture) aicloud.PaidMoneySettlement { return aicloud.PaidMoneySettlement{FinalKnown: true} },
+		"negative bill": func(*fixture) aicloud.PaidMoneySettlement {
+			return aicloud.PaidMoneySettlement{CallID: "first", FinalKnown: true, FinalCostMicroEUR: -1}
+		},
+		"missing call": func(*fixture) aicloud.PaidMoneySettlement {
+			return aicloud.PaidMoneySettlement{CallID: "missing", FinalKnown: true}
+		},
+		"call read fault": func(f *fixture) aicloud.PaidMoneySettlement {
+			f.faulty(func(k *record.Key) error {
+				if k.Collection() == dbo4aicloud.QuestionCallCollection {
+					return errors.New("call read")
+				}
+				return nil
+			}, func(*record.Key) error { return nil })
+			return aicloud.PaidMoneySettlement{CallID: "first", FinalKnown: true}
+		},
+		"month read fault": func(f *fixture) aicloud.PaidMoneySettlement {
+			f.faulty(func(k *record.Key) error {
+				if k.Collection() == "months" {
+					return errors.New("month read")
+				}
+				return nil
+			}, func(*record.Key) error { return nil })
+			return aicloud.PaidMoneySettlement{CallID: "first", FinalKnown: true}
+		},
+		"month write fault": func(f *fixture) aicloud.PaidMoneySettlement {
+			f.faulty(func(*record.Key) error { return nil }, func(k *record.Key) error {
+				if k.Collection() == "months" {
+					return errors.New("month write")
+				}
+				return nil
+			})
+			return aicloud.PaidMoneySettlement{CallID: "first", FinalKnown: true, FinalCostMicroEUR: 10}
+		},
+		"call write fault": func(f *fixture) aicloud.PaidMoneySettlement {
+			f.faulty(func(*record.Key) error { return nil }, func(k *record.Key) error {
+				if k.Collection() == dbo4aicloud.QuestionCallCollection {
+					return errors.New("call write")
+				}
+				return nil
+			})
+			return aicloud.PaidMoneySettlement{CallID: "first", FinalKnown: true, FinalCostMicroEUR: 10}
+		},
+		"missing month": func(f *fixture) aicloud.PaidMoneySettlement {
+			if err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Delete(ctx, moneyMonthKey("2026-10"))
+			}); err != nil {
+				f.t.Fatal(err)
+			}
+			return aicloud.PaidMoneySettlement{CallID: "first", FinalKnown: true}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			seedPaidMonth(f, "2026-10", 200, 0, 0)
+			f.admit(paidRequest("u1", "k1", "first", 100))
+			settle := prepare(f)
+			if err := f.s.SettlePaidMoney(f.ctx, settle); err == nil {
+				t.Fatal("bad settlement accepted")
+			}
+			if name != "missing month" {
+				if month := paidMonth(f, "2026-10"); month.OutstandingMicroEUR != 100 || month.SettledMicroEUR != 0 {
+					t.Fatalf("bad settlement altered money: %+v", month)
+				}
+			}
+		})
+	}
+}
+
+func TestPaidReplayIntentRejectsLegacyUpgradeAndMalformedFence(t *testing.T) {
+	req := paidRequest("u1", "k1", "call", 10)
+	legacy := &dbo4aicloud.QuestionCallDbo{}
+	if same, err := samePaidIntent(legacy, req); err != nil || same {
+		t.Fatalf("legacy call upgraded: %v, %v", same, err)
+	}
+	stored := &dbo4aicloud.QuestionCallDbo{Intent: dbo4aicloud.AdmissionIntent{MoneyRequired: true}, PaidMoney: &dbo4aicloud.CallPaidMoney{}}
+	req.PaidMoney.FenceKey = record.NewKeyWithID("bad", 42)
+	if same, err := samePaidIntent(stored, req); err == nil || same {
+		t.Fatalf("malformed fence accepted: %v, %v", same, err)
+	}
+	if same, err := sameAdmissionIntent(stored, req); err == nil || same {
+		t.Fatalf("malformed fence passed admission comparison: %v, %v", same, err)
+	}
+}
+
+func TestPaidCallConstructionAndValidationFailClosed(t *testing.T) {
+	f := newFixture(t)
+	seedPaidMonth(f, "2026-10", 200, 0, 0)
+	req := paidRequest("u1", "k1", "valid-call", 20)
+	q := newQuestionRecord(req.Product, req.UserID, req.Key)
+	day := newDayRecord(req.Product, req.UserID, dayKey(req.Now))
+	missing := req
+	missing.PaidMoney = nil
+	if _, err := admissionCall(missing, q, 1, req.CountKey, day.Key(), req.Weight, true); !errors.Is(err, aicloud.ErrPaidBasisUnresolved) {
+		t.Fatalf("missing money intent: %v", err)
+	}
+	badFence := req
+	badCopy := *req.PaidMoney
+	badCopy.FenceKey = record.NewKeyWithID("bad", 42)
+	badFence.PaidMoney = &badCopy
+	if _, err := admissionCall(badFence, q, 1, req.CountKey, day.Key(), req.Weight, true); err == nil {
+		t.Fatal("invalid fence path accepted")
+	}
+	f.admit(req)
+	stored, found := f.call("valid-call")
+	if !found {
+		t.Fatal("admission record missing")
+	}
+	for name, mutate := range map[string]func(*dbo4aicloud.QuestionCallDbo){
+		"paid state missing": func(c *dbo4aicloud.QuestionCallDbo) { c.Intent.MoneyRequired = false },
+		"fence segment malformed": func(c *dbo4aicloud.QuestionCallDbo) {
+			c.PaidMoney.Fence = []dbo4aicloud.CounterSegment{{Collection: "", ID: "payer"}}
+		},
+		"reservation absent": func(c *dbo4aicloud.QuestionCallDbo) { c.PaidMoney = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			copy := *stored
+			money := *stored.PaidMoney
+			copy.PaidMoney = &money
+			mutate(&copy)
+			if err := copy.Validate(); err == nil {
+				t.Fatal("malformed paid call accepted")
+			}
+		})
+	}
+}
+
+func TestPaidLaterCallsCannotBypassExhaustedRoom(t *testing.T) {
+	f := newFixture(t)
+	seedPaidMonth(f, "2026-10", 200, 0, 0)
+	first := paidRequest("u1", "k1", "first", 100)
+	first.Kind = aicloud.CallDecision
+	f.admit(first)
+	for _, tc := range []struct {
+		name   string
+		weight int64
+	}{{"lighter", 1}, {"heavier", 4}} {
+		t.Run(tc.name, func(t *testing.T) {
+			later := paidRequest("u1", "k1", tc.name, 1)
+			later.Weight = tc.weight
+			if res := f.admit(later); res.Admitted || res.Refusal != aicloud.ReasonMonthly {
+				t.Fatalf("later call escaped money cap: %+v", res)
+			}
+			if month := paidMonth(f, "2026-10"); month.OutstandingMicroEUR != 100 {
+				t.Fatalf("refusal changed money: %+v", month)
+			}
+			if call, found := f.call(tc.name); found {
+				t.Fatalf("refused call persisted: %+v", call)
+			}
+		})
+	}
+	if count, _ := f.count("a1", "2026-10"); count.Used != 1 || count.Questions != 1 {
+		t.Fatalf("refused calls changed count: %+v", count)
+	}
+	if question, _ := f.question("u1", "k1"); question.Weight != 1 || question.ChatCalls != 0 {
+		t.Fatalf("refused calls changed question: %+v", question)
+	}
+}
+
+func TestPaidHeavierMoneyWriteFaultRollsBackDelta(t *testing.T) {
+	f := newFixture(t)
+	seedPaidMonth(f, "2026-10", 1000, 0, 0)
+	first := paidRequest("u1", "k1", "first", 100)
+	first.Kind = aicloud.CallDecision
+	f.admit(first)
+	boom := errors.New("money write failed")
+	f.faulty(func(*record.Key) error { return nil }, func(k *record.Key) error {
+		if k.Collection() == "months" {
+			return boom
+		}
+		return nil
+	})
+	later := paidRequest("u1", "k1", "heavier", 100)
+	later.Weight = 4
+	if res, err := f.s.Admit(f.ctx, later); !errors.Is(err, boom) || res.Admitted {
+		t.Fatalf("heavier write fault: %+v, %v", res, err)
+	}
+	if count, _ := f.count("a1", "2026-10"); count.Used != 1 {
+		t.Fatalf("count delta committed: %+v", count)
+	}
+	if question, _ := f.question("u1", "k1"); question.Weight != 1 || question.ChatCalls != 0 {
+		t.Fatalf("question delta committed: %+v", question)
+	}
+	if month := paidMonth(f, "2026-10"); month.OutstandingMicroEUR != 100 {
+		t.Fatalf("money changed: %+v", month)
+	}
+}
