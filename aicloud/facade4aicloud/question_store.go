@@ -195,8 +195,9 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 	if err != nil {
 		return aicloud.AdmitResult{}, s.classify(err)
 	}
-	if res.Admitted && !res.Counted && !res.UsedKnown {
-		// A later call did not read the count, and its answer reports it. These reads are
+	if res.Admitted && !res.UsedKnown {
+		// A later call or an idempotent replay did not read the count, and its answer
+		// reports the current figure. These reads are
 		// outside the transaction, so they can neither contend with the count's writers nor
 		// fail the call: without them the answer simply carries no figure.
 		s.reportLaterCall(ctx, req, &res)
@@ -305,6 +306,13 @@ func (s *QuestionStore) reportLaterCall(ctx context.Context, req aicloud.AdmitRe
 	count, err := s.Count(ctx, req.CountKey)
 	if err != nil {
 		return
+	}
+	if res.Counted { // an idempotent replay of the first call
+		day := newDayRecord(req.Product, req.UserID, dayKey(req.Now))
+		dd := day.Data().(*dbo4aicloud.QuestionDayDbo)
+		if err := s.read(ctx, day); err == nil && dd.Validate() == nil {
+			res.DayUsed = dd.Questions
+		}
 	}
 	limit := req.Limit
 	if req.Free != nil {

@@ -381,7 +381,7 @@ func TestQuestionStore_callIDIsIdempotentAndCannotCrossIdentity(t *testing.T) {
 	r.CallID = "stable-call"
 	r.MoneyCounterKeys = []*record.Key{countKeyOf("money", r.PeriodID)}
 	first := f.admit(r)
-	if again := f.admit(r); !again.Admitted || again.CallID != first.CallID || again.Generation != first.Generation {
+	if again := f.admit(r); !again.Admitted || again.CallID != first.CallID || again.Generation != first.Generation || !again.UsedKnown || again.Used != 1 || again.DayUsed != 1 {
 		t.Fatalf("call replay = %+v", again)
 	}
 	if c, _ := f.count("a1", r.PeriodID); c.Used != 1 || c.Questions != 1 {
