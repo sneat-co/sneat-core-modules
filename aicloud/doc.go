@@ -47,6 +47,14 @@
 // GET /v0/ai/usage returns the caller's current allowance for a product,
 // with no side effects.
 //
+// # Question meter
+//
+// A product can opt into a per-product question meter (Meter, Config.Meters of
+// package api4aicloud) that counts questions against the account that pays, per UTC
+// month, instead of tokens per user per day. A product with no meter keeps the token
+// allowance exactly as it is. See the README for the modes, the question key, the
+// refusals and the stored records.
+//
 // # Cloudflare AI Gateway
 //
 // This package never talks about Cloudflare AI Gateway: it depends only on

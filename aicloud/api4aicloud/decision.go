@@ -79,6 +79,10 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	now := h.cfg.Now()
 	limit := h.cfg.Limits.DailyTokensFor(product)
 	globalLimit := h.cfg.Limits.GlobalDailyTokensFor(product)
+	meter, mode := h.meterAt(product, now)
+	if principal != nil {
+		mode = aicloud.MeterOff // a caller that is not an account has no plan to count against
+	}
 
 	// Spending by a caller that is not an account is only ever allowed under a
 	// meter: with no usage store it is refused (fail closed), as it is by the meter
@@ -104,8 +108,9 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// M2: same fail-closed allowance rule as chat (ruling m2).
-	if h.cfg.Usage != nil {
+	// M2: same fail-closed allowance rule as chat (ruling m2). With the question meter
+	// enforcing, the meter replaces the per-caller token allowance.
+	if h.cfg.Usage != nil && mode != aicloud.MeterEnforce {
 		allowance, aerr := h.cfg.Usage.Allowance(ctxWithUser, userID, product, limit, now)
 		if aerr != nil {
 			logf(r, "aicloud: decision allowance read failed for product=%s user=%s: %v", product, userID, aerr)
@@ -130,6 +135,15 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer release()
+	}
+
+	question, ok := h.admitQuestion(w, r, ctxWithUser, meter, mode, questionCall{
+		product: product, userID: userID, kind: aicloud.CallDecision,
+		interactionID: req.InteractionID, text: req.Text,
+		inputTokens: int64(len(body) / estimatedCharsPerToken), now: now,
+	})
+	if !ok {
+		return // the meter refused, and the response is written
 	}
 
 	if req.Now.IsZero() {
@@ -157,6 +171,7 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	decideCtx = aicloud.WithSpendReserver(decideCtx, engineReserver{gate})
 	if !chainReservesSpend(chain) {
 		if err := gate.Reserve(decideCtx); err != nil {
+			question.giveBack(ctxWithUser) // refused before anything ran
 			httpRefusal(w, gate.refusalOf())
 			return
 		}
@@ -175,13 +190,17 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 	// provider that asked for spend was refused, not that nothing else ran.
 	usage, tokens := engineSpend(&captured, trace, gate.engineAsked(), gate.estimate, freeProviders(chain))
 	if h.cfg.Usage != nil {
-		h.meter(context.WithoutCancel(ctxWithUser), r, principal, gate, userID, product, tokens, limit, globalLimit, now)
+		h.meter(context.WithoutCancel(ctxWithUser), r, principal, gate, userID, product, tokens, limit, globalLimit, now, !question.enforcing())
 	}
 	if why := gate.refusalOf(); why != spendAllowed {
 		// A provider asked for spend at its engine and was refused: nothing it
 		// guards ran.
+		question.giveBack(ctxWithUser)
 		httpRefusal(w, why)
 		return
+	}
+	if decisionFailed(ok, trace) {
+		question.giveBack(ctxWithUser) // an error or a timeout, and nothing decided
 	}
 	// The verdict, not the chain's "ok": a chain that keeps non-selected answers
 	// (decision.Chain.KeepNonSelected) returns ok=true for one the policy refused,
@@ -235,7 +254,7 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 // to the real figure (refunded or topped up) rather than added to. A failed write
 // is logged; for a non-account principal it also opens the meter breaker, so a
 // failing meter cannot turn into unmetered spending (see Decision).
-func (h *Handler) meter(ctx context.Context, r *http.Request, principal *Principal, gate *spendGate, userID, product string, tokens, limit, globalLimit int64, now time.Time) {
+func (h *Handler) meter(ctx context.Context, r *http.Request, principal *Principal, gate *spendGate, userID, product string, tokens, limit, globalLimit int64, now time.Time, perCaller bool) {
 	attempted, failed := false, false
 	write := func(err error, what string) {
 		attempted = true
@@ -244,10 +263,11 @@ func (h *Handler) meter(ctx context.Context, r *http.Request, principal *Princip
 			failed = true
 		}
 	}
-	if tokens > 0 {
+	if tokens > 0 && perCaller {
 		// M2: only record usage when there is any — an abstained/never-called
 		// chain has nothing to bill, and a zero-token write would just be noise
-		// in the allowance ledger.
+		// in the allowance ledger. (perCaller is false when the question meter
+		// replaces the per-caller token allowance; the global ceiling below is still kept.)
 		_, err := h.cfg.Usage.Consume(ctx, userID, product, tokens, limit, now)
 		write(err, "usage record")
 	}

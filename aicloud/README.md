@@ -28,6 +28,90 @@ event's `Usage.Allowance` so a client sees its remaining quota in-band. See
 `facade4aicloud.Store` for the Firestore-backed implementation (one
 document per product/user/day, `aiCloudAllowance` collection).
 
+## Question meter (opt-in per product)
+
+By default a product is held to the daily token allowance above. A product can instead
+be counted in **questions**, against the account that pays, per calendar month (UTC).
+That is `aicloud.Meter`, one per product in `api4aicloud.Config.Meters`. A product with
+no meter, or whose meter is `off`, runs the existing code path untouched (a test pins
+the answers and counter writes of such a product byte for byte).
+
+**Modes** (`Meter.Mode`, `aicloud.ParseMeterMode`; unset or unknown is `off`):
+
+| Mode      | Token allowance        | Questions                          | What the client sees                       |
+|-----------|------------------------|------------------------------------|--------------------------------------------|
+| `off`     | applied, as today      | not counted                        | exactly today's answers                    |
+| `observe` | applied, as today      | counted and recorded, refusing nothing | exactly today's answers: nothing new is attached |
+| `enforce` | **replaced** by the meter; the per-minute rate limiters stay | counted, limits refuse | the allowance in questions (`unit: "questions"`) on the last stream event and on `GET /v0/ai/usage`; the refusals below |
+
+`Meter.EnforceFrom` makes the switch a date: from that instant a meter in `observe` runs
+as `enforce`, with no deploy.
+
+**What is a question.** One message a person sends, however many model calls serve it.
+The *question key* is the client's interaction ID when it is a valid UUID, otherwise a
+digest of the user, the product and the text of the last user message (the decision
+endpoint's `Text` for a decision call); only the digest is kept, never the text. The
+client chooses the key and can reuse it, so a key covers a bounded number of chat calls,
+decision calls and time (`Meter.MaxChatCalls`, `MaxDecisionCalls`, `QuestionWindow`;
+zero selects the `DefaultMax...` constants): the next call under the key starts, and
+counts, a new question. A question counts once, when its first model call is admitted.
+Counted: a question the person abandons at any moment, and one that fails after output
+began. Not counted: a request refused before any model call, and a question whose only
+call fails before any output, which is **given back**. A give-back happens only if that
+call is the question's only admitted call and it has not been given back before, so a
+decision call that fails while the chat call of the same question was admitted leaves
+the question at one, never zero. The person's day count keeps a given-back admission.
+
+**Who pays.** The host supplies a `PayerResolver`: from who the caller is it returns the
+`Payer` (account, kind, plan, monthly limit, models the plan includes, whether it is a
+free payer, whether the sign-in is trusted, and a money ceiling for the money guard that
+is not part of this package). The meter reads two hints from the request, `X-AI-Project`
+and `X-AI-Account`, and hands them to the resolver as *hints*: a hint only selects among
+accounts the resolver has proved the caller belongs to, and a wrong one must be ignored.
+A plan, a limit or a role is never read from the request. A caller that is not an account
+(a `Principal` of the decision endpoint) is never metered.
+
+**Zero admits nothing.** In a meter a limit of zero refuses (the monthly limit, the day's
+questions, the input ceiling), and a missing output ceiling refuses every chat call with
+503: the existing token store's "0 means no ceiling" is deliberately not used. `Weight`
+(how many questions a question counts for) is never below 1. A payer that cannot be
+established, a count that cannot be read or written, or a count that fails its own
+validation answers 503 and counts nothing, never an uncounted answer. A transaction that
+lost its race and its retries answers 429 `rate_limited` with `Retry-After`.
+
+**Checks, in order** (enforce only): rate limiter; payer; a free payer whose sign-in is
+not trusted (403 `unverified`); a model the plan does not include (403 `model_class`;
+none or `auto` is the default and always included); input over the ceiling (413
+`too_large`); then the count: the account's month (429 `monthly`, also when the account
+is `capped`), then the person's day (429 `daily`). The output ceiling caps
+`ChatRequest.MaxTokens`.
+
+**The refusal body.** `error.code` is `quota` (monthly, daily) or `invalid` (the rest), as
+released clients already understand; `error.message` is a full sentence (`Meter.
+RefusalMessage` replaces the default); a sibling `limit` object carries `v`, `reason`,
+`capped`, `unit`, `payer`, `accountId`, `accountTitle`, `plan`, `used`/`limit`/`left`
+(the account's month) and `resetsAt` (when the refused limit lifts: the month's end, or the
+day's), both for a refusal about a count only, `ownKeyWorks`, `canUpgrade` and `upgradeUrl`
+(only when the caller can upgrade). Clients ignore fields they do not know.
+
+**Storage** (`aicloud.QuestionStore`, implemented by `facade4aicloud.QuestionStore`). Three
+records, all written by the server only:
+
+| Record | Where | Holds |
+|--------|-------|-------|
+| the account's count for a month | at the key `Meter.CountKey` returns (the host decides where an account's records live) | `v`, `periodId`, `used`, `questions`, `byMember`, `capped`, `resetsAt`, `updatedAt` (field names are a contract) |
+| the question | top-level `aiCloudQuestions`, one per product, user and question key | the account that paid, calls admitted, whether it was given back, times; never a text |
+| the person's day | top-level `aiCloudQuestionDays`, one per product, user and day | questions started that day |
+
+The first call of a question runs one transaction that reads the question, the count and
+the day, then writes all three; later calls read and write only the question's record, so
+a pooled count is written once per question, not once per model call. A damaged record
+(unknown version, negative number) fails the call instead of being counted from. Set
+`QuestionStore.Contended` to recognise the backend's lost-race error (for Firestore, gRPC
+`Aborted`); unset, such an error is an ordinary 503.
+
+Not here: the cost of a question and a money guard, and the free budget.
+
 ## Model routing
 
 `aicloud.Router` implements `ai.LLMProvider`: it resolves

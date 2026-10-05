@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/strongo/aichat/ai"
 	"github.com/strongo/aichat/ai/cloudproto"
@@ -106,6 +107,7 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 	now := h.cfg.Now()
 	limit := h.cfg.Limits.DailyTokensFor(product)
 	estimatedInputTokens := int64(estimatedInputChars(req) / estimatedCharsPerToken)
+	meter, mode := h.meterAt(product, now)
 
 	// m5: acquire the rate limiter BEFORE the Firestore allowance read, not
 	// after — a user pinned against their concurrency/RPM ceiling should
@@ -131,7 +133,11 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 	// admitting a request we could not check the allowance for defeats the
 	// allowance's purpose.
 	remaining := limit
-	if h.cfg.Usage != nil {
+	if mode == aicloud.MeterEnforce {
+		// The question meter replaces the token allowance: it is neither read nor written,
+		// and no remaining allowance caps the answer (the meter's own ceiling does, below).
+		remaining = 0
+	} else if h.cfg.Usage != nil {
 		allowance, aerr := h.cfg.Usage.Allowance(ctxWithUser, userID, product, limit, now)
 		if aerr != nil {
 			logf(r, "aicloud: chat allowance read failed for product=%s user=%s: %v", product, userID, aerr)
@@ -157,7 +163,19 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.streamChat(w, r, ctxWithUser, req, userID, product, limit, now)
+	question, ok := h.admitQuestion(w, r, ctxWithUser, meter, mode, questionCall{
+		product: product, userID: userID, kind: aicloud.CallChat,
+		interactionID: req.InteractionID, text: lastUserText(req.Messages), model: req.Model,
+		inputTokens: estimatedInputTokens, now: now,
+	})
+	if !ok {
+		return // the meter refused, and the response is written
+	}
+	if question.enforcing() {
+		req.MaxTokens = min(req.MaxTokens, int(meter.MaxOutputTokens))
+	}
+
+	h.streamChat(w, r, ctxWithUser, req, userID, product, limit, now, question)
 }
 
 // cappedMaxTokens applies the M5/item-3 ceilings: never above
@@ -201,7 +219,7 @@ type evOrErr struct {
 // idempotent), including a client disconnect or a mid-stream failure — with
 // an estimated token count (input chars/4 + streamed output chars/4) when no
 // provider ever reported real usage.
-func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context.Context, req ai.ChatRequest, userID, product string, limit int64, now time.Time) {
+func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context.Context, req ai.ChatRequest, userID, product string, limit int64, now time.Time, question *admittedQuestion) {
 	interactionID := interactionIDOf(req.InteractionID)
 	call := newAICall(h.cfg.Now().UTC())
 	call.ModelTier = "general"
@@ -227,11 +245,13 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context
 
 	first, chOpen := <-ch
 	if !chOpen {
+		question.giveBack(ctx) // nothing was answered
 		writeErrorResponse(w, http.StatusBadGateway, ai.ErrCodeUpstream, clientMessageForCode(ai.ErrCodeUpstream))
 		return
 	}
 	call.observe(first.ev, first.err, h.cfg.Now().UTC())
 	if fatalErr := firstItemErrorOf(first); fatalErr != nil {
+		question.giveBack(ctx) // nothing was answered
 		logus.Errorf(ctx, "aicloud: chat stream failed before it started (product=%s user=%s): %v", product, userID, fatalErr)
 		status, code := statusForPreStreamError(fatalErr)
 		writeErrorResponse(w, status, code, clientMessageForCode(code))
@@ -245,8 +265,9 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context
 	rc := http.NewResponseController(w)
 	_ = rc.Flush()
 
-	acc := &usageAccumulator{inputChars: estimatedInputChars(req)}
-	metered := false
+	acc := &usageAccumulator{inputChars: estimatedInputChars(req), question: question}
+	// With the question meter enforcing there is no token metering to do on exit.
+	metered := question.enforcing()
 	meter := func() {
 		if metered {
 			return
@@ -271,6 +292,7 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context
 				// m6: the upstream closed without a terminal event at all —
 				// neither response.completed nor a fatal error. The client
 				// must not read a silent EOF as success (truncation).
+				acc.giveBackIfSilent(ctx)
 				_ = cloudproto.WriteEvent(w, ai.Event{Type: ai.EventError, Error: &ai.Error{Code: ai.ErrCodeUpstream, Message: "stream ended unexpectedly"}})
 				_ = rc.Flush()
 				return
@@ -295,6 +317,7 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context
 // caller must not read from ch again.
 func (h *Handler) forwardChatEvent(w http.ResponseWriter, rc *http.ResponseController, item evOrErr, acc *usageAccumulator, ctx context.Context, userID, product string, limit int64, now time.Time, metered *bool) (done bool) {
 	if fatalErr := fatalErrorOf(item); fatalErr != nil {
+		acc.giveBackIfSilent(ctx)
 		logus.Errorf(ctx, "aicloud: chat stream failed mid-response (product=%s user=%s): %v", product, userID, fatalErr)
 		_ = cloudproto.WriteEvent(w, ai.Event{Type: ai.EventError, Error: &ai.Error{Code: ai.ErrCodeUpstream, Message: clientMessageForCode(ai.ErrCodeUpstream)}})
 		_ = rc.Flush()
@@ -337,7 +360,11 @@ func (h *Handler) forwardChatEvent(w http.ResponseWriter, rc *http.ResponseContr
 	}
 	if ev.Type == ai.EventCompleted {
 		*metered = true
-		ev.Usage = h.meterCompletion(ctx, userID, product, limit, now, ev.Usage, acc)
+		if acc.question.enforcing() {
+			ev.Usage = acc.question.withAllowance(ev.Usage)
+		} else {
+			ev.Usage = h.meterCompletion(ctx, userID, product, limit, now, ev.Usage, acc)
+		}
 	}
 	_ = cloudproto.WriteEvent(w, ev)
 	_ = rc.Flush()
@@ -357,6 +384,17 @@ type usageAccumulator struct {
 	// without the per-adapter subset corrections a known provider name
 	// gets.
 	provider string
+	// question is the admitted question of a call the question meter counts, nil
+	// otherwise. It is what a failure before any output gives back.
+	question *admittedQuestion
+}
+
+// giveBackIfSilent gives the question back when the call failed before it produced any
+// output. After output began the cost was incurred and the question stays counted.
+func (a *usageAccumulator) giveBackIfSilent(ctx context.Context) {
+	if a.outputChars == 0 {
+		a.question.giveBack(ctx)
+	}
 }
 
 // estimatedInputChars sums the text a request sends upstream: the system
