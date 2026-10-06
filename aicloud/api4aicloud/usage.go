@@ -5,6 +5,7 @@ package api4aicloud
 import (
 	"net/http"
 
+	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/strongo/aichat/ai"
@@ -35,7 +36,14 @@ func (h *Handler) Usage(w http.ResponseWriter, r *http.Request) {
 	limit := h.cfg.Limits.DailyTokensFor(product)
 
 	resp := cloudproto.UsageResponse{Product: product}
-	if h.cfg.Usage != nil {
+	if meter, mode := h.meterAt(product, now); mode == aicloud.MeterEnforce {
+		// The allowance is in questions, against the account that pays.
+		allowance, ok := h.questionAllowance(w, r, ctxWithUser, meter, product, userID, now)
+		if !ok {
+			return // the failure is answered
+		}
+		resp.Allowance = allowance
+	} else if h.cfg.Usage != nil {
 		allowance, aerr := h.cfg.Usage.Allowance(ctxWithUser, userID, product, limit, now)
 		if aerr != nil {
 			// m2 ruling: an allowance read failure fails CLOSED, in the same

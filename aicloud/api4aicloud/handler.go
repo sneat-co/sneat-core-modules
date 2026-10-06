@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sneat-co/sneat-core-modules/aicloud"
@@ -82,6 +83,10 @@ type Config struct {
 	Usage aicloud.UsageStore
 	// Limits is the free daily token allowance policy.
 	Limits aicloud.Limits
+	// Meters is the question meter of each product that has one, by product. A product
+	// with none, or whose meter is off, keeps the daily token allowance and runs the
+	// existing code path untouched. See aicloud.Meter and the README.
+	Meters map[string]*aicloud.Meter
 	// Products is the allowlist of X-AI-Product / body.Product values this
 	// deployment serves.
 	Products []string
@@ -163,13 +168,24 @@ func NewHandler(cfg Config) *Handler {
 	return &Handler{cfg: cfg, products: products}
 }
 
-// Validate reports a configuration that cannot be served safely. A chain for
-// non-account callers must be a single provider (the decision cache around the
+// Validate reports a configuration that cannot be served safely. A meter that is on
+// must be able to run, or a product meant to be metered would be served without it. A
+// chain for non-account callers must be a single provider (the decision cache around the
 // engine strategy, or the engine alone) and must stop at an exhausted allowance or
 // budget (the zero decision.StopPolicy): a second provider beside the cache would
 // run unreserved, and a chain that falls through a refusal would hand an anonymous
 // call to it.
 func (c Config) Validate() error {
+	for product, m := range c.Meters {
+		if err := m.Validate(); err != nil {
+			return fmt.Errorf("api4aicloud: the question meter of product %q: %w", product, err)
+		}
+		// The question and person records are named "<product>_<user>_...": a product with a
+		// '_' in it could name the record of another product's user.
+		if m.On() && strings.Contains(product, "_") {
+			return fmt.Errorf("api4aicloud: the question meter of product %q cannot run: its name contains '_'", product)
+		}
+	}
 	for product, chain := range c.NonAccountDecisions {
 		switch {
 		case len(chain.Providers) != 1:
