@@ -3,6 +3,7 @@
 package dbo4aicloud
 
 import (
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -85,19 +86,33 @@ type CounterSegment struct {
 // call. A stable call ID cannot be replayed with a different kind, model weight,
 // ceiling, or call bound while keeping its original counter charge.
 type AdmissionIntent struct {
-	Kind             string    `json:"kind" firestore:"kind"`
-	Weight           int64     `json:"weight" firestore:"weight"`
-	Limit            int64     `json:"limit" firestore:"limit"`
-	DailyLimit       int64     `json:"dailyLimit" firestore:"dailyLimit"`
-	Free             bool      `json:"free" firestore:"free"`
-	FreeFirstMonth   int64     `json:"freeFirstMonth" firestore:"freeFirstMonth"`
-	FreeLaterMonths  int64     `json:"freeLaterMonths" firestore:"freeLaterMonths"`
-	MaxChatCalls     int       `json:"maxChatCalls" firestore:"maxChatCalls"`
-	MaxDecisionCalls int       `json:"maxDecisionCalls" firestore:"maxDecisionCalls"`
-	WindowNanos      int64     `json:"windowNanos" firestore:"windowNanos"`
-	Enforce          bool      `json:"enforce" firestore:"enforce"`
-	MoneyRequired    bool      `json:"moneyRequired,omitempty" firestore:"moneyRequired,omitempty"`
-	ResetsAt         time.Time `json:"resetsAt" firestore:"resetsAt"`
+	Kind             string              `json:"kind" firestore:"kind"`
+	Weight           int64               `json:"weight" firestore:"weight"`
+	Limit            int64               `json:"limit" firestore:"limit"`
+	DailyLimit       int64               `json:"dailyLimit" firestore:"dailyLimit"`
+	Free             bool                `json:"free" firestore:"free"`
+	FreeFirstMonth   int64               `json:"freeFirstMonth" firestore:"freeFirstMonth"`
+	FreeLaterMonths  int64               `json:"freeLaterMonths" firestore:"freeLaterMonths"`
+	MaxChatCalls     int                 `json:"maxChatCalls" firestore:"maxChatCalls"`
+	MaxDecisionCalls int                 `json:"maxDecisionCalls" firestore:"maxDecisionCalls"`
+	WindowNanos      int64               `json:"windowNanos" firestore:"windowNanos"`
+	Enforce          bool                `json:"enforce" firestore:"enforce"`
+	MoneyRequired    bool                `json:"moneyRequired,omitempty" firestore:"moneyRequired,omitempty"`
+	Prepared         *PreparedCallIntent `json:"prepared,omitempty" firestore:"prepared,omitempty"`
+	ResetsAt         time.Time           `json:"resetsAt" firestore:"resetsAt"`
+}
+
+// PreparedCallIntent retains only non-content identity of the exact outbound
+// body. Older settled and reserved calls legitimately have no such field.
+type PreparedCallIntent struct {
+	Version          int    `json:"version" firestore:"version"`
+	ProviderID       string `json:"providerId" firestore:"providerId"`
+	ModelID          string `json:"modelId" firestore:"modelId"`
+	Protocol         string `json:"protocol" firestore:"protocol"`
+	BodySHA256       string `json:"bodySha256" firestore:"bodySha256"`
+	OutputTokenField string `json:"outputTokenField" firestore:"outputTokenField"`
+	MaxOutputTokens  int    `json:"maxOutputTokens" firestore:"maxOutputTokens"`
+	WireRevision     int    `json:"wireRevision" firestore:"wireRevision"`
 }
 
 // CallPaidMoney is kept on the same stable call record as its question/count
@@ -170,6 +185,18 @@ func (v *QuestionCallDbo) Validate() error {
 	}
 	if v.PaidMoney != nil && v.FreeMoney != nil {
 		return validation.NewErrBadRecordFieldValue("money", "multiple money intents")
+	}
+	if p := v.Intent.Prepared; p != nil {
+		if !v.Intent.MoneyRequired || v.Intent.Kind != "chat" || p.Version != 1 || p.WireRevision != 1 ||
+			p.ProviderID == "" || p.ModelID == "" || p.Protocol != "chat-completions" ||
+			len(p.BodySHA256) != 64 || strings.ToLower(p.BodySHA256) != p.BodySHA256 ||
+			p.BodySHA256 == strings.Repeat("0", 64) ||
+			(p.OutputTokenField != "max_tokens" && p.OutputTokenField != "max_completion_tokens") || p.MaxOutputTokens <= 0 {
+			return validation.NewErrBadRecordFieldValue("prepared", "invalid prepared call identity")
+		}
+		if decoded, err := hex.DecodeString(p.BodySHA256); err != nil || len(decoded) != 32 {
+			return validation.NewErrBadRecordFieldValue("prepared", "invalid prepared call digest")
+		}
 	}
 	if v.FreeMoney != nil {
 		m := v.FreeMoney

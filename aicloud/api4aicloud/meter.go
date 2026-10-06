@@ -171,6 +171,9 @@ type questionCall struct {
 	interactionID, text string
 	// model is the model the client named (chat only); a decision call names none.
 	model string
+	// A guarded chat's server-owned identity and exact prepared wire fingerprint.
+	callID   string
+	prepared *aicloud.PreparedCallRef
 	// inputTokens is the estimated input of the call, by the meter's own figure.
 	inputTokens int64
 	now         time.Time
@@ -214,7 +217,7 @@ func (q *admittedQuestion) withAllowance(usage *ai.Usage) *ai.Usage {
 // started and dropped without ever being counted. The give-back itself survives the
 // request's cancellation.
 func (q *admittedQuestion) giveBack(ctx context.Context) {
-	if q == nil || q.gaveBack || !q.res.Counted || ctx.Err() != nil {
+	if q == nil || q.req.RequireMoney || q.gaveBack || !q.res.Counted || ctx.Err() != nil {
 		return
 	}
 	q.gaveBack = true
@@ -282,6 +285,9 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 	// in the table, or that the plan does not include, is never counted at some default
 	// weight: enforcing refuses it, observing serves it uncounted.
 	weighted, modelUsable := pricedModel(m, payer, c.model)
+	if c.prepared != nil && (c.model != c.prepared.ModelID || m.ModelFor(c.model) != c.model) {
+		return nil, meterUnavailable(w, true)
+	}
 	if strict {
 		switch reason := preAdmission(m, payer, c, modelUsable); reason {
 		case "":
@@ -323,15 +329,23 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 	}
 	req := aicloud.AdmitRequest{
 		Product: c.product, UserID: c.userID, Key: questionKey, Kind: c.kind,
+		CallID: c.callID, Prepared: c.prepared,
 		AccountID: payer.AccountID, CountKey: countKey, PeriodID: periodID, ResetsAt: aicloud.PeriodResetsAt(c.now),
 		Limit: payer.MonthlyLimit, Free: free, DailyLimit: m.DailyQuestions, Weight: weighted.Weight,
 		MaxChatCalls: chatCalls, MaxDecisionCalls: decisionCalls, Window: window,
 		Enforce: enforce, Now: c.now,
 	}
 	if moneyRequired {
+		if c.kind != aicloud.CallChat || c.prepared == nil || c.callID == "" {
+			return nil, meterUnavailable(w, true)
+		}
+		expected := *c.prepared
+		req.Prepared = &expected
+		guardCopy := expected
 		input := aicloud.MoneyGuardInput{
 			Product: c.product, UserID: c.userID, AccountID: payer.AccountID,
 			PeriodID: periodID, ModelID: m.ModelFor(c.model), Kind: c.kind, Now: c.now,
+			CallID: c.callID, Prepared: &guardCopy,
 		}
 		if payer.Free {
 			if m.FreeMoneyGuard == nil {
@@ -343,8 +357,12 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 				logf(r, "aicloud: required free money bound is unavailable (product=%s user=%s): %v", c.product, c.userID, err)
 				return nil, meterUnavailable(w, true)
 			}
-			req.RequireMoney, req.FreeMoney = true, freeMoney
-			req.MoneyCounterKeys = []*record.Key{freeMoney.PersonCounterKey, freeMoney.GlobalCounterKey}
+			if freeMoney.ModelID != expected.ModelID || freeMoney.Prepared != expected {
+				return nil, meterUnavailable(w, true)
+			}
+			freeCopy := *freeMoney
+			req.RequireMoney, req.FreeMoney = true, &freeCopy
+			req.MoneyCounterKeys = []*record.Key{freeCopy.PersonCounterKey, freeCopy.GlobalCounterKey}
 		} else {
 			if m.MoneyGuard == nil {
 				return nil, meterUnavailable(w, true)
@@ -354,8 +372,12 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 				logf(r, "aicloud: required money basis or bound is unavailable (product=%s user=%s): %v", c.product, c.userID, err)
 				return nil, meterUnavailable(w, true)
 			}
-			req.RequireMoney, req.PaidMoney = true, paid
-			req.MoneyCounterKeys = []*record.Key{paid.CounterKey}
+			if paid.ModelID != expected.ModelID || paid.Prepared != expected {
+				return nil, meterUnavailable(w, true)
+			}
+			paidCopy := *paid
+			req.RequireMoney, req.PaidMoney = true, &paidCopy
+			req.MoneyCounterKeys = []*record.Key{paidCopy.CounterKey}
 		}
 	}
 	res, err := m.Store.Admit(ctx, req)
@@ -368,15 +390,15 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		logf(r, "aicloud: question meter could not count (product=%s user=%s): %v", c.product, c.userID, err)
 		return nil, meterUnavailable(w, strict)
 	}
-	if moneyRequired && res.Admitted && !res.MoneyReserved {
-		return nil, meterUnavailable(w, true)
-	}
 	// A committed admission is a single-use invocation lease. A retry with the
 	// same call ID must not issue a second model request even though its counter
 	// reservation remains valid.
 	if res.Replayed {
 		writeErrorResponse(w, http.StatusConflict, ai.ErrCodeInvalid, "This AI call has already been admitted.")
 		return nil, false
+	}
+	if moneyRequired && res.Admitted && !res.MoneyReserved {
+		return nil, meterUnavailable(w, true)
 	}
 	if strict && !res.Admitted {
 		if res.Refusal == "" {

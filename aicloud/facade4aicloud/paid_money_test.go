@@ -18,11 +18,21 @@ func moneyMonthKey(period string) *record.Key {
 	return record.NewKeyWithParentAndID(moneyFenceKey(), "months", period)
 }
 
+func fakePreparedRef(model string) aicloud.PreparedCallRef {
+	return aicloud.PreparedCallRef{
+		Version: 1, ProviderID: "fake", ModelID: model, Protocol: "chat-completions",
+		BodySHA256:       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		OutputTokenField: "max_tokens", MaxOutputTokens: 100, WireRevision: 1,
+	}
+}
+
 func paidRequest(user, key, callID string, maximum int64) aicloud.AdmitRequest {
 	r := admitReq(user, key)
 	r.CallID, r.RequireMoney = callID, true
+	prepared := fakePreparedRef("model")
+	r.Prepared = &prepared
 	r.MoneyCounterKeys = []*record.Key{moneyMonthKey(r.PeriodID)}
-	r.PaidMoney = &aicloud.PaidMoneyRequest{Mode: "fake", ModelID: "model", BoundID: "bound-v1", FenceKey: moneyFenceKey(), CounterKey: moneyMonthKey(r.PeriodID), BasisRevision: 1, MaxMicroEUR: maximum, Proven: true}
+	r.PaidMoney = &aicloud.PaidMoneyRequest{Mode: "fake", ModelID: "model", BoundID: "bound-v1", FenceKey: moneyFenceKey(), CounterKey: moneyMonthKey(r.PeriodID), BasisRevision: 1, MaxMicroEUR: maximum, Proven: true, Prepared: prepared}
 	return r
 }
 
@@ -128,6 +138,7 @@ func TestPaidAdmissionLighterHeavierAndOriginalMonthSettlement(t *testing.T) {
 	seedPaidMonth(f, "2026-11", 1000, 0, 0)
 	first := paidRequest("u1", "k1", "first", 100)
 	first.Kind = aicloud.CallDecision
+	first.Prepared = nil
 	first.Now = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
 	if got := f.admit(first); !got.Admitted {
 		t.Fatalf("first = %+v", got)
@@ -504,6 +515,7 @@ func TestPaidLaterCallsCannotBypassExhaustedRoom(t *testing.T) {
 	seedPaidMonth(f, "2026-10", 200, 0, 0)
 	first := paidRequest("u1", "k1", "first", 100)
 	first.Kind = aicloud.CallDecision
+	first.Prepared = nil
 	f.admit(first)
 	for _, tc := range []struct {
 		name   string
@@ -536,6 +548,7 @@ func TestPaidHeavierMoneyWriteFaultRollsBackDelta(t *testing.T) {
 	seedPaidMonth(f, "2026-10", 1000, 0, 0)
 	first := paidRequest("u1", "k1", "first", 100)
 	first.Kind = aicloud.CallDecision
+	first.Prepared = nil
 	f.admit(first)
 	boom := errors.New("money write failed")
 	f.faulty(func(*record.Key) error { return nil }, func(k *record.Key) error {

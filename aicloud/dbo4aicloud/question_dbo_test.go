@@ -4,6 +4,7 @@ package dbo4aicloud
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -69,6 +70,49 @@ func TestQuestionCallDbo_ValidateAdmissionReference(t *testing.T) {
 	emptyPath.MoneyCounters = [][]CounterSegment{{}}
 	if err := emptyPath.Validate(); err == nil {
 		t.Fatal("empty money counter reference accepted")
+	}
+}
+
+func TestQuestionCallDbo_RejectsCorruptPreparedIdentityButReadsOldRecord(t *testing.T) {
+	base := QuestionCallDbo{
+		V: CallVersion, CallID: "call", GenerationID: "q:1", Generation: 1,
+		QuestionID: "q", Product: "p", UserID: "u", AccountID: "a",
+		AdmissionPeriodID: "2026-10", AdmittedAt: time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC),
+		CountCounter:  []CounterSegment{{Collection: "count", ID: "a"}},
+		DayCounter:    []CounterSegment{{Collection: "day", ID: "u"}},
+		MoneyCounters: [][]CounterSegment{{{Collection: "money", ID: "a"}}},
+		PaidMoney: &CallPaidMoney{Fence: []CounterSegment{{Collection: "fence", ID: "a"}},
+			Mode: "fake", ModelID: "model", BoundID: "bound", BasisRevision: 1, MaxMicroEUR: 1, State: "reserved"},
+		Intent: AdmissionIntent{Kind: "chat", Weight: 1, MoneyRequired: true,
+			ResetsAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatalf("old money record must remain readable: %v", err)
+	}
+	valid := PreparedCallIntent{Version: 1, ProviderID: "fake", ModelID: "model", Protocol: "chat-completions",
+		BodySHA256:       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		OutputTokenField: "max_tokens", MaxOutputTokens: 1, WireRevision: 1}
+	base.Intent.Prepared = &valid
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid prepared record: %v", err)
+	}
+	for name, mutate := range map[string]func(*PreparedCallIntent){
+		"short digest":  func(p *PreparedCallIntent) { p.BodySHA256 = "x" },
+		"invalid hex":   func(p *PreparedCallIntent) { p.BodySHA256 = "gg" + p.BodySHA256[2:] },
+		"uppercase":     func(p *PreparedCallIntent) { p.BodySHA256 = "ABCDEF" + p.BodySHA256[6:] },
+		"zero digest":   func(p *PreparedCallIntent) { p.BodySHA256 = strings.Repeat("0", 64) },
+		"field":         func(p *PreparedCallIntent) { p.OutputTokenField = "max_output_tokens" },
+		"wire revision": func(p *PreparedCallIntent) { p.WireRevision = 9 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			copy := base
+			p := valid
+			mutate(&p)
+			copy.Intent.Prepared = &p
+			if err := copy.Validate(); err == nil {
+				t.Fatal("corrupt prepared identity accepted")
+			}
+		})
 	}
 }
 

@@ -19,6 +19,7 @@ func admissionIntent(req aicloud.AdmitRequest) dbo4aicloud.AdmissionIntent {
 		MaxDecisionCalls: req.MaxDecisionCalls, WindowNanos: int64(req.Window),
 		Enforce: req.Enforce, ResetsAt: req.ResetsAt.UTC(),
 		MoneyRequired: req.RequireMoney,
+		Prepared:      preparedIntent(req.Prepared),
 	}
 	if req.Free != nil {
 		intent.Free, intent.FreeFirstMonth, intent.FreeLaterMonths = true, req.Free.FirstMonth, req.Free.LaterMonths
@@ -55,7 +56,7 @@ func sameAdmissionIntent(call *dbo4aicloud.QuestionCallDbo, req aicloud.AdmitReq
 	if err != nil {
 		return false, err
 	}
-	return paidSame && freeSame && call.Intent == admissionIntent(req) && call.AdmittedAt.Equal(req.Now.UTC()) &&
+	return paidSame && freeSame && reflect.DeepEqual(call.Intent, admissionIntent(req)) && call.AdmittedAt.Equal(req.Now.UTC()) &&
 		reflect.DeepEqual(call.CountCounter, countPath) && reflect.DeepEqual(call.DayCounter, dayPath) &&
 		reflect.DeepEqual(call.MoneyCounters, moneyPaths), nil
 }
