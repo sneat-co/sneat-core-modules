@@ -204,12 +204,15 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 		return reservation, errors.New("capability authority is not configured")
 	}
 	ttl := normalizedTTL(request.TTL)
-	if ttl <= 0 || ttl > contract4spaceus.MaxReservationTTL {
-		return reservation, fmt.Errorf("reservation TTL must be between 1ns and %s", contract4spaceus.MaxReservationTTL)
+	if ttl < time.Microsecond || ttl > contract4spaceus.MaxReservationTTL || ttl%time.Microsecond != 0 {
+		return reservation, fmt.Errorf("reservation TTL must be whole microseconds between 1µs and %s", contract4spaceus.MaxReservationTTL)
 	}
 	// One observed time is carried through a retryable callback. No caller or
 	// external authority contributes time while the transaction is running.
+	// Firestore rounds stored timestamps down to microseconds. Issue the same
+	// exact value we persist; flooring must never extend the authority window.
 	observedAt := a.now().UTC()
+	issuedAt := observedAt.Truncate(time.Microsecond)
 	newID, err := a.newID() // Entropy is obtained before the retryable callback.
 	if err != nil {
 		return reservation, fmt.Errorf("create opaque reservation ID: %w", err)
@@ -261,7 +264,7 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 					reservation = reservationFromDbo(request.SpaceID, *evidence.Data)
 				} else {
 					evidence.Data.GrantID = newID
-					evidence.Data.IssuedAt = observedAt
+					evidence.Data.IssuedAt = issuedAt
 					evidence.Data.ExpiresAt = evidence.Data.IssuedAt.Add(ttl)
 					evidence.Data.TTLNanoseconds = int64(ttl)
 					evidence.Data.SpaceRevision = sourceRevision
@@ -281,7 +284,7 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 				evidence.Data.ActorID = actorID
 				evidence.Data.RequiredRoles = append([]string(nil), requiredRoles...)
 				evidence.Data.RequiresExistingCapability = requiresExistingCapability
-				evidence.Data.IssuedAt = observedAt
+				evidence.Data.IssuedAt = issuedAt
 				evidence.Data.ExpiresAt = evidence.Data.IssuedAt.Add(ttl)
 				evidence.Data.TTLNanoseconds = int64(ttl)
 				evidence.Data.SpaceRevision = sourceRevision
