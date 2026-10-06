@@ -1128,7 +1128,7 @@ func observeTranscript(r *meterRig) string {
 	out := []string{
 		r.chat(call{text: "q1"}).Body.String(),
 		r.chat(call{text: "q2"}).Body.String(),
-		latencyOf.ReplaceAllString(r.decide(call{text: "q1"}).Body.String(), `"latency":0,`),
+		normalizeMeasuredLatency(r.decide(call{text: "q1"}).Body.String()),
 		r.usage(call{}).Body.String(),
 		strings.Join(r.tokens.calls, "; "),
 	}

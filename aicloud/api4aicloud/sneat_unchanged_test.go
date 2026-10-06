@@ -20,7 +20,42 @@ import (
 	"github.com/strongo/aichat/ai/decision"
 )
 
-var latencyOf = regexp.MustCompile(`"latency":\d+,`)
+var latencyOf = regexp.MustCompile(`"latency(?:Ms)?":\d+`)
+
+// normalizeMeasuredLatency keeps the field names and every semantic response
+// value intact while removing the two wall-clock measurements from golden
+// transcript comparisons.
+func normalizeMeasuredLatency(body string) string {
+	return latencyOf.ReplaceAllStringFunc(body, func(field string) string {
+		name, _, _ := strings.Cut(field, ":")
+		return name + ":0"
+	})
+}
+
+func TestSneatTranscriptNormalizesMeasuredTimingsOnly(t *testing.T) {
+	normalize := normalizeMeasuredLatency
+	input := `{"trace":{"attempts":[{"latency":17,"latencyMs":11,"confidence":0.9,"outcome":"decided"},{"latency":31,"latencyMs":23}]},"usage":{"inputTokens":50},"counter":4}`
+	want := `{"trace":{"attempts":[{"latency":0,"latencyMs":0,"confidence":0.9,"outcome":"decided"},{"latency":0,"latencyMs":0}]},"usage":{"inputTokens":50},"counter":4}`
+	if got := normalize(input); got != want {
+		t.Fatalf("measured timing normalization changed the transcript incorrectly:\ngot  %s\nwant %s", got, want)
+	}
+	otherTiming := strings.NewReplacer(`"latency":17`, `"latency":101`, `"latencyMs":11`, `"latencyMs":67`,
+		`"latency":31`, `"latency":203`, `"latencyMs":23`, `"latencyMs":89`).Replace(input)
+	if got := normalize(otherTiming); got != want {
+		t.Fatalf("same transcript with different measured timings differs:\ngot  %s\nwant %s", got, want)
+	}
+	for _, semantic := range [][2]string{
+		{`"confidence":0.9`, `"confidence":0.8`},
+		{`"outcome":"decided"`, `"outcome":"refused"`},
+		{`"inputTokens":50`, `"inputTokens":51`},
+		{`"counter":4`, `"counter":5`},
+	} {
+		changed := strings.Replace(input, semantic[0], semantic[1], 1)
+		if normalize(changed) == want {
+			t.Fatalf("semantic change %s disappeared from the transcript", semantic[0])
+		}
+	}
+}
 
 // recordingUsage records every call the handler makes to the token allowance
 // store, in order, so a test can pin counter writes exactly.
@@ -84,9 +119,9 @@ func sneatTranscripts(t *testing.T, tweak func(*Config)) []string {
 		}
 		rr := httptest.NewRecorder()
 		h(rr, httptest.NewRequest(method, path, reader))
-		// The trace carries each attempt's measured latency; it is the one
-		// figure that differs from run to run.
-		return fmt.Sprintf("%d %s", rr.Code, latencyOf.ReplaceAllString(rr.Body.String(), `"latency":0,`))
+		// The trace carries each attempt's measured latency in two fields;
+		// those measurements differ from run to run.
+		return fmt.Sprintf("%d %s", rr.Code, normalizeMeasuredLatency(rr.Body.String()))
 	}
 	transcript := func(name, answer string, usage *recordingUsage) string {
 		return fmt.Sprintf("%s\n%s\ncounter: %s", name, strings.TrimSpace(answer), strings.Join(usage.calls, "; "))
