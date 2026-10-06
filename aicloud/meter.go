@@ -123,10 +123,12 @@ type Meter struct {
 	// Store counts questions. See facade4aicloud.QuestionStore.
 	Store QuestionStore
 	// RequireMoney makes money admission a hard prerequisite even while question
-	// counts only observe. A missing MoneyGuard refuses; this inert seam is not
-	// enabled by any production host in this slice.
+	// counts only observe. A missing guard for the resolved payer refuses; this
+	// inert seam is not enabled by any production host in this slice.
 	RequireMoney bool
 	MoneyGuard   MoneyGuard
+	// FreeMoneyGuard is selected only for a server-resolved Free payer.
+	FreeMoneyGuard FreeMoneyGuard
 	// CountKey is the key of an account's count document for a period (see PeriodID).
 	// The host supplies it, because where an account's records live is the host's
 	// decision, not this package's.
@@ -390,13 +392,14 @@ type AdmitRequest struct {
 	// AccountID, CountKey, PeriodID and ResetsAt say where the call is counted.
 	AccountID string
 	CountKey  *record.Key
-	// MoneyCounterKeys retain the admission's exact money-counter paths. When
-	// RequireMoney is true, the sole path is reserved in the admission transaction.
+	// MoneyCounterKeys retain exact paths: one paid counter or ordered Free
+	// personal and global counters, reserved in the admission transaction.
 	MoneyCounterKeys []*record.Key
 	// RequireMoney is set only by a host that has armed a money guard for this
-	// product. A missing or unproven PaidMoney request then fails closed.
+	// product. A missing or unproven PaidMoney or FreeMoney request fails closed.
 	RequireMoney bool
 	PaidMoney    *PaidMoneyRequest
+	FreeMoney    *FreeMoneyRequest
 	// CountKeyForPeriod is retained for host compatibility; a positive difference is
 	// charged only to CountKey for this call's admission period.
 	CountKeyForPeriod func(periodID string) *record.Key
@@ -491,6 +494,38 @@ type PaidMoneySettlement struct {
 	FinalCostMicroEUR int64
 }
 
+// FreeMoneyRequest pins one proven call liability and private, same-database
+// references. A host must verify these identities; this package chooses no
+// production keys or provider pricing.
+type FreeMoneyRequest struct {
+	Product, UserID, AccountID, PeriodID            string
+	ModelID, BoundID                                string
+	SettingsKey, PersonCounterKey, GlobalCounterKey *record.Key
+	MaxMicroEUR                                     int64
+	Proven                                          bool
+}
+
+type FreeMoneyGuard interface {
+	PrepareFreeAdmission(context.Context, MoneyGuardInput) (*FreeMoneyRequest, error)
+}
+
+type FreeMoneyGuardFunc func(context.Context, MoneyGuardInput) (*FreeMoneyRequest, error)
+
+func (f FreeMoneyGuardFunc) PrepareFreeAdmission(ctx context.Context, input MoneyGuardInput) (*FreeMoneyRequest, error) {
+	return f(ctx, input)
+}
+
+// FreeMoneySettlement carries trustworthy final billing for one original call.
+// An unknown final amount retains both full reservations.
+type FreeMoneySettlement struct {
+	CallID            string
+	FinalKnown        bool
+	FinalCostMicroEUR int64
+}
+
+var ErrFreeMoneyUnresolved = errors.New("aicloud: free money admission or settlement unresolved")
+var ErrFreeMoneyBreached = errors.New("aicloud: free call exceeded its proven maximum")
+
 // GiveBackRequest gives a counted question back after its only call failed.
 type GiveBackRequest struct {
 	// CallID locates the immutable admission record and its exact counters.
@@ -522,8 +557,8 @@ type QuestionStore interface {
 	ContextChanged(ctx context.Context, req AdmitRequest) (bool, error)
 	// Admit admits one model call, in one transaction: if the call is the first of its
 	// question it counts the question against the account and the person's day, unless a
-	// limit refuses it, and records the month of the person's first admitted question if
-	// none is recorded (when enforcing); a later heavier call also raises the count. A transaction
+	// limit refuses it, and records the person's first month if none is recorded
+	// when enforcing or requiring hard money; a later heavier call raises the count. A transaction
 	// that lost its race and its retries returns ErrContended. A call is never admitted
 	// without being recorded.
 	Admit(ctx context.Context, req AdmitRequest) (AdmitResult, error)
@@ -532,8 +567,8 @@ type QuestionStore interface {
 	GiveBack(ctx context.Context, req GiveBackRequest) error
 	// Count reads an account's count for a period. A count never written is zero.
 	Count(ctx context.Context, key *record.Key) (QuestionCount, error)
-	// FirstPeriod reads the month (PeriodID) of a person's first admitted question under
-	// enforcing, or "" if none is recorded yet.
+	// FirstPeriod reads the month (PeriodID) of a person's first admitted
+	// question under enforcement or hard money, or "" if none is recorded yet.
 	FirstPeriod(ctx context.Context, product, userID string) (string, error)
 }
 

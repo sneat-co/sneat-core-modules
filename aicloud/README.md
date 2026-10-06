@@ -162,7 +162,7 @@ records, all written by the server only:
 | the question | top-level `aiCloudQuestions`, one per user and UUID key or product, user and legacy digest | the account and product bound to the current generation, calls admitted, whether it was given back, times; never a text |
 | the admitted call | top-level `aiCloudQuestionCalls`, one per stable call ID | immutable generation, UTC admission period, exact count/day and reserved money counter paths, admission intent (call kind, weight and applicable bounds), and release state; an altered replay of a call ID is refused |
 | the person's day | top-level `aiCloudQuestionDays`, one per product, user and day | questions started that day |
-| the person's first month | top-level `aiCloudQuestionPeople`, one per product and user | the month of the first question admitted under enforcing, written once with that question |
+| the person's first month | top-level `aiCloudQuestionPeople`, one per product and user | the month of the first question admitted under enforcing or a required money guard, written once with that question |
 
 The first call of a question runs one transaction that reads the question, the count, the day
 and the person's first month, then writes the first three and the fourth when it is not there
@@ -177,7 +177,13 @@ A damaged record
 (`Config.Validate`): the records are named `<product>_<user>_...`, and one product's name could
 run into another's.
 
-Not here: the cost of a question and a money guard, and the free budget.
+The Free money store can reserve a proven maximum against both a person's
+configured monthly budget and a global monthly budget in the admission
+transaction. Settlement uses the admitted call's immutable counter references;
+an unknown final cost retains liability, and a proven cost above the maximum
+books the full cost and freezes both counters. The host still must supply
+authoritative pricing, private keys, and production configuration before this
+path can be armed. The cost of a question is not calculated here.
 
 The client contract fixtures in `testdata/contract/` are copied from
 `datatug/backend` main at `18e4c0351316976c2ac57445db2a684105df9648`.

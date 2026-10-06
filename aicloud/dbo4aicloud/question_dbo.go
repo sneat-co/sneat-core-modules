@@ -114,6 +114,16 @@ type CallPaidMoney struct {
 	State           string           `json:"state" firestore:"state"` // reserved, settled, breached
 }
 
+type CallFreeMoney struct {
+	Settings         []CounterSegment `json:"settings" firestore:"settings"`
+	SettingsRevision int64            `json:"settingsRevision" firestore:"settingsRevision"`
+	ModelID          string           `json:"modelId" firestore:"modelId"`
+	BoundID          string           `json:"boundId" firestore:"boundId"`
+	MaxMicroEUR      int64            `json:"maxMicroEUR" firestore:"maxMicroEUR"`
+	SettledMicroEUR  int64            `json:"settledMicroEUR,omitempty" firestore:"settledMicroEUR,omitempty"`
+	State            string           `json:"state" firestore:"state"`
+}
+
 // QuestionCallDbo retains admission state after its question key starts a new
 // generation. MoneyCounters identify the counter reserved at admission; settlement
 // uses those recorded paths and the recorded period, never the wall clock.
@@ -132,6 +142,7 @@ type QuestionCallDbo struct {
 	DayCounter        []CounterSegment   `json:"dayCounter" firestore:"dayCounter"`
 	MoneyCounters     [][]CounterSegment `json:"moneyCounters,omitempty" firestore:"moneyCounters,omitempty"`
 	PaidMoney         *CallPaidMoney     `json:"paidMoney,omitempty" firestore:"paidMoney,omitempty"`
+	FreeMoney         *CallFreeMoney     `json:"freeMoney,omitempty" firestore:"freeMoney,omitempty"`
 	Intent            AdmissionIntent    `json:"intent" firestore:"intent"`
 	WeightAdded       int64              `json:"weightAdded" firestore:"weightAdded"`
 	QuestionAdded     bool               `json:"questionAdded" firestore:"questionAdded"`
@@ -157,6 +168,22 @@ func (v *QuestionCallDbo) Validate() error {
 			}
 		}
 	}
+	if v.PaidMoney != nil && v.FreeMoney != nil {
+		return validation.NewErrBadRecordFieldValue("money", "multiple money intents")
+	}
+	if v.FreeMoney != nil {
+		m := v.FreeMoney
+		if !v.Intent.MoneyRequired || len(v.MoneyCounters) != 2 || len(m.Settings) == 0 ||
+			m.SettingsRevision < 1 || m.ModelID == "" || m.BoundID == "" || m.MaxMicroEUR <= 0 ||
+			m.SettledMicroEUR < 0 || (m.State != "reserved" && m.State != "settled" && m.State != "breached") {
+			return validation.NewErrBadRecordFieldValue("freeMoney", "invalid call money state")
+		}
+		for _, part := range m.Settings {
+			if part.Collection == "" || part.ID == "" {
+				return validation.NewErrBadRecordFieldValue("freeMoney", "invalid settings reference")
+			}
+		}
+	}
 	if v.PaidMoney != nil {
 		m := v.PaidMoney
 		if !v.Intent.MoneyRequired || len(v.MoneyCounters) != 1 || len(m.Fence) == 0 ||
@@ -169,7 +196,7 @@ func (v *QuestionCallDbo) Validate() error {
 				return validation.NewErrBadRecordFieldValue("paidMoney", "invalid fence reference")
 			}
 		}
-	} else if v.Intent.MoneyRequired {
+	} else if v.Intent.MoneyRequired && v.FreeMoney == nil {
 		return validation.NewErrBadRecordFieldValue("paidMoney", "required reservation missing")
 	}
 	return nil
