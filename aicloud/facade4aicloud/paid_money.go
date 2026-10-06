@@ -130,7 +130,7 @@ func (s *QuestionStore) SettlePaidMoney(ctx context.Context, req aicloud.PaidMon
 			}
 			return errors.New("aicloud: conflicting paid settlement")
 		}
-		monthRec := record.NewRecordWithData(keyFromPath(call.MoneyCounters[0]), &dbo4aicloud.PaidMoneyMonthDbo{})
+		monthRec := record.NewRecordWithData(keyFromPath(call.MoneyCounters[0].Segments), &dbo4aicloud.PaidMoneyMonthDbo{})
 		month := monthRec.Data().(*dbo4aicloud.PaidMoneyMonthDbo)
 		found, err = load(ctx, tx, monthRec, month)
 		if err != nil {

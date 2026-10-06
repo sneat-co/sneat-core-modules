@@ -62,12 +62,12 @@ func TestQuestionCallDbo_ValidateAdmissionReference(t *testing.T) {
 		t.Fatal("call without stable ID accepted")
 	}
 	badPath := base
-	badPath.MoneyCounters = [][]CounterSegment{{{Collection: "money", ID: ""}}}
+	badPath.MoneyCounters = []CounterPath{{Segments: []CounterSegment{{Collection: "money", ID: ""}}}}
 	if err := badPath.Validate(); err == nil {
 		t.Fatal("invalid money counter reference accepted")
 	}
 	emptyPath := base
-	emptyPath.MoneyCounters = [][]CounterSegment{{}}
+	emptyPath.MoneyCounters = []CounterPath{{}}
 	if err := emptyPath.Validate(); err == nil {
 		t.Fatal("empty money counter reference accepted")
 	}
@@ -80,7 +80,7 @@ func TestQuestionCallDbo_RejectsCorruptPreparedIdentityButReadsOldRecord(t *test
 		AdmissionPeriodID: "2026-10", AdmittedAt: time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC),
 		CountCounter:  []CounterSegment{{Collection: "count", ID: "a"}},
 		DayCounter:    []CounterSegment{{Collection: "day", ID: "u"}},
-		MoneyCounters: [][]CounterSegment{{{Collection: "money", ID: "a"}}},
+		MoneyCounters: []CounterPath{{Segments: []CounterSegment{{Collection: "money", ID: "a"}}}},
 		PaidMoney: &CallPaidMoney{Fence: []CounterSegment{{Collection: "fence", ID: "a"}},
 			Mode: "fake", ModelID: "model", BoundID: "bound", BasisRevision: 1, MaxMicroEUR: 1, State: "reserved"},
 		Intent: AdmissionIntent{Kind: "chat", Weight: 1, MoneyRequired: true,

@@ -40,13 +40,13 @@ func sameAdmissionIntent(call *dbo4aicloud.QuestionCallDbo, req aicloud.AdmitReq
 		Collection: dbo4aicloud.QuestionDayCollection,
 		ID:         dbo4aicloud.DocID(req.Product, req.UserID, dayKey(req.Now)),
 	}}
-	var moneyPaths [][]dbo4aicloud.CounterSegment
+	var moneyPaths []dbo4aicloud.CounterPath
 	for _, key := range req.MoneyCounterKeys {
 		path, err := counterPath(key)
 		if err != nil {
 			return false, err
 		}
-		moneyPaths = append(moneyPaths, path)
+		moneyPaths = append(moneyPaths, dbo4aicloud.CounterPath{Segments: path})
 	}
 	paidSame, err := samePaidIntent(call, req)
 	if err != nil {
@@ -114,7 +114,7 @@ func admissionCall(req aicloud.AdmitRequest, q record.Record, generation int, co
 		if err != nil {
 			return nil, err
 		}
-		call.MoneyCounters = append(call.MoneyCounters, path)
+		call.MoneyCounters = append(call.MoneyCounters, dbo4aicloud.CounterPath{Segments: path})
 	}
 	if req.RequireMoney {
 		if req.FreeMoney != nil {

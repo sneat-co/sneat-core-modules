@@ -207,7 +207,7 @@ func (s *QuestionStore) SettleFreeMoney(ctx context.Context, req aicloud.FreeMon
 		counters := [2]*dbo4aicloud.FreeMoneyMonthDbo{}
 		records := [2]record.Record{}
 		for i, scope := range []string{"person", "global"} {
-			records[i] = record.NewRecordWithData(keyFromPath(call.MoneyCounters[i]), &dbo4aicloud.FreeMoneyMonthDbo{})
+			records[i] = record.NewRecordWithData(keyFromPath(call.MoneyCounters[i].Segments), &dbo4aicloud.FreeMoneyMonthDbo{})
 			counters[i] = records[i].Data().(*dbo4aicloud.FreeMoneyMonthDbo)
 			found, err = load(ctx, tx, records[i], counters[i])
 			if err != nil || !found {

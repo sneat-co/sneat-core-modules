@@ -331,7 +331,7 @@ func TestQuestionStore_UUIDBindingAndGenerationReuse(t *testing.T) {
 	if got := f.admit(otherUser); !got.Admitted || !got.Counted {
 		t.Fatalf("another user must have an independent key: %+v", got)
 	}
-	changed.Now = first.Now.Add(first.Window + time.Nanosecond)
+	changed.Now = first.Now.Add(first.Window + time.Microsecond)
 	if got := f.admit(changed); !got.Admitted || !got.Counted || got.Generation != 2 || got.GenerationID == firstResult.GenerationID {
 		t.Fatalf("bounded generation did not rebind after expiry: %+v", got)
 	}
@@ -387,7 +387,7 @@ func TestQuestionStore_callIDIsIdempotentAndCannotCrossIdentity(t *testing.T) {
 	if c, _ := f.count("a1", r.PeriodID); c.Used != 1 || c.Questions != 1 {
 		t.Fatalf("replay counted twice: %+v", c)
 	}
-	if call, found := f.call(r.CallID); !found || len(call.MoneyCounters) != 1 || call.MoneyCounters[0][1].ID != r.PeriodID {
+	if call, found := f.call(r.CallID); !found || len(call.MoneyCounters) != 1 || call.MoneyCounters[0].Segments[1].ID != r.PeriodID {
 		t.Fatalf("money reference = %+v", call)
 	}
 	other := r
@@ -809,12 +809,33 @@ func TestQuestionStore_aKeyStandsForAShortTime(t *testing.T) {
 	if res := f.admit(r); res.Counted {
 		t.Fatalf("at the end of the window: %+v", res)
 	}
-	r.Now = qNow.Add(10*time.Minute + time.Nanosecond)
+	r.Now = qNow.Add(10*time.Minute + time.Microsecond)
 	if res := f.admit(r); !res.Counted || res.Generation != 2 {
 		t.Fatalf("after the window: %+v", res)
 	}
 	if q, _ := f.question("u1", "k1"); !q.FirstAt.Equal(r.Now) {
 		t.Errorf("the new question starts now: %+v", q)
+	}
+}
+
+func TestQuestionStore_admissionTimeMatchesFirestorePrecision(t *testing.T) {
+	f := newFixture(t)
+	r := admitReq("u1", "k1")
+	r.CallID = "stable-call"
+	r.Now = qNow.Add(123456789 * time.Nanosecond)
+	if res := f.admit(r); !res.Admitted || res.Replayed {
+		t.Fatalf("first admission: %+v", res)
+	}
+	call, found := f.call(r.CallID)
+	if !found || !call.AdmittedAt.Equal(qNow.Add(123456*time.Microsecond)) {
+		t.Fatalf("stored admission instant: %+v", call)
+	}
+	if res := f.admit(r); !res.Replayed {
+		t.Fatalf("same request was not replayed: %+v", res)
+	}
+	r.Now = r.Now.Add(time.Microsecond)
+	if _, err := f.s.Admit(f.ctx, r); err == nil {
+		t.Fatal("changed admitted microsecond was replayed")
 	}
 }
 
