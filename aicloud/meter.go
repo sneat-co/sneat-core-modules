@@ -122,6 +122,11 @@ type Meter struct {
 	Resolver PayerResolver
 	// Store counts questions. See facade4aicloud.QuestionStore.
 	Store QuestionStore
+	// RequireMoney makes money admission a hard prerequisite even while question
+	// counts only observe. A missing MoneyGuard refuses; this inert seam is not
+	// enabled by any production host in this slice.
+	RequireMoney bool
+	MoneyGuard   MoneyGuard
 	// CountKey is the key of an account's count document for a period (see PeriodID).
 	// The host supplies it, because where an account's records live is the host's
 	// decision, not this package's.
@@ -385,9 +390,13 @@ type AdmitRequest struct {
 	// AccountID, CountKey, PeriodID and ResetsAt say where the call is counted.
 	AccountID string
 	CountKey  *record.Key
-	// MoneyCounterKeys are reserved admission reference slots for the later money
-	// guard. This meter persists their exact paths but does not reserve money.
+	// MoneyCounterKeys retain the admission's exact money-counter paths. When
+	// RequireMoney is true, the sole path is reserved in the admission transaction.
 	MoneyCounterKeys []*record.Key
+	// RequireMoney is set only by a host that has armed a money guard for this
+	// product. A missing or unproven PaidMoney request then fails closed.
+	RequireMoney bool
+	PaidMoney    *PaidMoneyRequest
 	// CountKeyForPeriod is retained for host compatibility; a positive difference is
 	// charged only to CountKey for this call's admission period.
 	CountKeyForPeriod func(periodID string) *record.Key
@@ -416,6 +425,12 @@ type AdmitRequest struct {
 // AdmitResult is what became of an AdmitRequest.
 type AdmitResult struct {
 	Admitted bool
+	// MoneyReserved confirms that the required maximum liability committed in
+	// the same transaction as this call. The handler refuses without it.
+	MoneyReserved bool
+	// Replayed distinguishes a call-ID retry from a new invocation lease. The
+	// caller must not invoke an upstream model for a replayed reservation.
+	Replayed bool
 	// Refusal is ReasonMonthly, ReasonDaily or ReasonQuestionContextChanged.
 	Refusal string
 	// CallID and GenerationID identify the immutable admission record used by later
@@ -435,6 +450,45 @@ type AdmitResult struct {
 	Used      int64
 	Limit     int64
 	DayUsed   int64
+}
+
+// PaidMoneyRequest is a fake-injected, pinned maximum cost for one call. The
+// first PL-06b slice chooses no production keys or FX facts. A future trusted
+// host adapter must prove Proven and supply keys in the same database as the
+// QuestionStore transaction. CounterKey must be the sole MoneyCounterKeys key.
+type PaidMoneyRequest struct {
+	Mode, ModelID, BoundID string
+	FenceKey, CounterKey   *record.Key
+	BasisRevision          int64
+	MaxMicroEUR            int64
+	Proven                 bool
+}
+
+// MoneyGuard prepares a trusted, pinned maximum and private counter keys for
+// one resolved payer/model/UTC month. The host must prove its facts; this slice
+// supplies only fakes and does not select a provider or production key path.
+type MoneyGuard interface {
+	PrepareAdmission(ctx context.Context, input MoneyGuardInput) (*PaidMoneyRequest, error)
+}
+
+type MoneyGuardInput struct {
+	Product, UserID, AccountID, PeriodID, ModelID string
+	Kind                                          CallKind
+	Now                                           time.Time
+}
+
+type MoneyGuardFunc func(context.Context, MoneyGuardInput) (*PaidMoneyRequest, error)
+
+func (f MoneyGuardFunc) PrepareAdmission(ctx context.Context, input MoneyGuardInput) (*PaidMoneyRequest, error) {
+	return f(ctx, input)
+}
+
+// PaidMoneySettlement is a trusted final billing fact for an admitted call.
+// When FinalKnown is false, the full reservation stays outstanding.
+type PaidMoneySettlement struct {
+	CallID            string
+	FinalKnown        bool
+	FinalCostMicroEUR int64
 }
 
 // GiveBackRequest gives a counted question back after its only call failed.

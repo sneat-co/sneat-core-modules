@@ -96,12 +96,27 @@ type AdmissionIntent struct {
 	MaxDecisionCalls int       `json:"maxDecisionCalls" firestore:"maxDecisionCalls"`
 	WindowNanos      int64     `json:"windowNanos" firestore:"windowNanos"`
 	Enforce          bool      `json:"enforce" firestore:"enforce"`
+	MoneyRequired    bool      `json:"moneyRequired,omitempty" firestore:"moneyRequired,omitempty"`
 	ResetsAt         time.Time `json:"resetsAt" firestore:"resetsAt"`
 }
 
+// CallPaidMoney is kept on the same stable call record as its question/count
+// references. It is not a second call ledger. An unknown final bill remains
+// reserved; settlement changes State exactly once.
+type CallPaidMoney struct {
+	Fence           []CounterSegment `json:"fence" firestore:"fence"`
+	Mode            string           `json:"mode" firestore:"mode"`
+	ModelID         string           `json:"modelId" firestore:"modelId"`
+	BoundID         string           `json:"boundId" firestore:"boundId"`
+	BasisRevision   int64            `json:"basisRevision" firestore:"basisRevision"`
+	MaxMicroEUR     int64            `json:"maxMicroEUR" firestore:"maxMicroEUR"`
+	SettledMicroEUR int64            `json:"settledMicroEUR,omitempty" firestore:"settledMicroEUR,omitempty"`
+	State           string           `json:"state" firestore:"state"` // reserved, settled, breached
+}
+
 // QuestionCallDbo retains admission state after its question key starts a new
-// generation. A future money guard can fill MoneyCounters at admission; settlement
-// must use these recorded paths and the recorded period, never the wall clock.
+// generation. MoneyCounters identify the counter reserved at admission; settlement
+// uses those recorded paths and the recorded period, never the wall clock.
 type QuestionCallDbo struct {
 	V                 int                `json:"v" firestore:"v"`
 	CallID            string             `json:"callId" firestore:"callId"`
@@ -116,6 +131,7 @@ type QuestionCallDbo struct {
 	CountCounter      []CounterSegment   `json:"countCounter" firestore:"countCounter"`
 	DayCounter        []CounterSegment   `json:"dayCounter" firestore:"dayCounter"`
 	MoneyCounters     [][]CounterSegment `json:"moneyCounters,omitempty" firestore:"moneyCounters,omitempty"`
+	PaidMoney         *CallPaidMoney     `json:"paidMoney,omitempty" firestore:"paidMoney,omitempty"`
 	Intent            AdmissionIntent    `json:"intent" firestore:"intent"`
 	WeightAdded       int64              `json:"weightAdded" firestore:"weightAdded"`
 	QuestionAdded     bool               `json:"questionAdded" firestore:"questionAdded"`
@@ -140,6 +156,21 @@ func (v *QuestionCallDbo) Validate() error {
 				return validation.NewErrBadRecordFieldValue("questionCall", "invalid counter reference")
 			}
 		}
+	}
+	if v.PaidMoney != nil {
+		m := v.PaidMoney
+		if !v.Intent.MoneyRequired || len(v.MoneyCounters) != 1 || len(m.Fence) == 0 ||
+			m.Mode == "" || m.ModelID == "" || m.BoundID == "" || m.BasisRevision < 1 || m.MaxMicroEUR <= 0 ||
+			m.SettledMicroEUR < 0 || (m.State != "reserved" && m.State != "settled" && m.State != "breached") {
+			return validation.NewErrBadRecordFieldValue("paidMoney", "invalid call money state")
+		}
+		for _, part := range m.Fence {
+			if part.Collection == "" || part.ID == "" {
+				return validation.NewErrBadRecordFieldValue("paidMoney", "invalid fence reference")
+			}
+		}
+	} else if v.Intent.MoneyRequired {
+		return validation.NewErrBadRecordFieldValue("paidMoney", "required reservation missing")
 	}
 	return nil
 }

@@ -18,6 +18,7 @@ func admissionIntent(req aicloud.AdmitRequest) dbo4aicloud.AdmissionIntent {
 		DailyLimit: req.DailyLimit, MaxChatCalls: req.MaxChatCalls,
 		MaxDecisionCalls: req.MaxDecisionCalls, WindowNanos: int64(req.Window),
 		Enforce: req.Enforce, ResetsAt: req.ResetsAt.UTC(),
+		MoneyRequired: req.RequireMoney,
 	}
 	if req.Free != nil {
 		intent.Free, intent.FreeFirstMonth, intent.FreeLaterMonths = true, req.Free.FirstMonth, req.Free.LaterMonths
@@ -46,7 +47,11 @@ func sameAdmissionIntent(call *dbo4aicloud.QuestionCallDbo, req aicloud.AdmitReq
 		}
 		moneyPaths = append(moneyPaths, path)
 	}
-	return call.Intent == admissionIntent(req) && call.AdmittedAt.Equal(req.Now.UTC()) &&
+	paidSame, err := samePaidIntent(call, req)
+	if err != nil {
+		return false, err
+	}
+	return paidSame && call.Intent == admissionIntent(req) && call.AdmittedAt.Equal(req.Now.UTC()) &&
 		reflect.DeepEqual(call.CountCounter, countPath) && reflect.DeepEqual(call.DayCounter, dayPath) &&
 		reflect.DeepEqual(call.MoneyCounters, moneyPaths), nil
 }
@@ -105,6 +110,20 @@ func admissionCall(req aicloud.AdmitRequest, q record.Record, generation int, co
 			return nil, err
 		}
 		call.MoneyCounters = append(call.MoneyCounters, path)
+	}
+	if req.RequireMoney {
+		if req.PaidMoney == nil {
+			return nil, aicloud.ErrPaidBasisUnresolved
+		}
+		fence, err := counterPath(req.PaidMoney.FenceKey)
+		if err != nil {
+			return nil, err
+		}
+		call.PaidMoney = &dbo4aicloud.CallPaidMoney{
+			Fence: fence, Mode: req.PaidMoney.Mode, ModelID: req.PaidMoney.ModelID,
+			BoundID: req.PaidMoney.BoundID, BasisRevision: req.PaidMoney.BasisRevision,
+			MaxMicroEUR: req.PaidMoney.MaxMicroEUR, State: "reserved",
+		}
 	}
 	return call, call.Validate()
 }

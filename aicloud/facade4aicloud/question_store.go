@@ -89,6 +89,9 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 	if req.PeriodID != aicloud.PeriodID(req.Now) || !req.ResetsAt.Equal(aicloud.PeriodResetsAt(req.Now)) {
 		return aicloud.AdmitResult{}, errors.New("aicloud: admission period does not match UTC call time")
 	}
+	if err := validatePaidRequest(req); err != nil {
+		return aicloud.AdmitResult{}, paidRefusalError(err)
+	}
 	if req.CallID == "" {
 		req.CallID = uuid.NewString()
 	}
@@ -122,7 +125,7 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 			if !foundQ || qd.Generation != oldCall.Generation || oldCall.GenerationID != fmt.Sprintf("%s:%d", oldCall.QuestionID, qd.Generation) {
 				return errors.New("aicloud: call ID belongs to an earlier question generation")
 			}
-			res = aicloud.AdmitResult{Admitted: true, CallID: oldCall.CallID, GenerationID: oldCall.GenerationID, Generation: oldCall.Generation, AdmissionPeriodID: oldCall.AdmissionPeriodID, Counted: oldCall.QuestionAdded}
+			res = aicloud.AdmitResult{Admitted: true, Replayed: true, CallID: oldCall.CallID, GenerationID: oldCall.GenerationID, Generation: oldCall.Generation, AdmissionPeriodID: oldCall.AdmissionPeriodID, Counted: oldCall.QuestionAdded}
 			return nil
 		}
 		q := newQuestionRecord(req.Product, req.UserID, req.Key)
@@ -131,21 +134,31 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 		if err != nil {
 			return err
 		}
+		if !startsNewQuestion(qd, foundQ, req) && !qd.GivenBack && (qd.AccountID != req.AccountID || qd.Product != req.Product) {
+			res.Refusal = aicloud.ReasonQuestionContextChanged
+			return nil
+		}
+		paid, err := loadPaidAdmission(ctx, tx, req)
+		if err != nil {
+			return paidRefusalError(err)
+		}
 
 		if !startsNewQuestion(qd, foundQ, req) && !qd.GivenBack {
-			if qd.AccountID != req.AccountID || qd.Product != req.Product {
-				res.Refusal = aicloud.ReasonQuestionContextChanged
-				return nil
-			}
 			if req.Weight <= qd.Weight {
+				if !paidRoom(req, paid, &res) {
+					return nil
+				}
 				if err := s.markFirstCallHasLater(ctx, tx, qd); err != nil {
 					return err
 				}
 				addCall(qd, req)
 				res = aicloud.AdmitResult{Admitted: true, Generation: qd.Generation}
-				return s.writeAdmission(ctx, tx, q, req, &res, 0, false)
+				if err := s.writeAdmission(ctx, tx, q, req, &res, 0, false); err != nil {
+					return err
+				}
+				return reservePaidMoney(ctx, tx, req, paid)
 			}
-			return s.increaseQuestionWeight(ctx, tx, q, qd, req, &res)
+			return s.increaseQuestionWeight(ctx, tx, q, qd, req, paid, &res)
 		}
 
 		// All reads before all writes: the count and the day are read now, then the
@@ -171,6 +184,9 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 		if res, firstQuestion = countQuestion(qd, foundQ, cd, dd, pd, foundP, req); !res.Admitted {
 			return nil // refused: nothing is written
 		}
+		if !paidRoom(req, paid, &res) {
+			return nil
+		}
 		qd.FirstCallID = req.CallID
 		call, err := admissionCall(req, q, qd.Generation, req.CountKey, d.Key(), req.Weight, true)
 		if err != nil {
@@ -190,10 +206,13 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 				return err
 			}
 		}
-		return nil
+		return reservePaidMoney(ctx, tx, req, paid)
 	})
 	if err != nil {
 		return aicloud.AdmitResult{}, s.classify(err)
+	}
+	if req.RequireMoney && res.Admitted {
+		res.MoneyReserved = true // the transaction committed the call and counter together
 	}
 	if res.Admitted && !res.UsedKnown {
 		// A later call or an idempotent replay did not read the count, and its answer
@@ -208,7 +227,7 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 // increaseQuestionWeight charges only the difference between a question's old weight
 // and a heavier model's weight. The difference belongs to this call's UTC
 // admission month. A refusal leaves both the question and count untouched.
-func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.ReadwriteTransaction, q record.Record, qd *dbo4aicloud.QuestionDbo, req aicloud.AdmitRequest, res *aicloud.AdmitResult) error {
+func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.ReadwriteTransaction, q record.Record, qd *dbo4aicloud.QuestionDbo, req aicloud.AdmitRequest, paid *paidAdmission, res *aicloud.AdmitResult) error {
 	c := record.NewRecordWithData(req.CountKey, &dbo4aicloud.QuestionCountDbo{})
 	cd := c.Data().(*dbo4aicloud.QuestionCountDbo)
 	found, err := load(ctx, tx, c, cd)
@@ -231,6 +250,9 @@ func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.Readw
 	*res = aicloud.AdmitResult{Generation: qd.Generation, UsedKnown: true, Used: cd.Used, Limit: limit, Capped: cd.Capped}
 	if req.Enforce && (cd.Capped || limit <= 0 || cd.Used > limit-delta) {
 		res.Refusal = aicloud.ReasonMonthly
+		return nil
+	}
+	if !paidRoom(req, paid, res) {
 		return nil
 	}
 	if err = s.markFirstCallHasLater(ctx, tx, qd); err != nil {
@@ -258,6 +280,9 @@ func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.Readw
 		return err
 	}
 	if err = s.writeAdmission(ctx, tx, q, req, res, delta, false); err != nil {
+		return err
+	}
+	if err = reservePaidMoney(ctx, tx, req, paid); err != nil {
 		return err
 	}
 	res.Admitted, res.Used = true, cd.Used
