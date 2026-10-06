@@ -259,6 +259,9 @@ func (v *UserDbo) validateSpaces() error {
 			if !slices.Contains(v.SpaceIDs, spaceID) {
 				return validation.NewErrBadRecordFieldValue("spaceIDs", "missing space ContactID: "+string(spaceID))
 			}
+			if space == nil {
+				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces[%s]", spaceID), "brief is nil")
+			}
 			if err := space.Validate(); err != nil {
 				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces[%s]{title=%s}", spaceID, space.Title), err.Error())
 			}

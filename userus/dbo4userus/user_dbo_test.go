@@ -304,3 +304,13 @@ func TestUserDbo_validateSpaces(t *testing.T) {
 		})
 	}
 }
+
+func TestUserDbo_ValidateNilSpaceBriefReturnsError(t *testing.T) {
+	u := createTestUserDbo()
+	u.Spaces = map[string]*UserSpaceBrief{"personal1": nil}
+	u.SpaceIDs = []string{"personal1"}
+	err := u.Validate()
+	if err == nil || !strings.Contains(err.Error(), "spaces[personal1]") {
+		t.Fatalf("Validate() error = %v, want nil-brief validation error", err)
+	}
+}
