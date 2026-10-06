@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,8 +16,41 @@ import (
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/sneat-co/sneat-core-modules/aicloud/dbo4aicloud"
 	"github.com/strongo/aichat/ai"
+	"github.com/strongo/aichat/ai/anthropic"
 	"github.com/strongo/aichat/ai/openaicompat"
 )
+
+const anthropicTestModel = "claude-haiku-4-5-20251001"
+const anthropicTestSSE = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3}}}\n\n" +
+	"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n" +
+	"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2}}\n\n" +
+	"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+func testAnthropicPreparedRouter(t *testing.T, send preparedHTTP) *aicloud.Router {
+	t.Helper()
+	provider := anthropic.New(anthropic.Config{BaseURL: "https://example.invalid/v1", APIKey: "fake",
+		Guarded: &anthropic.GuardedPolicy{MaxOutputTokens: 300, MaxOutboundAttempts: 1,
+			TextModels: map[string]bool{anthropicTestModel: true}},
+		HTTPClient: &http.Client{Transport: send}})
+	router, err := aicloud.NewTableRouter(aicloud.TableConfig{
+		Providers:    map[string]ai.LLMProvider{"anthropic": provider},
+		Models:       []aicloud.ModelSpec{{ID: anthropicTestModel, Provider: "anthropic", Class: aicloud.ClassFast}},
+		DefaultModel: anthropicTestModel,
+		Products:     map[string]aicloud.ProductPolicy{"datatug": {MaxOutputTokens: 150, MaxInputTokens: 1000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return router
+}
+
+func useAnthropicMeterModel(r *meterRig) {
+	r.meter.Models = map[string]aicloud.ModelWeight{anthropicTestModel: {Class: "fast", Weight: 1}}
+	r.meter.DefaultModel = anthropicTestModel
+	payer := r.resolver.def
+	payer.Models = []string{anthropicTestModel}
+	r.resolver.def = payer
+}
 
 func assertReservedBeforeSend(t *testing.T, r *meterRig, store *scriptedStore, body []byte, free bool) error {
 	t.Helper()
@@ -164,6 +198,153 @@ func TestGuardedFreeHTTPJourneyReservesPersonalAndGlobalBeforeSend(t *testing.T)
 			rr := r.chat(call{text: "free prepared question", id: idOne})
 			if rr.Code != http.StatusOK || sends.Load() != 1 || len(store.admits) != 1 || r.firstMonth("u1") != "2026-10" {
 				t.Fatalf("free admission status=%d sends=%d admits=%d first=%s: %s", rr.Code, sends.Load(), len(store.admits), r.firstMonth("u1"), rr.Body.String())
+			}
+		})
+	}
+}
+
+func TestAnthropicGuardedHTTPJourneyReservesBeforeWire(t *testing.T) {
+	for _, payer := range []string{"paid", "free"} {
+		for _, mode := range []aicloud.MeterMode{aicloud.MeterObserve, aicloud.MeterEnforce} {
+			t.Run(payer+"/"+string(mode), func(t *testing.T) {
+				maximum := int64(10)
+				var r *meterRig
+				if payer == "paid" {
+					r = newPaidMeterRig(t, mode, &maximum)
+				} else {
+					r = newFreeMoneyRig(t, mode, &maximum)
+				}
+				useAnthropicMeterModel(r)
+				store := &scriptedStore{inner: r.meter.Store}
+				r.meter.Store = store
+				var sends atomic.Int32
+				var sentBody []byte
+				r.h.cfg.LLM = testAnthropicPreparedRouter(t, func(req *http.Request) (*http.Response, error) {
+					sends.Add(1)
+					var err error
+					sentBody, err = io.ReadAll(req.Body)
+					if err != nil {
+						return nil, err
+					}
+					if req.URL.String() != "https://example.invalid/v1/messages" || req.Header.Get("x-api-key") != "fake" {
+						t.Errorf("unexpected fake Messages request: %s", req.URL)
+					}
+					if err := assertReservedBeforeSend(t, r, store, sentBody, payer == "free"); err != nil {
+						t.Error(err)
+					}
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(anthropicTestSSE)), Request: req}, nil
+				})
+				rr := r.chat(call{text: "original question", id: idOne, maxTokens: 250})
+				if rr.Code != http.StatusOK || sends.Load() != 1 || len(store.admits) != 1 {
+					t.Fatalf("status=%d sends=%d admits=%d: %s", rr.Code, sends.Load(), len(store.admits), rr.Body.String())
+				}
+				ref := store.admits[0].Prepared
+				if ref == nil || ref.Protocol != "anthropic-messages" || ref.ProviderID != "anthropic" ||
+					ref.ModelID != anthropicTestModel || ref.OutputTokenField != "max_tokens" ||
+					ref.MaxOutputTokens != 150 || ref.WireRevision != 1 ||
+					!strings.Contains(string(sentBody), `"max_tokens":150`) {
+					t.Fatalf("wrong prepared identity %+v body=%s", ref, sentBody)
+				}
+				digest := sha256.Sum256(sentBody)
+				if ref.BodySHA256 != hex.EncodeToString(digest[:]) {
+					t.Fatal("stored fingerprint differs from outbound bytes")
+				}
+				res, err := store.Admit(r.ctx, store.admits[0])
+				if err != nil || !res.Replayed || sends.Load() != 1 {
+					t.Fatalf("replay %+v err=%v sends=%d", res, err, sends.Load())
+				}
+				store.admit = func(context.Context, aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
+					return aicloud.AdmitResult{Admitted: true, Replayed: true, CallID: store.admits[0].CallID}, nil
+				}
+				rr = r.chat(call{text: "second", id: idTwo})
+				if rr.Code != http.StatusConflict || sends.Load() != 1 {
+					t.Fatalf("replayed call status=%d sends=%d", rr.Code, sends.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestAnthropicUnknownUsageRetainsReservedLiability(t *testing.T) {
+	for _, payer := range []string{"paid", "free"} {
+		t.Run(payer, func(t *testing.T) {
+			maximum := int64(10)
+			var r *meterRig
+			if payer == "paid" {
+				r = newPaidMeterRig(t, aicloud.MeterEnforce, &maximum)
+			} else {
+				r = newFreeMoneyRig(t, aicloud.MeterEnforce, &maximum)
+			}
+			useAnthropicMeterModel(r)
+			store := &scriptedStore{inner: r.meter.Store}
+			r.meter.Store = store
+			var sends atomic.Int32
+			r.h.cfg.LLM = testAnthropicPreparedRouter(t, func(req *http.Request) (*http.Response, error) {
+				sends.Add(1)
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					return nil, err
+				}
+				if err := assertReservedBeforeSend(t, r, store, body, payer == "free"); err != nil {
+					t.Error(err)
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
+					Body: io.NopCloser(strings.NewReader("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n" +
+						"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")), Request: req}, nil
+			})
+			_ = r.chat(call{text: "unknown usage", id: idOne})
+			if sends.Load() != 1 || len(store.admits) != 1 || len(store.gives) != 0 {
+				t.Fatalf("sends=%d admits=%d givebacks=%d", sends.Load(), len(store.admits), len(store.gives))
+			}
+			if payer == "paid" {
+				month := &dbo4aicloud.PaidMoneyMonthDbo{}
+				if err := r.db.Get(r.ctx, record.NewRecordWithData(store.admits[0].PaidMoney.CounterKey, month)); err != nil || month.OutstandingMicroEUR != maximum {
+					t.Fatalf("paid liability released: %+v err=%v", month, err)
+				}
+			} else {
+				for _, key := range []*record.Key{store.admits[0].FreeMoney.PersonCounterKey, store.admits[0].FreeMoney.GlobalCounterKey} {
+					month := &dbo4aicloud.FreeMoneyMonthDbo{}
+					if err := r.db.Get(r.ctx, record.NewRecordWithData(key, month)); err != nil || month.OutstandingMicroEUR != maximum {
+						t.Fatalf("free liability released: %+v err=%v", month, err)
+					}
+				}
+			}
+			account := "acct-pro"
+			if payer == "free" {
+				account = "acct-free"
+			}
+			if r.used(account) != 1 {
+				t.Fatalf("question count released: %d", r.used(account))
+			}
+		})
+	}
+}
+
+func TestAnthropicGuardedRefusalsDoNotSend(t *testing.T) {
+	for _, refusal := range []string{"unknown bound", "store failure"} {
+		t.Run(refusal, func(t *testing.T) {
+			maximum := int64(10)
+			r := newPaidMeterRig(t, aicloud.MeterEnforce, &maximum)
+			useAnthropicMeterModel(r)
+			store := &scriptedStore{inner: r.meter.Store}
+			r.meter.Store = store
+			var sends atomic.Int32
+			r.h.cfg.LLM = testAnthropicPreparedRouter(t, func(req *http.Request) (*http.Response, error) {
+				sends.Add(1)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(anthropicTestSSE)), Request: req}, nil
+			})
+			if refusal == "unknown bound" {
+				r.meter.MoneyGuard = aicloud.MoneyGuardFunc(func(context.Context, aicloud.MoneyGuardInput) (*aicloud.PaidMoneyRequest, error) {
+					return nil, aicloud.ErrPaidBasisUnresolved
+				})
+			} else {
+				store.admit = func(context.Context, aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
+					return aicloud.AdmitResult{}, errors.New("failed fake commit")
+				}
+			}
+			rr := r.chat(call{text: "refused question", id: idOne})
+			if rr.Code == http.StatusOK || sends.Load() != 0 || r.used("acct-pro") != 0 {
+				t.Fatalf("refusal status=%d sends=%d count=%d", rr.Code, sends.Load(), r.used("acct-pro"))
 			}
 		})
 	}
