@@ -37,13 +37,7 @@ func (*CurrentSpaceAccessAuthority) VerifyActiveOrdinarySpace(ctx context.Contex
 	if err = db.Get(ctx, space.Record); err != nil || !space.Record.Exists() || space.Data.Validate() != nil {
 		return fmt.Errorf("%w: Space is unavailable", facade.ErrUnauthorized)
 	}
-	if err = validateOrdinarySpace(space.Data); err != nil {
-		return err
-	}
-	if !slices.Contains(space.Data.Modules, module) {
-		return fmt.Errorf("%w: required Space module is disabled", facade.ErrUnauthorized)
-	}
-	return nil
+	return validateEnabledOrdinarySpace(space.Data, module)
 }
 
 func (*CurrentSpaceAccessAuthority) AuthorizeCurrentRoles(ctx context.Context, spaceID coretypes.SpaceID, actorID string, roles []string) error {
@@ -65,4 +59,14 @@ func (*CurrentSpaceAccessAuthority) AuthorizeCurrentRoles(ctx context.Context, s
 		return err
 	}
 	return validateCurrentRoles(spaceID, space.Data, actor.Data, actorID, requiredRoles)
+}
+
+func validateEnabledOrdinarySpace(space *dbo4spaceus.SpaceDbo, module string) error {
+	if err := validateOrdinarySpace(space); err != nil {
+		return err
+	}
+	if !slices.Contains(space.Modules, module) {
+		return fmt.Errorf("%w: required Space module is disabled", facade.ErrUnauthorized)
+	}
+	return nil
 }
