@@ -2,14 +2,17 @@ package api4aicloud
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/sneat-co/sneat-core-modules/aicloud/dbo4aicloud"
+	"github.com/strongo/aichat/ai/decision"
 )
 
 // A replayed admission still owns a reservation, but it is not a lease for
@@ -23,6 +26,44 @@ func TestMeterReplayedCallCannotInvokeModelAgain(t *testing.T) {
 	rr := r.chat(call{text: "q", id: idOne})
 	if rr.Code != http.StatusConflict || r.modelCalls() != 0 {
 		t.Fatalf("replayed call response=%d, model calls=%d: %s", rr.Code, r.modelCalls(), rr.Body.String())
+	}
+}
+
+func TestMoneyGuardCannotRewritePreparedFingerprintBeforeAdmission(t *testing.T) {
+	maximum := int64(10)
+	r := newPaidMeterRig(t, aicloud.MeterObserve, &maximum)
+	store := &scriptedStore{inner: r.meter.Store}
+	r.meter.Store = store
+	r.meter.MoneyGuard = aicloud.MoneyGuardFunc(func(_ context.Context, input aicloud.MoneyGuardInput) (*aicloud.PaidMoneyRequest, error) {
+		if input.Prepared == nil || input.CallID == "" {
+			t.Fatalf("guard received no stable prepared call: %+v", input)
+		}
+		input.Prepared.BodySHA256 = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+		fence := record.NewKeyWithID("testMoneyFences", "acct-pro")
+		month := record.NewKeyWithParentAndID(fence, "months", input.PeriodID)
+		return &aicloud.PaidMoneyRequest{Mode: "fake", ModelID: input.ModelID, BoundID: "wrong-body",
+			FenceKey: fence, CounterKey: month, BasisRevision: 1, MaxMicroEUR: 10, Proven: true,
+			Prepared: *input.Prepared}, nil
+	})
+	rr := r.chat(call{text: "q", id: idOne})
+	if rr.Code != http.StatusServiceUnavailable || len(store.admits) != 0 || r.modelCalls() != 0 {
+		t.Fatalf("mutated guard reached admission or model: status=%d admits=%d model=%d", rr.Code, len(store.admits), r.modelCalls())
+	}
+}
+
+func TestRequiredMoneyDecisionIsClosedUntilPrepared(t *testing.T) {
+	maximum := int64(10)
+	r := newPaidMeterRig(t, aicloud.MeterObserve, &maximum)
+	store := &scriptedStore{inner: r.meter.Store}
+	r.meter.Store = store
+	body, err := json.Marshal(decision.Request{Product: "datatug", Text: "classify this"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r.h.Decision(w, r.request(http.MethodPost, "/v0/ai/decision", body, call{}))
+	if w.Code != http.StatusServiceUnavailable || len(store.admits) != 0 || r.modelCalls() != 0 {
+		t.Fatalf("unprepared decision status=%d admits=%d model=%d: %s", w.Code, len(store.admits), r.modelCalls(), w.Body.String())
 	}
 }
 
@@ -64,7 +105,7 @@ func newPaidMeterRig(t *testing.T, mode aicloud.MeterMode, maximum *int64) *mete
 			if input.AccountID != "acct-pro" || input.PeriodID != "2026-10" || input.Product != "datatug" {
 				t.Fatalf("unresolved payer: %+v", input)
 			}
-			return &aicloud.PaidMoneyRequest{Mode: "fake", ModelID: input.ModelID, BoundID: "bound", FenceKey: fence, CounterKey: month, BasisRevision: 1, MaxMicroEUR: *maximum, Proven: true}, nil
+			return &aicloud.PaidMoneyRequest{Mode: "fake", ModelID: input.ModelID, BoundID: "bound", FenceKey: fence, CounterKey: month, BasisRevision: 1, MaxMicroEUR: *maximum, Proven: true, Prepared: *input.Prepared}, nil
 		})
 	})
 }

@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/strongo/aichat/ai"
@@ -162,20 +164,52 @@ func (h *Handler) Chat(w http.ResponseWriter, r *http.Request) {
 		writeErrorResponse(w, http.StatusServiceUnavailable, ai.ErrCodeUpstream, "AI is not configured")
 		return
 	}
+	var prepared aicloud.PreparedChatCall
+	var preparedRef *aicloud.PreparedCallRef
+	callID := ""
+	if meter != nil && meter.RequireMoney {
+		if mode == aicloud.MeterOff || meter.MaxOutputTokens <= 0 {
+			meterUnavailable(w, true)
+			return
+		}
+		req.MaxTokens = min(req.MaxTokens, int(meter.MaxOutputTokens))
+		preparer, supportsGuarded := h.cfg.LLM.(interface {
+			PrepareGuardedChat(ai.ChatRequest) (aicloud.PreparedChatCall, error)
+		})
+		if !supportsGuarded {
+			meterUnavailable(w, true)
+			return
+		}
+		requestedModel := req.Model
+		prepared, err = preparer.PrepareGuardedChat(req)
+		if err != nil || prepared == nil {
+			meterUnavailable(w, true)
+			return
+		}
+		ref := prepared.Info()
+		if ref.Validate() != nil || ref.MaxOutputTokens > req.MaxTokens || meter.ModelFor(requestedModel) != ref.ModelID {
+			meterUnavailable(w, true)
+			return
+		}
+		req.Model = ref.ModelID
+		req.MaxTokens = ref.MaxOutputTokens
+		preparedRef = &ref
+		callID = uuid.NewString()
+	}
 
 	question, ok := h.admitQuestion(w, r, ctxWithUser, meter, mode, questionCall{
 		product: product, userID: userID, kind: aicloud.CallChat,
 		interactionID: req.InteractionID, text: lastUserText(req.Messages), model: req.Model,
-		inputTokens: meterInputTokens(req), now: now,
+		inputTokens: meterInputTokens(req), now: now, callID: callID, prepared: preparedRef,
 	})
 	if !ok {
 		return // the meter refused, and the response is written
 	}
-	if question.enforcing() {
+	if prepared == nil && question.enforcing() {
 		req.MaxTokens = min(req.MaxTokens, int(meter.MaxOutputTokens))
 	}
 
-	h.streamChat(w, r, ctxWithUser, req, userID, product, limit, now, question)
+	h.streamChat(w, r, ctxWithUser, req, userID, product, limit, now, question, prepared)
 }
 
 // cappedMaxTokens applies the M5/item-3 ceilings: never above
@@ -219,7 +253,7 @@ type evOrErr struct {
 // idempotent), including a client disconnect or a mid-stream failure — with
 // an estimated token count (input chars/4 + streamed output chars/4) when no
 // provider ever reported real usage.
-func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context.Context, req ai.ChatRequest, userID, product string, limit int64, now time.Time, question *admittedQuestion) {
+func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context.Context, req ai.ChatRequest, userID, product string, limit int64, now time.Time, question *admittedQuestion, prepared ...aicloud.PreparedChatCall) {
 	interactionID := interactionIDOf(req.InteractionID)
 	call := newAICall(h.cfg.Now().UTC())
 	call.ModelTier = "general"
@@ -231,7 +265,13 @@ func (h *Handler) streamChat(w http.ResponseWriter, r *http.Request, ctx context
 	ch := make(chan evOrErr)
 	go func() {
 		defer close(ch)
-		for ev, err := range h.cfg.LLM.Stream(ctx, req) {
+		var stream iter.Seq2[ai.Event, error]
+		if len(prepared) > 0 && prepared[0] != nil {
+			stream = prepared[0].Stream(ctx)
+		} else {
+			stream = h.cfg.LLM.Stream(ctx, req)
+		}
+		for ev, err := range stream {
 			select {
 			case ch <- evOrErr{ev: ev, err: err}:
 			case <-ctx.Done():

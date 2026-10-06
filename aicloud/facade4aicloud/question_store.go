@@ -86,6 +86,9 @@ func (s *QuestionStore) ContextChanged(ctx context.Context, req aicloud.AdmitReq
 
 // Admit implements aicloud.QuestionStore.
 func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
+	if err := snapshotPreparedRequest(&req); err != nil {
+		return aicloud.AdmitResult{}, err
+	}
 	if req.PeriodID != aicloud.PeriodID(req.Now) || !req.ResetsAt.Equal(aicloud.PeriodResetsAt(req.Now)) {
 		return aicloud.AdmitResult{}, errors.New("aicloud: admission period does not match UTC call time")
 	}

@@ -389,6 +389,9 @@ type AdmitRequest struct {
 	// CallID is a stable identity for this attempted model call, including transaction retries.
 	// The store makes one when omitted by an internal caller.
 	CallID string
+	// Prepared is the exact server-only body identity for a guarded chat call.
+	// It is required for a new money-required chat, and never authorizes a send.
+	Prepared *PreparedCallRef
 	// AccountID, CountKey, PeriodID and ResetsAt say where the call is counted.
 	AccountID string
 	CountKey  *record.Key
@@ -461,6 +464,7 @@ type AdmitResult struct {
 // QuestionStore transaction. CounterKey must be the sole MoneyCounterKeys key.
 type PaidMoneyRequest struct {
 	Mode, ModelID, BoundID string
+	Prepared               PreparedCallRef
 	FenceKey, CounterKey   *record.Key
 	BasisRevision          int64
 	MaxMicroEUR            int64
@@ -478,6 +482,8 @@ type MoneyGuardInput struct {
 	Product, UserID, AccountID, PeriodID, ModelID string
 	Kind                                          CallKind
 	Now                                           time.Time
+	CallID                                        string
+	Prepared                                      *PreparedCallRef
 }
 
 type MoneyGuardFunc func(context.Context, MoneyGuardInput) (*PaidMoneyRequest, error)
@@ -500,6 +506,7 @@ type PaidMoneySettlement struct {
 type FreeMoneyRequest struct {
 	Product, UserID, AccountID, PeriodID            string
 	ModelID, BoundID                                string
+	Prepared                                        PreparedCallRef
 	SettingsKey, PersonCounterKey, GlobalCounterKey *record.Key
 	MaxMicroEUR                                     int64
 	Proven                                          bool

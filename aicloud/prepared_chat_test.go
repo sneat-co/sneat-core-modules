@@ -1,0 +1,151 @@
+package aicloud
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/strongo/aichat/ai"
+	"github.com/strongo/aichat/ai/openaicompat"
+)
+
+func TestPreparedCallRefRejectsIncompleteAndMalformedIdentity(t *testing.T) {
+	valid := PreparedCallRef{Version: 1, ProviderID: "provider", ModelID: "model", Protocol: "chat-completions",
+		BodySHA256: strings.Repeat("ab", 32), OutputTokenField: "max_tokens", MaxOutputTokens: 10, WireRevision: 1}
+	if err := valid.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*PreparedCallRef)
+	}{
+		{"missing provider", func(p *PreparedCallRef) { p.ProviderID = "" }},
+		{"uppercase digest", func(p *PreparedCallRef) { p.BodySHA256 = strings.ToUpper(p.BodySHA256) }},
+		{"bad hex", func(p *PreparedCallRef) { p.BodySHA256 = strings.Repeat("zz", 32) }},
+		{"zero digest", func(p *PreparedCallRef) { p.BodySHA256 = strings.Repeat("0", 64) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := valid
+			tc.change(&p)
+			if err := p.Validate(); err == nil {
+				t.Fatal("invalid prepared identity accepted")
+			}
+		})
+	}
+}
+
+type preparedTransport func(*http.Request) (*http.Response, error)
+
+func (f preparedTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type fakePreparedUpstream struct {
+	*namedUpstream
+	prepared *openaicompat.PreparedChat
+}
+
+func (f *fakePreparedUpstream) PrepareGuarded(ai.ChatRequest) (*openaicompat.PreparedChat, error) {
+	return f.prepared, nil
+}
+
+func TestTableRouterPreparedChatFreezesSelectedWireAndOneLease(t *testing.T) {
+	var sends atomic.Int32
+	var body []byte
+	provider := openaicompat.New(openaicompat.Config{
+		BaseURL: "https://example.invalid/v1", APIKey: "fake-key", Model: "unused-default",
+		OutputTokenField: openaicompat.OutputTokenFieldMaxTokens,
+		Guarded:          &openaicompat.GuardedPolicy{MaxOutputTokens: 300, MaxOutboundAttempts: 1},
+		HTTPClient: &http.Client{Transport: preparedTransport(func(r *http.Request) (*http.Response, error) {
+			sends.Add(1)
+			var err error
+			body, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			return &http.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("upstream failed")), Request: r}, nil
+		})},
+	})
+	router, err := NewTableRouter(TableConfig{
+		Providers:    map[string]ai.LLMProvider{"trusted-deepseek": provider},
+		Models:       []ModelSpec{{ID: "selected", Provider: "trusted-deepseek", Class: ClassFast}},
+		DefaultModel: "selected",
+		Products:     map[string]ProductPolicy{"datatug": {MaxOutputTokens: 150, MaxInputTokens: 1000}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := ai.ChatRequest{Product: "datatug", Model: ai.ModelAuto, MaxTokens: 250,
+		Messages: []ai.Message{{Role: ai.RoleUser, Text: "original question"}}}
+	prepared, err := router.PrepareGuardedChat(req)
+	if err != nil || sends.Load() != 0 {
+		t.Fatalf("prepare err=%v sends=%d", err, sends.Load())
+	}
+	ref := prepared.Info()
+	if ref.ProviderID != "trusted-deepseek" || ref.ModelID != "selected" || ref.MaxOutputTokens != 150 ||
+		ref.OutputTokenField != "max_tokens" || ref.Validate() != nil {
+		t.Fatalf("prepared identity %+v", ref)
+	}
+	req.Messages[0].Text = "changed question"
+	_, _, _, _ = ai.Collect(prepared.Stream(context.Background()))
+	if sends.Load() != 1 || strings.Contains(string(body), "changed question") ||
+		!strings.Contains(string(body), "original question") || !strings.Contains(string(body), `"max_tokens":150`) {
+		t.Fatalf("send=%d body=%s", sends.Load(), body)
+	}
+	digest := sha256.Sum256(body)
+	if hex.EncodeToString(digest[:]) != ref.BodySHA256 {
+		t.Fatalf("prepared digest does not match sent body: %+v", ref)
+	}
+	_, _, _, _ = ai.Collect(prepared.Stream(context.Background()))
+	if sends.Load() != 1 {
+		t.Fatalf("replayed prepared object sent %d requests", sends.Load())
+	}
+}
+
+func TestRouterPreparedChatClosesLegacyAndUnsupportedRoutes(t *testing.T) {
+	legacy := NewRouter(&namedUpstream{name: "generic"}, "selected")
+	if _, err := legacy.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", Model: "selected", MaxTokens: 1}); err == nil {
+		t.Fatal("legacy route without table provider identity prepared")
+	}
+	upstream := &namedUpstream{name: "not-guarded"}
+	router := mustTable(t, TableConfig{Providers: map[string]ai.LLMProvider{"provider": upstream},
+		Models: []ModelSpec{{ID: "selected", Provider: "provider", Class: ClassFast}}, DefaultModel: "selected"})
+	if _, err := router.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 1}); err == nil || len(upstream.calls()) != 0 {
+		t.Fatalf("unguarded upstream prepared or sent: err=%v calls=%v", err, upstream.calls())
+	}
+	if _, err := router.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", Model: "unknown", MaxTokens: 1}); err == nil {
+		t.Fatal("unknown model prepared")
+	}
+	provider := openaicompat.New(openaicompat.Config{BaseURL: "https://example.invalid/v1", APIKey: "fake",
+		Model: "selected", OutputTokenField: openaicompat.OutputTokenFieldMaxTokens,
+		Guarded: &openaicompat.GuardedPolicy{MaxOutputTokens: 100, MaxOutboundAttempts: 1}})
+	guarded := mustTable(t, TableConfig{Providers: map[string]ai.LLMProvider{"provider": provider},
+		Models: []ModelSpec{{ID: "selected", Provider: "provider", Class: ClassFast}}, DefaultModel: "selected",
+		Products: map[string]ProductPolicy{"datatug": {MaxInputTokens: 1}}})
+	if _, err := guarded.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10,
+		Messages: []ai.Message{{Role: ai.RoleUser, Text: strings.Repeat("word ", 20)}}}); err == nil {
+		t.Fatal("over-input-ceiling request prepared")
+	}
+	if _, err := guarded.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 0}); err == nil {
+		t.Fatal("unbounded output request prepared")
+	}
+	returned := &fakePreparedUpstream{namedUpstream: &namedUpstream{name: "fake"}}
+	malformed := mustTable(t, TableConfig{Providers: map[string]ai.LLMProvider{"provider": returned},
+		Models: []ModelSpec{{ID: "selected", Provider: "provider", Class: ClassFast}}, DefaultModel: "selected"})
+	if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
+		t.Fatal("nil prepared object accepted")
+	}
+	returned.prepared = &openaicompat.PreparedChat{}
+	if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
+		t.Fatal("zero-value prepared object accepted")
+	}
+	// A table route normally always has a provider name. Retain this check
+	// because a malformed or future route source must fail before admission.
+	malformed.table.byID["selected"] = ModelSpec{ID: "selected", Provider: ""}
+	if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
+		t.Fatal("route without trusted provider identity accepted")
+	}
+}

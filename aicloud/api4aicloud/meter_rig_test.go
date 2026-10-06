@@ -5,6 +5,8 @@ package api4aicloud
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,6 +134,45 @@ func (c *countingLLM) Stream(ctx context.Context, req ai.ChatRequest) iter.Seq2[
 	c.calls.Add(1)
 	c.last.Store(&req)
 	return c.inner.Stream(ctx, req)
+}
+
+// The old meter rig uses an injected synthetic prepared request. Production
+// routing and exact body serialization are tested with openaicompat separately.
+func (c *countingLLM) PrepareGuardedChat(req ai.ChatRequest) (aicloud.PreparedChatCall, error) {
+	if req.Model == "" || req.Model == ai.ModelAuto {
+		req.Model = rigDefaultModel
+	}
+	digest := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%v", req.Model, req.MaxTokens, req.Messages)))
+	return &rigPreparedChat{llm: c, req: req, ref: aicloud.PreparedCallRef{
+		Version: 1, ProviderID: "fake", ModelID: req.Model, Protocol: "chat-completions",
+		BodySHA256: hex.EncodeToString(digest[:]), OutputTokenField: "max_tokens",
+		MaxOutputTokens: req.MaxTokens, WireRevision: 1,
+	}}, nil
+}
+
+type rigPreparedChat struct {
+	llm  *countingLLM
+	req  ai.ChatRequest
+	ref  aicloud.PreparedCallRef
+	used atomic.Bool
+}
+
+func (p *rigPreparedChat) Info() aicloud.PreparedCallRef { return p.ref }
+
+func (p *rigPreparedChat) Stream(ctx context.Context) iter.Seq2[ai.Event, error] {
+	return func(yield func(ai.Event, error) bool) {
+		if !p.used.CompareAndSwap(false, true) {
+			yield(ai.Event{Type: ai.EventError}, errors.New("replayed fake prepared call"))
+			return
+		}
+		p.llm.calls.Add(1)
+		p.llm.last.Store(&p.req)
+		for ev, err := range p.llm.inner.Stream(ctx, p.req) {
+			if !yield(ev, err) {
+				return
+			}
+		}
+	}
 }
 
 // ---- the rig ----

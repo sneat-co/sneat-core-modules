@@ -77,9 +77,11 @@ func freeGlobalKey(period string) *record.Key { return record.NewKeyWithID("fake
 func freeMoneyRequest(user, question, call string, maximum int64) aicloud.AdmitRequest {
 	r := admitReq(user, question)
 	r.CallID, r.RequireMoney = call, true
+	prepared := fakePreparedRef("fake-model")
+	r.Prepared = &prepared
 	r.FreeMoney = &aicloud.FreeMoneyRequest{
 		Product: r.Product, UserID: user, AccountID: r.AccountID, PeriodID: r.PeriodID,
-		ModelID: "fake-model", BoundID: "fake-bound", MaxMicroEUR: maximum, Proven: true,
+		ModelID: "fake-model", BoundID: "fake-bound", MaxMicroEUR: maximum, Proven: true, Prepared: prepared,
 		SettingsKey: freeSettingsKey(), PersonCounterKey: freePersonKey(user, r.PeriodID), GlobalCounterKey: freeGlobalKey(r.PeriodID),
 	}
 	r.MoneyCounterKeys = []*record.Key{r.FreeMoney.PersonCounterKey, r.FreeMoney.GlobalCounterKey}
@@ -650,6 +652,7 @@ func TestFreeMoneyCrossMonthGenerationAndLateSettlement(t *testing.T) {
 	seedFreeSettings(f, 100, 40, 200)
 	old := freeMoneyRequest("u1", "same", "old-call", 30)
 	old.Kind, old.MaxChatCalls = aicloud.CallDecision, 1
+	old.Prepared = nil
 	old.Now = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
 	oldRes := f.admit(old)
 	newReq := freeMoneyRequest("u1", "same", "new-call", 40)
@@ -684,6 +687,7 @@ func TestFreeMoneyHeavierFollowupNextMonthReservesFullCallCost(t *testing.T) {
 	seedFreeSettings(f, 100, 40, 200)
 	old := freeMoneyRequest("u1", "same", "first", 30)
 	old.Kind = aicloud.CallDecision
+	old.Prepared = nil
 	old.Free = &aicloud.FreeAllowances{FirstMonth: 10, LaterMonths: 5}
 	old.Now = time.Date(2026, 10, 31, 23, 59, 50, 0, time.UTC)
 	f.admit(old)

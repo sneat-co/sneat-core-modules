@@ -28,7 +28,7 @@ func newFreeMoneyRig(t *testing.T, mode aicloud.MeterMode, maximum *int64) *mete
 		r.meter.FreeMoneyGuard = aicloud.FreeMoneyGuardFunc(func(_ context.Context, input aicloud.MoneyGuardInput) (*aicloud.FreeMoneyRequest, error) {
 			return &aicloud.FreeMoneyRequest{
 				Product: input.Product, UserID: input.UserID, AccountID: input.AccountID, PeriodID: input.PeriodID,
-				ModelID: input.ModelID, BoundID: "fake-bound", MaxMicroEUR: *maximum, Proven: true,
+				ModelID: input.ModelID, BoundID: "fake-bound", MaxMicroEUR: *maximum, Proven: true, Prepared: *input.Prepared,
 				SettingsKey:      settings,
 				PersonCounterKey: record.NewKeyWithParentAndID(record.NewKeyWithID("fakeFreePeople", input.UserID), "months", input.PeriodID),
 				GlobalCounterKey: record.NewKeyWithID("fakeFreeGlobal", input.PeriodID),
