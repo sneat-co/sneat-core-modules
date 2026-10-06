@@ -66,6 +66,8 @@ github.com/dal-go/dalgo v0.88.1 h1:azFHQn7IV4UTtAI7JDtDmCKsxMaCmdCD9D2XrEgCAW0=
 github.com/dal-go/dalgo v0.88.1/go.mod h1:Pvqn4YCOqLxKeim0M/0wzGDwtuaZKi18TRdaZ3PCS3c=
 github.com/dal-go/dalgo v0.89.4 h1:snjfMdMnek8j6QHT+2xUioQ1z4kwiQSMD/QM+WElZiQ=
 github.com/dal-go/dalgo v0.89.4/go.mod h1:Pvqn4YCOqLxKeim0M/0wzGDwtuaZKi18TRdaZ3PCS3c=
+github.com/dal-go/dalgo v0.91.0 h1:piUqPQbgW/suNOldVSvhORM17CyQTjsfJ7v3TWgzdus=
+github.com/dal-go/dalgo v0.91.0/go.mod h1:Pvqn4YCOqLxKeim0M/0wzGDwtuaZKi18TRdaZ3PCS3c=
 github.com/dal-go/dalgo2firestore v0.10.28 h1:SUUZn0cGigg0n7BkHalttEodtCSIzvl++91cjEdb/1s=
 github.com/dal-go/dalgo2firestore v0.10.28/go.mod h1:6u1XmXOk4vlCIc4wF7VLtA9OpaxYiApZZTnwKLjpOFA=
 github.com/dal-go/dalgo2firestore v0.10.33 h1:rNuz37I3cO3+LtMnkgA63D00DfpyGqJFcEmDIfgpBNY=
@@ -149,6 +151,8 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/strongo/aichat v0.8.0 h1:yuBurqilLybYjOcqftuSjXi6XFEEBZcDNY4wc10odME=
 github.com/strongo/aichat v0.8.0/go.mod h1:1PXTudusovMLz+ZrlpHwksg7Y6YjTx2oQezZ02hG6KE=
+github.com/strongo/aichat v0.10.0 h1:CfLVZC4rTNAbRrSZjfza9aNSneXGdpQP1bxFblLu4Fo=
+github.com/strongo/aichat v0.10.0/go.mod h1:1PXTudusovMLz+ZrlpHwksg7Y6YjTx2oQezZ02hG6KE=
 github.com/strongo/analytics v0.2.10 h1:VX7QkQvPX+sI3x+5wPTbH3wotlizZopqmVK95KqxFtM=
 github.com/strongo/analytics v0.2.10/go.mod h1:o9czh6b7MoBhoQe7DSd5Mr1t8Ndfjc7NSZDMtkXFedw=
 github.com/strongo/decimal v0.1.2 h1:/LHdX9zJTUPpEM2cuQhnwCWNWLCUwG0BJMyOetpryY8=
