@@ -157,7 +157,8 @@ func TestReadSessionSpaceAccessAuthority_InvalidArgumentsDoNotRead(t *testing.T)
 		require.ErrorIs(t, a.AuthorizeCurrentRolesInSession(context.Background(), r, space.ID, "datatug", user.ID, []string{const4contactus.SpaceMemberRoleAdmin}), facade.ErrUnauthorized)
 	}
 	r := &observedAccessReader{ReadSession: db}
-	require.ErrorIs(t, a.VerifyCurrentMemberInSession(nil, r, space.ID, "datatug", user.ID), facade.ErrUnauthorized)
+	var nilContext context.Context // Deliberately test rejection before any session read.
+	require.ErrorIs(t, a.VerifyCurrentMemberInSession(nilContext, r, space.ID, "datatug", user.ID), facade.ErrUnauthorized)
 	require.Empty(t, r.keys)
 }
 
