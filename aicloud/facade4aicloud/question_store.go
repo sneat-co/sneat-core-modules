@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -19,6 +20,12 @@ import (
 // a race with others. Past it the call is told to retry shortly: it is never served
 // uncounted.
 const questionTxAttempts = 5
+
+// Firestore timestamps round down to microseconds. Use that same UTC instant
+// for period/day selection, admission records, and immutable call-ID replay.
+func admissionTime(now time.Time) time.Time {
+	return now.UTC().Truncate(time.Microsecond)
+}
 
 // QuestionStore is the aicloud.QuestionStore over the data store.
 //
@@ -69,6 +76,7 @@ func readRecord(ctx context.Context, rec record.Record) error {
 // ContextChanged checks a live generation before model and quota refusals. The
 // transactional check in Admit remains authoritative if another call races it.
 func (s *QuestionStore) ContextChanged(ctx context.Context, req aicloud.AdmitRequest) (bool, error) {
+	req.Now = admissionTime(req.Now)
 	q := newQuestionRecord(req.Product, req.UserID, req.Key)
 	qd := q.Data().(*dbo4aicloud.QuestionDbo)
 	err := s.read(ctx, q)
@@ -86,6 +94,7 @@ func (s *QuestionStore) ContextChanged(ctx context.Context, req aicloud.AdmitReq
 
 // Admit implements aicloud.QuestionStore.
 func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
+	req.Now = admissionTime(req.Now)
 	if err := snapshotPreparedRequest(&req); err != nil {
 		return aicloud.AdmitResult{}, err
 	}

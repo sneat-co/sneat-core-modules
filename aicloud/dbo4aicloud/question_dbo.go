@@ -82,6 +82,12 @@ type CounterSegment struct {
 	ID         string `json:"id" firestore:"id"`
 }
 
+// CounterPath wraps one ordered key path in a map so moneyCounters can be
+// stored as an array of maps. Firestore does not accept an array of arrays.
+type CounterPath struct {
+	Segments []CounterSegment `json:"segments" firestore:"segments"`
+}
+
 // AdmissionIntent is the immutable admission policy for one attempted model
 // call. A stable call ID cannot be replayed with a different kind, model weight,
 // ceiling, or call bound while keeping its original counter charge.
@@ -143,26 +149,26 @@ type CallFreeMoney struct {
 // generation. MoneyCounters identify the counter reserved at admission; settlement
 // uses those recorded paths and the recorded period, never the wall clock.
 type QuestionCallDbo struct {
-	V                 int                `json:"v" firestore:"v"`
-	CallID            string             `json:"callId" firestore:"callId"`
-	GenerationID      string             `json:"generationId" firestore:"generationId"`
-	Generation        int                `json:"generation" firestore:"generation"`
-	QuestionID        string             `json:"questionId" firestore:"questionId"`
-	Product           string             `json:"product" firestore:"product"`
-	UserID            string             `json:"userId" firestore:"userId"`
-	AccountID         string             `json:"accountId" firestore:"accountId"`
-	AdmissionPeriodID string             `json:"admissionPeriodId" firestore:"admissionPeriodId"`
-	AdmittedAt        time.Time          `json:"admittedAt" firestore:"admittedAt"`
-	CountCounter      []CounterSegment   `json:"countCounter" firestore:"countCounter"`
-	DayCounter        []CounterSegment   `json:"dayCounter" firestore:"dayCounter"`
-	MoneyCounters     [][]CounterSegment `json:"moneyCounters,omitempty" firestore:"moneyCounters,omitempty"`
-	PaidMoney         *CallPaidMoney     `json:"paidMoney,omitempty" firestore:"paidMoney,omitempty"`
-	FreeMoney         *CallFreeMoney     `json:"freeMoney,omitempty" firestore:"freeMoney,omitempty"`
-	Intent            AdmissionIntent    `json:"intent" firestore:"intent"`
-	WeightAdded       int64              `json:"weightAdded" firestore:"weightAdded"`
-	QuestionAdded     bool               `json:"questionAdded" firestore:"questionAdded"`
-	HasLaterCall      bool               `json:"hasLaterCall,omitempty" firestore:"hasLaterCall,omitempty"`
-	GivenBack         bool               `json:"givenBack,omitempty" firestore:"givenBack,omitempty"`
+	V                 int              `json:"v" firestore:"v"`
+	CallID            string           `json:"callId" firestore:"callId"`
+	GenerationID      string           `json:"generationId" firestore:"generationId"`
+	Generation        int              `json:"generation" firestore:"generation"`
+	QuestionID        string           `json:"questionId" firestore:"questionId"`
+	Product           string           `json:"product" firestore:"product"`
+	UserID            string           `json:"userId" firestore:"userId"`
+	AccountID         string           `json:"accountId" firestore:"accountId"`
+	AdmissionPeriodID string           `json:"admissionPeriodId" firestore:"admissionPeriodId"`
+	AdmittedAt        time.Time        `json:"admittedAt" firestore:"admittedAt"`
+	CountCounter      []CounterSegment `json:"countCounter" firestore:"countCounter"`
+	DayCounter        []CounterSegment `json:"dayCounter" firestore:"dayCounter"`
+	MoneyCounters     []CounterPath    `json:"moneyCounters,omitempty" firestore:"moneyCounters,omitempty"`
+	PaidMoney         *CallPaidMoney   `json:"paidMoney,omitempty" firestore:"paidMoney,omitempty"`
+	FreeMoney         *CallFreeMoney   `json:"freeMoney,omitempty" firestore:"freeMoney,omitempty"`
+	Intent            AdmissionIntent  `json:"intent" firestore:"intent"`
+	WeightAdded       int64            `json:"weightAdded" firestore:"weightAdded"`
+	QuestionAdded     bool             `json:"questionAdded" firestore:"questionAdded"`
+	HasLaterCall      bool             `json:"hasLaterCall,omitempty" firestore:"hasLaterCall,omitempty"`
+	GivenBack         bool             `json:"givenBack,omitempty" firestore:"givenBack,omitempty"`
 }
 
 func (v *QuestionCallDbo) Validate() error {
@@ -173,7 +179,11 @@ func (v *QuestionCallDbo) Validate() error {
 		v.WeightAdded < 0, v.Intent.Kind == "", v.Intent.Weight < 1, v.Intent.ResetsAt.IsZero():
 		return validation.NewErrBadRecordFieldValue("questionCall", "invalid admission")
 	}
-	for _, path := range append([][]CounterSegment{v.CountCounter, v.DayCounter}, v.MoneyCounters...) {
+	paths := [][]CounterSegment{v.CountCounter, v.DayCounter}
+	for _, money := range v.MoneyCounters {
+		paths = append(paths, money.Segments)
+	}
+	for _, path := range paths {
 		if len(path) == 0 {
 			return validation.NewErrBadRecordFieldValue("questionCall", "empty counter reference")
 		}
