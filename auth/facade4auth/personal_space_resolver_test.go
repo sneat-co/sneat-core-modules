@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -339,7 +340,10 @@ func TestResolvePersonalSpaceRejectsOrphanRequestID(t *testing.T) {
 }
 
 func TestResolvePersonalSpaceConcurrentMissingCreators(t *testing.T) {
-	ctx, db, bootstrap := personalResolverFixture(t)
+	fixtureCtx, db, bootstrap := personalResolverFixture(t)
+	deadlineCtx, cancel := context.WithTimeout(fixtureCtx, 10*time.Second)
+	defer cancel()
+	ctx := facade.NewContextWithUserID(deadlineCtx, fixtureCtx.User().GetUserID())
 	baseAuth := sneatauth.GetUserInfo
 	var authMu sync.Mutex
 	authCalls := 0
@@ -351,7 +355,11 @@ func TestResolvePersonalSpaceConcurrentMissingCreators(t *testing.T) {
 			close(ready)
 		}
 		authMu.Unlock()
-		<-ready
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for both auth lookups: %w", ctx.Err())
+		}
 		return baseAuth(ctx, uid)
 	}
 	baseWorker := dal4userus.RunUserWorker
@@ -367,7 +375,11 @@ func TestResolvePersonalSpaceConcurrentMissingCreators(t *testing.T) {
 				if !p.User.Record.Exists() {
 					switch missingReads.Add(1) {
 					case 1:
-						<-bothReadMissing
+						select {
+						case <-bothReadMissing:
+						case <-c.Done():
+							return fmt.Errorf("waiting for both missing-user transaction reads: %w", c.Err())
+						}
 					case 2:
 						close(bothReadMissing)
 					}
@@ -385,13 +397,13 @@ func TestResolvePersonalSpaceConcurrentMissingCreators(t *testing.T) {
 		go func(i int) { defer wg.Done(); ids[i], errs[i] = ResolvePersonalSpace(ctx, bootstrap) }(i)
 	}
 	wg.Wait()
-	if missingReads.Load() != 2 || creationAttempts.Load() < 3 {
-		t.Fatalf("forced missing-user conflict did not retry: missingReads=%d attempts=%d", missingReads.Load(), creationAttempts.Load())
-	}
 	for i := range ids {
 		if errs[i] != nil || ids[i] == "" || ids[i] != ids[0] {
 			t.Fatalf("creator %d: id=%q err=%v all=%v", i, ids[i], errs[i], ids)
 		}
+	}
+	if missingReads.Load() != 2 || creationAttempts.Load() < 3 {
+		t.Fatalf("forced missing-user conflict did not retry: missingReads=%d attempts=%d", missingReads.Load(), creationAttempts.Load())
 	}
 	user, err := dal4userus.GetUserByID(ctx, db, ctx.User().GetUserID())
 	if err != nil || len(user.Data.GetSpaceBriefsByType(coretypes.SpaceTypePersonal)) != 1 {
