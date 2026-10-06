@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -353,6 +354,29 @@ func TestResolvePersonalSpaceConcurrentMissingCreators(t *testing.T) {
 		<-ready
 		return baseAuth(ctx, uid)
 	}
+	baseWorker := dal4userus.RunUserWorker
+	t.Cleanup(func() { dal4userus.RunUserWorker = baseWorker })
+	var creationAttempts atomic.Int32
+	var missingReads atomic.Int32
+	bothReadMissing := make(chan struct{})
+	dal4userus.RunUserWorker = func(c facade.ContextWithUser, required bool, worker func(facade.ContextWithUser, dal.ReadwriteTransaction, *dal4userus.UserWorkerParams) error) error {
+		return baseWorker(c, required, func(c facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams) error {
+			select {
+			case <-ready:
+				creationAttempts.Add(1)
+				if !p.User.Record.Exists() {
+					switch missingReads.Add(1) {
+					case 1:
+						<-bothReadMissing
+					case 2:
+						close(bothReadMissing)
+					}
+				}
+			default:
+			}
+			return worker(c, tx, p)
+		})
+	}
 	var wg sync.WaitGroup
 	ids := make([]coretypes.SpaceID, 2)
 	errs := make([]error, 2)
@@ -361,6 +385,9 @@ func TestResolvePersonalSpaceConcurrentMissingCreators(t *testing.T) {
 		go func(i int) { defer wg.Done(); ids[i], errs[i] = ResolvePersonalSpace(ctx, bootstrap) }(i)
 	}
 	wg.Wait()
+	if missingReads.Load() != 2 || creationAttempts.Load() < 3 {
+		t.Fatalf("forced missing-user conflict did not retry: missingReads=%d attempts=%d", missingReads.Load(), creationAttempts.Load())
+	}
 	for i := range ids {
 		if errs[i] != nil || ids[i] == "" || ids[i] != ids[0] {
 			t.Fatalf("creator %d: id=%q err=%v all=%v", i, ids[i], errs[i], ids)
