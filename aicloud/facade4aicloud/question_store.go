@@ -92,6 +92,9 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 	if err := validatePaidRequest(req); err != nil {
 		return aicloud.AdmitResult{}, paidRefusalError(err)
 	}
+	if err := validateFreeRequest(req); err != nil {
+		return aicloud.AdmitResult{}, err
+	}
 	if req.CallID == "" {
 		req.CallID = uuid.NewString()
 	}
@@ -142,23 +145,49 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 		if err != nil {
 			return paidRefusalError(err)
 		}
+		var personRec record.Record
+		var person *dbo4aicloud.QuestionPersonDbo
+		var foundPerson bool
+		if req.RequireMoney {
+			personRec = newPersonRecord(req.Product, req.UserID)
+			person = personRec.Data().(*dbo4aicloud.QuestionPersonDbo)
+			foundPerson, err = load(ctx, tx, personRec, person)
+			if err != nil {
+				return err
+			}
+			if foundPerson && (person.Product != req.Product || person.UserID != req.UserID ||
+				person.FirstPeriodID != aicloud.PeriodID(person.FirstAt) || person.FirstAt.After(req.Now)) {
+				return aicloud.ErrFreeMoneyUnresolved
+			}
+		}
+		firstPeriod := ""
+		if person != nil {
+			firstPeriod = person.FirstPeriodID
+		}
+		free, err := loadFreeAdmission(ctx, tx, req, firstPeriod)
+		if err != nil {
+			return err
+		}
 
 		if !startsNewQuestion(qd, foundQ, req) && !qd.GivenBack {
 			if req.Weight <= qd.Weight {
-				if !paidRoom(req, paid, &res) {
+				if !paidRoom(req, paid, &res) || !freeRoom(req, free, &res) {
 					return nil
 				}
 				if err := s.markFirstCallHasLater(ctx, tx, qd); err != nil {
 					return err
 				}
-				addCall(qd, req)
-				res = aicloud.AdmitResult{Admitted: true, Generation: qd.Generation}
-				if err := s.writeAdmission(ctx, tx, q, req, &res, 0, false); err != nil {
+				if err := markGuardedFirstPeriod(ctx, tx, req, personRec, person, foundPerson); err != nil {
 					return err
 				}
-				return reservePaidMoney(ctx, tx, req, paid)
+				addCall(qd, req)
+				res = aicloud.AdmitResult{Admitted: true, Generation: qd.Generation}
+				if err := s.writeAdmission(ctx, tx, q, req, &res, 0, false, free); err != nil {
+					return err
+				}
+				return reserveMoney(ctx, tx, req, paid, free)
 			}
-			return s.increaseQuestionWeight(ctx, tx, q, qd, req, paid, &res)
+			return s.increaseQuestionWeight(ctx, tx, q, qd, req, paid, free, personRec, person, foundPerson, &res)
 		}
 
 		// All reads before all writes: the count and the day are read now, then the
@@ -173,22 +202,25 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 		if _, err = load(ctx, tx, d, dd); err != nil {
 			return err
 		}
-		p := newPersonRecord(req.Product, req.UserID)
-		pd := p.Data().(*dbo4aicloud.QuestionPersonDbo)
-		foundP, err := load(ctx, tx, p, pd)
-		if err != nil {
-			return err
+		p, pd, foundP := personRec, person, foundPerson
+		if p == nil {
+			p = newPersonRecord(req.Product, req.UserID)
+			pd = p.Data().(*dbo4aicloud.QuestionPersonDbo)
+			foundP, err = load(ctx, tx, p, pd)
+			if err != nil {
+				return err
+			}
 		}
 
 		var firstQuestion bool
 		if res, firstQuestion = countQuestion(qd, foundQ, cd, dd, pd, foundP, req); !res.Admitted {
 			return nil // refused: nothing is written
 		}
-		if !paidRoom(req, paid, &res) {
+		if !paidRoom(req, paid, &res) || !freeRoom(req, free, &res) {
 			return nil
 		}
 		qd.FirstCallID = req.CallID
-		call, err := admissionCall(req, q, qd.Generation, req.CountKey, d.Key(), req.Weight, true)
+		call, err := admissionCall(req, q, qd.Generation, req.CountKey, d.Key(), req.Weight, true, free)
 		if err != nil {
 			return err
 		}
@@ -206,7 +238,7 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 				return err
 			}
 		}
-		return reservePaidMoney(ctx, tx, req, paid)
+		return reserveMoney(ctx, tx, req, paid, free)
 	})
 	if err != nil {
 		return aicloud.AdmitResult{}, s.classify(err)
@@ -227,7 +259,7 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 // increaseQuestionWeight charges only the difference between a question's old weight
 // and a heavier model's weight. The difference belongs to this call's UTC
 // admission month. A refusal leaves both the question and count untouched.
-func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.ReadwriteTransaction, q record.Record, qd *dbo4aicloud.QuestionDbo, req aicloud.AdmitRequest, paid *paidAdmission, res *aicloud.AdmitResult) error {
+func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.ReadwriteTransaction, q record.Record, qd *dbo4aicloud.QuestionDbo, req aicloud.AdmitRequest, paid *paidAdmission, free *freeAdmission, personRec record.Record, person *dbo4aicloud.QuestionPersonDbo, foundPerson bool, res *aicloud.AdmitResult) error {
 	c := record.NewRecordWithData(req.CountKey, &dbo4aicloud.QuestionCountDbo{})
 	cd := c.Data().(*dbo4aicloud.QuestionCountDbo)
 	found, err := load(ctx, tx, c, cd)
@@ -252,10 +284,13 @@ func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.Readw
 		res.Refusal = aicloud.ReasonMonthly
 		return nil
 	}
-	if !paidRoom(req, paid, res) {
+	if !paidRoom(req, paid, res) || !freeRoom(req, free, res) {
 		return nil
 	}
 	if err = s.markFirstCallHasLater(ctx, tx, qd); err != nil {
+		return err
+	}
+	if err := markGuardedFirstPeriod(ctx, tx, req, personRec, person, foundPerson); err != nil {
 		return err
 	}
 	addCall(qd, req)
@@ -279,10 +314,10 @@ func (s *QuestionStore) increaseQuestionWeight(ctx context.Context, tx dal.Readw
 	if err = tx.Set(ctx, c); err != nil {
 		return err
 	}
-	if err = s.writeAdmission(ctx, tx, q, req, res, delta, false); err != nil {
+	if err = s.writeAdmission(ctx, tx, q, req, res, delta, false, free); err != nil {
 		return err
 	}
-	if err = reservePaidMoney(ctx, tx, req, paid); err != nil {
+	if err = reserveMoney(ctx, tx, req, paid, free); err != nil {
 		return err
 	}
 	res.Admitted, res.Used = true, cd.Used
@@ -309,9 +344,9 @@ func (s *QuestionStore) markFirstCallHasLater(ctx context.Context, tx dal.Readwr
 	return tx.Set(ctx, first)
 }
 
-func (s *QuestionStore) writeAdmission(ctx context.Context, tx dal.ReadwriteTransaction, q record.Record, req aicloud.AdmitRequest, res *aicloud.AdmitResult, weight int64, first bool) error {
+func (s *QuestionStore) writeAdmission(ctx context.Context, tx dal.ReadwriteTransaction, q record.Record, req aicloud.AdmitRequest, res *aicloud.AdmitResult, weight int64, first bool, free *freeAdmission) error {
 	call, err := admissionCall(req, q, q.Data().(*dbo4aicloud.QuestionDbo).Generation, req.CountKey,
-		newDayRecord(req.Product, req.UserID, dayKey(req.Now)).Key(), weight, first)
+		newDayRecord(req.Product, req.UserID, dayKey(req.Now)).Key(), weight, first, free)
 	if err != nil {
 		return err
 	}
@@ -529,7 +564,8 @@ func addCall(q *dbo4aicloud.QuestionDbo, req aicloud.AdmitRequest) {
 // countQuestion admits (or refuses) the first call of a question, which counts it. It
 // changes q, c and d only when it admits, and p too when it admits the first question of a
 // person under enforcing (firstQuestion is then true): the caller writes them. Observing
-// (no Enforce) counts and never refuses, and never records a person's first month.
+// (no Enforce) counts without question-limit refusal. A required hard-money
+// admission still records the first month on its first guarded call.
 //
 // The limit is the account's, or for a free person the number of their first month while
 // no first month is recorded or the recorded one is this period, and the later number
@@ -572,7 +608,7 @@ func countQuestion(q *dbo4aicloud.QuestionDbo, foundQ bool, c *dbo4aicloud.Quest
 	d.Product, d.UserID, d.Day, d.UpdatedAt = req.Product, req.UserID, dayKey(req.Now), req.Now.UTC()
 	d.Questions++
 
-	if req.Enforce && !foundP {
+	if (req.Enforce || req.RequireMoney) && !foundP {
 		*p = dbo4aicloud.QuestionPersonDbo{
 			V: dbo4aicloud.PersonVersion, Product: req.Product, UserID: req.UserID,
 			FirstPeriodID: req.PeriodID, FirstAt: req.Now.UTC(),

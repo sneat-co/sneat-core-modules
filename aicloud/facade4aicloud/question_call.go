@@ -51,7 +51,11 @@ func sameAdmissionIntent(call *dbo4aicloud.QuestionCallDbo, req aicloud.AdmitReq
 	if err != nil {
 		return false, err
 	}
-	return paidSame && call.Intent == admissionIntent(req) && call.AdmittedAt.Equal(req.Now.UTC()) &&
+	freeSame, err := sameFreeIntent(call, req)
+	if err != nil {
+		return false, err
+	}
+	return paidSame && freeSame && call.Intent == admissionIntent(req) && call.AdmittedAt.Equal(req.Now.UTC()) &&
 		reflect.DeepEqual(call.CountCounter, countPath) && reflect.DeepEqual(call.DayCounter, dayPath) &&
 		reflect.DeepEqual(call.MoneyCounters, moneyPaths), nil
 }
@@ -87,7 +91,7 @@ func keyFromPath(path []dbo4aicloud.CounterSegment) *record.Key {
 	return key
 }
 
-func admissionCall(req aicloud.AdmitRequest, q record.Record, generation int, count, day *record.Key, weight int64, first bool) (*dbo4aicloud.QuestionCallDbo, error) {
+func admissionCall(req aicloud.AdmitRequest, q record.Record, generation int, count, day *record.Key, weight int64, first bool, free ...*freeAdmission) (*dbo4aicloud.QuestionCallDbo, error) {
 	countPath, err := counterPath(count)
 	if err != nil {
 		return nil, err
@@ -112,18 +116,35 @@ func admissionCall(req aicloud.AdmitRequest, q record.Record, generation int, co
 		call.MoneyCounters = append(call.MoneyCounters, path)
 	}
 	if req.RequireMoney {
-		if req.PaidMoney == nil {
+		if req.FreeMoney != nil {
+			settings, err := counterPath(req.FreeMoney.SettingsKey)
+			if err != nil {
+				return nil, err
+			}
+			// The version is filled from the settings read in the admission TX.
+			call.FreeMoney = &dbo4aicloud.CallFreeMoney{
+				Settings: settings, ModelID: req.FreeMoney.ModelID, BoundID: req.FreeMoney.BoundID,
+				MaxMicroEUR: req.FreeMoney.MaxMicroEUR, State: "reserved",
+			}
+		} else if req.PaidMoney == nil {
 			return nil, aicloud.ErrPaidBasisUnresolved
+		} else {
+			fence, err := counterPath(req.PaidMoney.FenceKey)
+			if err != nil {
+				return nil, err
+			}
+			call.PaidMoney = &dbo4aicloud.CallPaidMoney{
+				Fence: fence, Mode: req.PaidMoney.Mode, ModelID: req.PaidMoney.ModelID,
+				BoundID: req.PaidMoney.BoundID, BasisRevision: req.PaidMoney.BasisRevision,
+				MaxMicroEUR: req.PaidMoney.MaxMicroEUR, State: "reserved",
+			}
 		}
-		fence, err := counterPath(req.PaidMoney.FenceKey)
-		if err != nil {
-			return nil, err
+	}
+	if call.FreeMoney != nil {
+		if len(free) == 0 || free[0] == nil {
+			return nil, aicloud.ErrFreeMoneyUnresolved
 		}
-		call.PaidMoney = &dbo4aicloud.CallPaidMoney{
-			Fence: fence, Mode: req.PaidMoney.Mode, ModelID: req.PaidMoney.ModelID,
-			BoundID: req.PaidMoney.BoundID, BasisRevision: req.PaidMoney.BasisRevision,
-			MaxMicroEUR: req.PaidMoney.MaxMicroEUR, State: "reserved",
-		}
+		call.FreeMoney.SettingsRevision = free[0].settings.Revision
 	}
 	return call, call.Validate()
 }

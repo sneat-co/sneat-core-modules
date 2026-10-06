@@ -329,20 +329,34 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		Enforce: enforce, Now: c.now,
 	}
 	if moneyRequired {
-		if m.MoneyGuard == nil {
-			logf(r, "aicloud: required money guard is unavailable (product=%s)", c.product)
-			return nil, meterUnavailable(w, true)
-		}
-		paid, err := m.MoneyGuard.PrepareAdmission(ctx, aicloud.MoneyGuardInput{
+		input := aicloud.MoneyGuardInput{
 			Product: c.product, UserID: c.userID, AccountID: payer.AccountID,
 			PeriodID: periodID, ModelID: m.ModelFor(c.model), Kind: c.kind, Now: c.now,
-		})
-		if err != nil || paid == nil || !paid.Proven || paid.CounterKey == nil {
-			logf(r, "aicloud: required money basis or bound is unavailable (product=%s user=%s): %v", c.product, c.userID, err)
-			return nil, meterUnavailable(w, true)
 		}
-		req.RequireMoney, req.PaidMoney = true, paid
-		req.MoneyCounterKeys = []*record.Key{paid.CounterKey}
+		if payer.Free {
+			if m.FreeMoneyGuard == nil {
+				return nil, meterUnavailable(w, true)
+			}
+			freeMoney, err := m.FreeMoneyGuard.PrepareFreeAdmission(ctx, input)
+			if err != nil || freeMoney == nil || !freeMoney.Proven || freeMoney.SettingsKey == nil ||
+				freeMoney.PersonCounterKey == nil || freeMoney.GlobalCounterKey == nil {
+				logf(r, "aicloud: required free money bound is unavailable (product=%s user=%s): %v", c.product, c.userID, err)
+				return nil, meterUnavailable(w, true)
+			}
+			req.RequireMoney, req.FreeMoney = true, freeMoney
+			req.MoneyCounterKeys = []*record.Key{freeMoney.PersonCounterKey, freeMoney.GlobalCounterKey}
+		} else {
+			if m.MoneyGuard == nil {
+				return nil, meterUnavailable(w, true)
+			}
+			paid, err := m.MoneyGuard.PrepareAdmission(ctx, input)
+			if err != nil || paid == nil || !paid.Proven || paid.CounterKey == nil {
+				logf(r, "aicloud: required money basis or bound is unavailable (product=%s user=%s): %v", c.product, c.userID, err)
+				return nil, meterUnavailable(w, true)
+			}
+			req.RequireMoney, req.PaidMoney = true, paid
+			req.MoneyCounterKeys = []*record.Key{paid.CounterKey}
+		}
 	}
 	res, err := m.Store.Admit(ctx, req)
 	if err != nil {

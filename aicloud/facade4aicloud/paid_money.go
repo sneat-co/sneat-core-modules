@@ -23,7 +23,7 @@ type paidAdmission struct {
 }
 
 func validatePaidRequest(req aicloud.AdmitRequest) error {
-	if !req.RequireMoney {
+	if !req.RequireMoney || req.FreeMoney != nil {
 		if req.PaidMoney != nil {
 			return errors.New("aicloud: paid money intent without required guard")
 		}
@@ -51,7 +51,7 @@ func validatePaidRequest(req aicloud.AdmitRequest) error {
 }
 
 func loadPaidAdmission(ctx context.Context, tx dal.ReadwriteTransaction, req aicloud.AdmitRequest) (*paidAdmission, error) {
-	if !req.RequireMoney {
+	if !req.RequireMoney || req.FreeMoney != nil {
 		return nil, nil
 	}
 	m := req.PaidMoney
@@ -157,6 +157,9 @@ func (s *QuestionStore) SettlePaidMoney(ctx context.Context, req aicloud.PaidMon
 }
 
 func samePaidIntent(call *dbo4aicloud.QuestionCallDbo, req aicloud.AdmitRequest) (bool, error) {
+	if req.FreeMoney != nil {
+		return call.PaidMoney == nil, nil
+	}
 	if call.Intent.MoneyRequired != req.RequireMoney {
 		return false, nil
 	}
