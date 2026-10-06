@@ -24,7 +24,9 @@ type ReserveCapabilityRequest struct {
 	Purpose    string
 	Stage      string
 	CommandID  string
-	TTL        time.Duration
+	// TTL is zero for the two-minute default, or whole microseconds from 1µs
+	// through MaxReservationTTL. Unsupported precision is rejected, not rounded.
+	TTL time.Duration
 }
 
 // ReserveRoleCapabilityRequest adds a current standard Space-role requirement
@@ -44,7 +46,9 @@ type ReserveRoleCapabilityRequest struct {
 // Reservation is an opaque, short-lived authority reference. It is an
 // internal server-to-server value; do not serialize it to an untrusted client.
 // Its binding fields are returned only so a trusted adapter can assert exactly
-// what it was authorized to do.
+// what it was authorized to do. Issuance/expiry are UTC at microsecond storage
+// precision. Issuance is rounded down without extending TTL; validation times
+// retain their full precision and the expiry boundary remains exclusive.
 type Reservation struct {
 	ID            string
 	EvidenceID    string
