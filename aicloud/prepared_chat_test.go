@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"iter"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/strongo/aichat/ai"
+	"github.com/strongo/aichat/ai/anthropic"
 	"github.com/strongo/aichat/ai/openaicompat"
 )
 
@@ -20,6 +22,16 @@ func TestPreparedCallRefRejectsIncompleteAndMalformedIdentity(t *testing.T) {
 	if err := valid.Validate(); err != nil {
 		t.Fatal(err)
 	}
+	anthropicRef := valid
+	anthropicRef.Protocol = "anthropic-messages"
+	if err := anthropicRef.Validate(); err != nil {
+		t.Fatalf("Messages identity refused: %v", err)
+	}
+	completionRef := valid
+	completionRef.OutputTokenField = "max_completion_tokens"
+	if err := completionRef.Validate(); err != nil {
+		t.Fatalf("historical Chat Completions field refused: %v", err)
+	}
 	for _, tc := range []struct {
 		name   string
 		change func(*PreparedCallRef)
@@ -28,6 +40,12 @@ func TestPreparedCallRefRejectsIncompleteAndMalformedIdentity(t *testing.T) {
 		{"uppercase digest", func(p *PreparedCallRef) { p.BodySHA256 = strings.ToUpper(p.BodySHA256) }},
 		{"bad hex", func(p *PreparedCallRef) { p.BodySHA256 = strings.Repeat("zz", 32) }},
 		{"zero digest", func(p *PreparedCallRef) { p.BodySHA256 = strings.Repeat("0", 64) }},
+		{"unknown protocol", func(p *PreparedCallRef) { p.Protocol = "future" }},
+		{"crossed field", func(p *PreparedCallRef) {
+			p.Protocol = "anthropic-messages"
+			p.OutputTokenField = "max_completion_tokens"
+		}},
+		{"future wire", func(p *PreparedCallRef) { p.WireRevision = 2 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := valid
@@ -45,10 +63,46 @@ func (f preparedTransport) RoundTrip(r *http.Request) (*http.Response, error) { 
 
 type fakePreparedUpstream struct {
 	*namedUpstream
-	prepared *openaicompat.PreparedChat
+	prepared ai.PreparedChatCall
 }
 
-func (f *fakePreparedUpstream) PrepareGuarded(ai.ChatRequest) (*openaicompat.PreparedChat, error) {
+type fakeOpaquePrepared struct{ info ai.PreparedChatInfo }
+
+type fakeValuePrepared ai.PreparedChatInfo
+
+func (f fakeValuePrepared) PreparedInfo() ai.PreparedChatInfo { return ai.PreparedChatInfo(f) }
+func (fakeValuePrepared) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	return func(func(ai.Event, error) bool) {}
+}
+
+func (f *fakeOpaquePrepared) PreparedInfo() ai.PreparedChatInfo { return f.info }
+func (f *fakeOpaquePrepared) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	return func(func(ai.Event, error) bool) {}
+}
+
+type nilPreparedSlice []byte
+type nilPreparedMap map[string]string
+type nilPreparedFunc func()
+type nilPreparedChan chan struct{}
+
+func (nilPreparedSlice) PreparedInfo() ai.PreparedChatInfo { panic("nil prepared slice used") }
+func (nilPreparedMap) PreparedInfo() ai.PreparedChatInfo   { panic("nil prepared map used") }
+func (nilPreparedFunc) PreparedInfo() ai.PreparedChatInfo  { panic("nil prepared func used") }
+func (nilPreparedChan) PreparedInfo() ai.PreparedChatInfo  { panic("nil prepared chan used") }
+func (nilPreparedSlice) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	panic("nil prepared slice used")
+}
+func (nilPreparedMap) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	panic("nil prepared map used")
+}
+func (nilPreparedFunc) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	panic("nil prepared func used")
+}
+func (nilPreparedChan) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	panic("nil prepared chan used")
+}
+
+func (f *fakePreparedUpstream) PrepareGuardedChat(ai.ChatRequest) (ai.PreparedChatCall, error) {
 	return f.prepared, nil
 }
 
@@ -105,6 +159,51 @@ func TestTableRouterPreparedChatFreezesSelectedWireAndOneLease(t *testing.T) {
 	}
 }
 
+func TestTableRouterAnthropicPreparedChatFreezesSelectedWireAndOneLease(t *testing.T) {
+	const model = "claude-haiku-4-5-20251001"
+	var sends atomic.Int32
+	var body []byte
+	provider := anthropic.New(anthropic.Config{BaseURL: "https://example.invalid/v1", APIKey: "fake",
+		Guarded: &anthropic.GuardedPolicy{MaxOutputTokens: 300, MaxOutboundAttempts: 1,
+			TextModels: map[string]bool{model: true}},
+		HTTPClient: &http.Client{Transport: preparedTransport(func(r *http.Request) (*http.Response, error) {
+			sends.Add(1)
+			var err error
+			body, err = io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			return &http.Response{StatusCode: http.StatusBadGateway, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("upstream failed")), Request: r}, nil
+		})},
+	})
+	router := mustTable(t, TableConfig{Providers: map[string]ai.LLMProvider{"trusted-anthropic": provider},
+		Models: []ModelSpec{{ID: model, Provider: "trusted-anthropic", Class: ClassFast}}, DefaultModel: model,
+		Products: map[string]ProductPolicy{"datatug": {MaxOutputTokens: 150, MaxInputTokens: 1000}}})
+	req := ai.ChatRequest{Product: "datatug", Model: ai.ModelAuto, MaxTokens: 250,
+		Messages: []ai.Message{{Role: ai.RoleUser, Text: "original question"}}}
+	prepared, err := router.PrepareGuardedChat(req)
+	if err != nil || sends.Load() != 0 {
+		t.Fatalf("prepare err=%v sends=%d", err, sends.Load())
+	}
+	ref := prepared.Info()
+	if ref.ProviderID != "trusted-anthropic" || ref.ModelID != model || ref.Protocol != "anthropic-messages" ||
+		ref.OutputTokenField != "max_tokens" || ref.MaxOutputTokens != 150 || ref.WireRevision != 1 || ref.Validate() != nil {
+		t.Fatalf("prepared identity %+v", ref)
+	}
+	req.Messages[0].Text = "changed question"
+	copyOfPrepared := prepared
+	_, _, _, _ = ai.Collect(prepared.Stream(context.Background()))
+	_, _, _, _ = ai.Collect(copyOfPrepared.Stream(context.Background()))
+	if sends.Load() != 1 || strings.Contains(string(body), "changed question") ||
+		!strings.Contains(string(body), "original question") || !strings.Contains(string(body), `"max_tokens":150`) {
+		t.Fatalf("send=%d body=%s", sends.Load(), body)
+	}
+	digest := sha256.Sum256(body)
+	if hex.EncodeToString(digest[:]) != ref.BodySHA256 {
+		t.Fatalf("prepared digest does not match sent body: %+v", ref)
+	}
+}
+
 func TestRouterPreparedChatClosesLegacyAndUnsupportedRoutes(t *testing.T) {
 	legacy := NewRouter(&namedUpstream{name: "generic"}, "selected")
 	if _, err := legacy.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", Model: "selected", MaxTokens: 1}); err == nil {
@@ -142,10 +241,68 @@ func TestRouterPreparedChatClosesLegacyAndUnsupportedRoutes(t *testing.T) {
 	if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
 		t.Fatal("zero-value prepared object accepted")
 	}
+	var typedNil *openaicompat.PreparedChat
+	returned.prepared = typedNil
+	if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
+		t.Fatal("typed-nil prepared object accepted")
+	}
+	for name, candidate := range map[string]ai.PreparedChatCall{
+		"slice": nilPreparedSlice(nil), "map": nilPreparedMap(nil),
+		"func": nilPreparedFunc(nil), "chan": nilPreparedChan(nil),
+	} {
+		t.Run("typed nil "+name, func(t *testing.T) {
+			returned.prepared = candidate
+			if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
+				t.Fatal("typed-nil prepared object accepted")
+			}
+		})
+	}
+	validInfo := ai.PreparedChatInfo{WireRevision: 1, Protocol: "chat-completions", Model: "selected",
+		BodySHA256: sha256.Sum256([]byte("body")), OutputTokenField: "max_tokens", MaxOutputTokens: 10}
+	returned.prepared = fakeValuePrepared(validInfo)
+	if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err != nil {
+		t.Fatalf("non-nil-able value implementation refused: %v", err)
+	}
+	for name, change := range map[string]func(*ai.PreparedChatInfo){
+		"wrong model":      func(info *ai.PreparedChatInfo) { info.Model = "other" },
+		"wrong cap":        func(info *ai.PreparedChatInfo) { info.MaxOutputTokens = 11 },
+		"invalid protocol": func(info *ai.PreparedChatInfo) { info.Protocol = "future" },
+		"crossed field": func(info *ai.PreparedChatInfo) {
+			info.Protocol = "anthropic-messages"
+			info.OutputTokenField = "max_completion_tokens"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			info := validInfo
+			change(&info)
+			returned.prepared = &fakeOpaquePrepared{info: info}
+			if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
+				t.Fatal("malformed prepared info accepted")
+			}
+		})
+	}
 	// A table route normally always has a provider name. Retain this check
 	// because a malformed or future route source must fail before admission.
 	malformed.table.byID["selected"] = ModelSpec{ID: "selected", Provider: ""}
 	if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
 		t.Fatal("route without trusted provider identity accepted")
+	}
+}
+
+func TestAnthropicGuardedUnsupportedFeatureRefusesBeforeSend(t *testing.T) {
+	const model = "claude-haiku-4-5-20251001"
+	var sends atomic.Int32
+	provider := anthropic.New(anthropic.Config{BaseURL: "https://example.invalid/v1", APIKey: "fake",
+		Guarded: &anthropic.GuardedPolicy{MaxOutputTokens: 100, MaxOutboundAttempts: 1, TextModels: map[string]bool{model: true}},
+		HTTPClient: &http.Client{Transport: preparedTransport(func(*http.Request) (*http.Response, error) {
+			sends.Add(1)
+			return nil, nil
+		})}})
+	router := mustTable(t, TableConfig{Providers: map[string]ai.LLMProvider{"anthropic": provider},
+		Models: []ModelSpec{{ID: model, Provider: "anthropic", Class: ClassFast}}, DefaultModel: model})
+	req := ai.ChatRequest{Product: "datatug", MaxTokens: 10,
+		Messages: []ai.Message{{Role: ai.RoleUser, Text: "hello"}}, Reasoning: "high"}
+	if _, err := router.PrepareGuardedChat(req); err == nil || sends.Load() != 0 {
+		t.Fatalf("unsupported feature prepared or sent: err=%v sends=%d", err, sends.Load())
 	}
 }

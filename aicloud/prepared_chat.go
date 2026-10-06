@@ -7,10 +7,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"iter"
+	"reflect"
 	"strings"
 
 	"github.com/strongo/aichat/ai"
-	"github.com/strongo/aichat/ai/openaicompat"
 )
 
 // PreparedCallRef is server-only, non-content metadata for the exact outbound
@@ -30,10 +30,8 @@ type PreparedCallRef struct {
 // Validate rejects an incomplete or unsupported prepared identity. It does
 // not infer a price from a token count or a body digest.
 func (p PreparedCallRef) Validate() error {
-	if p.Version != 1 || p.ProviderID == "" || p.ModelID == "" || p.Protocol != "chat-completions" ||
+	if p.Version != 1 || p.ProviderID == "" || p.ModelID == "" || !preparedProtocolFieldValid(p.Protocol, p.OutputTokenField) ||
 		p.WireRevision != 1 || p.MaxOutputTokens <= 0 ||
-		(p.OutputTokenField != string(openaicompat.OutputTokenFieldMaxTokens) &&
-			p.OutputTokenField != string(openaicompat.OutputTokenFieldMaxCompletionTokens)) ||
 		len(p.BodySHA256) != 64 || strings.ToLower(p.BodySHA256) != p.BodySHA256 {
 		return errors.New("aicloud: invalid prepared chat identity")
 	}
@@ -44,6 +42,17 @@ func (p PreparedCallRef) Validate() error {
 	return nil
 }
 
+func preparedProtocolFieldValid(protocol, field string) bool {
+	switch protocol {
+	case "chat-completions":
+		return field == "max_tokens" || field == "max_completion_tokens"
+	case "anthropic-messages":
+		return field == "max_tokens"
+	default:
+		return false
+	}
+}
+
 // PreparedChatCall owns the already-finalized, one-use upstream invocation.
 // Its Info is a value copy; callers must never rebuild a fresh invocation from
 // that metadata after an admission replay.
@@ -52,13 +61,9 @@ type PreparedChatCall interface {
 	Stream(context.Context) iter.Seq2[ai.Event, error]
 }
 
-type guardedChatUpstream interface {
-	PrepareGuarded(ai.ChatRequest) (*openaicompat.PreparedChat, error)
-}
-
 type routedPreparedChat struct {
 	ref     PreparedCallRef
-	request *openaicompat.PreparedChat
+	request ai.PreparedChatCall
 }
 
 func (p *routedPreparedChat) Info() PreparedCallRef { return p.ref }
@@ -85,22 +90,22 @@ func (r *Router) PrepareGuardedChat(req ai.ChatRequest) (PreparedChatCall, error
 	if err := rt.ceilings.apply(&req); err != nil {
 		return nil, err
 	}
-	upstream, ok := rt.upstream.(guardedChatUpstream)
+	upstream, ok := rt.upstream.(ai.GuardedChatPreparer)
 	if !ok {
 		return nil, errors.New("aicloud: selected provider cannot prepare guarded chat")
 	}
-	prepared, err := upstream.PrepareGuarded(req)
+	prepared, err := upstream.PrepareGuardedChat(req)
 	if err != nil {
 		return nil, err
 	}
-	if prepared == nil {
+	if prepared == nil || nilPreparedChatCall(prepared) {
 		return nil, errors.New("aicloud: selected provider returned no prepared chat")
 	}
-	info := prepared.Info()
+	info := prepared.PreparedInfo()
 	ref := PreparedCallRef{
 		Version: 1, ProviderID: rt.info.Provider, ModelID: info.Model,
 		Protocol: info.Protocol, BodySHA256: hex.EncodeToString(info.BodySHA256[:]),
-		OutputTokenField: string(info.OutputTokenField), MaxOutputTokens: info.MaxOutputTokens,
+		OutputTokenField: info.OutputTokenField, MaxOutputTokens: info.MaxOutputTokens,
 		WireRevision: info.WireRevision,
 	}
 	if info.Model != rt.info.ID || info.MaxOutputTokens != req.MaxTokens {
@@ -110,4 +115,14 @@ func (r *Router) PrepareGuardedChat(req ai.ChatRequest) (PreparedChatCall, error
 		return nil, err
 	}
 	return &routedPreparedChat{ref: ref, request: prepared}, nil
+}
+
+func nilPreparedChatCall(prepared ai.PreparedChatCall) bool {
+	v := reflect.ValueOf(prepared)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
 }

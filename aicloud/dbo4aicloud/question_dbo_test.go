@@ -96,13 +96,30 @@ func TestQuestionCallDbo_RejectsCorruptPreparedIdentityButReadsOldRecord(t *test
 	if err := base.Validate(); err != nil {
 		t.Fatalf("valid prepared record: %v", err)
 	}
+	anthropic := valid
+	anthropic.Protocol = "anthropic-messages"
+	base.Intent.Prepared = &anthropic
+	if err := base.Validate(); err != nil {
+		t.Fatalf("valid Messages record: %v", err)
+	}
+	completion := valid
+	completion.OutputTokenField = "max_completion_tokens"
+	base.Intent.Prepared = &completion
+	if err := base.Validate(); err != nil {
+		t.Fatalf("historical completion record: %v", err)
+	}
 	for name, mutate := range map[string]func(*PreparedCallIntent){
-		"short digest":  func(p *PreparedCallIntent) { p.BodySHA256 = "x" },
-		"invalid hex":   func(p *PreparedCallIntent) { p.BodySHA256 = "gg" + p.BodySHA256[2:] },
-		"uppercase":     func(p *PreparedCallIntent) { p.BodySHA256 = "ABCDEF" + p.BodySHA256[6:] },
-		"zero digest":   func(p *PreparedCallIntent) { p.BodySHA256 = strings.Repeat("0", 64) },
-		"field":         func(p *PreparedCallIntent) { p.OutputTokenField = "max_output_tokens" },
-		"wire revision": func(p *PreparedCallIntent) { p.WireRevision = 9 },
+		"short digest": func(p *PreparedCallIntent) { p.BodySHA256 = "x" },
+		"invalid hex":  func(p *PreparedCallIntent) { p.BodySHA256 = "gg" + p.BodySHA256[2:] },
+		"uppercase":    func(p *PreparedCallIntent) { p.BodySHA256 = "ABCDEF" + p.BodySHA256[6:] },
+		"zero digest":  func(p *PreparedCallIntent) { p.BodySHA256 = strings.Repeat("0", 64) },
+		"field":        func(p *PreparedCallIntent) { p.OutputTokenField = "max_output_tokens" },
+		"crossed field": func(p *PreparedCallIntent) {
+			p.Protocol = "anthropic-messages"
+			p.OutputTokenField = "max_completion_tokens"
+		},
+		"unknown protocol": func(p *PreparedCallIntent) { p.Protocol = "future" },
+		"wire revision":    func(p *PreparedCallIntent) { p.WireRevision = 9 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			copy := base

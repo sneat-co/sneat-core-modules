@@ -171,6 +171,17 @@ type QuestionCallDbo struct {
 	GivenBack         bool             `json:"givenBack,omitempty" firestore:"givenBack,omitempty"`
 }
 
+func validPreparedProtocolField(protocol, field string) bool {
+	switch protocol {
+	case "chat-completions":
+		return field == "max_tokens" || field == "max_completion_tokens"
+	case "anthropic-messages":
+		return field == "max_tokens"
+	default:
+		return false
+	}
+}
+
 func (v *QuestionCallDbo) Validate() error {
 	switch {
 	case v.V != CallVersion, v.CallID == "", v.GenerationID == "", v.Generation < 1, v.QuestionID == "",
@@ -198,10 +209,10 @@ func (v *QuestionCallDbo) Validate() error {
 	}
 	if p := v.Intent.Prepared; p != nil {
 		if !v.Intent.MoneyRequired || v.Intent.Kind != "chat" || p.Version != 1 || p.WireRevision != 1 ||
-			p.ProviderID == "" || p.ModelID == "" || p.Protocol != "chat-completions" ||
+			p.ProviderID == "" || p.ModelID == "" ||
 			len(p.BodySHA256) != 64 || strings.ToLower(p.BodySHA256) != p.BodySHA256 ||
 			p.BodySHA256 == strings.Repeat("0", 64) ||
-			(p.OutputTokenField != "max_tokens" && p.OutputTokenField != "max_completion_tokens") || p.MaxOutputTokens <= 0 {
+			!validPreparedProtocolField(p.Protocol, p.OutputTokenField) || p.MaxOutputTokens <= 0 {
 			return validation.NewErrBadRecordFieldValue("prepared", "invalid prepared call identity")
 		}
 		if decoded, err := hex.DecodeString(p.BodySHA256); err != nil || len(decoded) != 32 {
