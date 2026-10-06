@@ -98,7 +98,7 @@ func (r *Router) PrepareGuardedChat(req ai.ChatRequest) (PreparedChatCall, error
 	if err != nil {
 		return nil, err
 	}
-	if prepared == nil || (reflect.ValueOf(prepared).Kind() == reflect.Pointer && reflect.ValueOf(prepared).IsNil()) {
+	if prepared == nil || nilPreparedChatCall(prepared) {
 		return nil, errors.New("aicloud: selected provider returned no prepared chat")
 	}
 	info := prepared.PreparedInfo()
@@ -115,4 +115,14 @@ func (r *Router) PrepareGuardedChat(req ai.ChatRequest) (PreparedChatCall, error
 		return nil, err
 	}
 	return &routedPreparedChat{ref: ref, request: prepared}, nil
+}
+
+func nilPreparedChatCall(prepared ai.PreparedChatCall) bool {
+	v := reflect.ValueOf(prepared)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
 }

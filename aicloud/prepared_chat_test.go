@@ -68,9 +68,38 @@ type fakePreparedUpstream struct {
 
 type fakeOpaquePrepared struct{ info ai.PreparedChatInfo }
 
+type fakeValuePrepared ai.PreparedChatInfo
+
+func (f fakeValuePrepared) PreparedInfo() ai.PreparedChatInfo { return ai.PreparedChatInfo(f) }
+func (fakeValuePrepared) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	return func(func(ai.Event, error) bool) {}
+}
+
 func (f *fakeOpaquePrepared) PreparedInfo() ai.PreparedChatInfo { return f.info }
 func (f *fakeOpaquePrepared) Stream(context.Context) iter.Seq2[ai.Event, error] {
 	return func(func(ai.Event, error) bool) {}
+}
+
+type nilPreparedSlice []byte
+type nilPreparedMap map[string]string
+type nilPreparedFunc func()
+type nilPreparedChan chan struct{}
+
+func (nilPreparedSlice) PreparedInfo() ai.PreparedChatInfo { panic("nil prepared slice used") }
+func (nilPreparedMap) PreparedInfo() ai.PreparedChatInfo   { panic("nil prepared map used") }
+func (nilPreparedFunc) PreparedInfo() ai.PreparedChatInfo  { panic("nil prepared func used") }
+func (nilPreparedChan) PreparedInfo() ai.PreparedChatInfo  { panic("nil prepared chan used") }
+func (nilPreparedSlice) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	panic("nil prepared slice used")
+}
+func (nilPreparedMap) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	panic("nil prepared map used")
+}
+func (nilPreparedFunc) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	panic("nil prepared func used")
+}
+func (nilPreparedChan) Stream(context.Context) iter.Seq2[ai.Event, error] {
+	panic("nil prepared chan used")
 }
 
 func (f *fakePreparedUpstream) PrepareGuardedChat(ai.ChatRequest) (ai.PreparedChatCall, error) {
@@ -217,8 +246,23 @@ func TestRouterPreparedChatClosesLegacyAndUnsupportedRoutes(t *testing.T) {
 	if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
 		t.Fatal("typed-nil prepared object accepted")
 	}
+	for name, candidate := range map[string]ai.PreparedChatCall{
+		"slice": nilPreparedSlice(nil), "map": nilPreparedMap(nil),
+		"func": nilPreparedFunc(nil), "chan": nilPreparedChan(nil),
+	} {
+		t.Run("typed nil "+name, func(t *testing.T) {
+			returned.prepared = candidate
+			if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err == nil {
+				t.Fatal("typed-nil prepared object accepted")
+			}
+		})
+	}
 	validInfo := ai.PreparedChatInfo{WireRevision: 1, Protocol: "chat-completions", Model: "selected",
 		BodySHA256: sha256.Sum256([]byte("body")), OutputTokenField: "max_tokens", MaxOutputTokens: 10}
+	returned.prepared = fakeValuePrepared(validInfo)
+	if _, err := malformed.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10}); err != nil {
+		t.Fatalf("non-nil-able value implementation refused: %v", err)
+	}
 	for name, change := range map[string]func(*ai.PreparedChatInfo){
 		"wrong model":      func(info *ai.PreparedChatInfo) { info.Model = "other" },
 		"wrong cap":        func(info *ai.PreparedChatInfo) { info.MaxOutputTokens = 11 },
