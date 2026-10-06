@@ -341,6 +341,10 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		}
 		expected := *c.prepared
 		req.Prepared = &expected
+		if req.Free != nil {
+			allowances := *req.Free
+			req.Free = &allowances
+		}
 		guardCopy := expected
 		input := aicloud.MoneyGuardInput{
 			Product: c.product, UserID: c.userID, AccountID: payer.AccountID,
@@ -361,6 +365,18 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 				return nil, meterUnavailable(w, true)
 			}
 			freeCopy := *freeMoney
+			freeCopy.SettingsKey, err = cloneGuardKey(freeMoney.SettingsKey)
+			if err != nil {
+				return nil, meterUnavailable(w, true)
+			}
+			freeCopy.PersonCounterKey, err = cloneGuardKey(freeMoney.PersonCounterKey)
+			if err != nil {
+				return nil, meterUnavailable(w, true)
+			}
+			freeCopy.GlobalCounterKey, err = cloneGuardKey(freeMoney.GlobalCounterKey)
+			if err != nil {
+				return nil, meterUnavailable(w, true)
+			}
 			req.RequireMoney, req.FreeMoney = true, &freeCopy
 			req.MoneyCounterKeys = []*record.Key{freeCopy.PersonCounterKey, freeCopy.GlobalCounterKey}
 		} else {
@@ -376,6 +392,14 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 				return nil, meterUnavailable(w, true)
 			}
 			paidCopy := *paid
+			paidCopy.FenceKey, err = cloneGuardKey(paid.FenceKey)
+			if err != nil {
+				return nil, meterUnavailable(w, true)
+			}
+			paidCopy.CounterKey, err = cloneGuardKey(paid.CounterKey)
+			if err != nil {
+				return nil, meterUnavailable(w, true)
+			}
 			req.RequireMoney, req.PaidMoney = true, &paidCopy
 			req.MoneyCounterKeys = []*record.Key{paidCopy.CounterKey}
 		}

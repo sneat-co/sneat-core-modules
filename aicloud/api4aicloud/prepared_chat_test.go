@@ -234,6 +234,92 @@ func TestGuardedPostInvocationFailuresRetainMoneyAndCount(t *testing.T) {
 	}
 }
 
+func TestGuardOwnedMoneyKeysCannotRedirectHandlerAdmission(t *testing.T) {
+	for _, payer := range []string{"paid", "free"} {
+		t.Run(payer, func(t *testing.T) {
+			maximum := int64(40)
+			var r *meterRig
+			if payer == "paid" {
+				r = newPaidMeterRig(t, aicloud.MeterObserve, &maximum)
+			} else {
+				r = newFreeMoneyRig(t, aicloud.MeterObserve, &maximum)
+			}
+			store := &scriptedStore{inner: r.meter.Store}
+			r.meter.Store = store
+			var mutateGuardKeys func()
+			if payer == "paid" {
+				r.meter.MoneyGuard = aicloud.MoneyGuardFunc(func(_ context.Context, input aicloud.MoneyGuardInput) (*aicloud.PaidMoneyRequest, error) {
+					fence := record.NewKeyWithID("testMoneyFences", "acct-pro")
+					month := record.NewKeyWithParentAndID(fence, "months", input.PeriodID)
+					mutateGuardKeys = func() { fence.ID = "redirected-account"; month.ID = "redirected-period" }
+					return &aicloud.PaidMoneyRequest{Mode: "fake", ModelID: input.ModelID, BoundID: "bound",
+						FenceKey: fence, CounterKey: month, BasisRevision: 1, MaxMicroEUR: maximum, Proven: true, Prepared: *input.Prepared}, nil
+				})
+			} else {
+				r.meter.FreeMoneyGuard = aicloud.FreeMoneyGuardFunc(func(_ context.Context, input aicloud.MoneyGuardInput) (*aicloud.FreeMoneyRequest, error) {
+					settings := record.NewKeyWithID("fakeFreeSettings", "datatug")
+					parent := record.NewKeyWithID("fakeFreePeople", input.UserID)
+					person := record.NewKeyWithParentAndID(parent, "months", input.PeriodID)
+					global := record.NewKeyWithID("fakeFreeGlobal", input.PeriodID)
+					mutateGuardKeys = func() {
+						settings.ID = "redirected-settings"
+						parent.ID = "redirected-user"
+						person.ID = "redirected-period"
+						global.ID = "redirected-global"
+					}
+					return &aicloud.FreeMoneyRequest{Product: input.Product, UserID: input.UserID, AccountID: input.AccountID,
+						PeriodID: input.PeriodID, ModelID: input.ModelID, BoundID: "bound", MaxMicroEUR: maximum,
+						Proven: true, Prepared: *input.Prepared, SettingsKey: settings, PersonCounterKey: person, GlobalCounterKey: global}, nil
+				})
+			}
+			store.admit = func(ctx context.Context, req aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
+				mutateGuardKeys() // before the concrete store can take its own snapshot
+				if payer == "paid" {
+					if req.PaidMoney.FenceKey.ID != "acct-pro" || req.PaidMoney.CounterKey.ID != "2026-10" ||
+						req.PaidMoney.CounterKey.Parent().ID != "acct-pro" || req.MoneyCounterKeys[0].ID != "2026-10" {
+						return aicloud.AdmitResult{}, fmt.Errorf("handler admitted guard-owned paid keys: %+v", req.PaidMoney)
+					}
+				} else if req.FreeMoney.SettingsKey.ID != "datatug" || req.FreeMoney.PersonCounterKey.ID != "2026-10" ||
+					req.FreeMoney.PersonCounterKey.Parent().ID != "u1" || req.FreeMoney.GlobalCounterKey.ID != "2026-10" ||
+					req.MoneyCounterKeys[0].ID != "2026-10" || req.MoneyCounterKeys[1].ID != "2026-10" {
+					return aicloud.AdmitResult{}, fmt.Errorf("handler admitted guard-owned free keys: %+v", req.FreeMoney)
+				}
+				return store.inner.Admit(ctx, req)
+			}
+			rr := r.chat(call{text: "immutable keys", id: idOne})
+			if rr.Code != http.StatusOK || r.modelCalls() != 1 {
+				t.Fatalf("admission failed after guard mutated original keys: %d %s", rr.Code, rr.Body.String())
+			}
+			if payer == "paid" {
+				month := &dbo4aicloud.PaidMoneyMonthDbo{}
+				key := record.NewKeyWithParentAndID(record.NewKeyWithID("testMoneyFences", "acct-pro"), "months", "2026-10")
+				if err := r.db.Get(r.ctx, record.NewRecordWithData(key, month)); err != nil || month.OutstandingMicroEUR != maximum {
+					t.Fatalf("paid reservation moved: %+v, %v", month, err)
+				}
+			} else {
+				for _, key := range []*record.Key{
+					record.NewKeyWithParentAndID(record.NewKeyWithID("fakeFreePeople", "u1"), "months", "2026-10"),
+					record.NewKeyWithID("fakeFreeGlobal", "2026-10"),
+				} {
+					month := &dbo4aicloud.FreeMoneyMonthDbo{}
+					if err := r.db.Get(r.ctx, record.NewRecordWithData(key, month)); err != nil || month.OutstandingMicroEUR != maximum {
+						t.Fatalf("free reservation moved: %+v, %v", month, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCloneGuardKeyRejectsUnsupportedComponents(t *testing.T) {
+	for _, key := range []*record.Key{nil, record.NewKeyWithID("money", 42), record.NewKeyWithID("money", "bad%2Fid"),
+		record.NewKeyWithParentAndID(record.NewKeyWithID("money", 42), "months", "2026-10")} {
+		if cloned, err := cloneGuardKey(key); err == nil || cloned != nil {
+			t.Fatalf("unsupported money key accepted: %+v", key)
+		}
+	}
+}
+
 func TestGuardedUnknownPriceAndModelMismatchDoNotSend(t *testing.T) {
 	maximum := int64(10)
 	r := newPaidMeterRig(t, aicloud.MeterObserve, &maximum)
