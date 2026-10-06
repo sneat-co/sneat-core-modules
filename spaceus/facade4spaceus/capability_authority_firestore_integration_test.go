@@ -21,6 +21,8 @@ import (
 )
 
 func TestCapabilityReservationFirestoreEmulatorRoundtrip(t *testing.T) {
+	spaceID := coretypes.SpaceID("precision_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:20])
+	require.NoError(t, dbo4spaceus.ValidateSpaceID(spaceID), "fixture must obey Core Space ID limits even without an emulator")
 	host, project := os.Getenv("FIRESTORE_EMULATOR_HOST"), os.Getenv("GCLOUD_PROJECT")
 	if host == "" || project == "" {
 		t.Skip("test-owned Firestore emulator and GCLOUD_PROJECT required")
@@ -34,7 +36,6 @@ func TestCapabilityReservationFirestoreEmulatorRoundtrip(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	db := dalgo2firestore.NewDatabase("(default)", client)
-	spaceID := coretypes.SpaceID("precision_" + uuid.NewString())
 	const actorID = "precision_member"
 	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeClub, dbmodels.StatusActive, actorID)
 	userCtx := facade.NewContextWithUserID(facade.WithSneatDB(ctx, db), actorID)
