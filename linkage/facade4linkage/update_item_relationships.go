@@ -19,7 +19,7 @@ func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.Upd
 	// This source loader is Space-bound; unlike reciprocal targets it cannot
 	// resolve an explicit spaceless source. Never report a different namespace
 	// to the policy than the source key actually loaded/written.
-	if strings.HasSuffix(request.ItemRef.ItemID, dbo4linkage.SpaceItemIDSeparator) {
+	if strings.HasSuffix(request.ItemID, dbo4linkage.SpaceItemIDSeparator) {
 		return item, fmt.Errorf("%w: spaceless relationship source is unavailable", facade.ErrUnauthorized)
 	}
 	if request.ItemRef, err = normalizeRelationshipRef(request.SpaceID, request.ItemRef); err != nil {

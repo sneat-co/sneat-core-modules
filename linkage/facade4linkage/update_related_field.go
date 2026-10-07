@@ -203,8 +203,5 @@ func authenticatedRelationshipActor(ctx context.Context) (actor string) {
 		}
 	}()
 	user := facade.GetUserContext(ctx)
-	if user != nil {
-		actor = user.GetUserID()
-	}
-	return actor
+	return user.GetUserID()
 }

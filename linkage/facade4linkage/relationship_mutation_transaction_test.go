@@ -272,7 +272,7 @@ func TestGenericRelationshipFacadeChecksBothDirectionsInOwningTransaction(t *tes
 	require.Equal(t, 2, policyCalls)
 	require.Empty(t, f.read(t, f.contacts[1]).Related)
 	require.Len(t, f.read(t, f.project).Related["contactus"]["contacts"], 1)
-	request.ItemRef.ItemID = "project1@"
+	request.ItemID = "project1@"
 	_, err = UpdateItemRelationships(ctx, request)
 	require.ErrorIs(t, err, facade.ErrUnauthorized, "source loader cannot reinterpret a spaceless source")
 }
