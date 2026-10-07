@@ -19,6 +19,17 @@ func UpdateRelatedItemsWithLatestRelationships(
 	request dto4linkage.UpdateItemRequest,
 	itemData dbo4linkage.WithRelatedAndIDs,
 ) (err error) {
+	// A post-commit repair cannot borrow the authorization of the original
+	// transaction. Protected graphs are already staged atomically by the batch
+	// planner and must never reach this separate legacy repair transaction.
+	if protectedRelationshipRef(request.ItemRef) {
+		return fmt.Errorf("%w: protected relationship follow-up is unavailable", facade.ErrUnauthorized)
+	}
+	for _, command := range request.Related {
+		if protectedRelationshipRef(command.ItemRef) {
+			return fmt.Errorf("%w: protected relationship follow-up is unavailable", facade.ErrUnauthorized)
+		}
+	}
 	var updateErrors []error
 	for i, related := range request.Related {
 		err = updateItemWithLatestRelationshipsFromRelatedItem(ctx, request.SpaceID, related.ItemRef, request.ItemRef, itemData.Related)
@@ -39,6 +50,9 @@ func updateItemWithLatestRelationshipsFromRelatedItem(
 	relatedItemRef dbo4linkage.ItemRef,
 	relatedByModuleOfRelatedItem dbo4linkage.RelatedModules,
 ) (err error) {
+	if protectedRelationshipRef(itemRef) || protectedRelationshipRef(relatedItemRef) {
+		return fmt.Errorf("%w: protected relationship follow-up is unavailable", facade.ErrUnauthorized)
+	}
 	itemRelationshipInRelatedItem := dbo4linkage.GetRelatedItemByRef(relatedByModuleOfRelatedItem, itemRef, false)
 	if itemRelationshipInRelatedItem == nil || len(itemRelationshipInRelatedItem.RolesToItem) == 0 {
 		return nil
