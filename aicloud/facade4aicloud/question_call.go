@@ -15,7 +15,8 @@ import (
 func admissionIntent(req aicloud.AdmitRequest) dbo4aicloud.AdmissionIntent {
 	intent := dbo4aicloud.AdmissionIntent{
 		Kind: string(req.Kind), Weight: req.Weight, Limit: req.Limit,
-		DailyLimit: req.DailyLimit, MaxChatCalls: req.MaxChatCalls,
+		AuthorityScopeID: req.AuthorityScopeID,
+		DailyLimit:       req.DailyLimit, MaxChatCalls: req.MaxChatCalls,
 		MaxDecisionCalls: req.MaxDecisionCalls, WindowNanos: int64(req.Window),
 		Enforce: req.Enforce, ResetsAt: req.ResetsAt.UTC(),
 		MoneyRequired: req.RequireMoney,

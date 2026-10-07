@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dal-go/record"
+	"github.com/google/uuid"
 	"github.com/sneat-co/sneat-core-modules/aicloud"
 	"github.com/strongo/aichat/ai"
 	"github.com/strongo/aichat/ai/decision"
@@ -238,18 +239,22 @@ func (q *admittedQuestion) giveBack(ctx context.Context) {
 // answered the request: the call must not go on.
 //
 // Observing counts without applying question limits. A product with RequireMoney
-// still refuses if the hard money reservation cannot be proved. Other observed
-// products retain their bounded, best-effort meter behavior.
+// still refuses if the hard money reservation cannot be proved. An authority-required store also refuses without current permission, even
+// while observing. Other observed products retain their bounded, best-effort meter behavior.
 func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx context.Context, m *aicloud.Meter, mode aicloud.MeterMode, c questionCall) (q *admittedQuestion, ok bool) {
+	if m != nil && m.RequireAuthority && !aicloud.RequiresAdmissionAuthority(m.Store) {
+		return nil, meterUnavailable(w, true)
+	}
 	if mode == aicloud.MeterOff {
-		if m != nil && m.RequireMoney {
+		if m != nil && (m.RequireMoney || m.RequireAuthority || aicloud.RequiresAdmissionAuthority(m.Store)) {
 			return nil, meterUnavailable(w, true)
 		}
 		return nil, true
 	}
 	enforce := mode == aicloud.MeterEnforce
 	moneyRequired := m.RequireMoney
-	strict := enforce || moneyRequired
+	authorityRequired := aicloud.RequiresAdmissionAuthority(m.Store)
+	strict := enforce || moneyRequired || authorityRequired
 	if !strict {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, m.ObserveTimeoutOrDefault())
@@ -327,8 +332,11 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 		logf(r, "aicloud: the question meter has nowhere to count (product=%s user=%s): the payer has no account or the host gave no count key", c.product, c.userID)
 		return nil, meterUnavailable(w, strict)
 	}
+	if authorityRequired && c.callID == "" {
+		c.callID = uuid.NewString()
+	}
 	req := aicloud.AdmitRequest{
-		Product: c.product, UserID: c.userID, Key: questionKey, Kind: c.kind,
+		AuthorityScopeID: payer.AuthorityScopeID, Product: c.product, UserID: c.userID, Key: questionKey, Kind: c.kind,
 		CallID: c.callID, Prepared: c.prepared,
 		AccountID: payer.AccountID, CountKey: countKey, PeriodID: periodID, ResetsAt: aicloud.PeriodResetsAt(c.now),
 		Limit: payer.MonthlyLimit, Free: free, DailyLimit: m.DailyQuestions, Weight: weighted.Weight,
@@ -412,7 +420,7 @@ func (h *Handler) admitQuestion(w http.ResponseWriter, r *http.Request, ctx cont
 			return nil, false
 		}
 		logf(r, "aicloud: question meter could not count (product=%s user=%s): %v", c.product, c.userID, err)
-		return nil, meterUnavailable(w, strict)
+		return nil, meterUnavailable(w, strict || errors.Is(err, aicloud.ErrAdmissionAuthority))
 	}
 	// A committed admission is a single-use invocation lease. A retry with the
 	// same call ID must not issue a second model request even though its counter
