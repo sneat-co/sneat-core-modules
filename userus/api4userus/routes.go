@@ -1,14 +1,51 @@
 package api4userus
 
 import (
+	"fmt"
 	"net/http"
 
+	"github.com/sneat-co/sneat-core-modules/userus/const4userus"
 	"github.com/sneat-co/sneat-go-core/extension"
 )
 
 // RegisterHttpRoutes initiates users module
 func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
-	handle(http.MethodPost, "/v0/users/init_user_record", httpInitUserRecord)
+	registerUserRoutes(handle, "")
+	RegisterOperatorCustomerProfileRoute(handle, "")
+}
+
+// RegisterHttpRoutesForApp binds this shared API's registration event identity
+// to a server-selected catalog app. It never reads an app ID from request
+// metadata. Invalid configuration is rejected before routes are registered.
+func RegisterHttpRoutesForApp(handle extension.HTTPHandleFunc, appID string) error {
+	if _, ok := const4userus.LookupRegistrationApp(appID); !ok {
+		return fmt.Errorf("unknown trusted registration app %q", appID)
+	}
+	registerUserRoutes(handle, appID)
+	RegisterOperatorCustomerProfileRoute(handle, "")
+	return nil
+}
+
+// RegisterHttpRoutesWithOptions binds optional trusted app and operator
+// allowlist configuration in one composition call. Empty operator config is
+// deliberately fail-closed.
+func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, appID, operatorUIDsConfig string) error {
+	if appID != "" {
+		if _, ok := const4userus.LookupRegistrationApp(appID); !ok {
+			return fmt.Errorf("unknown trusted registration app %q", appID)
+		}
+	}
+	registerUserRoutes(handle, appID)
+	RegisterOperatorCustomerProfileRoute(handle, operatorUIDsConfig)
+	return nil
+}
+
+func registerUserRoutes(handle extension.HTTPHandleFunc, appID string) {
+	if appID != "" {
+		handle(http.MethodPost, "/v0/users/init_user_record", httpInitUserRecordForApp(appID))
+	} else {
+		handle(http.MethodPost, "/v0/users/init_user_record", httpInitUserRecord)
+	}
 	handle(http.MethodPost, "/v0/users/link_auth_account", httpLinkAuthAccount)
 	handle(http.MethodPost, "/v0/users/unlink_auth_account", httpUnlinkAuthAccount) // duplicate of /api4debtus/auth/disconnect
 	handle(http.MethodPost, "/v0/users/set_user_country", httpSetUserCountry)
