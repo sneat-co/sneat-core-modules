@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -14,9 +15,11 @@ import (
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dto4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/extension"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/sneat-co/sneat-go-core/sneatauth"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
@@ -121,5 +124,86 @@ func TestReadOperatorCustomerProfileReturnsOnlyProjectionAndRegisteredApps(t *te
 	marker := record.NewRecordWithData(record.NewKeyWithID(facade4auth.RegistrationMarkerCollection, markerID), &struct{}{})
 	if err := db.Get(context.Background(), marker); err != nil {
 		t.Fatalf("registration marker not found after projection: %v", err)
+	}
+}
+
+func TestOperatorCustomerProfileHandlerEnforcesAuthenticationAndUIDAllowlist(t *testing.T) {
+	previousAuth := apicore.GetAuthTokenFromHttpRequest
+	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = previousAuth })
+	db := sneatcoretesting.NewMemoryDB()
+	const operatorUID = "operator-uid"
+	const targetUID = "customer-uid"
+	user := dbo4userus.NewUserEntry(targetUID)
+	user.Data.Type = briefs4contactus.ContactTypePerson
+	user.Data.Status = briefs4contactus.ContactStatusActive
+	user.Data.Gender = "unknown"
+	user.Data.AgeGroup = "unknown"
+	user.Data.CreatedBy = "test"
+	user.Data.Created.Client = dbmodels.RemoteClientInfo{HostOrApp: "test", RemoteAddr: "127.0.0.1"}
+	user.Data.Names = &person.NameFields{FullName: "Customer Example"}
+	user.Data.Email = "customer@example.test"
+	user.Data.EmailVerified = true
+	user.Data.CreatedAt = time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	user.Data.Emails = map[string]*with.CommunicationChannelProps{
+		"customer@example.test": {
+			Type: "primary", Verified: true, AuthProvider: "password",
+			CreatedFields: with.CreatedFields{
+				CreatedAtField: with.CreatedAtField{CreatedAt: user.Data.CreatedAt},
+				CreatedByField: with.CreatedByField{CreatedBy: "test"},
+			},
+		},
+	}
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if _, _, err := facade4auth.RecordUserAppRegistrationTx(ctx, tx, targetUID, "datatug", time.Now()); err != nil {
+			return err
+		}
+		return tx.Insert(ctx, user.Record)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handlerFor := func(config string) http.HandlerFunc {
+		var handler http.HandlerFunc
+		RegisterOperatorCustomerProfileRoute(func(method, path string, got http.HandlerFunc) {
+			if method != http.MethodGet || path != OperatorCustomerProfileRoute {
+				t.Fatalf("unexpected route %s %s", method, path)
+			}
+			handler = got
+		}, config)
+		return handler
+	}
+	request := func(handler http.HandlerFunc, callerUID, target string, authenticated bool) *httptest.ResponseRecorder {
+		t.Helper()
+		apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
+			if !authenticated {
+				return nil, nil
+			}
+			return &sneatauth.Token{UID: callerUID}, nil
+		}
+		req := httptest.NewRequest(http.MethodGet, OperatorCustomerProfileRoute+"?userID="+target, nil)
+		req = req.WithContext(facade.WithSneatDB(req.Context(), db))
+		res := httptest.NewRecorder()
+		handler(res, req)
+		return res
+	}
+	allowlisted := handlerFor(operatorUID)
+	if res := request(allowlisted, "", targetUID, false); res.Code != http.StatusUnauthorized {
+		t.Errorf("anonymous request status = %d, want %d", res.Code, http.StatusUnauthorized)
+	}
+	for _, target := range []string{targetUID, operatorUID} {
+		if res := request(allowlisted, targetUID, target, true); res.Code != http.StatusForbidden {
+			t.Errorf("non-operator self/other request target=%q status=%d, want %d", target, res.Code, http.StatusForbidden)
+		}
+	}
+	for _, invalidConfig := range []string{"", "operator-uid,", "operator-uid,operator-uid"} {
+		if res := request(handlerFor(invalidConfig), operatorUID, targetUID, true); res.Code != http.StatusForbidden {
+			t.Errorf("invalid config %q allowed profile request: status=%d", invalidConfig, res.Code)
+		}
+	}
+	if res := request(allowlisted, operatorUID, "missing-customer", true); res.Code != http.StatusNotFound {
+		t.Errorf("authorized missing target status = %d, want %d", res.Code, http.StatusNotFound)
+	}
+	res := request(allowlisted, operatorUID, targetUID, true)
+	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "Customer Example") || !strings.Contains(res.Body.String(), "DataTug.app") {
+		t.Errorf("authorized operator response status=%d body=%s", res.Code, res.Body.String())
 	}
 }

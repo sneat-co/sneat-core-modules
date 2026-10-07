@@ -37,7 +37,7 @@ type OperatorCustomerProfile struct {
 func RegisterOperatorCustomerProfileRoute(handle extension.HTTPHandleFunc, operatorUIDsConfig string) {
 	allowlist, configured := parseOperatorUIDAllowlist(operatorUIDsConfig)
 	handle(http.MethodGet, OperatorCustomerProfileRoute, func(w http.ResponseWriter, r *http.Request) {
-		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
+		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.NoContentAuthRequired)
 		if err != nil {
 			return
 		}
