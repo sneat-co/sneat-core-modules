@@ -2,6 +2,8 @@ package facade4linkage
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -14,6 +16,15 @@ import (
 )
 
 func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.UpdateItemRequest) (item record.DataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID], err error) {
+	// This source loader is Space-bound; unlike reciprocal targets it cannot
+	// resolve an explicit spaceless source. Never report a different namespace
+	// to the policy than the source key actually loaded/written.
+	if strings.HasSuffix(request.ItemRef.ItemID, dbo4linkage.SpaceItemIDSeparator) {
+		return item, fmt.Errorf("%w: spaceless relationship source is unavailable", facade.ErrUnauthorized)
+	}
+	if request.ItemRef, err = normalizeRelationshipRef(request.SpaceID, request.ItemRef); err != nil {
+		return item, err
+	}
 	if err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, request.SpaceID,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) (err error) {
 			item, err = txUpdateItemRelationships(ctx, tx, params, request)
@@ -22,8 +33,16 @@ func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.Upd
 	); err != nil {
 		return item, err
 	}
-	if err = UpdateRelatedItemsWithLatestRelationships(ctx, request, *item.Data.WithRelatedAndIDs); err != nil {
-		return item, err
+	// Protected endpoints have complete reciprocal updates in the original
+	// transaction. Never run a separate, unguarded legacy follow-up for them.
+	protected := protectedRelationshipRef(request.ItemRef)
+	for _, command := range request.Related {
+		protected = protected || protectedRelationshipRef(command.ItemRef)
+	}
+	if !protected {
+		if err = UpdateRelatedItemsWithLatestRelationships(ctx, request, *item.Data.WithRelatedAndIDs); err != nil {
+			return item, err
+		}
 	}
 	return item, err
 }

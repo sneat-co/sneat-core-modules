@@ -10,7 +10,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
-	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -78,8 +77,8 @@ func updateRelatedTxWorker(
 	spaceItemDbo SpaceItemDboWithRelatedAndIDs,
 ) (spaceItemUpdates []update.Update, recordsUpdates []record.Updates, err error) {
 	itemRef := dbo4linkage.ItemRef{
-		ExtID:      const4contactus.ExtensionID,
-		Collection: const4contactus.ContactsCollection,
+		ExtID:      request.ModuleID,
+		Collection: request.Collection,
 		ItemID:     request.ID,
 	}
 	userID := ctx.User().GetUserID()
