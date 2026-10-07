@@ -140,7 +140,7 @@ func TestAuthorizedStoreRetryRereadsAuthorityAndFreshUnroundedTime(t *testing.T)
 				return f.db.RunReadwriteTransaction(ctx, worker)
 			}
 			_, err := f.s.Admit(f.ctx, authorityReq())
-			if !errors.Is(err, aicloud.ErrAdmissionAuthority) || len(seen) != 2 || seen[0].ObservedAt == seen[1].ObservedAt || seen[1].ObservedAt.Nanosecond()%1000 == 0 {
+			if !errors.Is(err, aicloud.ErrAdmissionAuthority) || len(seen) != 2 || seen[0].ObservedAt.Equal(seen[1].ObservedAt) || seen[1].ObservedAt.Nanosecond()%1000 == 0 {
 				t.Fatalf("retry=%v seen=%+v", err, seen)
 			}
 			assertNoAuthorityAdmission(t, f)
