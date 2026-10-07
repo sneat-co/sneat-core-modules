@@ -22,6 +22,20 @@ import (
 
 // CreateUserRecords sets user title
 func CreateUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool) (params CreateUserWorkerParams, err error) {
+	return createUserRecords(ctx, userToCreate, isCreateDefaultSpaces, "")
+}
+
+// CreateUserRecordsForApp records a first-registration event for the trusted
+// catalog app in the same transaction as user initialization. appID must come
+// from a known catalog selection or trusted host configuration.
+func CreateUserRecordsForApp(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (params CreateUserWorkerParams, err error) {
+	if _, ok := LookupRegistrationApp(appID); !ok {
+		return params, fmt.Errorf("%w: %q", ErrUnknownRegistrationApp, appID)
+	}
+	return createUserRecords(ctx, userToCreate, isCreateDefaultSpaces, appID)
+}
+
+func createUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (params CreateUserWorkerParams, err error) {
 	if err = userToCreate.Validate(); err != nil {
 		err = fmt.Errorf("%w: %v", facade.ErrBadRequest, err)
 		return
@@ -38,7 +52,7 @@ func CreateUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToC
 			params = CreateUserWorkerParams{
 				UserWorkerParams: userWorkerParams,
 			}
-			if err = CreateUserRecordsTxWorker(ctx, tx, userInfo, userToCreate, &params, isCreateDefaultSpaces); err != nil {
+			if err = CreateUserRecordsTxWorkerForApp(ctx, tx, userInfo, userToCreate, &params, isCreateDefaultSpaces, appID); err != nil {
 				return
 			}
 			if err = dal.ApplyChanges(ctx, tx, &params.Changes); err != nil {
@@ -59,6 +73,21 @@ func CreateUserRecordsTxWorker(
 	params *CreateUserWorkerParams,
 	isCreateDefaultSpaces bool,
 ) (err error) {
+	return CreateUserRecordsTxWorkerForApp(ctx, tx, userInfo, userToCreate, params, isCreateDefaultSpaces, "")
+}
+
+// CreateUserRecordsTxWorkerForApp is the transaction-worker variant used by
+// hosts that create users inside a larger transaction (for example SSO/bot
+// bootstrap). It adds a first-app-registration marker and outbox event to that
+// same transaction.
+func CreateUserRecordsTxWorkerForApp(
+	ctx context.Context,
+	tx dal.ReadwriteTransaction,
+	userInfo *sneatauth.AuthUserInfo, userToCreate dto4auth.DataToCreateUser,
+	params *CreateUserWorkerParams,
+	isCreateDefaultSpaces bool,
+	appID string,
+) (err error) {
 	if params == nil {
 		panic("params is nil")
 	}
@@ -75,6 +104,15 @@ func CreateUserRecordsTxWorker(
 	if isCreateDefaultSpaces && (!params.User.Record.Exists() || len(params.User.Data.Spaces) == 0) {
 		if err = createDefaultUserSpacesTx(ctx, tx, params); err != nil {
 			return fmt.Errorf("failed to create default user spaces: %w", err)
+		}
+	}
+	if appID != "" {
+		userID := params.User.ID
+		if userID == "" {
+			return fmt.Errorf("registration event has no verified user ID")
+		}
+		if _, _, err = RecordUserAppRegistrationTx(ctx, tx, userID, appID, time.Now()); err != nil {
+			return fmt.Errorf("failed to record app registration: %w", err)
 		}
 	}
 

@@ -5,6 +5,7 @@ import (
 	"net/mail"
 	"strings"
 
+	"github.com/sneat-co/sneat-core-modules/userus/const4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -34,6 +35,10 @@ func (v InitSpaceInfo) Validate() error {
 
 // InitUserRecordRequest request
 type InitUserRecordRequest struct {
+	// AppID is an optional stable ID from Core's closed registration-app
+	// catalog. It classifies this user's first registration alert only; it does
+	// not grant permissions. A host-bound route may override it.
+	AppID           string             `json:"appId,omitempty"`
 	AuthProvider    string             `json:"authProvider,omitempty"`
 	Email           string             `json:"email,omitempty"`
 	EmailIsVerified bool               `json:"emailIsVerified,omitempty"`
@@ -46,6 +51,11 @@ type InitUserRecordRequest struct {
 
 // Validate validates request
 func (v *InitUserRecordRequest) Validate() error {
+	if v.AppID != "" {
+		if _, ok := const4userus.LookupRegistrationApp(v.AppID); !ok {
+			return validation.NewErrBadRequestFieldValue("appId", "unknown app ID")
+		}
+	}
 	if v.AuthProvider != "" {
 		if err := strongoauth.ValidateAuthProviderID(v.AuthProvider); err != nil {
 			return validation.NewErrBadRequestFieldValue("authProvider", err.Error())
