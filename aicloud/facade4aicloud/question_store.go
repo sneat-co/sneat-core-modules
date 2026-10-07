@@ -36,11 +36,15 @@ func admissionTime(now time.Time) time.Time {
 // heavier call changes a pooled count, by the positive difference. The records are
 // server-only (see dbo4aicloud).
 //
-// Build one with NewQuestionStore.
+// Build one with NewQuestionStore, or opt into current transaction authority with
+// NewAuthorizedQuestionStore.
 type QuestionStore struct {
 	// contended says an error from the data store is a transaction that lost a race with
 	// others and ran out of retries. It is nil when the host passed none.
-	contended func(error) bool
+	contended         func(error) bool
+	authorityRequired bool
+	authority         aicloud.AdmissionAuthority
+	authorityNow      func() time.Time
 
 	// run runs a read-write transaction; read reads a record outside one. They are the
 	// seams a test puts a serialising or failing backend behind.
@@ -94,6 +98,9 @@ func (s *QuestionStore) ContextChanged(ctx context.Context, req aicloud.AdmitReq
 
 // Admit implements aicloud.QuestionStore.
 func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (aicloud.AdmitResult, error) {
+	if err := s.validateAuthorityRequest(req); err != nil {
+		return aicloud.AdmitResult{}, err
+	}
 	req.Now = admissionTime(req.Now)
 	if err := snapshotPreparedRequest(&req); err != nil {
 		return aicloud.AdmitResult{}, err
@@ -113,6 +120,9 @@ func (s *QuestionStore) Admit(ctx context.Context, req aicloud.AdmitRequest) (ai
 	var res aicloud.AdmitResult
 	err := s.run(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		res = aicloud.AdmitResult{} // the worker may run again on contention
+		if err := s.authorizeAdmission(ctx, tx, req); err != nil {
+			return err
+		}
 		callRec := newCallRecord(req.CallID)
 		oldCall := callRec.Data().(*dbo4aicloud.QuestionCallDbo)
 		if found, err := load(ctx, tx, callRec, oldCall); err != nil {

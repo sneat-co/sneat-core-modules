@@ -122,6 +122,10 @@ type Meter struct {
 	Resolver PayerResolver
 	// Store counts questions. See facade4aicloud.QuestionStore.
 	Store QuestionStore
+	// RequireAuthority binds a required current-authority store. Wrappers must
+	// forward AdmissionAuthorityStore; a missing binding refuses in every mode.
+	// Direct authorized stores are strict even without this defensive flag.
+	RequireAuthority bool
 	// RequireMoney makes money admission a hard prerequisite even while question
 	// counts only observe. A missing guard for the resolved payer refuses; this
 	// inert seam is not enabled by any production host in this slice.
@@ -198,6 +202,9 @@ func (m *Meter) ModeAt(now time.Time) MeterMode {
 func (m *Meter) Validate() error {
 	if m == nil {
 		return nil
+	}
+	if m.RequireAuthority && !RequiresAdmissionAuthority(m.Store) {
+		return ErrAdmissionAuthority
 	}
 	switch m.Mode {
 	case "", MeterOff:
@@ -309,8 +316,11 @@ type Refusal struct {
 // A PayerResolver decides it from who the caller is, never from what a request claims.
 type Payer struct {
 	// AccountID is the account whose count is charged. Required.
-	AccountID    string
-	AccountTitle string
+	AccountID string
+	// AuthorityScopeID is an opaque server-resolved payer/project binding. It is
+	// required by an authorized store and never supplied by a request hint.
+	AuthorityScopeID string `json:"-"`
+	AccountTitle     string
 	// Kind is "personal" or "organisation".
 	Kind string
 	// Plan is the plan the account is on now.
@@ -381,8 +391,10 @@ var ErrContended = errors.New("aicloud: the question count is contended")
 
 // AdmitRequest asks a QuestionStore to admit one model call.
 type AdmitRequest struct {
-	Product string
-	UserID  string
+	// AuthorityScopeID is a trusted resolver binding, frozen into call replay.
+	AuthorityScopeID string
+	Product          string
+	UserID           string
 	// Key is the question key (see QuestionKey).
 	Key  string
 	Kind CallKind

@@ -92,6 +92,7 @@ type CounterPath struct {
 // call. A stable call ID cannot be replayed with a different kind, model weight,
 // ceiling, or call bound while keeping its original counter charge.
 type AdmissionIntent struct {
+	AuthorityScopeID string              `json:"authorityScopeId,omitempty" firestore:"authorityScopeId,omitempty"`
 	Kind             string              `json:"kind" firestore:"kind"`
 	Weight           int64               `json:"weight" firestore:"weight"`
 	Limit            int64               `json:"limit" firestore:"limit"`
