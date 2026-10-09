@@ -29,7 +29,7 @@ type PaidAccessOptions struct {
 
 var (
 	ErrPaymentRequired   = errors.New("paid Space SSO access required")
-	ErrAccessUnavailable = errors.New("Space SSO paid access is unavailable")
+	ErrAccessUnavailable = errors.New("space SSO paid access is unavailable")
 )
 
 func (p PaidAccessOptions) validate() error {

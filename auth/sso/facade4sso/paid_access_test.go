@@ -35,7 +35,7 @@ type paidSAMLFactory struct{ afterVerify func() }
 
 func (paidSAMLFactory) ValidateMetadata(string) (string, error) { return testIssuer, nil }
 func (f paidSAMLFactory) New(saml4sso.ProviderConfig) (saml4sso.Client, error) {
-	return paidSAMLClient{afterVerify: f.afterVerify}, nil
+	return paidSAMLClient(f), nil
 }
 func (paidSAMLFactory) Metadata() ([]byte, error) { return []byte("<metadata/>"), nil }
 
@@ -255,11 +255,12 @@ func TestPaidAccessDeniedAtEveryAuthenticationBoundary(t *testing.T) {
 					var start dto4sso.StartResponse
 					var code, binding string
 					var err error
-					if boundary == "activation callback" {
+					switch boundary {
+					case "activation callback":
 						start, err = f.service.StartActivation(context.Background(), "uid-owner", "space_acme")
-					} else if boundary == "login callback" {
+					case "login callback":
 						start, err = f.service.StartLogin(context.Background(), "alice@acme.test")
-					} else if boundary == "exchange" {
+					case "exchange":
 						code, binding = paidExchange(t, f, protocol)
 					}
 					if err != nil {
