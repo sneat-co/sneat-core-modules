@@ -14,12 +14,38 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
 
 var _ contract4spaceus.ReadSessionAccessAuthority = (*CurrentSpaceAccessAuthority)(nil)
+var _ contract4spaceus.SpacePurchaseAuthority = (*CurrentSpaceAccessAuthority)(nil)
+
+func (*CurrentSpaceAccessAuthority) AuthorizePurchaseInSession(ctx context.Context, reader dal.ReadSession, spaceID coretypes.SpaceID, actorID string) error {
+	const unavailable = "current Space purchase authority is unavailable"
+	if !validSpaceAccessReadSession(ctx, reader, spaceID) || !validSpaceAccessUserID(actorID) {
+		return fmt.Errorf("%w: invalid Space purchase access request", facade.ErrUnauthorized)
+	}
+	space := dbo4spaceus.NewSpaceEntry(spaceID)
+	actor := dbo4userus.NewUserEntry(actorID)
+	if err := reader.GetMulti(ctx, []record.Record{space.Record, actor.Record}); err != nil || !space.Record.Exists() || !actor.Record.Exists() ||
+		space.Data.Validate() != nil || actor.Data.Validate() != nil {
+		return fmt.Errorf("%w: %s", facade.ErrUnauthorized, unavailable)
+	}
+	if err := validateOrdinarySpace(space.Data); err != nil {
+		return err
+	}
+	if actor.Data.Status != dbmodels.StatusActive || actor.Data.MergedIntoUserID != "" ||
+		!slices.Contains(space.Data.UserIDs, actorID) || !slices.Contains(actor.Data.SpaceIDs, string(spaceID)) || actor.Data.Spaces[string(spaceID)] == nil {
+		return fmt.Errorf("%w: %s", facade.ErrUnauthorized, unavailable)
+	}
+	return validateCurrentRoles(spaceID, space.Data, actor.Data, actorID, []string{
+		const4contactus.SpaceMemberRoleOwner,
+		const4contactus.SpaceMemberRoleAdmin,
+	})
+}
 
 func (*CurrentSpaceAccessAuthority) VerifyActiveOrdinarySpaceInSession(ctx context.Context, reader dal.ReadSession, spaceID coretypes.SpaceID, module string) error {
 	if !validSpaceAccessSession(ctx, reader, spaceID, module) {
@@ -71,7 +97,11 @@ func readCurrentSpaceMember(ctx context.Context, reader dal.ReadSession, spaceID
 }
 
 func validSpaceAccessSession(ctx context.Context, reader dal.ReadSession, spaceID coretypes.SpaceID, module string) bool {
-	if ctx == nil || reader == nil || dbo4spaceus.ValidateSpaceID(spaceID) != nil || !isSafeAuthorityLabel(module) {
+	return validSpaceAccessReadSession(ctx, reader, spaceID) && isSafeAuthorityLabel(module)
+}
+
+func validSpaceAccessReadSession(ctx context.Context, reader dal.ReadSession, spaceID coretypes.SpaceID) bool {
+	if ctx == nil || reader == nil || dbo4spaceus.ValidateSpaceID(spaceID) != nil {
 		return false
 	}
 	// A typed nil interface is also unavailable; do not call its methods or
