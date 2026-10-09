@@ -197,6 +197,7 @@ func (v *ExternalIdentity) Validate() error {
 }
 
 type Exchange struct {
+	ConfigVersion      int       `json:"configVersion,omitempty" firestore:"configVersion,omitempty"`
 	CodeHash           string    `json:"codeHash" firestore:"codeHash"`
 	UserID             string    `json:"userID" firestore:"userID"`
 	SpaceID            string    `json:"spaceID" firestore:"spaceID"`
@@ -208,7 +209,7 @@ type Exchange struct {
 }
 
 func (v *Exchange) Validate() error {
-	if v == nil || v.CodeHash == "" || v.UserID == "" || v.SpaceID == "" || v.Issuer == "" ||
+	if v == nil || v.ConfigVersion < 0 || v.CodeHash == "" || v.UserID == "" || v.SpaceID == "" || v.Issuer == "" ||
 		!slices.Contains([]string{const4sso.ProtocolOIDC, const4sso.ProtocolSAML}, v.Protocol) || v.BrowserBindingHash == "" ||
 		v.CreatedAt.IsZero() || !v.ExpiresAt.After(v.CreatedAt) {
 		return errors.New("invalid SSO exchange")
