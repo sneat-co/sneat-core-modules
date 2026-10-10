@@ -321,3 +321,52 @@ func Test_getUniqueSpaceID(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, coretypes.SpaceID("testcompanyltd"), spaceID)
 }
+
+func Test_getUniqueSpaceIDAlwaysReturnsValidCandidate(t *testing.T) {
+	tests := []struct {
+		name  string
+		title string
+		want  coretypes.SpaceID
+	}{
+		{name: "short title remains stable", title: "TestCompany LTD", want: "testcompanyltd"},
+		{name: "long ascii title is bounded", title: "DataTug Business TEST 20261010 0706"},
+		{name: "unicode title normalizing empty uses fallback", title: "💳💳💳"},
+		{name: "reserved role title uses fallback", title: "member"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockCtrl := gomock.NewController(t)
+			readSession := mock_dal.NewMockReadSession(mockCtrl)
+			readSession.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound)
+
+			spaceID, err := getUniqueSpaceID(context.Background(), readSession, tt.title)
+			require.NoError(t, err)
+			require.NoError(t, dbo4spaceus.ValidateSpaceID(spaceID))
+			if tt.want != "" {
+				require.Equal(t, tt.want, spaceID)
+			}
+		})
+	}
+}
+
+func Test_getUniqueSpaceIDValidatesCollisionSuffixCandidate(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	readSession := mock_dal.NewMockReadSession(mockCtrl)
+	readSession.EXPECT().Get(gomock.Any(), gomock.Any()).Return(nil)
+	readSession.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound)
+
+	spaceID, err := getUniqueSpaceID(context.Background(), readSession, "DataTug Business TEST 20261010 0706")
+	require.NoError(t, err)
+	require.NoError(t, dbo4spaceus.ValidateSpaceID(spaceID))
+	require.LessOrEqual(t, len(spaceID), 30)
+	require.Contains(t, string(spaceID), "_")
+}
+
+func Test_getUniqueSpaceIDStopsAfterNineCandidates(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	readSession := mock_dal.NewMockReadSession(mockCtrl)
+	readSession.EXPECT().Get(gomock.Any(), gomock.Any()).Return(nil).Times(9)
+
+	_, err := getUniqueSpaceID(context.Background(), readSession, "TestCompany")
+	require.ErrorContains(t, err, "too many attempts")
+}
