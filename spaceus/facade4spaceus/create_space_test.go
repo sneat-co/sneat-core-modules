@@ -2,6 +2,7 @@ package facade4spaceus
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"time"
@@ -360,6 +361,35 @@ func Test_getUniqueSpaceIDValidatesCollisionSuffixCandidate(t *testing.T) {
 	require.NoError(t, dbo4spaceus.ValidateSpaceID(spaceID))
 	require.LessOrEqual(t, len(spaceID), 30)
 	require.Contains(t, string(spaceID), "_")
+}
+
+func Test_getUniqueSpaceIDPreservesGrowingCollisionSuffix(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	readSession := mock_dal.NewMockReadSession(mockCtrl)
+	var queriedIDs []string
+	readSession.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, record dalrecord.Record) error {
+		spaceID, ok := record.Key().ID.(coretypes.SpaceID)
+		require.True(t, ok)
+		queriedIDs = append(queriedIDs, string(spaceID))
+		if len(queriedIDs) < 4 {
+			return nil
+		}
+		return dalrecord.ErrRecordNotFound
+	}).Times(4)
+
+	spaceID, err := getUniqueSpaceID(context.Background(), readSession, "DataTug Business TEST 20261010 0706")
+	require.NoError(t, err)
+	require.Len(t, queriedIDs, 4)
+	require.Equal(t, queriedIDs[3], string(spaceID))
+	for _, candidate := range queriedIDs {
+		require.NoError(t, coretypes.ValidateSpaceID(coretypes.SpaceID(candidate)))
+		require.LessOrEqual(t, len(candidate), 30)
+	}
+	firstSuffix := queriedIDs[1][strings.LastIndex(queriedIDs[1], "_")+1:]
+	secondSuffix := queriedIDs[2][strings.LastIndex(queriedIDs[2], "_")+1:]
+	require.Len(t, firstSuffix, 1)
+	require.Len(t, secondSuffix, 2)
+	require.True(t, strings.HasPrefix(secondSuffix, firstSuffix), "suffix %q must preserve prior suffix %q", secondSuffix, firstSuffix)
 }
 
 func Test_getUniqueSpaceIDStopsAfterNineCandidates(t *testing.T) {

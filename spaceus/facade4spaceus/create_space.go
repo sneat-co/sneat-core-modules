@@ -289,6 +289,8 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 			}
 		}
 	}
+	baseSpaceID := spaceID
+	collisionSuffix := ""
 	const maxAttemptsCount = 9
 	for i := 0; i < maxAttemptsCount; i++ {
 		// Validate every candidate before it can reach a key constructor or DAL
@@ -304,11 +306,11 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 		} else if err != nil {
 			return spaceID, err
 		}
-		separator := ""
 		if i == 0 && title != "" {
-			separator = "_"
+			collisionSuffix = "_"
 		}
-		spaceID, err = spaceIDWithRandomSuffix(string(spaceID), separator)
+		collisionSuffix += strings.ToLower(random.ID(1))
+		spaceID, err = spaceIDWithRandomSuffix(string(baseSpaceID), collisionSuffix)
 		if err != nil {
 			return "", err
 		}
@@ -328,10 +330,9 @@ func validSpaceIDPrefix(candidate string) coretypes.SpaceID {
 	return ""
 }
 
-func spaceIDWithRandomSuffix(prefix, separator string) (coretypes.SpaceID, error) {
-	suffix := strings.ToLower(random.ID(1))
+func spaceIDWithRandomSuffix(prefix, suffix string) (coretypes.SpaceID, error) {
 	for {
-		candidate := coretypes.SpaceID(prefix + separator + suffix)
+		candidate := coretypes.SpaceID(prefix + suffix)
 		if coretypes.ValidateSpaceID(candidate) == nil {
 			return candidate, nil
 		}
