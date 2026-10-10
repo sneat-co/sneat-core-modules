@@ -276,16 +276,29 @@ func updateUserWithSpaceBrief(user dbo4userus.UserEntry, spaceID coretypes.Space
 
 func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string) (spaceID coretypes.SpaceID, err error) {
 	if title == "" || const4contactus.IsKnownSpaceMemberRole(title, []string{}) {
-		spaceID = coretypes.SpaceID(random.ID(5))
-	} else {
-		spaceID = coretypes.SpaceID(strings.ReplaceAll(slug.Make(title), "-", ""))
-	}
-	const maxAttemptsCount = 9
-	for i := 0; i <= maxAttemptsCount; i++ {
-		if i == maxAttemptsCount {
-			return "", errors.New("too many attempts to get an unique space ContactID")
+		spaceID, err = randomSpaceID()
+		if err != nil {
+			return "", err
 		}
-		spaceID = coretypes.SpaceID(strings.ToLower(string(spaceID)))
+	} else {
+		spaceID = validSpaceIDPrefix(strings.ReplaceAll(slug.Make(title), "-", ""))
+		if spaceID == "" {
+			spaceID, err = randomSpaceID()
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	baseSpaceID := spaceID
+	collisionSuffix := ""
+	const maxAttemptsCount = 9
+	for i := 0; i < maxAttemptsCount; i++ {
+		// Validate every candidate before it can reach a key constructor or DAL
+		// lookup. Short historical IDs remain unchanged; long slugs are shortened
+		// to the longest valid prefix.
+		if err := coretypes.ValidateSpaceID(spaceID); err != nil {
+			return "", fmt.Errorf("generated invalid space ID candidate: %w", err)
+		}
 		spaceKey := dalrecord.NewKeyWithID(dbo4spaceus.SpacesCollection, spaceID)
 		spaceRecord := dalrecord.NewRecordWithData(spaceKey, nil)
 		if err = getter.Get(ctx, spaceRecord); dalrecord.IsNotFound(err) {
@@ -294,9 +307,46 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 			return spaceID, err
 		}
 		if i == 0 && title != "" {
-			spaceID += "_"
+			collisionSuffix = "_"
 		}
-		spaceID += coretypes.SpaceID(random.ID(1))
+		collisionSuffix += strings.ToLower(random.ID(1))
+		spaceID, err = spaceIDWithRandomSuffix(string(baseSpaceID), collisionSuffix)
+		if err != nil {
+			return "", err
+		}
+	}
+	return "", errors.New("too many attempts to get an unique space ContactID")
+}
+
+func validSpaceIDPrefix(candidate string) coretypes.SpaceID {
+	candidate = strings.ToLower(candidate)
+	for candidate != "" {
+		spaceID := coretypes.SpaceID(candidate)
+		if coretypes.ValidateSpaceID(spaceID) == nil {
+			return spaceID
+		}
+		candidate = candidate[:len(candidate)-1]
+	}
+	return ""
+}
+
+func spaceIDWithRandomSuffix(prefix, suffix string) (coretypes.SpaceID, error) {
+	for {
+		candidate := coretypes.SpaceID(prefix + suffix)
+		if coretypes.ValidateSpaceID(candidate) == nil {
+			return candidate, nil
+		}
+		if prefix == "" {
+			return randomSpaceID()
+		}
+		prefix = prefix[:len(prefix)-1]
+	}
+}
+
+func randomSpaceID() (coretypes.SpaceID, error) {
+	spaceID := coretypes.SpaceID(strings.ToLower(random.ID(5)))
+	if err := coretypes.ValidateSpaceID(spaceID); err != nil {
+		return "", fmt.Errorf("generated invalid random space ID: %w", err)
 	}
 	return spaceID, nil
 }
