@@ -64,6 +64,8 @@ github.com/dal-go/dalgo v0.93.0 h1:jcigrWhdgkOJjf9LFLvDAqrsVzxHtpVEZH7oLhV6b7I=
 github.com/dal-go/dalgo v0.93.0/go.mod h1:Pvqn4YCOqLxKeim0M/0wzGDwtuaZKi18TRdaZ3PCS3c=
 github.com/dal-go/dalgo v0.93.5 h1:ZF/qRWS7GDjtcRrWjPySdsgBw8xymRWdVjUKXuRHogo=
 github.com/dal-go/dalgo v0.93.5/go.mod h1:dLokQz8gPrLXAno3u/cv6w4zlDPxkEom35PyaLhBYqE=
+github.com/dal-go/dalgo v0.94.0 h1:fZgV9LblHgJoglIx8i7HZqd7Imm+OBeRHVMzBpmARtk=
+github.com/dal-go/dalgo v0.94.0/go.mod h1:dLokQz8gPrLXAno3u/cv6w4zlDPxkEom35PyaLhBYqE=
 github.com/dal-go/dalgo2firestore v0.10.33 h1:rNuz37I3cO3+LtMnkgA63D00DfpyGqJFcEmDIfgpBNY=
 github.com/dal-go/dalgo2firestore v0.10.33/go.mod h1:27zrib7xZszgav1/EuoZoDI4Ld0J3I6c272A7ihsb24=
 github.com/dal-go/dalgo2firestore v0.10.34 h1:1YFlinObCBDgu+lYhZJ6IZlmQVDQntoPf8Xrl30eQw4=
@@ -72,6 +74,8 @@ github.com/dal-go/dalgo2firestore v0.10.36 h1:X4A1SOJ0uBleFpghNhpo8k2NjwADsSy8eY
 github.com/dal-go/dalgo2firestore v0.10.36/go.mod h1:27zrib7xZszgav1/EuoZoDI4Ld0J3I6c272A7ihsb24=
 github.com/dal-go/record v0.1.4 h1:21IJNlUASNw9TytcB5V5a2jHQKa1pycr//dGvj8zNH8=
 github.com/dal-go/record v0.1.4/go.mod h1:PuoOCH74/Vf+pIVWSdrMg7OdUmlSlPgj68yJ+gM42To=
+github.com/dal-go/record v0.1.5 h1:lkPxiJA7S2oE5tA0WUayezd+lmaiEekrEcGz/HRhzLg=
+github.com/dal-go/record v0.1.5/go.mod h1:PuoOCH74/Vf+pIVWSdrMg7OdUmlSlPgj68yJ+gM42To=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/envoyproxy/go-control-plane v0.14.0 h1:hbG2kr4RuFj222B6+7T83thSPqLjwBIfQawTkC++2HA=
 github.com/envoyproxy/go-control-plane v0.14.0/go.mod h1:NcS5X47pLl/hfqxU70yPwL9ZMkUlwlKxtAohpi2wBEU=
@@ -175,6 +179,8 @@ github.com/strongo/strongoapp v0.31.67 h1:2cEYW8IU1k12bQhXqcnfHW51hZZvTB0aQw5VZ1
 github.com/strongo/strongoapp v0.31.67/go.mod h1:J+ODRjIWbRXrIAloet3gcMGnruLXtMDiaGtWpfOHg0k=
 github.com/strongo/strongoapp v0.31.68 h1:PmUILJxzpI1XeylhSvaGjN73Kms3TrpelE61ZMggfRE=
 github.com/strongo/strongoapp v0.31.68/go.mod h1:xASRDz/PQ4cDLCI0GbUwLhaXcXl76jGAyWLc9O03lik=
+github.com/strongo/strongoapp v0.31.69 h1:PePzK7lFOavJFsGRAk2H5ej6l2M8DFVe1Ac0TbTg2Rg=
+github.com/strongo/strongoapp v0.31.69/go.mod h1:aZ+KgCluIvUTtaEW+7mjvyFPAzp4jfSd0W+4YDKOwzI=
 github.com/strongo/validation v0.0.15 h1:k5rM/DmRlEXYAlH/n9vlUYku1k7qQWVdg2PRAXSg9Ww=
 github.com/strongo/validation v0.0.15/go.mod h1:EY+//fgQhn6rr0rOvWRJuUCTSk5BIETZL2bL9CIDhbs=
 github.com/tuigoff/tuigoff v0.4.0 h1:hBdkiYvIzoyhkF9N6HuUF2L2fSm/ZwjNbSCTSJpfZLI=
