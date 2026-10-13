@@ -74,6 +74,8 @@ github.com/dal-go/dalgo2firestore v0.10.34 h1:1YFlinObCBDgu+lYhZJ6IZlmQVDQntoPf8
 github.com/dal-go/dalgo2firestore v0.10.34/go.mod h1:27zrib7xZszgav1/EuoZoDI4Ld0J3I6c272A7ihsb24=
 github.com/dal-go/dalgo2firestore v0.10.36 h1:X4A1SOJ0uBleFpghNhpo8k2NjwADsSy8eY5JhDg8Ks0=
 github.com/dal-go/dalgo2firestore v0.10.36/go.mod h1:27zrib7xZszgav1/EuoZoDI4Ld0J3I6c272A7ihsb24=
+github.com/dal-go/dalgo2firestore v0.10.37 h1:nX+i6MSLCZd69yr0lMb1UkREUFX+lmfSl7ccuepmdQs=
+github.com/dal-go/dalgo2firestore v0.10.37/go.mod h1:NKGmXNkQgp9LwOyAchr4Kq4PNjha4mILvj4V2QzBApM=
 github.com/dal-go/record v0.1.4 h1:21IJNlUASNw9TytcB5V5a2jHQKa1pycr//dGvj8zNH8=
 github.com/dal-go/record v0.1.4/go.mod h1:PuoOCH74/Vf+pIVWSdrMg7OdUmlSlPgj68yJ+gM42To=
 github.com/dal-go/record v0.1.5 h1:lkPxiJA7S2oE5tA0WUayezd+lmaiEekrEcGz/HRhzLg=
@@ -169,6 +171,8 @@ github.com/strongo/delaying v0.2.9 h1:CtzeEfyAy7lxArpHxT25hxpnAOrpG9P8mVpupCTQwj
 github.com/strongo/delaying v0.2.9/go.mod h1:PTjCXFLNU0Kw0p+Lj/ESKnNlnp5xyliVfuUICQLn0HI=
 github.com/strongo/i18n v0.8.23 h1:VDoPgdOXcBZE+Op3i/htlx+w+tlPN/vhkmj1nLiA5u8=
 github.com/strongo/i18n v0.8.23/go.mod h1:7BRe5UVQUIpBaATr/qvSbHVf/gH8iW0hAZSc4WO3maU=
+github.com/strongo/i18n v0.8.24 h1:ljY5lkzuy0xiupIkq0Yu6RfZAp3ngi+JWqBPQTEuyfE=
+github.com/strongo/i18n v0.8.24/go.mod h1:MNFxWn67EkqlYO0xIwXHXXE/GPIsP9MYmiLT5hCC3C0=
 github.com/strongo/logus v0.4.6 h1:SL0rsN9joNauT9uyQB7bjbWZtdGSDFKmFBDBqjjfSAE=
 github.com/strongo/logus v0.4.6/go.mod h1:mVugDWLg/FXFiNAunrt+gvuEJtsSeCgwosU22FV1myY=
 github.com/strongo/logus v0.4.7 h1:d36JbfN59k4NassuKebrooTJSm/Cvw4xzWPu2WCwlFc=
@@ -187,6 +191,8 @@ github.com/strongo/strongoapp v0.31.69 h1:PePzK7lFOavJFsGRAk2H5ej6l2M8DFVe1Ac0Tb
 github.com/strongo/strongoapp v0.31.69/go.mod h1:aZ+KgCluIvUTtaEW+7mjvyFPAzp4jfSd0W+4YDKOwzI=
 github.com/strongo/validation v0.0.15 h1:k5rM/DmRlEXYAlH/n9vlUYku1k7qQWVdg2PRAXSg9Ww=
 github.com/strongo/validation v0.0.15/go.mod h1:EY+//fgQhn6rr0rOvWRJuUCTSk5BIETZL2bL9CIDhbs=
+github.com/strongo/validation v0.0.16 h1:SHWiXNdiEzT25nZkqxdKPgTZrmRCgAilYb8oPjgeNOE=
+github.com/strongo/validation v0.0.16/go.mod h1:phG1QvHTDI46BtsJodTvTOWIHfw1cZlBLRcgvFClejs=
 github.com/tuigoff/tuigoff v0.4.0 h1:hBdkiYvIzoyhkF9N6HuUF2L2fSm/ZwjNbSCTSJpfZLI=
 github.com/tuigoff/tuigoff v0.4.0/go.mod h1:LJaZzBq+VLMspcisfUrhXoHjoC9/g7b6FwNUPbpDz7c=
 github.com/yuin/goldmark v1.4.13/go.mod h1:6yULJ656Px+3vBD8DxQVa3kxgyrAnzto9xy5taEt/CY=

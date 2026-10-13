@@ -16,7 +16,7 @@ require (
 	github.com/crediterra/money v0.4.2
 	github.com/crewjam/saml v0.5.1
 	github.com/dal-go/dalgo v0.94.1
-	github.com/dal-go/dalgo2firestore v0.10.36
+	github.com/dal-go/dalgo2firestore v0.10.37
 	github.com/dal-go/record v0.1.5
 	github.com/go-jose/go-jose/v4 v4.1.5
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -31,12 +31,12 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.12.0
 	github.com/strongo/delaying v0.2.9
-	github.com/strongo/i18n v0.8.23
+	github.com/strongo/i18n v0.8.24
 	github.com/strongo/logus v0.4.7
 	github.com/strongo/random v0.0.3
 	github.com/strongo/slice v0.3.13
 	github.com/strongo/strongoapp v0.31.69
-	github.com/strongo/validation v0.0.15
+	github.com/strongo/validation v0.0.16
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/oauth2 v0.37.0
