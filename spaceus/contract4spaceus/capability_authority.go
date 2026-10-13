@@ -156,6 +156,21 @@ type TransactionalRoleCapabilityActivator interface {
 	) (PreparedRoleCapabilityActivation, error)
 }
 
+// TransactionalPersonalCapabilityActivator is the Personal Space counterpart
+// to the ordinary-Space role activator. Core proves the authenticated actor's
+// current, unique Personal Space ownership inside the caller's transaction.
+// The owning extension must also verify any extension-specific owner contact
+// and its domain command in that same transaction before applying the plan.
+// No capability is enabled by planning alone.
+type TransactionalPersonalCapabilityActivator interface {
+	PlanPersonalCapabilityActivationInTransaction(
+		ctx facade.ContextWithUser,
+		tx dal.ReadwriteTransaction,
+		request ReserveCapabilityRequest,
+		observedAt time.Time,
+	) (PreparedRoleCapabilityActivation, error)
+}
+
 // This contract proves only current ordinary-space membership plus a generic
 // capability marker. It is not an official-association, organiser-role, or
 // competition-trust authority; products requiring those rules must use their
