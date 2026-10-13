@@ -3,9 +3,11 @@ package facade4spaceus
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -17,23 +19,30 @@ import (
 // personal Space using only reads on the caller's transaction. The caller must
 // authenticate buyerID before invoking this verifier.
 func VerifyPersonalSpaceOwner(ctx context.Context, tx dal.ReadTransaction, buyerID string, spaceID coretypes.SpaceID) error {
+	_, err := readVerifiedPersonalSpaceOwner(ctx, tx, buyerID, spaceID)
+	return err
+}
+
+func readVerifiedPersonalSpaceOwner(ctx context.Context, tx dal.ReadTransaction, buyerID string, spaceID coretypes.SpaceID) (dbo4spaceus.SpaceEntry, error) {
+	var unavailable dbo4spaceus.SpaceEntry
 	unauthorized := fmt.Errorf("%w: current personal Space ownership is unavailable", facade.ErrUnauthorized)
 	if tx == nil || buyerID == "" || spaceID == "" {
-		return unauthorized
+		return unavailable, unauthorized
 	}
 	if coretypes.ValidateSpaceID(spaceID) != nil {
-		return unauthorized
+		return unavailable, unauthorized
 	}
 
 	user, err := dal4userus.GetUserByID(ctx, tx, buyerID)
 	if err != nil {
 		if record.IsNotFound(err) {
-			return unauthorized
+			return unavailable, unauthorized
 		}
-		return fmt.Errorf("read current user: %w", err)
+		return unavailable, fmt.Errorf("read current user: %w", err)
 	}
-	if !user.Record.Exists() || user.Data == nil || user.Data.MergedIntoUserID != "" {
-		return unauthorized
+	if !user.Record.Exists() || user.Data == nil || user.Data.Validate() != nil || user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" ||
+		!slices.Contains(user.Data.SpaceIDs, string(spaceID)) {
+		return unavailable, unauthorized
 	}
 
 	var personalCount int
@@ -41,7 +50,7 @@ func VerifyPersonalSpaceOwner(ctx context.Context, tx dal.ReadTransaction, buyer
 	var personalBriefOwner bool
 	for id, brief := range user.Data.Spaces {
 		if id == "" || brief == nil || !coretypes.IsValidSpaceType(coretypes.CanonicalSpaceType(brief.Type)) {
-			return unauthorized
+			return unavailable, unauthorized
 		}
 		if coretypes.CanonicalSpaceType(brief.Type) == coretypes.SpaceTypePersonal {
 			personalCount++
@@ -52,21 +61,21 @@ func VerifyPersonalSpaceOwner(ctx context.Context, tx dal.ReadTransaction, buyer
 		}
 	}
 	if personalCount != 1 || personalBriefContactID == "" || !personalBriefOwner {
-		return unauthorized
+		return unavailable, unauthorized
 	}
 
 	space, err := GetSpaceByID(ctx, tx, spaceID)
 	if err != nil {
 		if record.IsNotFound(err) {
-			return unauthorized
+			return unavailable, unauthorized
 		}
-		return fmt.Errorf("read current personal Space: %w", err)
+		return unavailable, fmt.Errorf("read current personal Space: %w", err)
 	}
-	if !space.Record.Exists() || space.Data == nil ||
+	if !space.Record.Exists() || space.Data == nil || space.Data.Validate() != nil ||
 		coretypes.CanonicalSpaceType(space.Data.Type) != coretypes.SpaceTypePersonal ||
 		space.Data.Status != dbmodels.StatusActive ||
 		space.Data.CreatedBy != buyerID || !space.Data.HasUser(buyerID) {
-		return unauthorized
+		return unavailable, unauthorized
 	}
-	return nil
+	return space, nil
 }

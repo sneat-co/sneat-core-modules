@@ -61,11 +61,13 @@ var _ contract4spaceus.RoleCapabilityAuthority = (*CapabilityAuthority)(nil)
 var _ contract4spaceus.ExistingRoleCapabilityAuthority = (*CapabilityAuthority)(nil)
 var _ contract4spaceus.TransactionalReservationValidator = (*CapabilityAuthority)(nil)
 var _ contract4spaceus.TransactionalRoleCapabilityActivator = (*CapabilityAuthority)(nil)
+var _ contract4spaceus.TransactionalPersonalCapabilityActivator = (*CapabilityAuthority)(nil)
 
 type preparedRoleCapabilityActivation struct {
 	space      dbo4spaceus.SpaceEntry
 	modules    []string
 	observedAt time.Time
+	actorID    string
 	changed    bool
 	tx         dal.ReadwriteTransaction
 	mu         sync.Mutex
@@ -89,14 +91,16 @@ func (p *preparedRoleCapabilityActivation) Apply(ctx context.Context, tx dal.Rea
 		return nil
 	}
 	p.space.Data.Modules = append([]string(nil), p.modules...)
+	p.space.Data.IncreaseVersion(p.observedAt, p.actorID)
 	if err := p.space.Data.Validate(); err != nil {
 		return fmt.Errorf("space record is invalid before capability activation: %w", err)
 	}
-	p.space.Data.Version++
 	return tx.Update(ctx, p.space.Key, []update.Update{
 		update.ByFieldName("modules", p.modules),
 		update.ByFieldName("v", p.space.Data.Version),
 		update.ByFieldName("timestamp", p.observedAt),
+		update.ByFieldName("updatedAt", p.observedAt),
+		update.ByFieldName("updatedBy", p.actorID),
 	})
 }
 
@@ -156,7 +160,34 @@ func (a *CapabilityAuthority) PlanRoleCapabilityActivationInTransaction(ctx faca
 	if changed {
 		modules = append(modules, request.Capability)
 	}
-	return &preparedRoleCapabilityActivation{space: space, modules: modules, observedAt: observedAt.UTC(), changed: changed, tx: tx}, nil
+	return &preparedRoleCapabilityActivation{space: space, modules: modules, observedAt: observedAt.UTC(), actorID: actorID, changed: changed, tx: tx}, nil
+}
+
+// PlanPersonalCapabilityActivationInTransaction is deliberately separate from
+// the ordinary-Space role path. It uses only the supplied DAL transaction to
+// prove current Personal Space ownership and returns the same transaction-
+// bound, single-use mutation plan. It neither writes nor calls another service.
+func (a *CapabilityAuthority) PlanPersonalCapabilityActivationInTransaction(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, request contract4spaceus.ReserveCapabilityRequest, observedAt time.Time) (contract4spaceus.PreparedRoleCapabilityActivation, error) {
+	actorID, err := authenticatedActorID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if a == nil || tx == nil || observedAt.IsZero() {
+		return nil, fmt.Errorf("%w: personal capability activation is unavailable", facade.ErrUnauthorized)
+	}
+	if err := validateCapabilityRequest(request); err != nil {
+		return nil, err
+	}
+	space, err := readVerifiedPersonalSpaceOwner(ctx, tx, actorID, request.SpaceID)
+	if err != nil {
+		return nil, err
+	}
+	modules := append([]string(nil), space.Data.Modules...)
+	changed := !slices.Contains(modules, request.Capability)
+	if changed {
+		modules = append(modules, request.Capability)
+	}
+	return &preparedRoleCapabilityActivation{space: space, modules: modules, observedAt: observedAt.UTC(), actorID: actorID, changed: changed, tx: tx}, nil
 }
 
 // Reserve validates current authority and atomically records both the module
