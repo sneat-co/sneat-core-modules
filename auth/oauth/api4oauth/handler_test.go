@@ -126,10 +126,11 @@ func TestBrowserPagesUseFirebaseWithoutPuttingTokensInURLs(t *testing.T) {
 		if !strings.Contains(response.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") || response.Header().Get("X-Frame-Options") != "DENY" {
 			t.Fatalf("page %s missing framing protections: %v", path, response.Header())
 		}
-		// Firebase signInWithPopup needs the gapi loader and the same-origin auth
-		// helper iframe; without them it fails with auth/internal-error.
+		// Firebase signInWithPopup needs the gapi loader and the auth helper
+		// iframe on the Firebase authDomain; without them it fails with
+		// auth/internal-error.
 		csp := response.Header().Get("Content-Security-Policy")
-		for _, directive := range []string{"script-src 'self' 'unsafe-inline' https://www.gstatic.com https://apis.google.com;", "frame-src 'self' https://accounts.google.com"} {
+		for _, directive := range []string{"script-src 'self' 'unsafe-inline' https://www.gstatic.com https://apis.google.com;", "frame-src 'self' https://auth.sneat.co https://accounts.google.com"} {
 			if !strings.Contains(csp, directive) {
 				t.Fatalf("page %s CSP %q lacks %q", path, csp, directive)
 			}

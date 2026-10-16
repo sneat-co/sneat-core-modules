@@ -28,8 +28,12 @@ type Handler struct {
 	service *facade4oauth.Service
 	mux     *http.ServeMux
 	web     FirebaseWebConfig
+	csp     string
 }
 
+// FirebaseWebConfig configures the OAuth HTTP surface. The JSON fields are the
+// Firebase web configuration served by /oauth/firebase-config; the fields
+// tagged json:"-" are server-side settings and never leave the server.
 type FirebaseWebConfig struct {
 	APIKey            string `json:"apiKey"`
 	AuthDomain        string `json:"authDomain"`
@@ -37,6 +41,12 @@ type FirebaseWebConfig struct {
 	AppID             string `json:"appId"`
 	MessagingSenderID string `json:"messagingSenderId"`
 	OriginSecret      []byte `json:"-"`
+	// OAuthHost is the public host of the Sneat OAuth server (for example
+	// "oauth.sneat.co"), as a bare lower-case host name without a scheme or
+	// port. It is separate from AuthDomain, the Firebase authDomain that the
+	// OAuth pages still sign in through. Empty means the OAuth server is served
+	// on AuthDomain, the single-host layout used before the host split.
+	OAuthHost string `json:"-"`
 }
 
 func (v FirebaseWebConfig) Validate() error {
@@ -47,7 +57,38 @@ func (v FirebaseWebConfig) Validate() error {
 	if len(v.OriginSecret) < 32 {
 		return errors.New("OAuth origin secret must contain at least 32 bytes")
 	}
+	if v.OAuthHost != "" && !isBareHost(v.OAuthHost) {
+		return errors.New("OAuth host must be a bare lower-case host name without a scheme, port or path")
+	}
 	return nil
+}
+
+// PublicHost returns the host the OAuth server is published on: OAuthHost, or
+// AuthDomain when OAuthHost is unset.
+func (v FirebaseWebConfig) PublicHost() string {
+	if v.OAuthHost == "" {
+		return v.AuthDomain
+	}
+	return v.OAuthHost
+}
+
+// ServedHosts returns every host the OAuth server answers on: PublicHost first,
+// then AuthDomain when it differs. AuthDomain stays served (through the edge
+// Worker, with the origin secret) until auth.sneat.co moves to Firebase
+// Hosting, so device links and CLI calls already in flight keep working
+// between the OAuth host switch and the DNS cutover.
+func (v FirebaseWebConfig) ServedHosts() []string {
+	host := v.PublicHost()
+	if host == v.AuthDomain {
+		return []string{host}
+	}
+	return []string{host, v.AuthDomain}
+}
+
+func isBareHost(host string) bool {
+	parsed, err := url.Parse("https://" + host)
+	return err == nil && parsed.Host == host && parsed.Hostname() == host && parsed.Path == "" &&
+		parsed.User == nil && host == strings.ToLower(host)
 }
 
 func NewHandler(service *facade4oauth.Service, web FirebaseWebConfig) (*Handler, error) {
@@ -57,7 +98,7 @@ func NewHandler(service *facade4oauth.Service, web FirebaseWebConfig) (*Handler,
 	if err := web.Validate(); err != nil {
 		return nil, err
 	}
-	h := &Handler{service: service, mux: http.NewServeMux(), web: web}
+	h := &Handler{service: service, mux: http.NewServeMux(), web: web, csp: pageCSP(web.AuthDomain)}
 	h.mux.HandleFunc("GET /oauth/firebase-config", h.firebaseConfig)
 	h.mux.HandleFunc("POST /oauth/device/code", h.deviceCode)
 	h.mux.HandleFunc("GET /device", h.devicePreview)
@@ -111,14 +152,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) allowedRequestHost(r *http.Request) bool {
-	if sameHost(r.Host, h.web.AuthDomain) {
+	if h.isServedHost(r.Host) {
 		return true
 	}
 	originHost := strings.ToLower(hostWithoutPort(r.Host))
 	forwardedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
 	return strings.HasSuffix(originHost, ".run.app") &&
-		!strings.Contains(forwardedHost, ",") && sameHost(forwardedHost, h.web.AuthDomain) &&
+		!strings.Contains(forwardedHost, ",") && h.isServedHost(forwardedHost) &&
 		subtle.ConstantTimeCompare([]byte(r.Header.Get(OriginSecretHeader)), h.web.OriginSecret) == 1
+}
+
+func (h *Handler) isServedHost(rawHost string) bool {
+	for _, host := range h.web.ServedHosts() {
+		if sameHost(rawHost, host) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Handler) isServedOrigin(origin string) bool {
+	for _, host := range h.web.ServedHosts() {
+		if origin == "https://"+host {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) firebaseConfig(w http.ResponseWriter, _ *http.Request) {
@@ -129,10 +188,10 @@ func (h *Handler) applyCORS(w http.ResponseWriter, r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	w.Header().Add("Vary", "Origin")
 	// Browsers send Origin on same-origin POSTs too (the device and authorize
-	// pages call /oauth/device/decision and /oauth/authorize from the auth
-	// domain itself). Same-origin needs no CORS grant, so pass it through
+	// pages call /oauth/device/decision and /oauth/authorize from the OAuth
+	// host itself). Same-origin needs no CORS grant, so pass it through
 	// without Access-Control-* headers.
-	if origin == "" || origin == "https://"+h.web.AuthDomain {
+	if origin == "" || h.isServedOrigin(origin) {
 		return true
 	}
 	if origin != "https://sneat.app" && origin != "https://datatug.app" {
@@ -178,7 +237,7 @@ func (h *Handler) deviceCode(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) devicePreview(w http.ResponseWriter, r *http.Request) {
 	if wantsHTML(r) {
-		writeHTML(w, devicePageHTML)
+		h.writeHTML(w, devicePageHTML)
 		return
 	}
 	response, err := h.service.PreviewDevice(r.Context(), r.URL.Query().Get("user_code"))
@@ -207,7 +266,7 @@ func (h *Handler) deviceDecision(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) authorizePreview(w http.ResponseWriter, r *http.Request) {
 	if wantsHTML(r) {
-		writeHTML(w, authorizePageHTML)
+		h.writeHTML(w, authorizePageHTML)
 		return
 	}
 	request := authorizeRequest(r.URL.Query())
@@ -219,20 +278,25 @@ func wantsHTML(r *http.Request) bool {
 	return r.URL.Query().Get("format") != "json" && strings.Contains(r.Header.Get("Accept"), "text/html")
 }
 
-// pageCSP is the Content-Security-Policy for the device and authorize pages.
-// Firebase signInWithPopup loads Google's gapi loader from apis.google.com and
-// then embeds its auth helper iframe from the authDomain (this same origin,
-// auth.sneat.co/__/auth/iframe, proxied by the edge worker); blocking either
-// surfaces only as "Firebase: Error (auth/internal-error)".
-const pageCSP = "default-src 'self'; " +
-	"script-src 'self' 'unsafe-inline' https://www.gstatic.com https://apis.google.com; " +
-	"connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com; " +
-	"frame-src 'self' https://accounts.google.com https://*.firebaseapp.com; " +
-	"frame-ancestors 'none'; style-src 'unsafe-inline'; img-src 'self' data:"
+// pageCSP builds the Content-Security-Policy for the device and authorize
+// pages. Firebase signInWithPopup loads Google's gapi loader from
+// apis.google.com and then embeds its auth helper iframe from the Firebase
+// authDomain (https://auth.sneat.co/__/auth/iframe); blocking either surfaces
+// only as "Firebase: Error (auth/internal-error)". The authDomain is listed
+// explicitly because the pages are served from the OAuth host, which is a
+// different origin from the authDomain once the hosts are split; while they
+// are the same host, the entry duplicates 'self'.
+func pageCSP(authDomain string) string {
+	return "default-src 'self'; " +
+		"script-src 'self' 'unsafe-inline' https://www.gstatic.com https://apis.google.com; " +
+		"connect-src 'self' https://*.googleapis.com https://securetoken.googleapis.com; " +
+		"frame-src 'self' https://" + authDomain + " https://accounts.google.com https://*.firebaseapp.com; " +
+		"frame-ancestors 'none'; style-src 'unsafe-inline'; img-src 'self' data:"
+}
 
-func writeHTML(w http.ResponseWriter, page string) {
+func (h *Handler) writeHTML(w http.ResponseWriter, page string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", pageCSP)
+	w.Header().Set("Content-Security-Policy", h.csp)
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, page)
