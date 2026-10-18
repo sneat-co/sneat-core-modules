@@ -173,6 +173,18 @@ func TestTrustedClientClaims(t *testing.T) {
 			dto4auth.DataToCreateUser{Email: "jane@example.com", EmailIsVerified: false},
 		},
 		{
+			"unicode_fold_equivalent_email_is_not_the_same_address_long_s",
+			token("\u017Fam@x.com", true, &sneatauth.AuthProviderUserInfo{ProviderID: "password", Email: "\u017Fam@x.com"}),
+			dto4auth.DataToCreateUser{Email: "sam@x.com", EmailIsVerified: true, AuthAccount: appuser.AccountKey{Provider: "password", ID: "sam@x.com"}},
+			dto4auth.DataToCreateUser{AuthAccount: appuser.AccountKey{Provider: "password"}},
+		},
+		{
+			"kelvin_sign_email_gets_the_key_the_token_derivation_gives_never_the_claimed_string",
+			token("\u212Aate@x.com", true, &sneatauth.AuthProviderUserInfo{ProviderID: "password", Email: "\u212Aate@x.com"}),
+			dto4auth.DataToCreateUser{Email: "kate@x.com", EmailIsVerified: true, AuthAccount: appuser.AccountKey{Provider: "password", ID: " Kate@X.com "}},
+			dto4auth.DataToCreateUser{Email: "\u212Aate@x.com", EmailIsVerified: true, AuthAccount: appuser.AccountKey{Provider: "password", ID: "kate@x.com"}},
+		},
+		{
 			"account_of_another_provider_is_dropped",
 			token("jane@example.com", true, jane),
 			dto4auth.DataToCreateUser{AuthAccount: appuser.AccountKey{Provider: "google.com", ID: "jane@example.com"}},

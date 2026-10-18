@@ -154,6 +154,7 @@ func TestInitUserRecord_BodyClaimsAreCheckedAgainstVerifiedToken(t *testing.T) {
 	password := &sneatauth.AuthProviderUserInfo{ProviderID: "password", Email: "jane@example.com", UID: "p1"}
 	google := &sneatauth.AuthProviderUserInfo{ProviderID: "google.com", Email: "jane@example.com", UID: "g1"}
 	github := &sneatauth.AuthProviderUserInfo{ProviderID: "github.com", Email: "private@example.com", UID: "583231"}
+	longS := &sneatauth.AuthProviderUserInfo{ProviderID: "password", Email: "\u017Fam@x.com", UID: "p2"}
 	tests := []struct {
 		name          string
 		tokenEmail    string
@@ -193,6 +194,12 @@ func TestInitUserRecord_BodyClaimsAreCheckedAgainstVerifiedToken(t *testing.T) {
 			providers:    []*sneatauth.AuthProviderUserInfo{github},
 			body:         `{"authProvider":"github.com","email":"private@example.com","emailIsVerified":true}`,
 			wantAccounts: []string{"github.com::private@example.com"}, wantEmail: "private@example.com", wantVerified: false,
+		},
+		{
+			name: "unicode_fold_equivalent_body_email_is_not_the_tokens_address", tokenEmail: "\u017Fam@x.com", tokenVerified: true,
+			providers:    []*sneatauth.AuthProviderUserInfo{longS},
+			body:         `{"authProvider":"password","email":"sam@x.com","emailIsVerified":true}`,
+			wantAccounts: []string{"password::\u017Fam@x.com"}, wantEmail: "\u017Fam@x.com", wantVerified: true,
 		},
 		{
 			name: "matching_email_under_a_provider_the_token_does_not_have_derives_the_account", tokenEmail: "jane@example.com", tokenVerified: true,

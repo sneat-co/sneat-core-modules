@@ -166,13 +166,16 @@ func createOrUpdateUserRecord(userInfo *sneatauth.AuthUserInfo, userToCreate dto
 //     and createUserRecord falls back to the token's email.
 //   - EmailIsVerified is never taken from the client: it is true only for the token's own email that the
 //     token marks as verified.
-//   - AuthAccount is kept when a linked provider has the same provider ID and the same email, else it is
-//     reduced to its provider, which only hints which linked provider to derive the account from.
+//   - AuthAccount is kept when a linked provider has the same provider ID and the same email, and is then
+//     built from that provider's email; else it is reduced to its provider, which only hints which linked
+//     provider to derive the account from.
 //
 // Clients that send their own Firebase user's email and provider (all of ours) are unaffected.
 func trustedClientClaims(userInfo *sneatauth.AuthUserInfo, claimed dto4auth.DataToCreateUser) dto4auth.DataToCreateUser {
+	// Exact equality after the normalisation account keys use. Not strings.EqualFold: Unicode folding
+	// equates addresses that are distinct keys (U+017F "long s" folds to "s").
 	sameEmail := func(a, b string) bool {
-		return a != "" && strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+		return normalizeAccountID(a) != "" && normalizeAccountID(a) == normalizeAccountID(b)
 	}
 	var tokenEmail string
 	var tokenEmailVerified bool
@@ -198,12 +201,19 @@ func trustedClientClaims(userInfo *sneatauth.AuthUserInfo, claimed dto4auth.Data
 	if claimed.AuthAccount.App == "" && claimed.AuthAccount.ID != "" {
 		for _, ui := range userInfo.ProviderUserInfo {
 			if ui != nil && ui.ProviderID == claimed.AuthAccount.Provider && sameEmail(claimed.AuthAccount.ID, ui.Email) {
-				trusted.AuthAccount = claimed.AuthAccount
+				// The key is built from the token's email, never from the claimed string.
+				trusted.AuthAccount = appuser.AccountKey{Provider: ui.ProviderID, ID: normalizeAccountID(ui.Email)}
 				break
 			}
 		}
 	}
 	return trusted
+}
+
+// normalizeAccountID is how account IDs are normalised: trimmed and lowercased, as the init_user_record
+// handler does for the email it builds an account key from.
+func normalizeAccountID(id string) string {
+	return strings.ToLower(strings.TrimSpace(id))
 }
 
 // validateUserToCreate is dto4auth.DataToCreateUser.Validate() except that the auth account is checked only
@@ -237,7 +247,7 @@ func authAccountFromToken(userInfo *sneatauth.AuthUserInfo, hintProvider string)
 		if id == "" {
 			id = ui.UID
 		}
-		id = strings.ToLower(strings.TrimSpace(id))
+		id = normalizeAccountID(id)
 		if id == "" || id == "0" || strings.Contains(id, appuser.AccountKeySeparator) {
 			continue
 		}
