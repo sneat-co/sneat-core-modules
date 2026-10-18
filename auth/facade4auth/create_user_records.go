@@ -17,7 +17,9 @@ import (
 	"github.com/sneat-co/sneat-go-core/sneatauth"
 	"github.com/strongo/strongoapp/appuser"
 	"github.com/strongo/strongoapp/person"
+	"github.com/strongo/strongoapp/strongoauth"
 	"github.com/strongo/strongoapp/with"
+	"github.com/strongo/validation"
 )
 
 // CreateUserRecords sets user title
@@ -36,7 +38,7 @@ func CreateUserRecordsForApp(ctx facade.ContextWithUser, userToCreate dto4auth.D
 }
 
 func createUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (params CreateUserWorkerParams, err error) {
-	if err = userToCreate.Validate(); err != nil {
+	if err = validateUserToCreate(userToCreate); err != nil {
 		err = fmt.Errorf("%w: %v", facade.ErrBadRequest, err)
 		return
 	}
@@ -141,6 +143,52 @@ func createOrUpdateUserRecord(userInfo *sneatauth.AuthUserInfo, userToCreate dto
 	return
 }
 
+// validateUserToCreate is dto4auth.DataToCreateUser.Validate() except that the auth account is checked only
+// when the caller supplied one: createUserRecord derives a missing account from the verified token.
+func validateUserToCreate(v dto4auth.DataToCreateUser) error {
+	if v.AuthAccount.ID != "" {
+		if err := v.AuthAccount.Validate(); err != nil {
+			return validation.NewErrBadRequestFieldValue("authAccount", "mismatch with account provider")
+		}
+	}
+	if err := v.RemoteClient.Validate(); err != nil {
+		return fmt.Errorf("invalid remote client: %w", err)
+	}
+	return nil
+}
+
+// authAccountFromToken derives the user's auth account from the provider records of the verified token.
+// It prefers the linked provider named by hintProvider, else the first linked provider the app knows.
+// The account ID is the provider's email, else its phone number, else its raw ID (GitHub with a private email).
+// It returns an empty key when the token holds no usable provider record.
+func authAccountFromToken(userInfo *sneatauth.AuthUserInfo, hintProvider string) appuser.AccountKey {
+	var fallback appuser.AccountKey
+	for _, ui := range userInfo.ProviderUserInfo {
+		if ui == nil || strongoauth.ValidateAuthProviderID(ui.ProviderID) != nil {
+			continue
+		}
+		id := ui.Email
+		if id == "" {
+			id = ui.PhoneNumber
+		}
+		if id == "" {
+			id = ui.UID
+		}
+		id = strings.ToLower(strings.TrimSpace(id))
+		if id == "" || id == "0" || strings.Contains(id, appuser.AccountKeySeparator) {
+			continue
+		}
+		key := appuser.AccountKey{Provider: ui.ProviderID, ID: id}
+		if hintProvider != "" && ui.ProviderID == hintProvider {
+			return key
+		}
+		if fallback.IsEmpty() {
+			fallback = key
+		}
+	}
+	return fallback
+}
+
 func createUserRecord(userToCreate dto4auth.DataToCreateUser, user dbo4userus.UserEntry, userInfo *sneatauth.AuthUserInfo) error {
 	if userInfo == nil {
 		panic("userInfo is nil")
@@ -179,21 +227,16 @@ func createUserRecord(userToCreate dto4auth.DataToCreateUser, user dbo4userus.Us
 		user.Data.EmailVerified = userInfo.EmailVerified
 	}
 
-	if userToCreate.AuthAccount.IsEmpty() {
-		if len(userInfo.ProviderUserInfo) == 1 {
-			ui := userInfo.ProviderUserInfo[0]
-			userToCreate.AuthAccount = appuser.AccountKey{
-				Provider: ui.ProviderID,
-			}
-			if ui.Email != "" {
-				userToCreate.AuthAccount.ID = ui.Email
-			} else if ui.PhoneNumber != "" {
-				userToCreate.AuthAccount.ID = ui.PhoneNumber
-			}
-		}
+	// The auth account is optional in the request (phone sign-in and providers that hide the email
+	// have nothing to send), so it is derived from the verified token's provider records when absent.
+	// A provider alone, with no ID, is only a hint of which linked provider to use.
+	if userToCreate.AuthAccount.ID == "" {
+		userToCreate.AuthAccount = authAccountFromToken(userInfo, userToCreate.AuthAccount.Provider)
 	}
 
-	_ = user.Data.AddAccount(userToCreate.AuthAccount)
+	if !userToCreate.AuthAccount.IsEmpty() {
+		_ = user.Data.AddAccount(userToCreate.AuthAccount)
+	}
 
 	if user.Data.Email != "" {
 		emailAddress := strings.ToLower(user.Data.Email)
@@ -217,7 +260,7 @@ func createUserRecord(userToCreate dto4auth.DataToCreateUser, user dbo4userus.Us
 		}
 	}
 	if user.Data.Title == "" && user.Data.Names.IsEmpty() {
-		user.Data.Title = user.Data.Email
+		user.Data.Title = placeholderUserTitle(user, userInfo, userToCreate.AuthAccount)
 	}
 	//_ = dbo4linkage.UpdateRelatedIDs( &user.Data.WithRelated, &user.Data.WithRelatedIDs)
 	if err := user.Data.Validate(); err != nil {
@@ -226,13 +269,33 @@ func createUserRecord(userToCreate dto4auth.DataToCreateUser, user dbo4userus.Us
 	return nil
 }
 
+// placeholderUserTitle is the title of a user record created with no names: a record must have a name or a title.
+// It is the email, else the best identifier the verified token holds (a phone sign-in has no email),
+// and as a last resort the user ID.
+func placeholderUserTitle(user dbo4userus.UserEntry, userInfo *sneatauth.AuthUserInfo, account appuser.AccountKey) string {
+	candidates := []string{user.Data.Email}
+	for _, ui := range userInfo.ProviderUserInfo {
+		if ui != nil {
+			candidates = append(candidates, ui.DisplayName, ui.PhoneNumber)
+		}
+	}
+	candidates = append(candidates, account.ID)
+	for _, c := range candidates {
+		if c = strings.TrimSpace(c); c != "" {
+			return c
+		}
+	}
+	return user.ID
+}
+
 func updateUserRecordWithInitData(userToCreate dto4auth.DataToCreateUser, params *dal4userus.UserWorkerParams) error {
+	hadNames := params.User.Data.Names != nil && !params.User.Data.Names.IsEmpty()
 	if name := userToCreate.Names; !name.IsEmpty() {
 		if name.FullName == "" {
 			name.FullName = name.GetFullName()
 		}
 		if !name.IsEmpty() {
-			params.UserUpdates = append(params.UserUpdates, update.ByFieldName("name", name))
+			params.UserUpdates = append(params.UserUpdates, update.ByFieldName("names", name))
 			params.User.Record.MarkAsChanged()
 		}
 		params.User.Data.Names = &name
@@ -246,7 +309,8 @@ func updateUserRecordWithInitData(userToCreate dto4auth.DataToCreateUser, params
 		params.UserUpdates = append(params.UserUpdates, update.ByFieldName("timezone.iana", userToCreate.IanaTimezone))
 		params.User.Record.MarkAsChanged()
 	}
-	if params.User.Data.Title == params.User.Data.Email && params.User.Data.Names != nil && !params.User.Data.Names.IsEmpty() {
+	// The title is a placeholder (see placeholderUserTitle) while the user has no names; real names replace it.
+	if (params.User.Data.Title == params.User.Data.Email || !hadNames) && params.User.Data.Title != "" && params.User.Data.Names != nil && !params.User.Data.Names.IsEmpty() {
 		params.User.Data.Title = ""
 		params.UserUpdates = append(params.UserUpdates, update.ByFieldName("title", update.DeleteField))
 		params.User.Record.MarkAsChanged()
