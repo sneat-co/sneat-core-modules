@@ -45,7 +45,6 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 		if registrationAppID == "" {
 			registrationAppID = request.AppID
 		}
-		var params facade4auth.CreateUserWorkerParams
 		userToCreate := dto4auth.DataToCreateUser{
 			AuthAccount:     authAccountHint(request),
 			Email:           request.Email,
@@ -56,11 +55,8 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 		if request.Names != nil {
 			userToCreate.Names = *request.Names
 		}
-		if registrationAppID == "" {
-			params, err = facade4auth.CreateUserRecords(ctx, userToCreate, true)
-		} else {
-			params, err = facade4auth.CreateUserRecordsForApp(ctx, userToCreate, true, registrationAppID)
-		}
+		// The body is an untrusted claim about the email and the account: the facade keeps only what the verified token backs.
+		params, err := facade4auth.CreateUserRecordsFromClient(ctx, userToCreate, true, registrationAppID)
 		if err != nil {
 			apicore.ReturnError(ctx, w, r, err)
 			return

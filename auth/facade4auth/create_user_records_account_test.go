@@ -1,13 +1,17 @@
 package facade4auth
 
 import (
+	"context"
 	"testing"
 
+	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/dto4auth"
+	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/strongo/strongoapp/appuser"
@@ -100,7 +104,7 @@ func TestCreateUserRecord_DerivesAuthAccountFromToken(t *testing.T) {
 		err := createUserRecord(dto4auth.DataToCreateUser{RemoteClient: testRemoteClient}, user, &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{}})
 		require.NoError(t, err)
 		assert.Empty(t, user.Data.Accounts)
-		assert.Equal(t, "uid-1", user.Data.Title)
+		assert.Equal(t, "Unnamed user", user.Data.Title)
 	})
 }
 
@@ -110,28 +114,128 @@ func TestPlaceholderUserTitle(t *testing.T) {
 		u.Data.Email = email
 		return u
 	}
-	info := func(providers ...*sneatauth.AuthProviderUserInfo) *sneatauth.AuthUserInfo {
-		return &sneatauth.AuthUserInfo{ProviderUserInfo: providers}
+	withTop := func(displayName string, providers ...*sneatauth.AuthProviderUserInfo) *sneatauth.AuthUserInfo {
+		return &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{DisplayName: displayName}, ProviderUserInfo: providers}
 	}
 	tests := []struct {
-		name    string
-		user    dbo4userus.UserEntry
-		info    *sneatauth.AuthUserInfo
-		account appuser.AccountKey
-		want    string
+		name string
+		user dbo4userus.UserEntry
+		info *sneatauth.AuthUserInfo
+		want string
 	}{
-		{"email_first", user("a@b.c"), info(&sneatauth.AuthProviderUserInfo{DisplayName: "Ada"}), appuser.AccountKey{ID: "acc"}, "a@b.c"},
-		{"provider_display_name", user(""), info(&sneatauth.AuthProviderUserInfo{DisplayName: " Ada ", PhoneNumber: "+1"}), appuser.AccountKey{ID: "acc"}, "Ada"},
-		{"provider_phone", user(""), info(nil, &sneatauth.AuthProviderUserInfo{PhoneNumber: "+353871234567"}), appuser.AccountKey{ID: "acc"}, "+353871234567"},
-		{"account_id", user(""), info(), appuser.AccountKey{ID: "583231"}, "583231"},
-		{"user_id_last_resort", user(""), info(), appuser.AccountKey{}, "uid-1"},
+		{"token_display_name_beats_email", user("a@b.c"), withTop(" Ada "), "Ada"},
+		{"provider_display_name", user("a@b.c"), withTop("", nil, &sneatauth.AuthProviderUserInfo{DisplayName: "Octo Cat"}), "Octo Cat"},
+		{"email_when_no_display_name", user("a@b.c"), withTop(""), "a@b.c"},
+		{"no_top_level_token_info", user("a@b.c"), &sneatauth.AuthUserInfo{}, "a@b.c"},
+		{"phone_user_gets_a_neutral_title_not_the_number", user(""), withTop("", &sneatauth.AuthProviderUserInfo{ProviderID: "phone", PhoneNumber: "+353871234567", UID: "+353871234567"}), "Unnamed user"},
+		{"github_user_gets_a_neutral_title_not_the_raw_id", user(""), withTop("", &sneatauth.AuthProviderUserInfo{ProviderID: "github.com", UID: "583231"}), "Unnamed user"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, placeholderUserTitle(tt.user, tt.info, tt.account))
+			assert.Equal(t, tt.want, placeholderUserTitle(tt.user, tt.info))
 		})
 	}
+}
 
+func TestTrustedClientClaims(t *testing.T) {
+	jane := &sneatauth.AuthProviderUserInfo{ProviderID: "password", Email: "jane@example.com"}
+	token := func(topEmail string, verified bool, providers ...*sneatauth.AuthProviderUserInfo) *sneatauth.AuthUserInfo {
+		return &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{Email: topEmail}, EmailVerified: verified, ProviderUserInfo: providers}
+	}
+	tests := []struct {
+		name    string
+		info    *sneatauth.AuthUserInfo
+		claimed dto4auth.DataToCreateUser
+		want    dto4auth.DataToCreateUser
+	}{
+		{
+			"matching_email_and_account_kept_with_the_tokens_verified_flag",
+			token("Jane@Example.com", true, jane),
+			dto4auth.DataToCreateUser{Email: "jane@example.com", EmailIsVerified: false, AuthAccount: appuser.AccountKey{Provider: "password", ID: "jane@example.com"}},
+			dto4auth.DataToCreateUser{Email: "Jane@Example.com", EmailIsVerified: true, AuthAccount: appuser.AccountKey{Provider: "password", ID: "jane@example.com"}},
+		},
+		{
+			"claimed_verified_flag_is_ignored",
+			token("jane@example.com", false, jane),
+			dto4auth.DataToCreateUser{Email: "jane@example.com", EmailIsVerified: true},
+			dto4auth.DataToCreateUser{Email: "jane@example.com", EmailIsVerified: false},
+		},
+		{
+			"foreign_email_and_account_are_dropped_to_a_provider_hint",
+			token("jane@example.com", true, jane),
+			dto4auth.DataToCreateUser{Email: "victim@example.com", EmailIsVerified: true, AuthAccount: appuser.AccountKey{Provider: "password", ID: "victim@example.com"}},
+			dto4auth.DataToCreateUser{AuthAccount: appuser.AccountKey{Provider: "password"}},
+		},
+		{
+			"provider_email_is_kept_unverified_when_the_token_has_no_email",
+			token("", false, nil, jane),
+			dto4auth.DataToCreateUser{Email: "JANE@example.com", EmailIsVerified: true},
+			dto4auth.DataToCreateUser{Email: "jane@example.com", EmailIsVerified: false},
+		},
+		{
+			"account_of_another_provider_is_dropped",
+			token("jane@example.com", true, jane),
+			dto4auth.DataToCreateUser{AuthAccount: appuser.AccountKey{Provider: "google.com", ID: "jane@example.com"}},
+			dto4auth.DataToCreateUser{AuthAccount: appuser.AccountKey{Provider: "google.com"}},
+		},
+		{
+			"app_scoped_account_is_dropped",
+			token("jane@example.com", true, jane),
+			dto4auth.DataToCreateUser{AuthAccount: appuser.AccountKey{Provider: "password", App: "bot", ID: "jane@example.com"}},
+			dto4auth.DataToCreateUser{AuthAccount: appuser.AccountKey{Provider: "password"}},
+		},
+		{
+			"token_without_top_level_info_trusts_nothing_it_lacks",
+			&sneatauth.AuthUserInfo{},
+			dto4auth.DataToCreateUser{Email: "jane@example.com", EmailIsVerified: true, AuthAccount: appuser.AccountKey{Provider: "password", ID: "jane@example.com"}},
+			dto4auth.DataToCreateUser{AuthAccount: appuser.AccountKey{Provider: "password"}},
+		},
+		{
+			"other_fields_pass_through",
+			token("", false),
+			dto4auth.DataToCreateUser{IanaTimezone: "Europe/Dublin", Names: person.NameFields{FirstName: "Ada"}, RemoteClient: testRemoteClient},
+			dto4auth.DataToCreateUser{IanaTimezone: "Europe/Dublin", Names: person.NameFields{FirstName: "Ada"}, RemoteClient: testRemoteClient},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, trustedClientClaims(tt.info, tt.claimed))
+		})
+	}
+}
+
+func TestCreateUserRecordsFromClient_AppliesTokenClaimsAndRegistersKnownApp(t *testing.T) {
+	previous := sneatauth.GetUserInfo
+	t.Cleanup(func() { sneatauth.GetUserInfo = previous })
+	sneatauth.GetUserInfo = func(_ context.Context, uid string) (*sneatauth.AuthUserInfo, error) {
+		return &sneatauth.AuthUserInfo{
+			AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{ProviderID: "firebase", UID: uid, Email: "jane@example.com"},
+			EmailVerified:        false,
+			ProviderUserInfo:     []*sneatauth.AuthProviderUserInfo{{ProviderID: "google.com", Email: "jane@example.com", UID: "g1"}},
+		}, nil
+	}
+	facade4spaceus.RegisterContactusSpaceContributor(fakeContactusSpaceContributor{})
+	db := sneatcoretesting.NewMemoryDB()
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), "uid-1")
+
+	params, err := CreateUserRecordsFromClient(ctx, dto4auth.DataToCreateUser{
+		AuthAccount:     appuser.AccountKey{Provider: "password", ID: "victim@example.com"},
+		Email:           "victim@example.com",
+		EmailIsVerified: true,
+		RemoteClient:    testRemoteClient,
+	}, true, "sneat")
+
+	require.NoError(t, err)
+	assert.Equal(t, "uid-1", params.User.ID)
+	assert.Equal(t, "jane@example.com", params.User.Data.Email)
+	assert.False(t, params.User.Data.EmailVerified)
+	assert.Equal(t, []string{"google.com::jane@example.com"}, params.User.Data.Accounts)
+	assert.NotContains(t, params.User.Data.Emails, "victim@example.com")
+}
+
+func TestCreateUserRecordsFromClient_RejectsUnknownRegistrationApp(t *testing.T) {
+	_, err := CreateUserRecordsFromClient(nil, dto4auth.DataToCreateUser{}, false, "caller-chosen-label")
+	require.ErrorIs(t, err, ErrUnknownRegistrationApp)
 }
 
 func TestUpdateUserRecordWithInitData_TitleAndNames(t *testing.T) {
@@ -149,8 +253,8 @@ func TestUpdateUserRecordWithInitData_TitleAndNames(t *testing.T) {
 	}
 	names := person.NameFields{FirstName: "Ada", LastName: "Lovelace"}
 
-	t.Run("names_are_written_to_the_names_field_and_replace_a_phone_placeholder_title", func(t *testing.T) {
-		p := newParams("+353871234567", "", nil)
+	t.Run("names_are_written_to_the_names_field_and_replace_the_unnamed_placeholder_title", func(t *testing.T) {
+		p := newParams("Unnamed user", "", nil)
 		require.NoError(t, updateUserRecordWithInitData(dto4auth.DataToCreateUser{Names: names}, p))
 		assert.Equal(t, []string{"names", "title"}, fieldNames(p))
 		assert.Equal(t, "Ada Lovelace", p.User.Data.Names.FullName)
@@ -160,8 +264,8 @@ func TestUpdateUserRecordWithInitData_TitleAndNames(t *testing.T) {
 		require.NoError(t, updateUserRecordWithInitData(dto4auth.DataToCreateUser{Names: names}, p))
 		assert.Equal(t, []string{"names", "title"}, fieldNames(p))
 	})
-	t.Run("deliberate_title_is_kept_when_user_already_had_names", func(t *testing.T) {
-		p := newParams("My Title", "a@b.c", &person.NameFields{FirstName: "Old"})
+	t.Run("deliberate_title_is_kept_even_when_the_user_had_no_names", func(t *testing.T) {
+		p := newParams("My Title", "a@b.c", nil)
 		require.NoError(t, updateUserRecordWithInitData(dto4auth.DataToCreateUser{Names: names}, p))
 		assert.Equal(t, []string{"names"}, fieldNames(p))
 		assert.Equal(t, "My Title", p.User.Data.Title)

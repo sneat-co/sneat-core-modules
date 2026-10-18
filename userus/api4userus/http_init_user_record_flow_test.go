@@ -38,6 +38,10 @@ func (noopContactusContributor) BuildSpaceCreationRecords(
 type initUserRecordCall struct {
 	t  *testing.T
 	db dal.DB
+
+	// tokenEmail and tokenEmailVerified are the verified token's own email claims.
+	tokenEmail         string
+	tokenEmailVerified bool
 }
 
 func newInitUserRecordCall(t *testing.T, tokenProviders ...*sneatauth.AuthProviderUserInfo) *initUserRecordCall {
@@ -47,13 +51,15 @@ func newInitUserRecordCall(t *testing.T, tokenProviders ...*sneatauth.AuthProvid
 		apicore.GetAuthTokenFromHttpRequest, sneatauth.GetUserInfo = previousAuth, previousUserInfo
 	})
 	facade4spaceus.RegisterContactusSpaceContributor(noopContactusContributor{})
+	c := &initUserRecordCall{t: t, db: sneatcoretesting.NewMemoryDB()}
 	sneatauth.GetUserInfo = func(_ context.Context, uid string) (*sneatauth.AuthUserInfo, error) {
 		return &sneatauth.AuthUserInfo{
-			AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{ProviderID: "firebase", UID: uid},
+			AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{ProviderID: "firebase", UID: uid, Email: c.tokenEmail},
+			EmailVerified:        c.tokenEmailVerified,
 			ProviderUserInfo:     tokenProviders,
 		}, nil
 	}
-	return &initUserRecordCall{t: t, db: sneatcoretesting.NewMemoryDB()}
+	return c
 }
 
 func (c *initUserRecordCall) post(tokenUID, body string) *httptest.ResponseRecorder {
@@ -113,13 +119,6 @@ func TestInitUserRecord_AccountWithoutEmailOrAuthAccountID(t *testing.T) {
 			wantAccounts: []string{"google.com::jane@example.com"},
 			wantEmail:    "",
 		},
-		{
-			name:         "account_in_body_is_kept",
-			tokenAccount: &sneatauth.AuthProviderUserInfo{ProviderID: "google.com", Email: "other@example.com", UID: "g-1"},
-			body:         `{"authProvider":"password","email":"jane@example.com"}`,
-			wantAccounts: []string{"password::jane@example.com"},
-			wantEmail:    "jane@example.com",
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -134,6 +133,91 @@ func TestInitUserRecord_AccountWithoutEmailOrAuthAccountID(t *testing.T) {
 			}
 			if user.Data.Email != tt.wantEmail {
 				t.Errorf("email = %q, want %q", user.Data.Email, tt.wantEmail)
+			}
+		})
+	}
+}
+
+func TestInitUserRecord_NameLessPhoneUserTitleIsNotThePhoneNumber(t *testing.T) {
+	c := newInitUserRecordCall(t, &sneatauth.AuthProviderUserInfo{ProviderID: "phone", PhoneNumber: "+353871234567"})
+	if res := c.post("uid-1", `{"authProvider":"phone"}`); res.Code != http.StatusOK {
+		t.Fatalf("status = %d, body: %s", res.Code, res.Body.String())
+	}
+	user := c.user("uid-1")
+	if user.Data.Title != "Unnamed user" {
+		t.Errorf("title = %q, want %q: the title is copied into space member cards that other members see", user.Data.Title, "Unnamed user")
+	}
+}
+
+// The email, its verified flag and the account in the body are claims, backed or dropped by the verified token.
+func TestInitUserRecord_BodyClaimsAreCheckedAgainstVerifiedToken(t *testing.T) {
+	password := &sneatauth.AuthProviderUserInfo{ProviderID: "password", Email: "jane@example.com", UID: "p1"}
+	google := &sneatauth.AuthProviderUserInfo{ProviderID: "google.com", Email: "jane@example.com", UID: "g1"}
+	github := &sneatauth.AuthProviderUserInfo{ProviderID: "github.com", Email: "private@example.com", UID: "583231"}
+	tests := []struct {
+		name          string
+		tokenEmail    string
+		tokenVerified bool
+		providers     []*sneatauth.AuthProviderUserInfo
+		body          string
+		wantAccounts  []string
+		wantEmail     string
+		wantVerified  bool
+	}{
+		{
+			name: "matching_body_email_is_kept", tokenEmail: "jane@example.com", tokenVerified: true,
+			providers:    []*sneatauth.AuthProviderUserInfo{password},
+			body:         `{"authProvider":"password","email":"Jane@Example.com","emailIsVerified":true}`,
+			wantAccounts: []string{"password::jane@example.com"}, wantEmail: "jane@example.com", wantVerified: true,
+		},
+		{
+			name: "mismatching_body_email_and_account_are_not_attached", tokenEmail: "jane@example.com", tokenVerified: true,
+			providers:    []*sneatauth.AuthProviderUserInfo{google},
+			body:         `{"authProvider":"password","email":"victim@example.com","emailIsVerified":true}`,
+			wantAccounts: []string{"google.com::jane@example.com"}, wantEmail: "jane@example.com", wantVerified: true,
+		},
+		{
+			name: "mismatching_body_email_with_an_unverified_token_email_stays_unverified", tokenEmail: "jane@example.com", tokenVerified: false,
+			providers:    []*sneatauth.AuthProviderUserInfo{google},
+			body:         `{"authProvider":"google.com","email":"victim@example.com","emailIsVerified":true}`,
+			wantAccounts: []string{"google.com::jane@example.com"}, wantEmail: "jane@example.com", wantVerified: false,
+		},
+		{
+			name: "client_cannot_mark_the_tokens_unverified_email_verified", tokenEmail: "jane@example.com", tokenVerified: false,
+			providers:    []*sneatauth.AuthProviderUserInfo{password},
+			body:         `{"authProvider":"password","email":"jane@example.com","emailIsVerified":true}`,
+			wantAccounts: []string{"password::jane@example.com"}, wantEmail: "jane@example.com", wantVerified: false,
+		},
+		{
+			name: "provider_email_missing_from_the_token_is_kept_unverified", tokenEmail: "", tokenVerified: false,
+			providers:    []*sneatauth.AuthProviderUserInfo{github},
+			body:         `{"authProvider":"github.com","email":"private@example.com","emailIsVerified":true}`,
+			wantAccounts: []string{"github.com::private@example.com"}, wantEmail: "private@example.com", wantVerified: false,
+		},
+		{
+			name: "matching_email_under_a_provider_the_token_does_not_have_derives_the_account", tokenEmail: "jane@example.com", tokenVerified: true,
+			providers:    []*sneatauth.AuthProviderUserInfo{google},
+			body:         `{"authProvider":"password","email":"jane@example.com"}`,
+			wantAccounts: []string{"google.com::jane@example.com"}, wantEmail: "jane@example.com", wantVerified: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newInitUserRecordCall(t, tt.providers...)
+			c.tokenEmail, c.tokenEmailVerified = tt.tokenEmail, tt.tokenVerified
+			res := c.post("uid-1", tt.body)
+			if res.Code != http.StatusOK {
+				t.Fatalf("status = %d, body: %s", res.Code, res.Body.String())
+			}
+			user := c.user("uid-1")
+			if !equalStrings(user.Data.Accounts, tt.wantAccounts) {
+				t.Errorf("accounts = %v, want %v", user.Data.Accounts, tt.wantAccounts)
+			}
+			if user.Data.Email != tt.wantEmail || user.Data.EmailVerified != tt.wantVerified {
+				t.Errorf("email = %q verified=%v, want %q verified=%v", user.Data.Email, user.Data.EmailVerified, tt.wantEmail, tt.wantVerified)
+			}
+			if _, forged := user.Data.Emails["victim@example.com"]; forged {
+				t.Errorf("forged email attached: %v", user.Data.Emails)
 			}
 		})
 	}
