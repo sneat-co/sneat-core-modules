@@ -27,7 +27,7 @@ require (
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
 	github.com/sneat-co/sneat-go-core v0.71.6
-	github.com/sneat-co/sneat-translations v0.10.12
+	github.com/sneat-co/sneat-translations v0.10.13
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.0
 	github.com/strongo/delaying v0.2.9
