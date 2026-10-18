@@ -17,6 +17,19 @@ func httpInitUserRecord(w http.ResponseWriter, r *http.Request) {
 	httpInitUserRecordForApp("")(w, r)
 }
 
+// authAccountHint is the auth account the client claims. It is only a hint: the user ID always comes from the
+// verified token, and a missing or ID-less account is derived from that token by facade4auth.
+// A claim without a provider is dropped, as the account could not be told apart from a malformed one.
+func authAccountHint(request dto4userus.InitUserRecordRequest) appuser.AccountKey {
+	if request.AuthProvider == "" {
+		return appuser.AccountKey{}
+	}
+	return appuser.AccountKey{
+		Provider: request.AuthProvider,
+		ID:       strings.ToLower(strings.TrimSpace(request.Email)),
+	}
+}
+
 func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
@@ -32,12 +45,8 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 		if registrationAppID == "" {
 			registrationAppID = request.AppID
 		}
-		var params facade4auth.CreateUserWorkerParams
 		userToCreate := dto4auth.DataToCreateUser{
-			AuthAccount: appuser.AccountKey{
-				Provider: request.AuthProvider,
-				ID:       strings.ToLower(strings.TrimSpace(request.Email)),
-			},
+			AuthAccount:     authAccountHint(request),
 			Email:           request.Email,
 			EmailIsVerified: request.EmailIsVerified,
 			IanaTimezone:    request.IanaTimezone,
@@ -46,11 +55,8 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 		if request.Names != nil {
 			userToCreate.Names = *request.Names
 		}
-		if registrationAppID == "" {
-			params, err = facade4auth.CreateUserRecords(ctx, userToCreate, true)
-		} else {
-			params, err = facade4auth.CreateUserRecordsForApp(ctx, userToCreate, true, registrationAppID)
-		}
+		// The body is an untrusted claim about the email and the account: the facade keeps only what the verified token backs.
+		params, err := facade4auth.CreateUserRecordsFromClient(ctx, userToCreate, true, registrationAppID)
 		if err != nil {
 			apicore.ReturnError(ctx, w, r, err)
 			return
