@@ -59,4 +59,11 @@ jobs:
         run: |
           firebase emulators:exec --only firestore --project demo-core-money \
             --config aicloud/facade4aicloud/testdata/firestore-emulator.json \
-            "go test -tags=integration -count=1 -run '^(TestQuestionMoneyFirestoreEmulatorRoundtrip|TestCapabilityReservationFirestoreEmulatorRoundtrip)$' ./aicloud/facade4aicloud ./spaceus/facade4spaceus"
+            "go test -tags=integration -count=1 -run '^(TestQuestionMoneyFirestoreEmulatorRoundtrip|TestCapabilityReservationFirestoreEmulatorRoundtrip|TestDALLimiterFirestoreEmulatorAtomicAdmissions)$' ./aicloud/facade4aicloud ./spaceus/facade4spaceus ./auth/passwordreset"
+      - name: Complete password reset against owned Auth emulator
+        env:
+          GCLOUD_PROJECT: demo-password-reset
+        run: |
+          firebase emulators:exec --only auth --project demo-password-reset \
+            --config auth/passwordreset/testdata/firebase-auth-emulator.json \
+            "go test -tags=integration -count=1 -run '^TestPasswordResetFirebaseAuthEmulatorJourney$' ./auth/passwordreset"
