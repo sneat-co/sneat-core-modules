@@ -519,7 +519,7 @@ func TestSenderFuncDelegates(t *testing.T) {
 }
 
 func TestDALLimiterSharesCooldownAndGlobalCapAcrossInstances(t *testing.T) {
-	db := dalgo2memory.NewDB(dalgo2memory.WithSingleWriterTransactions())
+	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
 	config := DALLimiterConfig{MaxRequestsPerKey: 1, MaxRequestsPerWindow: 2, Window: time.Hour}
 	first, err := NewDALLimiter(db, config)
 	if err != nil {
@@ -552,7 +552,7 @@ func TestDALLimiterRejectsMissingDatabaseAndUnsupportedKeys(t *testing.T) {
 	if _, err := (*DALLimiter)(nil).Allow(context.Background(), "email:hash"); err == nil {
 		t.Fatal("nil limiter accepted")
 	}
-	limiter, err := NewDALLimiter(dalgo2memory.NewDB(), DALLimiterConfig{})
+	limiter, err := NewDALLimiter(dalgo2memory.New(dalgo2memory.FirestoreProfile()), DALLimiterConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +563,7 @@ func TestDALLimiterRejectsMissingDatabaseAndUnsupportedKeys(t *testing.T) {
 
 func TestDALLimiterConcurrentGlobalAdmissionsAreAtomic(t *testing.T) {
 	const maxAdmitted = 7
-	limiter, err := NewDALLimiter(dalgo2memory.NewDB(dalgo2memory.WithSingleWriterTransactions()), DALLimiterConfig{
+	limiter, err := NewDALLimiter(dalgo2memory.New(dalgo2memory.FirestoreProfile()), DALLimiterConfig{
 		MaxRequestsPerKey: 100, MaxRequestsPerWindow: maxAdmitted, Window: time.Hour,
 	})
 	if err != nil {

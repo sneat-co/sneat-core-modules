@@ -349,7 +349,8 @@ func parseOrigin(raw string) (string, error) {
 	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return "", errors.New("invalid origin")
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && isLocalHost(u.Hostname())) {
+	validScheme := u.Scheme == "https" || (u.Scheme == "http" && isLocalHost(u.Hostname()))
+	if !validScheme {
 		return "", errors.New("origin must use HTTPS")
 	}
 	return strings.TrimSuffix(u.String(), "/"), nil
@@ -401,7 +402,11 @@ func parseActionURL(raw string) (*url.URL, error) {
 
 func rewriteActionLink(raw string, actionURL *url.URL, expectedContinueURL string) (string, error) {
 	generated, err := url.Parse(raw)
-	if err != nil || (generated.Scheme != "https" && !(generated.Scheme == "http" && isLocalHost(generated.Hostname()))) || generated.Host == "" || generated.User != nil || generated.Fragment != "" {
+	if err != nil {
+		return "", errors.New("invalid generated action link")
+	}
+	validScheme := generated.Scheme == "https" || (generated.Scheme == "http" && isLocalHost(generated.Hostname()))
+	if !validScheme || generated.Host == "" || generated.User != nil || generated.Fragment != "" {
 		return "", errors.New("invalid generated action link")
 	}
 	query, err := url.ParseQuery(generated.RawQuery)
