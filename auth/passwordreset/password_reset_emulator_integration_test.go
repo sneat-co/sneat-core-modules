@@ -1,0 +1,202 @@
+//go:build integration
+
+package passwordreset
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/firestore"
+	firebase "firebase.google.com/go/v4"
+	"firebase.google.com/go/v4/auth"
+	"github.com/dal-go/dalgo2firestore"
+	"google.golang.org/api/option"
+)
+
+func TestPasswordResetFirebaseAuthEmulatorJourney(t *testing.T) {
+	authHost := os.Getenv("FIREBASE_AUTH_EMULATOR_HOST")
+	if authHost == "" {
+		t.Skip("FIREBASE_AUTH_EMULATOR_HOST is required")
+	}
+	if !strings.HasPrefix(authHost, "127.0.0.1:") && !strings.HasPrefix(authHost, "localhost:") {
+		t.Fatal("refusing non-local Firebase Auth emulator host")
+	}
+	const projectID = "demo-password-reset"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	app, err := firebase.NewApp(ctx, &firebase.Config{ProjectID: projectID})
+	if err != nil {
+		t.Fatal("initialize Firebase Auth emulator app")
+	}
+	client, err := app.Auth(ctx)
+	if err != nil {
+		t.Fatal("initialize Firebase Auth emulator client")
+	}
+	emailAddress := fmt.Sprintf("password-reset-%d@example.test", time.Now().UnixNano())
+	user, err := client.CreateUser(ctx, (&auth.UserToCreate{}).Email(emailAddress).Password("initial-password-for-test"))
+	if err != nil {
+		t.Fatal("create disposable Firebase Auth emulator user")
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanupCancel()
+		if err := client.DeleteUser(cleanupCtx, user.UID); err != nil {
+			t.Error("delete disposable Firebase Auth emulator user")
+		}
+	})
+
+	generator, err := NewFirebaseLinkGeneratorWithProject(ctx, projectID)
+	if err != nil {
+		t.Fatal("initialize password reset link generator")
+	}
+	sender := new(recordingSender)
+	service, err := NewService(Config{
+		Products: []Product{{
+			Origin: "https://datatug.app", Brand: "DataTug",
+			ActionURL: "https://datatug.app/__/auth/action",
+		}},
+		LinkGenerator: generator,
+		Sender:        sender,
+		Limiter:       allowLimiter{},
+	})
+	if err != nil {
+		t.Fatal("configure password reset service")
+	}
+	handler := registerTestHandler(t, service)
+	request := httptest.NewRequest(http.MethodPost, RequestPasswordResetPath, strings.NewReader(`{"email":"`+emailAddress+`","returnUrl":"/login?from=reset"}`))
+	request = request.WithContext(ctx)
+	request.Header.Set("Origin", "https://datatug.app")
+	request.RemoteAddr = "127.0.0.1:12345"
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted || len(sender.emails) != 1 {
+		t.Fatalf("reset endpoint failed: status=%d sent=%d", response.Code, len(sender.emails))
+	}
+	message := sender.emails[0]
+	if message.Subject != "Reset your DataTug password" {
+		t.Fatalf("unexpected email subject %q", message.Subject)
+	}
+	linkStart := strings.Index(message.Text, "https://")
+	if linkStart < 0 {
+		t.Fatal("reset email did not contain a link")
+	}
+	resetLink := strings.Fields(message.Text[linkStart:])[0]
+	parsedLink, err := url.Parse(resetLink)
+	if err != nil {
+		t.Fatal("parse reset link")
+	}
+	if got, want := parsedLink.Scheme+"://"+parsedLink.Host+parsedLink.Path, "https://datatug.app/__/auth/action"; got != want {
+		t.Fatalf("reset action handler=%q, want %q", got, want)
+	}
+	query, err := url.ParseQuery(parsedLink.RawQuery)
+	if err != nil || query.Get("mode") != "resetPassword" || query.Get("oobCode") == "" || query.Get("continueUrl") != "https://datatug.app/login?from=reset" {
+		t.Fatal("reset link did not preserve Firebase action code and app continue URL")
+	}
+	newPassword := "new-password-for-test"
+	if err = emulatorPost(ctx, authHost, "accounts:resetPassword", map[string]string{
+		"oobCode": query.Get("oobCode"), "newPassword": newPassword,
+	}); err != nil {
+		t.Fatal("apply Firebase password reset")
+	}
+	if err = emulatorPost(ctx, authHost, "accounts:signInWithPassword", map[string]any{
+		"email": emailAddress, "password": newPassword, "returnSecureToken": true,
+	}); err != nil {
+		t.Fatal("sign in with reset password")
+	}
+}
+
+func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
+	firestoreHost := os.Getenv("FIRESTORE_EMULATOR_HOST")
+	projectID := os.Getenv("GCLOUD_PROJECT")
+	if firestoreHost == "" || projectID == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST and GCLOUD_PROJECT are required")
+	}
+	if !strings.HasPrefix(firestoreHost, "127.0.0.1:") && !strings.HasPrefix(firestoreHost, "localhost:") {
+		t.Fatal("refusing non-local Firestore emulator host")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	client, err := firestore.NewClient(ctx, projectID, option.WithoutAuthentication())
+	if err != nil {
+		t.Fatal("initialize Firestore emulator client")
+	}
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Error("close Firestore emulator client")
+		}
+	})
+	db := dalgo2firestore.NewDatabase("(default)", client)
+	config := DALLimiterConfig{MaxRequestsPerKey: 1, MaxRequestsPerWindow: 8, Window: time.Hour}
+	first, err := NewDALLimiter(db, config)
+	if err != nil {
+		t.Fatal("configure first distributed limiter")
+	}
+	second, err := NewDALLimiter(db, config)
+	if err != nil {
+		t.Fatal("configure second distributed limiter")
+	}
+	const sameKey = "email:integration-sha256-key"
+	var wait sync.WaitGroup
+	var admitted atomic.Int32
+	for i := 0; i < 24; i++ {
+		wait.Add(1)
+		go func(i int) {
+			defer wait.Done()
+			limiter := first
+			key := sameKey
+			if i%2 == 1 {
+				limiter = second
+				key = emailKey(fmt.Sprintf("firestore-%d@example.test", i))
+			}
+			allowed, err := limiter.Allow(ctx, key)
+			if err != nil {
+				t.Errorf("Firestore limiter transaction failed")
+				return
+			}
+			if allowed {
+				admitted.Add(1)
+			}
+		}(i)
+	}
+	wait.Wait()
+	if got := admitted.Load(); got != 8 {
+		t.Fatalf("Firestore admitted %d requests, want global cap 8", got)
+	}
+	if allowed, err := second.Allow(ctx, sameKey); err != nil || allowed {
+		t.Fatalf("shared Firestore key cooldown allowed=%v err=%v", allowed, err)
+	}
+}
+
+func emulatorPost(ctx context.Context, host, endpoint string, payload any) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	requestURL := fmt.Sprintf("http://%s/identitytoolkit.googleapis.com/v1/%s?key=fake-api-key", host, endpoint)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("Firebase Auth emulator returned status %d", response.StatusCode)
+	}
+	return nil
+}
