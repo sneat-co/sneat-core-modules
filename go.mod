@@ -16,7 +16,7 @@ require (
 	github.com/crediterra/money v0.4.2
 	github.com/crewjam/saml v0.5.1
 	github.com/dal-go/dalgo v0.95.1
-	github.com/dal-go/dalgo2firestore v0.10.37
+	github.com/dal-go/dalgo2firestore v0.10.40
 	github.com/dal-go/record v0.1.5
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -40,7 +40,7 @@ require (
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/oauth2 v0.37.0
-	google.golang.org/api v0.304.0
+	google.golang.org/api v0.305.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 )
