@@ -10,6 +10,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 func UpdateRelatedItemTx(
@@ -24,6 +25,12 @@ func UpdateRelatedItemTx(
 	recordsUpdates []record.Updates,
 	err error,
 ) {
+	// This low-level one-edge planner cannot prove a complete protected batch.
+	// Protected callers must use UpdateRelatedFields, which preloads and guards
+	// every cumulative source/reciprocal graph before exposing any updates.
+	if protectedRelationshipRef(objectRef) || protectedRelationshipRef(command.ItemRef) {
+		return nil, fmt.Errorf("%w: protected relationships require whole-batch admission", facade.ErrUnauthorized)
+	}
 	relatedItemRef := command.ItemRef
 	if err = objectRef.Validate(); err != nil {
 		return nil, fmt.Errorf("objectRef is invalid: %w", err)

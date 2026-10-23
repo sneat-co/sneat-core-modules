@@ -277,7 +277,12 @@ func writeResult(response http.ResponseWriter, value any, err error) {
 func writeError(response http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	message := "SSO request failed"
+	code := ""
 	switch {
+	case errors.Is(err, facade4sso.ErrPaymentRequired):
+		status, message, code = http.StatusPaymentRequired, facade4sso.ErrPaymentRequired.Error(), "sso_payment_required"
+	case errors.Is(err, facade4sso.ErrAccessUnavailable):
+		status, message, code = http.StatusServiceUnavailable, facade4sso.ErrAccessUnavailable.Error(), "sso_access_unavailable"
 	case errors.Is(err, facade4sso.ErrInvalidInput), errors.Is(err, facade4sso.ErrInvalidFlow):
 		status, message = http.StatusBadRequest, err.Error()
 	case errors.Is(err, facade4sso.ErrNotFound):
@@ -287,7 +292,11 @@ func writeError(response http.ResponseWriter, err error) {
 	case errors.Is(err, facade4sso.ErrDomainClaimed), errors.Is(err, facade4sso.ErrIdentityClaimed):
 		status, message = http.StatusConflict, err.Error()
 	}
-	writeJSON(response, status, map[string]string{"error": message})
+	body := map[string]string{"error": message}
+	if code != "" {
+		body["code"] = code
+	}
+	writeJSON(response, status, body)
 }
 
 func safeError(err error) string {

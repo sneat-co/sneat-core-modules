@@ -40,11 +40,11 @@ func TestHttpInitUserRecord(t *testing.T) {
 	r = httptest.NewRequest(http.MethodPost, "/v0/users/init_user_record", strings.NewReader(`invalid json`))
 	httpInitUserRecord(w, r)
 
-	// 3. createUserRecords error
-	origCreate := createUserRecords
-	defer func() { createUserRecords = origCreate }()
+	// 3. createUserRecordsFromClient error
+	origCreate := createUserRecordsFromClient
+	defer func() { createUserRecordsFromClient = origCreate }()
 
-	createUserRecords = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool) (facade4auth.CreateUserWorkerParams, error) {
+	createUserRecordsFromClient = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (facade4auth.CreateUserWorkerParams, error) {
 		return facade4auth.CreateUserWorkerParams{}, errors.New("create error")
 	}
 	w = httptest.NewRecorder()
@@ -52,7 +52,7 @@ func TestHttpInitUserRecord(t *testing.T) {
 	httpInitUserRecord(w, r)
 
 	// 4. Success with names
-	createUserRecords = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool) (facade4auth.CreateUserWorkerParams, error) {
+	createUserRecordsFromClient = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (facade4auth.CreateUserWorkerParams, error) {
 		user := dbo4userus.NewUserEntry("u1")
 		user.Data.Type = briefs4contactus.ContactTypePerson
 		user.Data.Status = "active"

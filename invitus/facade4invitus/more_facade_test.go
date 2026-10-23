@@ -503,10 +503,10 @@ func TestJoinInfo_Comprehensive(t *testing.T) {
 
 	// Seed invite
 	invDbo := &dbo4invitus.InviteDbo{
-		Pin:        "1234",
-		SpaceID:    "space1",
-		Status:     dbo4invitus.InviteStatusPending,
-		CreatedAt:  time.Now(),
+		Pin:       "1234",
+		SpaceID:   "space1",
+		Status:    dbo4invitus.InviteStatusPending,
+		CreatedAt: time.Now(),
 		Created: dbmodels.CreatedInfo{
 			Client: dbmodels.RemoteClientInfo{HostOrApp: "test-app", RemoteAddr: "127.0.0.1"},
 		},
@@ -580,7 +580,7 @@ func TestGetInvite_Comprehensive(t *testing.T) {
 		InlineQueryID: "query-1",
 		Status:        dbo4invitus.InviteStatusPending,
 		CreatedAt:     time.Now(),
-		FromUserID: "u-1",
+		FromUserID:    "u-1",
 		Created: dbmodels.CreatedInfo{
 			Client: dbmodels.RemoteClientInfo{HostOrApp: "test-app", RemoteAddr: "127.0.0.1"},
 		},
@@ -721,8 +721,8 @@ func TestGetPersonalInvite_Comprehensive(t *testing.T) {
 		Created: dbmodels.CreatedInfo{
 			Client: dbmodels.RemoteClientInfo{HostOrApp: "test-app", RemoteAddr: "127.0.0.1"},
 		},
-		Roles:            []string{"contributor"},
-		Address:          "a@b.com",
+		Roles:   []string{"contributor"},
+		Address: "a@b.com",
 		InviteBase: dbo4invitus.InviteBase{
 			Type:    dbo4invitus.InviteTypePersonal,
 			Channel: "email",
@@ -1139,7 +1139,7 @@ func TestCreateInviteToContact_Comprehensive(t *testing.T) {
 
 	// 6. createPersonalInvite panics and validations
 	assert.Panics(t, func() {
-		_, _ = createPersonalInvite(nil, nil, "u-1", req, nil, nil)
+		_, _ = createPersonalInvite(nil, nil, "u-1", req, nil, nil) //nolint:staticcheck // nil context is the panic under test
 	})
 	ctrl := gomock.NewController(t)
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
@@ -1593,7 +1593,7 @@ func TestCreateOrReuseInviteToContact_AdditionalBranches(t *testing.T) {
 	// 4. createPersonalInvite: space record does not exist
 	sessNoSpace := &fakeContactSession{
 		contacts: map[string]*briefs4contactus.ContactBrief{
-			"c-1": {Title: "Invitee"},
+			"c-1":    {Title: "Invitee"},
 			"c-from": {UserID: "u-1", Title: "Inviter"},
 		},
 		space: dbo4spaceus.NewSpaceEntry("space1"),
@@ -1620,7 +1620,7 @@ func TestCreateOrReuseInviteToContact_AdditionalBranches(t *testing.T) {
 	svcNoBrief := NewService(memDB, WithContactusAccess(&customContactusAccess{
 		runContactTxFunc: func(ctx facade.ContextWithUser, request ContactRequest, worker func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session ContactSession) error) error {
 			sess := &fakeContactSession{
-				space: dbo4spaceus.NewSpaceEntryWithDbo("space1", &dbo4spaceus.SpaceDbo{SpaceBrief: dbo4spaceus.SpaceBrief{Type: "group", Title: "Group"}}),
+				space:    dbo4spaceus.NewSpaceEntryWithDbo("space1", &dbo4spaceus.SpaceDbo{SpaceBrief: dbo4spaceus.SpaceBrief{Type: "group", Title: "Group"}}),
 				contacts: map[string]*briefs4contactus.ContactBrief{},
 			}
 			return worker(ctx, tx, sess)

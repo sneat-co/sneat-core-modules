@@ -141,10 +141,10 @@ GROUP BY 1,2;
 SELECT i.product, i.feature, COUNT(*) turns,
   COUNTIF(COALESCE(call_count, 0) = 0 AND NOT EXISTS
     (SELECT 1 FROM UNNEST(i.detection_steps) step
-     WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm'))) no_ai,
+     WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm-decider', 'llm'))) no_ai,
   COUNTIF(COALESCE(call_count, 0) > 0 OR EXISTS
     (SELECT 1 FROM UNNEST(i.detection_steps) step
-     WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm'))) used_ai,
+     WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm-decider', 'llm'))) used_ai,
   COUNTIF(i.retry_of_interaction_id IS NOT NULL) retries,
   SAFE_DIVIDE(SUM(c.context_chars), SUM(c.user_message_chars)) context_char_ratio
 FROM `sneat-eur3-1.ai_telemetry.interactions` i
@@ -190,7 +190,7 @@ WITH call_cost AS (
 ), successful_actions AS (
   SELECT i.user_id, i.product, i.interaction_id, JSON_VALUE(action, '$.action') action,
     EXISTS (SELECT 1 FROM UNNEST(i.detection_steps) step
-      WHERE JSON_VALUE(step, '$.method') = 'jev') reported_decision,
+      WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm-decider')) reported_decision,
     EXISTS (SELECT 1 FROM UNNEST(i.detection_steps) step
       WHERE JSON_VALUE(step, '$.method') = 'llm') reported_general
   FROM `sneat-eur3-1.ai_telemetry.interactions` i,
@@ -227,7 +227,7 @@ SELECT i.product, i.client_version, COUNT(*) interactions,
     AND NOT EXISTS (SELECT 1 FROM UNNEST(i.detection_steps) step
       WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm'))) no_ai,
   COUNTIF((COALESCE(t.decision_calls, 0) > 0 OR EXISTS
-    (SELECT 1 FROM UNNEST(i.detection_steps) step WHERE JSON_VALUE(step, '$.method') = 'jev'))
+    (SELECT 1 FROM UNNEST(i.detection_steps) step WHERE JSON_VALUE(step, '$.method') IN ('jev', 'llm-decider')))
     AND COALESCE(t.general_calls, 0) = 0
     AND NOT EXISTS (SELECT 1 FROM UNNEST(i.detection_steps) step
       WHERE JSON_VALUE(step, '$.method') = 'llm')) decision_only,
@@ -237,6 +237,11 @@ FROM `sneat-eur3-1.ai_telemetry.interactions` i LEFT JOIN tier t USING (user_id,
 WHERE i.occurred_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 30 DAY)
 GROUP BY 1,2;
 ```
+
+Decision detection methods are `jev` (the real Jev engine), `llm-decider` (the
+general-LLM decider, an emulator whose confidence is self-reported), `decision-cache`
+(a cached decision: no model ran, so it counts as no AI) and `unknown`. A client
+reports its own methods (`deterministic`, `llm`, ...) through the interaction report.
 
 `model_prices` starts empty: an operator must enter effective-dated, verified
 provider rates before cost queries can report dollars. The event data still

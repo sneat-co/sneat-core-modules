@@ -14,15 +14,15 @@ type dummyData struct {
 
 func (d dummyData) RequiredFields() []string { return []string{"foo"} }
 func (d dummyData) IndexedFields() []string  { return []string{"foo"} }
-func (d dummyData) GetBrief() Data          { return d }
-func (d dummyData) Validate() error         { return d.validateErr }
+func (d dummyData) GetBrief() Data           { return d }
+func (d dummyData) Validate() error          { return d.validateErr }
 
 type badMarshalData struct{}
 
 func (badMarshalData) RequiredFields() []string { return nil }
 func (badMarshalData) IndexedFields() []string  { return nil }
-func (badMarshalData) GetBrief() Data          { return nil }
-func (badMarshalData) Validate() error         { return nil }
+func (badMarshalData) GetBrief() Data           { return nil }
+func (badMarshalData) Validate() error          { return nil }
 func (badMarshalData) MarshalJSON() ([]byte, error) {
 	return nil, errors.New("simulated marshal error")
 }
@@ -31,8 +31,8 @@ type nonObjectData []int
 
 func (nonObjectData) RequiredFields() []string { return nil }
 func (nonObjectData) IndexedFields() []string  { return nil }
-func (nonObjectData) GetBrief() Data          { return nil }
-func (nonObjectData) Validate() error         { return nil }
+func (nonObjectData) GetBrief() Data           { return nil }
+func (nonObjectData) Validate() error          { return nil }
 
 type unmarshalFailData struct {
 	Number int `json:"number"`
@@ -40,8 +40,8 @@ type unmarshalFailData struct {
 
 func (unmarshalFailData) RequiredFields() []string { return nil }
 func (unmarshalFailData) IndexedFields() []string  { return nil }
-func (unmarshalFailData) GetBrief() Data          { return nil }
-func (unmarshalFailData) Validate() error         { return nil }
+func (unmarshalFailData) GetBrief() Data           { return nil }
+func (unmarshalFailData) Validate() error          { return nil }
 
 func TestNoExtra(t *testing.T) {
 	var n noExtra
@@ -102,8 +102,6 @@ func TestWithExtraField_SetExtra(t *testing.T) {
 		t.Fatal("expected unmarshal error for non-object JSON")
 	}
 
-	// Empty object results in nil Extra
-	type emptyObj struct{}
 	if err := f.SetExtra(Type("foo"), dummyData{}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

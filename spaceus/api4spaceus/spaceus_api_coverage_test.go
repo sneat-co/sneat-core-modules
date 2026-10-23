@@ -139,7 +139,7 @@ func TestHttpPostAddMetric(t *testing.T) {
 			return errors.New("add metric failed")
 		}
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/v0/space/add_metric?id=s1", strings.NewReader(`{"title":"metric1"}`))
+		r := httptest.NewRequest(http.MethodPost, "/v0/space/add_metric?id=s1", strings.NewReader(`{"metric":{"title":"m1","mode":"personal","type":"bool"}}`))
 		httpPostAddMetric(w, r)
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("expected 500, got %d: %s", w.Code, w.Body.String())

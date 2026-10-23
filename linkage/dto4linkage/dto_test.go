@@ -209,7 +209,7 @@ func TestUpdateItemRequest_Validate(t *testing.T) {
 	}
 
 	// Valid
-	req.UpdateRelatedFieldRequest.Related = nil
+	req.Related = nil
 	if err := req.Validate(); err != nil {
 		t.Fatalf("expected valid, got: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestUpdateRelatedRequest_Validate(t *testing.T) {
 	}
 
 	// Valid
-	req.UpdateRelatedFieldRequest.Related = nil
+	req.Related = nil
 	if err := req.Validate(); err != nil {
 		t.Fatalf("expected valid, got: %v", err)
 	}

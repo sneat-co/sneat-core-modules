@@ -149,12 +149,12 @@ func TestHttpPostCreateOrReuseInviteForMember(t *testing.T) {
 		return &sneatauth.Token{UID: "u1"}, nil
 	}
 
-	// 1. Channel is "link" -> ErrBadRequest -> 500 (wrapped error)
+	// 1. Channel is "link" -> ErrBadRequest
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/v0/invites/create_invite_for_member", strings.NewReader(`{"spaceID":"s1","contactID":"c1","to":{"contactID":"c1","channel":"link"}}`))
 	httpPostCreateOrReuseInviteForMember(w, r)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("expected 500, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
 	}
 
 	// 2. Facade error

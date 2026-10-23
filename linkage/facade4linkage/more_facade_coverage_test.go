@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/dalgo/mocks/mock_dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
@@ -18,12 +19,11 @@ import (
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
+	"github.com/sneat-co/sneat-go-core/acl/dbo4acl"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
-	"github.com/dal-go/dalgo/mocks/mock_dal"
-	"github.com/sneat-co/sneat-go-core/acl/dbo4acl"
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
 )
@@ -603,7 +603,7 @@ func TestMoreUpdateRelatedField(t *testing.T) {
 	}
 	_, err := UpdateRelatedFields(ctx, mockTx, now, userID, spaceID, validObjectRef, reqSameRef, item, func([]update.Update) {})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "same as objectRef")
+	assert.Contains(t, err.Error(), "same as source")
 
 	// 2. SetRelated fails
 	reqSetRelatedFail := dto4linkage.UpdateRelatedFieldRequest{
@@ -629,7 +629,7 @@ func TestMoreUpdateRelatedField(t *testing.T) {
 	}
 	_, err = UpdateRelatedFields(ctx, mockTx, now, userID, spaceID, validObjectRef, reqUpdateItemFail, item, func([]update.Update) {})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to update related record")
+	assert.Contains(t, err.Error(), "get fail")
 
 	// 4. Success
 	mockTxSuccess := mock_dal.NewMockReadwriteTransaction(mockCtrl)
@@ -874,7 +874,7 @@ func TestMoreUpdateItemRelationships(t *testing.T) {
 	})
 	user.Data.Title = "U1"
 	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
-		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Status: dbmodels.StatusActive},
+		SpaceBrief:  dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Status: dbmodels.StatusActive},
 		WithUserIDs: dbmodels.WithUserIDs{UserIDs: []string{"u1"}},
 	})
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {

@@ -13,7 +13,8 @@
 //
 //   - LLM (ai.LLMProvider) — the upstream model router. See Router, which
 //     resolves ai.ModelAuto/"" to a configured default model and rejects
-//     models outside an explicit allowlist.
+//     models outside an explicit allowlist, or (NewTableRouter) reaches several
+//     providers at once, one per model, with settings per product.
 //   - Decisions (decision.Chain) — an ordered chain of decision.Provider;
 //     the first provider that decides wins (see the founder's addendum: a
 //     deterministic rules provider can run before an LLM-backed one).
@@ -46,6 +47,14 @@
 //
 // GET /v0/ai/usage returns the caller's current allowance for a product,
 // with no side effects.
+//
+// # Question meter
+//
+// A product can opt into a per-product question meter (Meter, Config.Meters of
+// package api4aicloud) that counts questions against the account that pays, per UTC
+// month, instead of tokens per user per day. A product with no meter keeps the token
+// allowance exactly as it is. See the README for the modes, the question key, the
+// refusals and the stored records.
 //
 // # Cloudflare AI Gateway
 //

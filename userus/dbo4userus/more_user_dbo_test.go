@@ -120,7 +120,7 @@ func TestUserDbo_Validate_Branches(t *testing.T) {
 
 	// SmsStats.Validate fails
 	u = createTestUserDbo()
-	u.SmsStats.SmsCount = -1
+	u.SmsCount = -1
 	if err := u.Validate(); err == nil {
 		t.Fatal("expected error on invalid SmsStats")
 	}
@@ -310,4 +310,3 @@ func TestUserDbo_ValidateEmails_Direct(t *testing.T) {
 		t.Fatal("expected error on invalid emailProps in validateEmails")
 	}
 }
-

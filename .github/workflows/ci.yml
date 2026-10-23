@@ -5,11 +5,12 @@ on:
     branches:
       - main
     tags:
-      - 'v[0-9]+\.[0-9]+\.[0-9]+' # Push events to matching v*, i.e. v20.15.10
+      - 'v[0-9]+.[0-9]+.[0-9]+' # Push events to matching v*, i.e. v20.15.10
     paths:
       - '.github/workflows/**.yml'
       - '**/go.*'
       - '**/*.go'
+      - 'aicloud/facade4aicloud/testdata/**'
   pull_request:
     branches:
       - '**'
@@ -18,6 +19,7 @@ on:
       - '.github/workflows/**.yml'
       - '**/go.*'
       - '**/*.go'
+      - 'aicloud/facade4aicloud/testdata/**'
 
 jobs:
 
@@ -30,3 +32,38 @@ jobs:
       COVERALLS_REPO_TOKEN: ${{ secrets.COVERALLS_REPO_TOKEN }}
     with:
       code_coverage: true
+
+  firestore_money_roundtrip:
+    name: Firestore money admission roundtrip
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24.22.0'
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install pinned emulator CLI
+        run: npm install --global firebase-tools@15.22.4
+      - name: Commit, replay and settle against owned Firestore emulator
+        env:
+          GCLOUD_PROJECT: demo-core-money
+        run: |
+          firebase emulators:exec --only firestore --project demo-core-money \
+            --config aicloud/facade4aicloud/testdata/firestore-emulator.json \
+            "go test -tags=integration -count=1 -run '^(TestQuestionMoneyFirestoreEmulatorRoundtrip|TestCapabilityReservationFirestoreEmulatorRoundtrip|TestDALLimiterFirestoreEmulatorAtomicAdmissions)$' ./aicloud/facade4aicloud ./spaceus/facade4spaceus ./auth/passwordreset"
+      - name: Complete password reset against owned Auth emulator
+        env:
+          GCLOUD_PROJECT: demo-password-reset
+        run: |
+          firebase emulators:exec --only auth --project demo-password-reset \
+            --config auth/passwordreset/testdata/firebase-auth-emulator.json \
+            "go test -tags=integration -count=1 -run '^TestPasswordResetFirebaseAuthEmulatorJourney$' ./auth/passwordreset"

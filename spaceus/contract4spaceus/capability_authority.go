@@ -24,7 +24,9 @@ type ReserveCapabilityRequest struct {
 	Purpose    string
 	Stage      string
 	CommandID  string
-	TTL        time.Duration
+	// TTL is zero for the two-minute default, or whole microseconds from 1µs
+	// through MaxReservationTTL. Unsupported precision is rejected, not rounded.
+	TTL time.Duration
 }
 
 // ReserveRoleCapabilityRequest adds a current standard Space-role requirement
@@ -44,7 +46,9 @@ type ReserveRoleCapabilityRequest struct {
 // Reservation is an opaque, short-lived authority reference. It is an
 // internal server-to-server value; do not serialize it to an untrusted client.
 // Its binding fields are returned only so a trusted adapter can assert exactly
-// what it was authorized to do.
+// what it was authorized to do. Issuance/expiry are UTC at microsecond storage
+// precision. Issuance is rounded down without extending TTL; validation times
+// retain their full precision and the expiry boundary remains exclusive.
 type Reservation struct {
 	ID            string
 	EvidenceID    string
@@ -148,6 +152,21 @@ type TransactionalRoleCapabilityActivator interface {
 		ctx facade.ContextWithUser,
 		tx dal.ReadwriteTransaction,
 		request ReserveRoleCapabilityRequest,
+		observedAt time.Time,
+	) (PreparedRoleCapabilityActivation, error)
+}
+
+// TransactionalPersonalCapabilityActivator is the Personal Space counterpart
+// to the ordinary-Space role activator. Core proves the authenticated actor's
+// current, unique Personal Space ownership inside the caller's transaction.
+// The owning extension must also verify any extension-specific owner contact
+// and its domain command in that same transaction before applying the plan.
+// No capability is enabled by planning alone.
+type TransactionalPersonalCapabilityActivator interface {
+	PlanPersonalCapabilityActivationInTransaction(
+		ctx facade.ContextWithUser,
+		tx dal.ReadwriteTransaction,
+		request ReserveCapabilityRequest,
 		observedAt time.Time,
 	) (PreparedRoleCapabilityActivation, error)
 }

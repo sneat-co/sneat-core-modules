@@ -20,6 +20,13 @@ func TestExtensionRegistersFirebaseAuthDomainAsKnownHost(t *testing.T) {
 	}
 }
 
+func TestExtensionRegistersOAuthHostAndAuthDomainAsKnownHostsWhenSplit(t *testing.T) {
+	config := Extension(nil, api4oauth.FirebaseWebConfig{AuthDomain: "auth.sneat.co", OAuthHost: "oauth.sneat.co"})
+	if got, want := config.KnownHosts(), []string{"oauth.sneat.co", "auth.sneat.co"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("known hosts=%v, want %v", got, want)
+	}
+}
+
 func TestExtensionRegisterRoutes(t *testing.T) {
 	validWeb := api4oauth.FirebaseWebConfig{
 		ProjectID:         "sneat-eur3-1",

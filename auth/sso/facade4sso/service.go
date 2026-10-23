@@ -34,6 +34,7 @@ const (
 )
 
 type Options struct {
+	PaidAccess                 PaidAccessOptions
 	Store                      Store
 	Cipher                     secret4sso.Cipher
 	OIDC                       oidc4sso.Factory
@@ -65,6 +66,9 @@ type CallbackResult struct {
 }
 
 func NewService(options Options) (*Service, error) {
+	if err := options.PaidAccess.validate(); err != nil {
+		return nil, err
+	}
 	if options.Store == nil || options.Cipher == nil || options.OIDC == nil || options.Trust == nil ||
 		options.Access == nil || options.Users == nil || options.SneatUsers == nil || options.Memberships == nil {
 		return nil, errors.New("SSO service dependencies are incomplete")
@@ -437,6 +441,12 @@ func (s *Service) StartLoginForApplication(ctx context.Context, email, loginHost
 }
 
 func (s *Service) start(ctx context.Context, config dbo4sso.Config, kind, actorUserID, domain, applicationBaseURL string) (dto4sso.StartResponse, error) {
+	if kind == const4sso.FlowKindLogin && config.Status != const4sso.StatusActive {
+		return dto4sso.StartResponse{}, ErrInvalidFlow
+	}
+	if err := s.requireCurrentAccess(ctx, config); err != nil {
+		return dto4sso.StartResponse{}, err
+	}
 	applicationBaseURL, err := s.allowedApplicationBaseURL(applicationBaseURL)
 	if err != nil {
 		return dto4sso.StartResponse{}, err
@@ -504,7 +514,7 @@ func (s *Service) CompleteCallback(ctx context.Context, state, code string) (Cal
 	}
 	flow, config, err := s.consumeFlow(ctx, state, const4sso.ProtocolOIDC)
 	if err != nil {
-		return CallbackResult{}, ErrInvalidFlow
+		return CallbackResult{}, err
 	}
 	secret, err := s.options.Cipher.Decrypt(config.SpaceID, config.EncryptedClientSecret)
 	if err != nil {
@@ -563,7 +573,7 @@ func (s *Service) CompleteSAMLCallback(ctx context.Context, request *http.Reques
 	state := request.PostForm.Get("RelayState")
 	flow, config, err := s.consumeFlow(ctx, state, const4sso.ProtocolSAML)
 	if err != nil {
-		return CallbackResult{}, ErrInvalidFlow
+		return CallbackResult{}, err
 	}
 	client, err := s.options.SAML.New(saml4sso.ProviderConfig{IDPMetadataXML: config.SAMLIDPMetadataXML})
 	if err != nil {
@@ -605,6 +615,9 @@ func (s *Service) consumeFlow(ctx context.Context, state, protocol string) (dbo4
 	if err != nil || config.Version != flow.ConfigVersion || config.Protocol != protocol || !containsDomain(config.EmailDomains, flow.ExpectedDomain) {
 		return dbo4sso.Flow{}, dbo4sso.Config{}, ErrInvalidFlow
 	}
+	if err = s.requireCurrentAccess(ctx, config); err != nil {
+		return dbo4sso.Flow{}, dbo4sso.Config{}, err
+	}
 	return flow, config, nil
 }
 
@@ -617,6 +630,9 @@ func (s *Service) SAMLMetadata() ([]byte, error) {
 
 func (s *Service) completeActivation(ctx context.Context, config dbo4sso.Config, flow dbo4sso.Flow, identity Identity, evidence oidc4sso.TrustEvidence) (CallbackResult, error) {
 	if err := s.authorize(ctx, flow.ActorUserID, flow.SpaceID); err != nil {
+		return CallbackResult{}, err
+	}
+	if err := s.requireCurrentAccess(ctx, config); err != nil {
 		return CallbackResult{}, err
 	}
 	now := s.options.Now().UTC()
@@ -644,6 +660,9 @@ func (s *Service) completeActivation(ctx context.Context, config dbo4sso.Config,
 		return CallbackResult{}, err
 	}
 	s.audit(ctx, config, "activation_completed", "success", flow.ActorUserID, "")
+	if err := s.requireCurrentAccess(ctx, config); err != nil {
+		return CallbackResult{}, err
+	}
 	return CallbackResult{
 		RedirectURL: applicationURL(flow.ApplicationBaseURL, "/spaces/"+url.PathEscape(config.SpaceID)+"/settings/sso?activated=1"),
 		SpaceID:     config.SpaceID, Activated: true,
@@ -651,6 +670,9 @@ func (s *Service) completeActivation(ctx context.Context, config dbo4sso.Config,
 }
 
 func (s *Service) completeLogin(ctx context.Context, config dbo4sso.Config, identity Identity, applicationBaseURL, browserBindingHash string) (CallbackResult, error) {
+	if err := s.requireCurrentAccess(ctx, config); err != nil {
+		return CallbackResult{}, err
+	}
 	identityKey := externalIdentityKey(identity.Protocol, identity.Issuer, identity.Subject)
 	linked, err := s.options.Store.GetExternalIdentity(ctx, identityKey)
 	if errors.Is(err, ErrNotFound) && identity.Protocol == const4sso.ProtocolOIDC {
@@ -688,6 +710,11 @@ func (s *Service) completeLogin(ctx context.Context, config dbo4sso.Config, iden
 	if err = s.options.Memberships.EnsureMember(ctx, userID, config.SpaceID, identity); err != nil {
 		return CallbackResult{}, err
 	}
+	// External provisioning can finish after paid service expires. Its idempotent
+	// records remain, but no new sign-in code is issued without a fresh check.
+	if err = s.requireCurrentAccess(ctx, config); err != nil {
+		return CallbackResult{}, err
+	}
 	code, err := s.options.Random()
 	if err != nil {
 		return CallbackResult{}, err
@@ -695,12 +722,16 @@ func (s *Service) completeLogin(ctx context.Context, config dbo4sso.Config, iden
 	now := s.options.Now().UTC()
 	exchange := dbo4sso.Exchange{
 		CodeHash: hash(code), UserID: userID, SpaceID: config.SpaceID, Issuer: identity.Issuer, Protocol: identity.Protocol,
+		ConfigVersion:      config.Version,
 		BrowserBindingHash: browserBindingHash, CreatedAt: now, ExpiresAt: now.Add(exchangeLifetime),
 	}
 	if err = s.options.Store.PutExchange(ctx, exchange); err != nil {
 		return CallbackResult{}, err
 	}
 	s.audit(ctx, config, "login_completed", "success", "", userID)
+	if err = s.requireCurrentAccess(ctx, config); err != nil {
+		return CallbackResult{}, err
+	}
 	return CallbackResult{
 		RedirectURL: applicationURL(applicationBaseURL, "/sso/callback?code="+url.QueryEscape(code)),
 		UserID:      userID, SpaceID: config.SpaceID,
@@ -718,8 +749,30 @@ func (s *Service) Exchange(ctx context.Context, code, browserBinding string) (dt
 	if subtle.ConstantTimeCompare([]byte(exchange.BrowserBindingHash), []byte(hash(browserBinding))) != 1 {
 		return dto4sso.ExchangeResponse{}, ErrInvalidFlow
 	}
+	config, err := s.options.Store.GetConfig(ctx, exchange.SpaceID)
+	providerID := exchange.Issuer
+	if exchange.Protocol == const4sso.ProtocolOIDC {
+		providerID = strings.TrimRight(providerID, "/")
+	}
+	if err != nil || config.Status != const4sso.StatusActive || config.Protocol != exchange.Protocol ||
+		configProviderID(config) != providerID || exchange.ConfigVersion != 0 && config.Version != exchange.ConfigVersion {
+		return dto4sso.ExchangeResponse{}, ErrInvalidFlow
+	}
+	// Pre-field exchanges may finish in unarmed hosts during an upgrade. A paid
+	// host requires the version binding before minting a service token.
+	if exchange.ConfigVersion == 0 && s.options.PaidAccess.Enforcement == PaidAccessRequired {
+		return dto4sso.ExchangeResponse{}, ErrInvalidFlow
+	}
+	if err = s.requireCurrentAccess(ctx, config); err != nil {
+		return dto4sso.ExchangeResponse{}, err
+	}
 	token, err := s.options.Users.CustomToken(ctx, exchange.UserID, exchange.Issuer)
 	if err != nil {
+		return dto4sso.ExchangeResponse{}, err
+	}
+	// Minting can cross paid end or race an administrator's disable. Discard the
+	// token unless access is still proved after the external mint completes.
+	if err = s.requireCurrentAccess(ctx, config); err != nil {
 		return dto4sso.ExchangeResponse{}, err
 	}
 	return dto4sso.ExchangeResponse{FirebaseCustomToken: token, UserID: exchange.UserID, SpaceID: exchange.SpaceID}, nil

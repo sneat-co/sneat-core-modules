@@ -528,7 +528,7 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 	assert.Contains(t, userEntry2.Data.Accounts, "phone::+123456789")
 	assert.Equal(t, "phone@example.com", userEntry2.Data.Title) // Names is empty, title becomes email
 
-	// c. createUserRecord: invalid user data -> Validate fails
+	// c. no names and no email: the record gets the neutral placeholder title
 	userEntry3 := dbo4userus.NewUserEntry("u3")
 	uToCreate3 := dto4auth.DataToCreateUser{
 		AuthAccount:  appuser.AccountKey{Provider: "password", ID: "u3@example.com"},
@@ -536,9 +536,10 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 	}
 	uInfo3 := &sneatauth.AuthUserInfo{
 		AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{},
-	} // empty email, no names -> title is empty -> Validate fails
+	}
 	err = createUserRecord(uToCreate3, userEntry3, uInfo3)
-	assert.Error(t, err)
+	assert.NoError(t, err)
+	assert.Equal(t, "Unnamed user", userEntry3.Data.Title)
 
 	// 7. updateUserRecordWithInitData branches:
 	// a. name with FullName == "" -> gets filled
@@ -634,7 +635,7 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 	_, err = CreateUserRecords(ctxApplyFail, validToCreate, false)
 	assert.Error(t, err)
 
-	// 12. CreateUserRecords: worker returns error
+	// 12. CreateUserRecords: worker returns error when the prepared user record is invalid
 	sneatauth.GetUserInfo = func(ctx context.Context, uid string) (*sneatauth.AuthUserInfo, error) {
 		return &sneatauth.AuthUserInfo{
 			AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{},
@@ -649,6 +650,7 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 	ctxWorkerErr := facade.NewContextWithUser(facade.WithSneatDB(ctx, dal.NewDB(mockBackendWorkerErr)), userCtx)
 	invalidTitleCreate := dto4auth.DataToCreateUser{
 		AuthAccount: appuser.AccountKey{Provider: "google.com", ID: "test@example.com"},
+		Email:       "not-an-email",
 		RemoteClient: dbmodels.RemoteClientInfo{
 			HostOrApp:  "app",
 			RemoteAddr: "127.0.0.1",

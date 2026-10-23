@@ -38,7 +38,7 @@ func TestService_PanicsAndValidation(t *testing.T) {
 	assertPanic(t, "NewService nil provider", func() { NewService(db, nil) })
 	assertPanic(t, "NewService nil option", func() { NewService(db, provider, nil) })
 	assertPanic(t, "WithEmailClient nil client", func() { WithEmailClient(ctx, nil) })
-	assertPanic(t, "WithEmailClientProvider nil ctx", func() { WithEmailClientProvider(nil, provider) })
+	assertPanic(t, "WithEmailClientProvider nil ctx", func() { WithEmailClientProvider(nil, provider) }) //nolint:staticcheck // nil context is the panic under test
 	assertPanic(t, "WithEmailClientProvider nil provider", func() { WithEmailClientProvider(ctx, nil) })
 	assertPanic(t, "SetDefaultEmailClientProvider nil", func() { SetDefaultEmailClientProvider(nil) })
 
@@ -369,4 +369,3 @@ func TestDelayedSendEmail_TransactionFailures(t *testing.T) {
 		t.Fatalf("expected nil even if success tx has wrong status, got %v", err)
 	}
 }
-
