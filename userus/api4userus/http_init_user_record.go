@@ -12,6 +12,10 @@ import (
 	"github.com/strongo/strongoapp/appuser"
 )
 
+// createUserRecordsFromClient initializes the user from an untrusted client body.
+// Tests replace it to cover the handler's error and success paths.
+var createUserRecordsFromClient = facade4auth.CreateUserRecordsFromClient
+
 // httpInitUserRecord sets user title
 func httpInitUserRecord(w http.ResponseWriter, r *http.Request) {
 	httpInitUserRecordForApp("")(w, r)
@@ -56,7 +60,7 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 			userToCreate.Names = *request.Names
 		}
 		// The body is an untrusted claim about the email and the account: the facade keeps only what the verified token backs.
-		params, err := facade4auth.CreateUserRecordsFromClient(ctx, userToCreate, true, registrationAppID)
+		params, err := createUserRecordsFromClient(ctx, userToCreate, true, registrationAppID)
 		if err != nil {
 			apicore.ReturnError(ctx, w, r, err)
 			return

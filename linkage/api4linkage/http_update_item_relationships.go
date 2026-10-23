@@ -10,11 +10,13 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
+var updateItemRelationships = facade4linkage.UpdateItemRelationships
+
 func httpUpdateItemRelationships(w http.ResponseWriter, r *http.Request) {
 	var request dto4linkage.UpdateItemRequest
 	apicore.HandleAuthenticatedRequestWithBody(w, r, &request, verify.DefaultJsonWithAuthRequired, http.StatusNoContent,
 		func(ctx facade.ContextWithUser) (any, error) {
-			_, err := facade4linkage.UpdateItemRelationships(ctx, request)
+			_, err := updateItemRelationships(ctx, request)
 			return nil, err
 		})
 }

@@ -139,14 +139,6 @@ func (v InviteDbo) Validate() error {
 		}
 	}
 
-	if err := v.From.Validate(); err != nil {
-		return validation.NewErrBadRecordFieldValue("from", err.Error())
-	}
-	if v.To != nil {
-		if err := v.To.Validate(); err != nil {
-			return validation.NewErrBadRecordFieldValue("to", err.Error())
-		}
-	}
 	if v.SpaceID != "" && len(v.Roles) == 0 {
 		return validation.NewErrRecordIsMissingRequiredField("roles")
 	}
@@ -161,9 +153,6 @@ func (v InviteDbo) Validate() error {
 	// rejected for being present-but-blank.
 	if v.MemberRole != "" && strings.TrimSpace(v.MemberRole) == "" {
 		return validation.NewErrBadRecordFieldValue("memberRole", "should not be blank")
-	}
-	if err := v.validateType(v.Type); err != nil {
-		return err
 	}
 	if v.Type == InviteTypePersonal && v.ToSpaceContactID == "" {
 		return validation.NewErrRecordIsMissingRequiredField("toSpaceContactID")
@@ -188,20 +177,13 @@ func (v InviteDbo) Validate() error {
 		}
 	}
 
-	switch v.Channel {
-	case "email":
-		if v.Address != "" {
-			if address, err := mail.ParseAddress(v.Address); err != nil {
-				return validation.NewErrBadRequestFieldValue("address", fmt.Errorf("field channel is 'email': %w", err).Error())
-			} else if address.Name != "" {
-				return validation.NewErrBadRecordFieldValue("address", "should not have name, only email address")
-			} else if v.Address != strings.ToLower(v.Address) {
-				return validation.NewErrBadRecordFieldValue("address", "should be in lower case")
-			}
-		}
-	default:
-		if ValidateChannel(v.Channel, true) != nil {
-			return validation.NewErrBadRecordFieldValue("channel", "unknown channel value: "+string(v.Channel))
+	if v.Channel == "email" && v.Address != "" {
+		if address, err := mail.ParseAddress(v.Address); err != nil {
+			return validation.NewErrBadRequestFieldValue("address", fmt.Errorf("field channel is 'email': %w", err).Error())
+		} else if address.Name != "" {
+			return validation.NewErrBadRecordFieldValue("address", "should not have name, only email address")
+		} else if v.Address != strings.ToLower(v.Address) {
+			return validation.NewErrBadRecordFieldValue("address", "should be in lower case")
 		}
 	}
 	if !v.ComposeOnly && v.Type == InviteTypePersonal && v.Address == "" {

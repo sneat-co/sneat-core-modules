@@ -9,10 +9,12 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
+var setUserCountry = facade4userus.SetUserCountry
+
 func httpSetUserCountry(w http.ResponseWriter, r *http.Request) {
 	var request facade4userus.SetUserCountryRequest
 	apicore.HandleAuthenticatedRequestWithBody(w, r, &request, verify.DefaultJsonWithAuthRequired, http.StatusNoContent,
 		func(ctx facade.ContextWithUser) (response any, err error) {
-			return nil, facade4userus.SetUserCountry(ctx, request)
+			return nil, setUserCountry(ctx, request)
 		})
 }

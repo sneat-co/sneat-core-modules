@@ -321,6 +321,7 @@ func createUserRecord(userToCreate dto4auth.DataToCreateUser, user dbo4userus.Us
 		}
 		if emailAddress != user.Data.Email {
 			emailProps.Original = user.Data.Email
+			user.Data.Email = emailAddress
 		}
 		if user.Data.Emails == nil {
 			user.Data.Emails = make(map[string]*with.CommunicationChannelProps, 1)
@@ -369,7 +370,10 @@ func placeholderUserTitle(user dbo4userus.UserEntry, userInfo *sneatauth.AuthUse
 	return unnamedUserTitle
 }
 
-func updateUserRecordWithInitData(userToCreate dto4auth.DataToCreateUser, params *dal4userus.UserWorkerParams) error {
+// updateUserRecordWithInitData is replaceable so tests can force the existing-user update path to fail.
+var updateUserRecordWithInitData = defaultUpdateUserRecordWithInitData
+
+func defaultUpdateUserRecordWithInitData(userToCreate dto4auth.DataToCreateUser, params *dal4userus.UserWorkerParams) error {
 	if name := userToCreate.Names; !name.IsEmpty() {
 		if name.FullName == "" {
 			name.FullName = name.GetFullName()

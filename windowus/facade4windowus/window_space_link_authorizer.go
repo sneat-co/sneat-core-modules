@@ -11,7 +11,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/facade4linkage"
 	"github.com/sneat-co/sneat-core-modules/windowus/const4windowus"
-	"github.com/sneat-co/sneat-core-modules/windowus/dal4windowus"
 	"github.com/sneat-co/sneat-core-modules/windowus/dbo4windowus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -118,7 +117,7 @@ func (WindowSpaceLinkAuthorizer) AuthorizeSpaceLink(
 	windowID := request.Proof.ID
 
 	// Validate the address before the key builder can panic on it.
-	entry, err := dal4windowus.NewWindowEntry(request.SourceSpaceID, windowID, nil)
+	entry, err := newWindowEntry(request.SourceSpaceID, windowID, nil)
 	if err != nil {
 		return ErrSpaceLinkNotAuthorizedByAWindow
 	}

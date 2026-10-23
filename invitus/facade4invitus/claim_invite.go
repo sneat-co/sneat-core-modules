@@ -55,6 +55,65 @@ func ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite Invit
 	return service.ClaimInvite(ctx, r)
 }
 
+func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (err error) {
+	if invite.Data.Pin != r.Pin {
+		return ErrInvitePinDoesNotMatch
+	}
+	if invite.Data.Type == dbo4invitus.InviteTypeMass {
+		if invite.Data.Status == dbo4invitus.InviteStatusSending {
+			invite.Data.Status = dbo4invitus.InviteStatusSent
+			invite.Record.MarkAsChanged()
+		}
+		switch r.Operation {
+		case InviteClaimOperationAccept:
+			if !slices.Contains(invite.Data.AcceptedByUserIDs, userID) {
+				invite.Data.AcceptedByUserIDs = append(invite.Data.AcceptedByUserIDs, userID)
+				invite.Data.AcceptedCount += 1
+				invite.Record.MarkAsChanged()
+			}
+			if slices.Contains(invite.Data.DeclinedByUserIDs, userID) {
+				invite.Data.DeclinedByUserIDs = slice.RemoveInPlaceByValue(invite.Data.DeclinedByUserIDs, userID)
+				invite.Data.DeclinedCount -= 1
+				invite.Record.MarkAsChanged()
+			}
+		case InviteClaimOperationDecline:
+			if !slices.Contains(invite.Data.DeclinedByUserIDs, userID) {
+				invite.Data.DeclinedByUserIDs = append(invite.Data.DeclinedByUserIDs, userID)
+				invite.Data.DeclinedCount += 1
+				invite.Record.MarkAsChanged()
+			}
+			if slices.Contains(invite.Data.AcceptedByUserIDs, userID) {
+				invite.Data.AcceptedByUserIDs = slice.RemoveInPlaceByValue(invite.Data.AcceptedByUserIDs, userID)
+				invite.Data.DeclinedCount -= 1
+				invite.Record.MarkAsChanged()
+			}
+		default:
+			err = validation.NewErrBadRequestFieldValue("operation", "invalid value: "+string(r.Operation))
+		}
+	} else {
+		switch r.Operation {
+		case InviteClaimOperationAccept:
+			invite.Data.Status = dbo4invitus.InviteStatusAccepted
+			invite.Record.MarkAsChanged()
+		case InviteClaimOperationDecline:
+			invite.Data.Status = dbo4invitus.InviteStatusDeclined
+			invite.Record.MarkAsChanged()
+		default:
+			err = validation.NewErrBadRequestFieldValue("operation", "invalid value: "+string(r.Operation))
+		}
+		invite.Data.Claimed = now
+	}
+	if err != nil {
+		return err
+	}
+	if invite.Record.HasChanged() {
+		if err = tx.Set(ctx, invite.Record); err != nil {
+			return
+		}
+	}
+	return
+}
+
 func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite InviteEntry, err error) {
 	invite = NewInviteEntry(r.InviteID)
 	now := time.Now()
@@ -63,59 +122,7 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 		if err = tx.Get(ctx, invite.Record); err != nil {
 			return
 		}
-		if invite.Data.Pin != r.Pin {
-			return ErrInvitePinDoesNotMatch
-		}
-		if invite.Data.Type == dbo4invitus.InviteTypeMass {
-			if invite.Data.Status == dbo4invitus.InviteStatusSending {
-				invite.Data.Status = dbo4invitus.InviteStatusSent
-				invite.Record.MarkAsChanged()
-			}
-			switch r.Operation {
-			case InviteClaimOperationAccept:
-				if !slices.Contains(invite.Data.AcceptedByUserIDs, userID) {
-					invite.Data.AcceptedByUserIDs = append(invite.Data.AcceptedByUserIDs, userID)
-					invite.Data.AcceptedCount += 1
-					invite.Record.MarkAsChanged()
-				}
-				if slices.Contains(invite.Data.DeclinedByUserIDs, userID) {
-					invite.Data.DeclinedByUserIDs = slice.RemoveInPlaceByValue(invite.Data.DeclinedByUserIDs, userID)
-					invite.Data.DeclinedCount -= 1
-					invite.Record.MarkAsChanged()
-				}
-			case InviteClaimOperationDecline:
-				if !slices.Contains(invite.Data.DeclinedByUserIDs, userID) {
-					invite.Data.DeclinedByUserIDs = append(invite.Data.DeclinedByUserIDs, userID)
-					invite.Data.DeclinedCount += 1
-					invite.Record.MarkAsChanged()
-				}
-				if slices.Contains(invite.Data.AcceptedByUserIDs, userID) {
-					invite.Data.AcceptedByUserIDs = slice.RemoveInPlaceByValue(invite.Data.AcceptedByUserIDs, userID)
-					invite.Data.DeclinedCount -= 1
-					invite.Record.MarkAsChanged()
-				}
-			default:
-				err = validation.NewErrBadRequestFieldValue("operation", "invalid value: "+string(r.Operation))
-			}
-		} else {
-			switch r.Operation {
-			case InviteClaimOperationAccept:
-				invite.Data.Status = dbo4invitus.InviteStatusAccepted
-				invite.Record.MarkAsChanged()
-			case InviteClaimOperationDecline:
-				invite.Data.Status = dbo4invitus.InviteStatusDeclined
-				invite.Record.MarkAsChanged()
-			default:
-				err = validation.NewErrBadRequestFieldValue("operation", "invalid value: "+string(r.Operation))
-			}
-			invite.Data.Claimed = now
-		}
-		if invite.Record.HasChanged() {
-			if err = tx.Set(ctx, invite.Record); err != nil {
-				return
-			}
-		}
-		return
+		return claimInviteTx(ctx, tx, now, userID, invite, r)
 	}); err != nil {
 		return
 	}

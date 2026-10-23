@@ -994,9 +994,11 @@ func hash(value string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+var randRead = rand.Read
+
 func randomToken() (string, error) {
 	value := make([]byte, 32)
-	if _, err := rand.Read(value); err != nil {
+	if _, err := randRead(value); err != nil {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(value), nil

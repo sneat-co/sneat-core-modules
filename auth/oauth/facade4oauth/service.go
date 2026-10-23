@@ -457,9 +457,11 @@ func (s *Service) hash(value string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+var randRead = rand.Read
+
 func randomURLToken(size int) (string, error) {
 	buffer := make([]byte, size)
-	if _, err := rand.Read(buffer); err != nil {
+	if _, err := randRead(buffer); err != nil {
 		return "", fmt.Errorf("generate OAuth secret: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(buffer), nil
@@ -467,7 +469,7 @@ func randomURLToken(size int) (string, error) {
 
 func randomUserCode() (string, error) {
 	buffer := make([]byte, 5)
-	if _, err := rand.Read(buffer); err != nil {
+	if _, err := randRead(buffer); err != nil {
 		return "", fmt.Errorf("generate OAuth user code: %w", err)
 	}
 	raw := strings.TrimRight(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(buffer), "=")

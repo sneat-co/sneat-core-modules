@@ -11,8 +11,11 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/unsorted4auth"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/strongo/random"
+	"github.com/strongo/strongoapp/with"
 )
 
 type UserDalGae struct {
@@ -75,9 +78,18 @@ func (userDal UserDalGae) GetUserByVkUserID(_ context.Context, vkUserID int64) (
 //}
 
 func (userDal UserDalGae) CreateAnonymousUser(ctx context.Context) (user dbo4userus.UserEntry, err error) {
-	return userDal.CreateUser(ctx, &dbo4userus.UserDbo{
+	u := &dbo4userus.UserDbo{
 		IsAnonymous: true,
-	})
+	}
+	u.Status = "active"
+	u.Type = briefs4contactus.ContactTypePerson
+	u.AgeGroup = "unknown"
+	u.Gender = "unknown"
+	u.CountryID = with.UnknownCountryID
+	u.Title = "Anonymous"
+	u.CreatedAt = time.Now()
+	u.Created.Client = dbmodels.RemoteClientInfo{HostOrApp: "anonymous", RemoteAddr: "127.0.0.1"}
+	return userDal.CreateUser(ctx, u)
 }
 
 func (userDal UserDalGae) CreateUser(ctx context.Context, userData *dbo4userus.UserDbo) (user dbo4userus.UserEntry, err error) {

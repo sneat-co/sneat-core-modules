@@ -15,6 +15,11 @@ func TestRenamePublicSlugRequestValidate(t *testing.T) {
 		NewSlug:      "st-marys-hall",
 	}).Validate())
 	require.Error(t, (RenamePublicSlugRequest{
+		SpaceRequest: SpaceRequest{SpaceID: ""},
+		Namespace:    slugs.Namespace("communitycentrum:space"),
+		NewSlug:      "st-marys-hall",
+	}).Validate(), "spaceID is required")
+	require.Error(t, (RenamePublicSlugRequest{
 		SpaceRequest: SpaceRequest{SpaceID: coretypes.SpaceID("space1")},
 		NewSlug:      "st-marys-hall",
 	}).Validate(), "namespace is required")

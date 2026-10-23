@@ -45,6 +45,8 @@ func GenerateNewSpaceModuleItemKey(ctx context.Context, tx dal.ReadwriteTransact
 	return "", nil, errors.New("too many attempts to generate a space module item ID")
 }
 
+var randRead = cryptorand.Read
+
 // newSpaceModuleItemID uses crypto/rand rather than the shared legacy random
 // generator, so parallel space-module creations cannot race on its state.
 func newSpaceModuleItemID(length int) (string, error) {
@@ -55,7 +57,7 @@ func newSpaceModuleItemID(length int) (string, error) {
 	id := make([]byte, length)
 	randomBytes := make([]byte, length)
 	for offset := 0; offset < length; {
-		if _, err := cryptorand.Read(randomBytes); err != nil {
+		if _, err := randRead(randomBytes); err != nil {
 			return "", fmt.Errorf("generate space module item ID: %w", err)
 		}
 		for _, randomByte := range randomBytes {

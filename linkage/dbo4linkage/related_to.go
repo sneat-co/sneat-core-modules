@@ -66,7 +66,7 @@ func (v *RolesCommand) Validate() error {
 	if v.RolesToItem == nil && v.RolesOfItem == nil {
 		return validation.NewErrRecordIsMissingRequiredField("rolesOfItem|rolesToItem")
 	}
-	if v.RolesToItem != nil {
+	if v.RolesOfItem != nil {
 		if err := validateRelationIDs("rolesOfItem", v.RolesOfItem); err != nil {
 			return err
 		}

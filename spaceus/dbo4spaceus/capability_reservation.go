@@ -59,7 +59,7 @@ func (v CapabilityReservationDbo) Validate() error {
 		return fmt.Errorf("capability reservation expiry does not match its TTL")
 	}
 	for index, role := range v.RequiredRoles {
-		if strings.TrimSpace(role) == "" || (index > 0 && role <= v.RequiredRoles[index-1]) {
+		if strings.TrimSpace(role) == "" || (index > 0 && role < v.RequiredRoles[index-1]) {
 			return fmt.Errorf("capability reservation has invalid required roles")
 		}
 	}

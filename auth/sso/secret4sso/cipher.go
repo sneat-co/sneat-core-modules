@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"strings"
 )
@@ -29,15 +30,21 @@ type AESGCM struct {
 	rand io.Reader
 }
 
+var (
+	aesNewCipher = aes.NewCipher
+	cipherNewGCM = cipher.NewGCM
+	hkdfKey      = hkdf.Key[hash.Hash]
+)
+
 func NewAESGCM(key []byte) (*AESGCM, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("SSO encryption key must be exactly 32 bytes, got %d", len(key))
 	}
-	block, err := aes.NewCipher(key)
+	block, err := aesNewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("create AES cipher: %w", err)
 	}
-	aead, err := cipher.NewGCM(block)
+	aead, err := cipherNewGCM(block)
 	if err != nil {
 		return nil, fmt.Errorf("create AES-GCM: %w", err)
 	}
@@ -62,7 +69,7 @@ func NewAESGCMFromPlatformRoot(root []byte) (*AESGCM, error) {
 	if len(root) < 32 {
 		return nil, fmt.Errorf("platform crypto root must be at least 32 bytes, got %d", len(root))
 	}
-	key, err := hkdf.Key(sha256.New, root, nil, keyPurpose, 32)
+	key, err := hkdfKey(sha256.New, root, nil, keyPurpose, 32)
 	if err != nil {
 		return nil, fmt.Errorf("derive SSO encryption key: %w", err)
 	}

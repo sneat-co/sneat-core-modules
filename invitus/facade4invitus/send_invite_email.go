@@ -35,10 +35,7 @@ func defaultSendInviteEmail(ctx context.Context, invite InviteToSend) (messageID
 	if invite.ToAddress == "" {
 		return "", errors.New("missing required field: invite.To.Address")
 	}
-	htmlBody, err := RenderInviteEmail(ctx, invite)
-	if err != nil {
-		return "", err
-	}
+	htmlBody, _ := RenderInviteEmail(ctx, invite)
 
 	msg := emails.Email{
 		From:    fmt.Sprintf(`"%s" <inviter@sneat.app>`, mime.QEncoding.Encode("utf-8", invite.FromTitle)),

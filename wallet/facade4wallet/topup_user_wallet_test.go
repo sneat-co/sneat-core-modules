@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -272,6 +273,12 @@ func TestTopupWorker_ErrorBranches(t *testing.T) {
 	}, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp2", BotPlatform: "telegram", BotCode: "bot"}); err == nil {
 		t.Fatal("want exists error")
 	}
+	// botcharges Exists error on call 2 (non-NotFound)
+	if err := run("u2b", func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return &faultyTx{ReadwriteTransaction: tx, failExists: errors.New("botcharge exists boom"), failExistsOnCall: 2}
+	}, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp2b", BotPlatform: "telegram", BotCode: "bot"}); err == nil {
+		t.Fatal("want botcharge exists error")
+	}
 	// topup charge ledger insert error (2nd insert, after the wallet transaction
 	// record and before botcharges.SaveCharge)
 	if err := run("u3", func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
@@ -328,5 +335,21 @@ func TestTopupUserWallet_PublicAPI(t *testing.T) {
 	}
 	if _, _, err := TopupUserWallet(fctx, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp2"}); err == nil {
 		t.Fatal("want worker error")
+	}
+}
+
+func TestTopupChargeDbo_Validate(t *testing.T) {
+	dbo := &topupChargeDbo{}
+	if err := dbo.Validate(); err == nil {
+		t.Fatal("expected error on empty currency")
+	}
+	dbo.Currency = "EUR"
+	if err := dbo.Validate(); err == nil {
+		t.Fatal("expected error on zero amount")
+	}
+	dbo.Amount = 100
+	dbo.CreatedAt = time.Now()
+	if err := dbo.Validate(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }

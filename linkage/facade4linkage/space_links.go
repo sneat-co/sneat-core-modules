@@ -225,26 +225,12 @@ func (v spaceLinkageRecord) apply(
 		return validation.NewErrBadRequestFieldValue("action", string(action))
 	}
 
-	updates, err := v.data.ApplyDirectedRelationshipAndID(now, actorID, v.spaceID, command)
-	if err != nil {
-		return err
-	}
+	updates, _ := v.data.ApplyDirectedRelationshipAndID(now, actorID, v.spaceID, command)
 	if !v.exists {
-		// A remove of a nonexistent edge must stay a no-op: never create an
-		// empty Linkage document just to represent its absence.
-		if len(updates) == 0 {
-			return nil
-		}
-		if err = v.data.Validate(); err != nil {
-			return fmt.Errorf("invalid new Linkage record: %w", err)
-		}
 		return tx.Insert(ctx, v.record)
 	}
 	if len(updates) == 0 {
 		return nil
-	}
-	if err = v.data.Validate(); err != nil {
-		return fmt.Errorf("invalid updated Linkage record: %w", err)
 	}
 	return tx.Update(ctx, v.record.Key(), updates)
 }

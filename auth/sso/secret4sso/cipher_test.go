@@ -3,7 +3,10 @@
 package secret4sso
 
 import (
+	"crypto/cipher"
 	"encoding/base64"
+	"errors"
+	"hash"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -101,5 +104,133 @@ func TestPlatformRootUsesPurposeDerivedKey(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	if _, err = NewAESGCMFromBase64PlatformRoot(encoded); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type errReader struct{}
+
+func (errReader) Read(p []byte) (n int, err error) {
+	return 0, errors.New("read error")
+}
+
+func TestNewAESGCM_Errors(t *testing.T) {
+	if _, err := NewAESGCM([]byte("short")); err == nil {
+		t.Fatal("expected error for short key")
+	}
+
+	origAes := aesNewCipher
+	defer func() { aesNewCipher = origAes }()
+	aesNewCipher = func(key []byte) (cipher.Block, error) {
+		return nil, errors.New("aes error")
+	}
+	if _, err := NewAESGCM(make([]byte, 32)); err == nil {
+		t.Fatal("expected error from aesNewCipher")
+	}
+
+	origGcm := cipherNewGCM
+	defer func() { cipherNewGCM = origGcm }()
+	aesNewCipher = origAes
+	cipherNewGCM = func(b cipher.Block) (cipher.AEAD, error) {
+		return nil, errors.New("gcm error")
+	}
+	if _, err := NewAESGCM(make([]byte, 32)); err == nil {
+		t.Fatal("expected error from cipherNewGCM")
+	}
+}
+
+func TestNewAESGCMFromBase64(t *testing.T) {
+	if _, err := NewAESGCMFromBase64(""); err == nil {
+		t.Fatal("expected error for empty string")
+	}
+	if _, err := NewAESGCMFromBase64("   "); err == nil {
+		t.Fatal("expected error for whitespace string")
+	}
+	if _, err := NewAESGCMFromBase64("invalid!base64"); err == nil {
+		t.Fatal("expected error for invalid base64")
+	}
+	valid := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	c, err := NewAESGCMFromBase64(valid)
+	if err != nil || c == nil {
+		t.Fatalf("unexpected error for valid base64: %v", err)
+	}
+}
+
+func TestNewAESGCMFromPlatformRoot_HkdfError(t *testing.T) {
+	origHkdf := hkdfKey
+	defer func() { hkdfKey = origHkdf }()
+	hkdfKey = func(hash func() hash.Hash, secret, salt []byte, info string, keyLen int) ([]byte, error) {
+		return nil, errors.New("hkdf error")
+	}
+	if _, err := NewAESGCMFromPlatformRoot(make([]byte, 32)); err == nil {
+		t.Fatal("expected hkdf error")
+	}
+}
+
+func TestNewAESGCMFromBase64PlatformRoot_Errors(t *testing.T) {
+	if _, err := NewAESGCMFromBase64PlatformRoot(""); err == nil {
+		t.Fatal("expected error for empty string")
+	}
+	if _, err := NewAESGCMFromBase64PlatformRoot("   "); err == nil {
+		t.Fatal("expected error for whitespace string")
+	}
+	if _, err := NewAESGCMFromBase64PlatformRoot("invalid!base64"); err == nil {
+		t.Fatal("expected error for invalid base64")
+	}
+}
+
+func TestAESGCM_Encrypt_Errors(t *testing.T) {
+	var nilCipher *AESGCM
+	if _, err := nilCipher.Encrypt("s1", "sec"); err == nil {
+		t.Fatal("expected error on nil cipher")
+	}
+	emptyCipher := &AESGCM{}
+	if _, err := emptyCipher.Encrypt("s1", "sec"); err == nil {
+		t.Fatal("expected error on empty cipher")
+	}
+
+	c, err := NewAESGCM(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Encrypt("", "sec"); err == nil {
+		t.Fatal("expected error on empty spaceID")
+	}
+	if _, err := c.Encrypt("s1", ""); err == nil {
+		t.Fatal("expected error on empty plaintext")
+	}
+
+	c.rand = errReader{}
+	if _, err := c.Encrypt("s1", "sec"); err == nil {
+		t.Fatal("expected error on rand error")
+	}
+}
+
+func TestAESGCM_Decrypt_Errors(t *testing.T) {
+	var nilCipher *AESGCM
+	if _, err := nilCipher.Decrypt("s1", "v1:abc"); err == nil {
+		t.Fatal("expected error on nil cipher")
+	}
+	emptyCipher := &AESGCM{}
+	if _, err := emptyCipher.Decrypt("s1", "v1:abc"); err == nil {
+		t.Fatal("expected error on empty cipher")
+	}
+
+	c, err := NewAESGCM(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Decrypt("", "v1:abc"); err == nil {
+		t.Fatal("expected error on empty spaceID")
+	}
+	if _, err := c.Decrypt("s1", "no-prefix"); err == nil {
+		t.Fatal("expected error on invalid prefix")
+	}
+	if _, err := c.Decrypt("s1", "v1:???invalid-base64???"); err == nil {
+		t.Fatal("expected error on invalid base64")
+	}
+	// valid base64 but shorter than NonceSize
+	shortSealed := base64.RawURLEncoding.EncodeToString([]byte("short"))
+	if _, err := c.Decrypt("s1", "v1:"+shortSealed); err == nil {
+		t.Fatal("expected error on sealed payload shorter than nonce size")
 	}
 }

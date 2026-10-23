@@ -23,6 +23,20 @@ func (u *UserFacebook) Key() appuser.AccountKey {
 	return u.data.AccountKey
 }
 
+func NewUserFacebook(fbAppOrPageID, fbUserOrPageScopeID string, data *UserFacebookData) UserFacebook {
+	id := UserFacebookID(fbAppOrPageID, fbUserOrPageScopeID)
+	key := dalrecord.NewKeyWithID(UserFacebookCollection, id)
+	if data == nil {
+		data = new(UserFacebookData)
+	}
+	return UserFacebook{
+		WithID:              dalrecord.NewWithID(id, key, nil),
+		FbAppOrPageID:       fbAppOrPageID,
+		FbUserOrPageScopeID: fbUserOrPageScopeID,
+		data:                data,
+	}
+}
+
 func (u *UserFacebook) Data() appuser.AccountData {
 	return u.data
 }

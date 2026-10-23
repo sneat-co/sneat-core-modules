@@ -1,6 +1,8 @@
 package dbo4userus
 
 import (
+	"reflect"
+
 	"github.com/dal-go/record"
 )
 
@@ -21,7 +23,12 @@ func NewUserEntry(id string) (user UserEntry) {
 
 // NewUserEntryWithDbo creates new user context with user DTO
 func NewUserEntryWithDbo(id string, dto *UserDbo) (user UserEntry) {
-	key := NewUserKey(id)
+	var key *record.Key
+	if id == "" {
+		key = record.NewIncompleteKey(Kind, reflect.String, nil)
+	} else {
+		key = NewUserKey(id)
+	}
 	user.WithID = record.WithID[string]{
 		ID:     id,
 		FullID: "users/" + id,

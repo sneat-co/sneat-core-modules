@@ -84,13 +84,24 @@ type authorizationRequest struct {
 	CodeChallenge string
 }
 
+var (
+	rsaGenerateKey  = rsa.GenerateKey
+	newAESGCM       = secret4sso.NewAESGCM
+	signingMaterial = testsaml.SigningMaterial
+	newLocalFactory = saml4sso.NewLocalFactory
+	getSPMetadata   = func(f *saml4sso.Factory) ([]byte, error) { return f.Metadata() }
+	newIDP          = testsaml.NewIDP
+	newService      = facade4sso.NewService
+	newHandler      = api4sso.NewHandler
+)
+
 func New(authEmulatorURL string) (*Server, error) {
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	key, err := rsaGenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, err
 	}
 	store := facade4sso.NewMemoryStore()
-	cipher, err := secret4sso.NewAESGCM(make([]byte, 32))
+	cipher, err := newAESGCM(make([]byte, 32))
 	if err != nil {
 		return nil, err
 	}
@@ -98,26 +109,26 @@ func New(authEmulatorURL string) (*Server, error) {
 		admins: map[string]string{}, usersByEmail: map[string]string{},
 		sneatUsers: map[string]int{}, memberships: map[string]int{},
 	}
-	spKeyPEM, spCertificatePEM, _, _, err := testsaml.SigningMaterial("DataTug local SAML SP")
+	spKeyPEM, spCertificatePEM, _, _, err := signingMaterial("DataTug local SAML SP")
 	if err != nil {
 		return nil, err
 	}
-	samlFactory, err := saml4sso.NewLocalFactory(
+	samlFactory, err := newLocalFactory(
 		spKeyPEM, spCertificatePEM, BaseURL+"/v0/sso/saml/metadata",
 		BaseURL+"/v0/sso/saml/metadata", BaseURL+"/v0/sso/saml/acs",
 	)
 	if err != nil {
 		return nil, err
 	}
-	spMetadata, err := samlFactory.Metadata()
+	spMetadata, err := getSPMetadata(samlFactory)
 	if err != nil {
 		return nil, err
 	}
-	samlIDP, samlMetadata, err := testsaml.NewIDP(BaseURL+"/saml-idp", spMetadata)
+	samlIDP, samlMetadata, err := newIDP(BaseURL+"/saml-idp", spMetadata)
 	if err != nil {
 		return nil, err
 	}
-	service, err := facade4sso.NewService(facade4sso.Options{
+	service, err := newService(facade4sso.Options{
 		Store: store, Cipher: cipher, OIDC: oidc4sso.DiscoveryFactory{AllowPrivateNetworks: true}, SAML: samlFactory,
 		Trust: oidc4sso.CompositeTrustVerifier{
 			Generic: oidc4sso.TrustedPairs{Issuer: {"acme.test"}},
@@ -132,7 +143,7 @@ func New(authEmulatorURL string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	ssoHandler, err := api4sso.NewHandler(service, emulatorAuthenticator{baseURL: authEmulatorURL})
+	ssoHandler, err := newHandler(service, emulatorAuthenticator{baseURL: authEmulatorURL})
 	if err != nil {
 		return nil, err
 	}

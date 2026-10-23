@@ -12,6 +12,8 @@ import (
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 )
 
+var getPersonal = facade4invitus.GetPersonal
+
 // httpGetPersonal is an API endpoint that returns personal invite data
 func httpGetPersonal(w http.ResponseWriter, r *http.Request) {
 	ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
@@ -25,6 +27,6 @@ func httpGetPersonal(w http.ResponseWriter, r *http.Request) {
 		},
 		InviteID: strings.TrimSpace(q.Get("inviteID")),
 	}
-	response, err := facade4invitus.GetPersonal(ctx, request)
+	response, err := getPersonal(ctx, request)
 	apicore.ReturnJSON(ctx, w, r, http.StatusOK, err, response)
 }

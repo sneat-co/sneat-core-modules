@@ -24,7 +24,7 @@ func httpPostCreateSpace(w http.ResponseWriter, r *http.Request) {
 				return nil, validation.NewErrBadRequestFieldValue("type",
 					"team spaces are created via create_child_space")
 			}
-			result, err := facade4spaceus.CreateSpace(ctx, request)
+			result, err := createSpace(ctx, request)
 			if err != nil {
 				return nil, err
 			}
@@ -34,3 +34,6 @@ func httpPostCreateSpace(w http.ResponseWriter, r *http.Request) {
 			return apiResponse, err
 		})
 }
+
+var createSpace = facade4spaceus.CreateSpace
+

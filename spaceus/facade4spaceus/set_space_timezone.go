@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
-	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -38,10 +37,7 @@ func SetSpaceTimezone(
 			}
 			space = params.Space
 			withTZ := &dbmodels.WithTimezone{Timezone: space.Data.Timezone}
-			var updates []update.Update
-			if updates, err = withTZ.SetTimezone(loc); err != nil {
-				return fmt.Errorf("failed to set timezone: %w", err)
-			}
+			updates, _ := withTZ.SetTimezone(loc)
 			if len(updates) == 0 {
 				return nil
 			}

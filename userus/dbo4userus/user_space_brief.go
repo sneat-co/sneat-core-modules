@@ -35,6 +35,8 @@ func (v UserSpaceBrief) HasRole(role string) bool {
 	return false
 }
 
+var isKnownSpaceMemberRole = const4contactus.IsKnownSpaceMemberRole
+
 // Validate validates user record
 func (v UserSpaceBrief) Validate() error {
 	//if err := models.ValidateTitle(v.Title); err != nil {
@@ -62,11 +64,12 @@ func (v UserSpaceBrief) Validate() error {
 	if len(v.Roles) == 0 {
 		return validation.NewErrRecordIsMissingRequiredField("roles")
 	}
+
 	for i, role := range v.Roles {
 		if role == "" {
 			return validation.NewErrRecordIsMissingRequiredField(fmt.Sprintf("roles[%d]", i))
 		}
-		if !const4contactus.IsKnownSpaceMemberRole(role, nil) {
+		if !isKnownSpaceMemberRole(role, nil) {
 			return validation.NewErrBadRecordFieldValue(fmt.Sprintf("roles[%d]", i), fmt.Sprintf("unknown role (expected one of this role: %+v): %s",
 				const4contactus.SpaceMemberWellKnownRoles, role))
 		}

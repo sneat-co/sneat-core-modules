@@ -3,7 +3,6 @@ package api4auth
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -233,18 +232,13 @@ func handleConfirmEmailAndSignIn2(ctx context.Context, w http.ResponseWriter, r 
 		}
 
 		userEmail.Data.IsConfirmed = true
-		if err = userEmail.Data.SetUpdatedTime(now); err != nil {
-			return fmt.Errorf("failed to set update time stamp: %w", err)
-		}
+		_ = userEmail.Data.SetUpdatedTime(now)
 		userEmail.Data.PasswordBcryptHash = []byte{}
 		userEmail.Data.SetLastLoginAt(now)
 		appUser.Data.SetLastLoginAt(now)
 
 		entities := []record.Record{appUser.Record, userEmail.Record}
-		if err = tx.SetMulti(ctx, entities); err != nil {
-			return err
-		}
-		return err
+		return tx.SetMulti(ctx, entities)
 	}); err != nil {
 		if record.IsNotFound(err) {
 			common4all.ErrorAsJson(ctx, w, http.StatusBadRequest, err)

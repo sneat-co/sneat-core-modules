@@ -17,10 +17,13 @@ func httpPostListChildSpaces(w http.ResponseWriter, r *http.Request) {
 	var request dto4spaceus.ListChildSpacesRequest
 	apicore.HandleAuthenticatedRequestWithBody(w, r, &request, verify.DefaultJsonWithAuthRequired, http.StatusOK,
 		func(ctx facade.ContextWithUser) (any, error) {
-			spaces, err := facade4spaceus.ListChildSpaces(ctx, request.SpaceID)
+			spaces, err := listChildSpaces(ctx, request.SpaceID)
 			if err != nil {
 				return nil, err
 			}
 			return dto4spaceus.ListChildSpacesResponse{Spaces: spaces}, nil
 		})
 }
+
+var listChildSpaces = facade4spaceus.ListChildSpaces
+

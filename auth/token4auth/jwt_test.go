@@ -1,11 +1,13 @@
 package token4auth
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
 )
 
@@ -80,14 +82,49 @@ func TestAuthenticateAllowsAbsentOptionalCredentialsButRejectsInvalid(t *testing
 	}
 }
 
-//func TestIssueTokenLegacy(t *testing.T) {
-//	token := IssueTokenLegacy("123", "unit-test")
-//	if token == "" {
-//		t.Error("Token is empty")
-//	}
-//	parts := strings.Split(token, ".")
-//	const expected = 2
-//	if len(parts) != expected {
-//		t.Errorf("Unexpected number of token parts: expected %d, got %d, token: %v", expected, len(parts), token)
-//	}
-//}
+func TestBotToken(t *testing.T) {
+	if got := GetBotIssuer("tg", "bot1"); got != "tg:bot1" {
+		t.Fatalf("GetBotIssuer = %q, want tg:bot1", got)
+	}
+
+	origIssue := IssueAuthToken
+	defer func() { IssueAuthToken = origIssue }()
+	IssueAuthToken = func(ctx context.Context, userID, issuer string) (string, error) {
+		return "tok-" + userID + "-" + issuer, nil
+	}
+
+	tok, err := IssueBotToken(context.Background(), "u1", "tg", "bot1")
+	if err != nil || tok != "tok-u1-tg:bot1" {
+		t.Fatalf("IssueBotToken = (%q, %v)", tok, err)
+	}
+}
+
+func TestIssueTokenLegacy(t *testing.T) {
+	defer func() {
+		if r := recover(); r == nil {
+			t.Fatal("expected panic from IssueTokenLegacy")
+		}
+	}()
+	IssueTokenLegacy("u1", "iss1")
+}
+
+func TestGetVerifiedAuthToken(t *testing.T) {
+	orig := apicore.GetAuthTokenFromHttpRequest
+	defer func() { apicore.GetAuthTokenFromHttpRequest = orig }()
+
+	// unconfigured verifier
+	apicore.GetAuthTokenFromHttpRequest = nil
+	r := httptest.NewRequest("GET", "/", nil)
+	if _, err := getVerifiedAuthToken(r, true); err == nil {
+		t.Fatal("expected error when GetAuthTokenFromHttpRequest is nil")
+	}
+
+	// configured verifier
+	apicore.GetAuthTokenFromHttpRequest = func(r *http.Request, required bool) (*sneatauth.Token, error) {
+		return &sneatauth.Token{UID: "user-123"}, nil
+	}
+	tok, err := getVerifiedAuthToken(r, true)
+	if err != nil || tok.UID != "user-123" {
+		t.Fatalf("unexpected token: %v, %v", tok, err)
+	}
+}

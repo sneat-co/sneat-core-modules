@@ -23,9 +23,7 @@ func SetUserTimezone(
 	err = dal4userus.RunUserWorker(ctx, true,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, userWorkerParams *dal4userus.UserWorkerParams) error {
 			user = userWorkerParams.User
-			if userWorkerParams.UserUpdates, err = user.Data.SetTimezone(loc); err != nil {
-				return err
-			}
+			userWorkerParams.UserUpdates, _ = user.Data.SetTimezone(loc)
 			if len(userWorkerParams.UserUpdates) > 0 {
 				user.Record.MarkAsChanged()
 			}

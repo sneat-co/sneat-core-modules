@@ -1,9 +1,11 @@
 package dbo4userus
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
@@ -123,6 +125,11 @@ func TestNewUserEntryWithDbo(t *testing.T) {
 				},
 			},
 		},
+		{
+			name:   "empty_id_with_dto",
+			userID: "",
+			dto:    new(UserDbo),
+		},
 	}
 
 	for _, tt := range tests {
@@ -142,7 +149,12 @@ func TestNewUserEntryWithDbo(t *testing.T) {
 			}
 
 			// Check that the Key is set correctly
-			expectedKey := NewUserKey(tt.userID)
+			var expectedKey *record.Key
+			if tt.userID == "" {
+				expectedKey = record.NewIncompleteKey(Kind, reflect.String, nil)
+			} else {
+				expectedKey = NewUserKey(tt.userID)
+			}
 			if userEntry.Key.Collection() != expectedKey.Collection() || userEntry.Key.ID != expectedKey.ID {
 				t.Errorf("NewUserEntryWithDbo().Key = %v, want %v", userEntry.Key, expectedKey)
 			}

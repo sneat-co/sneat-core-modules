@@ -613,9 +613,11 @@ func digest(v string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+var randRead = rand.Read
+
 func newOpaqueReservationID() (string, error) {
 	bytes := make([]byte, 32)
-	if _, err := rand.Read(bytes); err != nil {
+	if _, err := randRead(bytes); err != nil {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(bytes), nil

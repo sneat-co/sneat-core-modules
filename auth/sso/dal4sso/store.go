@@ -127,26 +127,34 @@ func (s *Store) DeleteConfig(ctx context.Context, spaceID string, expectedVersio
 		if config.Version != expectedVersion {
 			return facade4sso.ErrInvalidFlow
 		}
+		var domainsToDelete []*record.Key
 		for _, domain := range config.EmailDomains {
 			route, found, getErr := getOptional[dbo4sso.DomainRoute](ctx, tx, domainKey(domain))
 			if getErr != nil {
 				return getErr
 			}
 			if found && route.SpaceID == spaceID {
-				if err = tx.Delete(ctx, domainKey(domain)); err != nil {
-					return err
-				}
+				domainsToDelete = append(domainsToDelete, domainKey(domain))
 			}
 		}
+		var hostsToDelete []*record.Key
 		for _, host := range config.LoginHosts {
 			route, found, getErr := getOptional[dbo4sso.HostRoute](ctx, tx, hostKey(host))
 			if getErr != nil {
 				return getErr
 			}
 			if found && route.SpaceID == spaceID {
-				if err = tx.Delete(ctx, hostKey(host)); err != nil {
-					return err
-				}
+				hostsToDelete = append(hostsToDelete, hostKey(host))
+			}
+		}
+		for _, k := range domainsToDelete {
+			if err = tx.Delete(ctx, k); err != nil {
+				return err
+			}
+		}
+		for _, k := range hostsToDelete {
+			if err = tx.Delete(ctx, k); err != nil {
+				return err
 			}
 		}
 		return tx.Delete(ctx, configKey(spaceID))

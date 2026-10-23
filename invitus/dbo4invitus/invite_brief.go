@@ -15,6 +15,9 @@ func (v InviteBrief) Validate() error {
 	if v.ID == "" {
 		return validation.NewErrRecordIsMissingRequiredField("id")
 	}
+	if v.From == nil {
+		return validation.NewErrRecordIsMissingRequiredField("from")
+	}
 	if err := v.From.Validate(); err != nil {
 		return validation.NewErrBadRecordFieldValue("from", err.Error())
 	}
@@ -29,6 +32,10 @@ func (v InviteBrief) Validate() error {
 // NewInviteBriefFromDbo creates brief from DTO
 func NewInviteBriefFromDbo(id string, dto InviteDbo) InviteBrief {
 	from := dto.From
-	to := *dto.To
-	return InviteBrief{ID: id, From: &from, To: &to, Pin: dto.Pin}
+	var to *InviteTo
+	if dto.To != nil {
+		t := *dto.To
+		to = &t
+	}
+	return InviteBrief{ID: id, From: &from, To: to, Pin: dto.Pin}
 }

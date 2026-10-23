@@ -29,8 +29,21 @@ const (
 	AliceEmail    = "alice@acme.test"
 )
 
+var (
+	rsaGenerateKey         = rsa.GenerateKey
+	x509CreateCertificate = x509.CreateCertificate
+	x509ParseCertificate  = x509.ParseCertificate
+	signingMaterialSeam   = SigningMaterial
+	storePut              = func(s *samlidp.MemoryStore, key string, value any) error {
+		return s.Put(key, value)
+	}
+	bcryptGenerateFromPwd = bcrypt.GenerateFromPassword
+	samlidpNew            = samlidp.New
+	xmlMarshalIndent      = xml.MarshalIndent
+)
+
 func SigningMaterial(commonName string) (privateKeyPEM, certificatePEM []byte, privateKey *rsa.PrivateKey, certificate *x509.Certificate, err error) {
-	privateKey, err = rsa.GenerateKey(rand.Reader, 2048)
+	privateKey, err = rsaGenerateKey(rand.Reader, 2048)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -42,11 +55,11 @@ func SigningMaterial(commonName string) (privateKeyPEM, certificatePEM []byte, p
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &privateKey.PublicKey, privateKey)
+	der, err := x509CreateCertificate(rand.Reader, template, template, &privateKey.PublicKey, privateKey)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	certificate, err = x509.ParseCertificate(der)
+	certificate, err = x509ParseCertificate(der)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -60,7 +73,7 @@ func NewIDP(baseURL string, spMetadataXML []byte) (http.Handler, []byte, error) 
 	if err != nil {
 		return nil, nil, err
 	}
-	_, _, privateKey, certificate, err := SigningMaterial("Acme test SAML IdP")
+	_, _, privateKey, certificate, err := signingMaterialSeam("Acme test SAML IdP")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -69,20 +82,20 @@ func NewIDP(baseURL string, spMetadataXML []byte) (http.Handler, []byte, error) 
 		return nil, nil, err
 	}
 	store := &samlidp.MemoryStore{}
-	if err = store.Put("/services/datatug", samlidp.Service{Name: "DataTug", Metadata: *spMetadata}); err != nil {
+	if err = storePut(store, "/services/datatug", samlidp.Service{Name: "DataTug", Metadata: *spMetadata}); err != nil {
 		return nil, nil, err
 	}
-	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(AlicePassword), bcrypt.MinCost)
+	hashedPassword, err := bcryptGenerateFromPwd([]byte(AlicePassword), bcrypt.MinCost)
 	if err != nil {
 		return nil, nil, err
 	}
-	if err = store.Put("/users/"+AliceUsername, samlidp.User{
+	if err = storePut(store, "/users/"+AliceUsername, samlidp.User{
 		Name: AliceUsername, HashedPassword: hashedPassword, Email: AliceEmail,
 		CommonName: "Alice Acme", GivenName: "Alice", Surname: "Acme",
 	}); err != nil {
 		return nil, nil, err
 	}
-	idp, err := samlidp.New(samlidp.Options{
+	idp, err := samlidpNew(samlidp.Options{
 		URL: *parsedURL, Key: privateKey, Signer: privateKey, Certificate: certificate,
 		Store: store, LoginFormTemplate: loginTemplate,
 	})
@@ -90,7 +103,7 @@ func NewIDP(baseURL string, spMetadataXML []byte) (http.Handler, []byte, error) 
 		return nil, nil, err
 	}
 	idp.IDP.SignatureMethod = dsig.RSASHA256SignatureMethod
-	metadata, err := xml.MarshalIndent(idp.IDP.Metadata(), "", "  ")
+	metadata, err := xmlMarshalIndent(idp.IDP.Metadata(), "", "  ")
 	if err != nil {
 		return nil, nil, err
 	}

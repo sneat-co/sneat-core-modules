@@ -45,6 +45,8 @@ var ErrWindowAccessDenied = fmt.Errorf("%w: window access denied", facade.ErrFor
 // both halves.
 var ErrScopeHasNoStore = fmt.Errorf("%w: this window scope has no store behind it yet", facade.ErrForbidden)
 
+var executeQueryAndReadAllToRecords = dal.ExecuteQueryAndReadAllToRecords
+
 // scopesWithNoStore is the deny-list ErrScopeHasNoStore is returned for. It
 // shrinks as stores arrive; it is stated as data so the reason stays visible.
 var scopesWithNoStore = map[dbo4windowus.WindowScope]bool{
@@ -149,7 +151,7 @@ func (a *windowAuthority) WindowsFor(
 			).SetError(nil)
 		})
 
-	records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, db)
+	records, err := executeQueryAndReadAllToRecords(ctx, query, db)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read windows: %w", err)
 	}

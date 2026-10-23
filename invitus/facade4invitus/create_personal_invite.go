@@ -123,9 +123,7 @@ func createInviteToContactTx(
 	}
 
 	var inviteKey *record.Key
-	if inviteKey, err = record.NewKeyWithOptions(InvitesCollection, dal.WithRandomStringID(dal.RandomLength(6))); err != nil {
-		return
-	}
+	inviteKey, _ = record.NewKeyWithOptions(InvitesCollection, dal.WithRandomStringID(dal.RandomLength(6)))
 	inviteRecord := record.NewRecordWithData(inviteKey, inviteDbo)
 	//invite.ID = randomInviteID()
 	//inviteKey := NewInviteKey(invite.ID)

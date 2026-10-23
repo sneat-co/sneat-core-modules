@@ -9,6 +9,7 @@ import (
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
@@ -31,8 +32,7 @@ func httpPostListManageableSpaces(w http.ResponseWriter, r *http.Request) {
 			// "owner" is reserved for membership changes and critical
 			// settings (Competios decision 0009). A Space creator always holds
 			// member, so this never excludes the person who registered it.
-			spaces, err := facade4spaceus.NewCurrentManagedSpaceDirectory().
-				ListActiveOrdinarySpacesForRoles(ctx, request.ExtensionID, []string{const4contactus.SpaceMemberRoleMember})
+			spaces, err := listActiveOrdinarySpacesForRoles(ctx, request.ExtensionID, []string{const4contactus.SpaceMemberRoleMember})
 			if err != nil {
 				return nil, err
 			}
@@ -42,3 +42,9 @@ func httpPostListManageableSpaces(w http.ResponseWriter, r *http.Request) {
 			return dto4spaceus.ListManageableSpacesResponse{Spaces: spaces}, nil
 		})
 }
+
+var listActiveOrdinarySpacesForRoles = func(ctx facade.ContextWithUser, extensionID coretypes.ExtID, roles []string) ([]contract4spaceus.ManagedSpace, error) {
+	return facade4spaceus.NewCurrentManagedSpaceDirectory().
+		ListActiveOrdinarySpacesForRoles(ctx, extensionID, roles)
+}
+

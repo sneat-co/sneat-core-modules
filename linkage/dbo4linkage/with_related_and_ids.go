@@ -189,6 +189,9 @@ func ValidateRelatedAndRelatedIDs(withRelated WithRelated, relatedIDs []string) 
 
 // Validate returns error if not valid
 func (v *WithRelatedAndIDs) Validate() error {
+	if v == nil {
+		return nil
+	}
 	if err := v.WithRelatedIDs.Validate(); err != nil {
 		return err
 	}
