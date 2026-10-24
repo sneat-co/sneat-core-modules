@@ -128,6 +128,8 @@ github.com/sneat-co/sneat-go-core v0.71.8 h1:k7rPqFXgp/qAwc7RAT6UnrWfJpFaTTHoKX0
 github.com/sneat-co/sneat-go-core v0.71.8/go.mod h1:6p/rnxYGLf+u31klrrty5uhA80+t/1tipBxUC9dq+hY=
 github.com/sneat-co/sneat-go-core v0.71.10 h1:aECyumeD9XrjDUvhyONq4AUNXBRJP9DlRmASzHAQqzU=
 github.com/sneat-co/sneat-go-core v0.71.10/go.mod h1:rZk2pm0aq+qrCsisXFVJLt06WoDSJqZHV0/RP5R0Ufk=
+github.com/sneat-co/sneat-go-core v0.71.11 h1:Ome3j5RRnDzDnwa27n7mrXwUU/r34X5kWmj/5DXFGZE=
+github.com/sneat-co/sneat-go-core v0.71.11/go.mod h1:MfnTpnJVNevirapd6qLFVOGkyDOYh14nwW48qHooiy0=
 github.com/sneat-co/sneat-translations v0.10.13 h1:tKwE/cQMTcyGwWZ+2BYVdWUta9UzTTFd/VBrieWZzmE=
 github.com/sneat-co/sneat-translations v0.10.13/go.mod h1:cqHsIMzH1L0DU57FHsYg0RfOL8ogW8nnNDjuFkCLGj8=
 github.com/sneat-co/sneat-translations v0.10.14 h1:bwiE5xf3HYUnrmp72CYInxTZ1B/wAjlJ0gn1ZLnRSuA=
@@ -147,10 +149,14 @@ github.com/strongo/decimal v0.1.2 h1:/LHdX9zJTUPpEM2cuQhnwCWNWLCUwG0BJMyOetpryY8
 github.com/strongo/decimal v0.1.2/go.mod h1:uKFgetJbR2uT026stdbK54ELXTH9h0vZOPPOp7DAODk=
 github.com/strongo/delaying v0.2.9 h1:CtzeEfyAy7lxArpHxT25hxpnAOrpG9P8mVpupCTQwjk=
 github.com/strongo/delaying v0.2.9/go.mod h1:PTjCXFLNU0Kw0p+Lj/ESKnNlnp5xyliVfuUICQLn0HI=
+github.com/strongo/delaying v0.2.10 h1:obHYL+Ujelq3Kjex42LFddwK1EEiHlGohGxVIwNmWPM=
+github.com/strongo/delaying v0.2.10/go.mod h1:O7o2G4Vr2L9/2AyQl9jAiqMWjPQggl+IeXeQAhGR4qY=
 github.com/strongo/i18n v0.8.24 h1:ljY5lkzuy0xiupIkq0Yu6RfZAp3ngi+JWqBPQTEuyfE=
 github.com/strongo/i18n v0.8.24/go.mod h1:MNFxWn67EkqlYO0xIwXHXXE/GPIsP9MYmiLT5hCC3C0=
 github.com/strongo/logus v0.4.7 h1:d36JbfN59k4NassuKebrooTJSm/Cvw4xzWPu2WCwlFc=
 github.com/strongo/logus v0.4.7/go.mod h1:9NEL4hzCy5DLmOjd/T5hHcNYDtU69A0JB6XQP9HrdEM=
+github.com/strongo/logus v0.4.8 h1:FjkugmpUrcCauhdivt+mLX+dBnb3YignxvUFQhXGoOc=
+github.com/strongo/logus v0.4.8/go.mod h1:hcWg+clT6ypw8lyvZZIxpf4DVMpdYbm5jRtFyMot0xQ=
 github.com/strongo/random v0.0.3 h1:R4XNjyBvlqL5Mln0meQO9d/Wy1SSN8CpCJ8sKSkIifw=
 github.com/strongo/random v0.0.3/go.mod h1:V/TldevwaA3XYhJApc5kQUmpAVUZhoEcsdl5m1+emx4=
 github.com/strongo/slice v0.3.13 h1:hhHMwkQEZxu8ORwYn8vVJfG9cE+M0aYwybzJ9B//dLE=
