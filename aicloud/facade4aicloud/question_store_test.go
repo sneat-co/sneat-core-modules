@@ -25,7 +25,7 @@ var qNow = time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 // countKeyOf is where the tests keep an account's count: a nested key, as a host
 // that keeps it under the account's own space would build it.
 func countKeyOf(account, period string) *record.Key {
-	return record.NewKeyWithParentAndID(record.NewKeyWithID("testAccounts", account), "usage", period)
+	return record.NewKeyWithParentAndID(dbo4aicloud.InfrastructureKey("testAccounts", account), "usage", period)
 }
 
 // admitReq is an admission with generous limits; tests change what they test.
@@ -302,13 +302,13 @@ func (f *fixture) count(account, period string) (*dbo4aicloud.QuestionCountDbo, 
 func (f *fixture) question(user, key string) (*dbo4aicloud.QuestionDbo, bool) {
 	f.t.Helper()
 	d := &dbo4aicloud.QuestionDbo{}
-	return d, f.get(record.NewKeyWithID(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("p", user, key)), d)
+	return d, f.get(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("p", user, key)), d)
 }
 
 func (f *fixture) call(id string) (*dbo4aicloud.QuestionCallDbo, bool) {
 	f.t.Helper()
 	d := &dbo4aicloud.QuestionCallDbo{}
-	return d, f.get(record.NewKeyWithID(dbo4aicloud.QuestionCallCollection, id), d)
+	return d, f.get(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCallCollection, id), d)
 }
 
 func TestQuestionStore_UUIDBindingAndGenerationReuse(t *testing.T) {
@@ -352,7 +352,7 @@ func TestQuestionStore_crossMonthAdmissionReferencesSurviveReuseAndLateRelease(t
 		t.Fatalf("generation = %+v", newGen)
 	}
 	call, found := f.call(old.CallID)
-	if !found || call.AdmissionPeriodID != "2026-10" || call.QuestionAdded != true || call.CountCounter[1].ID != "2026-10" || len(call.DayCounter) == 0 {
+	if !found || call.AdmissionPeriodID != "2026-10" || call.QuestionAdded != true || call.CountCounter[len(call.CountCounter)-1].ID != "2026-10" || len(call.DayCounter) == 0 {
 		t.Fatalf("old call admission reference = %+v", call)
 	}
 	late := giveBackReq(first, old)
@@ -387,7 +387,7 @@ func TestQuestionStore_callIDIsIdempotentAndCannotCrossIdentity(t *testing.T) {
 	if c, _ := f.count("a1", r.PeriodID); c.Used != 1 || c.Questions != 1 {
 		t.Fatalf("replay counted twice: %+v", c)
 	}
-	if call, found := f.call(r.CallID); !found || len(call.MoneyCounters) != 1 || call.MoneyCounters[0].Segments[1].ID != r.PeriodID {
+	if call, found := f.call(r.CallID); !found || len(call.MoneyCounters) != 1 || call.MoneyCounters[0].Segments[len(call.MoneyCounters[0].Segments)-1].ID != r.PeriodID {
 		t.Fatalf("money reference = %+v", call)
 	}
 	other := r
@@ -556,7 +556,7 @@ func TestQuestionStore_missingOrUnreadableCallHistoryFailsClosed(t *testing.T) {
 	r := admitReq("u1", "k1")
 	first := missing.admit(r)
 	if err := missing.db.RunReadwriteTransaction(missing.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return tx.Delete(ctx, record.NewKeyWithID(dbo4aicloud.QuestionCallCollection, first.CallID))
+		return tx.Delete(ctx, dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCallCollection, first.CallID))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -633,7 +633,7 @@ func TestQuestionStore_callRecordWriteFailureRollsBackAdmission(t *testing.T) {
 func (f *fixture) day(user, day string) (*dbo4aicloud.QuestionDayDbo, bool) {
 	f.t.Helper()
 	d := &dbo4aicloud.QuestionDayDbo{}
-	return d, f.get(record.NewKeyWithID(dbo4aicloud.QuestionDayCollection, dbo4aicloud.DocID("p", user, day)), d)
+	return d, f.get(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionDayCollection, dbo4aicloud.DocID("p", user, day)), d)
 }
 
 func (f *fixture) get(key *record.Key, data any) (found bool) {
@@ -652,7 +652,7 @@ func (f *fixture) get(key *record.Key, data any) (found bool) {
 func (f *fixture) person(user string) (*dbo4aicloud.QuestionPersonDbo, bool) {
 	f.t.Helper()
 	d := &dbo4aicloud.QuestionPersonDbo{}
-	return d, f.get(record.NewKeyWithID(dbo4aicloud.QuestionPersonCollection, dbo4aicloud.PersonDocID("p", user)), d)
+	return d, f.get(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionPersonCollection, dbo4aicloud.PersonDocID("p", user)), d)
 }
 
 // freeReq is an admission of a free person, whose limit is the first or the later number.
@@ -1172,7 +1172,7 @@ func TestQuestionStore_FirstPeriod(t *testing.T) {
 	if got, err := f.s.FirstPeriod(f.ctx, "p", "u1"); err != nil || got != "2026-10" {
 		t.Fatalf("recorded: %q, %v", got, err)
 	}
-	f.seed(record.NewKeyWithID(dbo4aicloud.QuestionPersonCollection, dbo4aicloud.PersonDocID("p", "bad")), &rawRecord{V: 9, Product: "p", UserID: "bad"})
+	f.seed(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionPersonCollection, dbo4aicloud.PersonDocID("p", "bad")), &rawRecord{V: 9, Product: "p", UserID: "bad"})
 	if _, err := f.s.FirstPeriod(f.ctx, "p", "bad"); err == nil {
 		t.Error("a record that cannot be trusted is unreadable")
 	}
@@ -1365,16 +1365,16 @@ func TestQuestionStore_unreadableOrCorruptRecordsFailClosed(t *testing.T) {
 	good := admitReq("u1", "k1")
 	for name, seed := range map[string]func(*fixture){
 		"question": func(f *fixture) {
-			f.seed(record.NewKeyWithID(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("p", "u1", "k1")), &rawRecord{V: 9})
+			f.seed(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("p", "u1", "k1")), &rawRecord{V: 9})
 		},
 		"count": func(f *fixture) {
 			f.seed(good.CountKey, &rawRecord{V: 1, PeriodID: "2026-10", Used: -1})
 		},
 		"day": func(f *fixture) {
-			f.seed(record.NewKeyWithID(dbo4aicloud.QuestionDayCollection, dbo4aicloud.DocID("p", "u1", "2026-10-05")), &rawRecord{Product: "p", UserID: "u1", Day: "2026-10-05", Questions: -1})
+			f.seed(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionDayCollection, dbo4aicloud.DocID("p", "u1", "2026-10-05")), &rawRecord{Product: "p", UserID: "u1", Day: "2026-10-05", Questions: -1})
 		},
 		"person": func(f *fixture) {
-			f.seed(record.NewKeyWithID(dbo4aicloud.QuestionPersonCollection, dbo4aicloud.PersonDocID("p", "u1")), &rawRecord{V: 9, Product: "p", UserID: "u1"})
+			f.seed(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionPersonCollection, dbo4aicloud.PersonDocID("p", "u1")), &rawRecord{V: 9, Product: "p", UserID: "u1"})
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1393,7 +1393,7 @@ func TestQuestionStore_unreadableOrCorruptRecordsFailClosed(t *testing.T) {
 		if err := f.s.GiveBack(f.ctx, giveBackReq(good, goodRes)); err == nil {
 			t.Error("expected an error")
 		}
-		f.seed(record.NewKeyWithID(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("p", "u1", "k1")), &rawRecord{V: 9})
+		f.seed(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("p", "u1", "k1")), &rawRecord{V: 9})
 		if err := f.s.GiveBack(f.ctx, giveBackReq(good, goodRes)); err == nil {
 			t.Error("expected an error")
 		}

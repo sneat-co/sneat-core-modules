@@ -132,7 +132,7 @@ func TestQuestionCallFirestoreSDKMoneyCounterWire(t *testing.T) {
 			if err := call.Validate(); err != nil {
 				t.Fatal(err)
 			}
-			ref := client.Collection(QuestionCallCollection).Doc(id)
+			ref := client.Doc(InfrastructureKey(QuestionCallCollection, id).String())
 			if _, err := ref.Set(ctx, &call); err != nil {
 				t.Fatal(err)
 			}

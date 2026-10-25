@@ -9,9 +9,8 @@ import (
 	"github.com/strongo/validation"
 )
 
-// DecisionCacheCollection is the top-level Firestore collection of cached
-// decisions, beside Collection (the daily allowance counters): both are
-// platform records, not space-bounded data. The
+// DecisionCacheCollection is a private ext/aicloud child collection of cached
+// decisions. These are global infrastructure records. The
 // document ID is the cache key, a hex SHA-256 (see aicloud.CachingProvider).
 //
 // Operations: enable a Firestore TTL policy on the `expiresAt` field of this
