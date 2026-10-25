@@ -264,6 +264,7 @@ func TestSaveGaClient(t *testing.T) {
 	// tx.Get error (not not-found)
 	ctrl := gomock.NewController(t)
 	mockDB := mock_dal.NewMockBackend(ctrl)
+	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockTx := mock_dal.NewMockReadwriteTransaction(ctrl)
 	mockDB.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
 		return worker(ctx, mockTx)
@@ -275,6 +276,7 @@ func TestSaveGaClient(t *testing.T) {
 
 	// tx.Set error
 	mockDB2 := mock_dal.NewMockBackend(ctrl)
+	mockDB2.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockTx2 := mock_dal.NewMockReadwriteTransaction(ctrl)
 	mockDB2.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
 		return worker(ctx, mockTx2)

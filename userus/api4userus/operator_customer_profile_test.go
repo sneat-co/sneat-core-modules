@@ -18,6 +18,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/extension"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/firestorepolicy"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -73,7 +74,10 @@ func TestInitUserRecordRequestAcceptsOnlyClosedAppIDs(t *testing.T) {
 }
 
 func TestReadOperatorCustomerProfileReturnsOnlyProjectionAndRegisteredApps(t *testing.T) {
-	db := sneatcoretesting.NewMemoryDB()
+	db, protectErr := firestorepolicy.ProtectRootCollections(sneatcoretesting.NewMemoryDB())
+	if protectErr != nil {
+		t.Fatal(protectErr)
+	}
 	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), "operator-uid")
 	const targetUID = "customer-uid"
 	user := dbo4userus.NewUserEntry(targetUID)
@@ -121,7 +125,7 @@ func TestReadOperatorCustomerProfileReturnsOnlyProjectionAndRegisteredApps(t *te
 		}
 	}
 	markerID, _ := facade4auth.RegistrationMarkerID(targetUID, "sneat")
-	marker := record.NewRecordWithData(record.NewKeyWithID(facade4auth.RegistrationMarkerCollection, markerID), &struct{}{})
+	marker := record.NewRecordWithData(facade4auth.RegistrationMarkerKey(markerID), &struct{}{})
 	if err := db.Get(context.Background(), marker); err != nil {
 		t.Fatalf("registration marker not found after projection: %v", err)
 	}
@@ -130,7 +134,10 @@ func TestReadOperatorCustomerProfileReturnsOnlyProjectionAndRegisteredApps(t *te
 func TestOperatorCustomerProfileHandlerEnforcesAuthenticationAndUIDAllowlist(t *testing.T) {
 	previousAuth := apicore.GetAuthTokenFromHttpRequest
 	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = previousAuth })
-	db := sneatcoretesting.NewMemoryDB()
+	db, protectErr := firestorepolicy.ProtectRootCollections(sneatcoretesting.NewMemoryDB())
+	if protectErr != nil {
+		t.Fatal(protectErr)
+	}
 	const operatorUID = "operator-uid"
 	const targetUID = "customer-uid"
 	user := dbo4userus.NewUserEntry(targetUID)

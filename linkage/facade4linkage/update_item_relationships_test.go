@@ -32,8 +32,8 @@ func TestUpdateItemRelationships(t *testing.T) {
 		wantPanic bool
 	}{
 		{
-			name:      "should_update_contact_with_reciprocal_role",
-			wantPanic: true, // TODO: Fix this test
+			name:    "missing_database_provider_fails_closed",
+			wantErr: true,
 			args: args{
 				ctx: facade.NewContextWithUserID(facade.WithSneatDBProvider(context.Background(), func(context.Context) (dal.DB, error) {
 					return nil, nil

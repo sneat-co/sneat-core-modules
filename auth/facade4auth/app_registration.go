@@ -14,10 +14,22 @@ import (
 	"github.com/sneat-co/sneat-core-modules/userus/const4userus"
 )
 
+// Collection IDs below are children of ext/auth, never root collections.
 const (
 	RegistrationMarkerCollection = "user_app_registration_markers"
 	RegistrationOutboxCollection = "user_app_registration_outbox"
 )
+
+// RegistrationMarkerKey owns global auth coordination, rather than tenant data.
+// Both registration records share ext/auth and the existing opaque event ID.
+func RegistrationMarkerKey(id string) *record.Key {
+	return record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "auth"), RegistrationMarkerCollection, id)
+}
+
+// RegistrationOutboxKey is the durable server-only registration event key.
+func RegistrationOutboxKey(id string) *record.Key {
+	return record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "auth"), RegistrationOutboxCollection, id)
+}
 
 var ErrUnknownRegistrationApp = errors.New("unknown registration app")
 
@@ -66,14 +78,14 @@ func RecordUserAppRegistrationTx(ctx context.Context, tx dal.ReadwriteTransactio
 		now = now.UTC()
 	}
 	id := registrationEventID(userID, app.ID)
-	marker := record.NewRecordWithData(record.NewKeyWithID(RegistrationMarkerCollection, id), &userAppRegistrationMarker{EventID: id})
+	marker := record.NewRecordWithData(RegistrationMarkerKey(id), &userAppRegistrationMarker{EventID: id})
 	if err = tx.Get(ctx, marker); err == nil {
 		return false, UserAppRegistration{}, nil
 	} else if !record.IsNotFound(err) {
 		return false, UserAppRegistration{}, fmt.Errorf("failed to read registration marker: %w", err)
 	}
 	event = UserAppRegistration{EventID: id, UserID: userID, AppID: app.ID, CreatedAt: now}
-	outbox := record.NewRecordWithData(record.NewKeyWithID(RegistrationOutboxCollection, id), &event)
+	outbox := record.NewRecordWithData(RegistrationOutboxKey(id), &event)
 	if err = tx.Insert(ctx, marker); err != nil {
 		return false, UserAppRegistration{}, fmt.Errorf("failed to insert registration marker: %w", err)
 	}

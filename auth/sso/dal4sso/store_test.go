@@ -11,12 +11,11 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/sso/const4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dbo4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/facade4sso"
-	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestStoreActivationAndSingleUseRecords(t *testing.T) {
 	ctx := context.Background()
-	store, err := NewStore(sneatcoretesting.NewMemoryDB())
+	store, err := NewStore(protectedStoreDB(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +63,7 @@ func TestStoreActivationAndSingleUseRecords(t *testing.T) {
 
 func TestStorePreventsDuplicateDomainAndIdentityClaims(t *testing.T) {
 	ctx := context.Background()
-	store, err := NewStore(sneatcoretesting.NewMemoryDB())
+	store, err := NewStore(protectedStoreDB(t))
 	if err != nil {
 		t.Fatal(err)
 	}

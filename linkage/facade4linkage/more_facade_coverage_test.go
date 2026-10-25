@@ -267,6 +267,7 @@ func TestMoreSpaceLinkReader(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackend.EXPECT().GetMulti(gomock.Any(), gomock.Any()).Return(errors.New("db fail"))
 	ctxMock := facade.WithSneatDB(ctx, dal.NewDB(mockBackend))
 	has, err = reader.HasDirectedSpaceLink(ctxMock, validLink)
@@ -1205,6 +1206,7 @@ func TestMoreSpaceLinkReader_NotFound(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackend.EXPECT().GetMulti(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound)
 	mockDB := dal.NewDB(mockBackend)
 	ctx := facade.WithSneatDB(context.Background(), mockDB)
@@ -1295,6 +1297,7 @@ func TestMoreUpdateRelatedItems_Remaining(t *testing.T) {
 	mockTx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 	mockTx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("tx update fail"))
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackend.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
 		return worker(ctx, mockTx)
 	})
@@ -1389,6 +1392,7 @@ func TestMoreUpdateItemRelationships_Errors(t *testing.T) {
 	ctxMem := facade.NewContextWithUser(facade.WithSneatDB(ctx, memDB), userCtx)
 	// 3. UpdateItemRelationships: UpdateRelatedItemsWithLatestRelationships fails
 	mockDB := mock_dal.NewMockBackend(mockCtrl)
+	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockTx3 := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 	mockTx3.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
 		rec.SetError(nil)
@@ -1516,6 +1520,7 @@ func TestMoreUpdateRelated_TxWorkerAndWorker(t *testing.T) {
 
 	// Records GetRecords fails with mockDB
 	mockDB := mock_dal.NewMockBackend(mockCtrl)
+	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockDB.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
 		sp := rec.Data().(*dbo4spaceus.SpaceDbo)
 		sp.Type = coretypes.SpaceTypeFamily

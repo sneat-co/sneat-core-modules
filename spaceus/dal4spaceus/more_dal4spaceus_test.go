@@ -687,6 +687,7 @@ func TestDal4SpaceusFinalCoverage(t *testing.T) {
 
 	// c. db tx fails in loadSpaceAndModuleRecords
 	mockDB := mock_dal.NewMockBackend(mockCtrl)
+	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockDB.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec record.Record) error {
 		sp := rec.Data().(*dbo4spaceus.SpaceDbo)
 		sp.Type = coretypes.SpaceTypeGroup
@@ -771,4 +772,3 @@ func TestDal4SpaceusFinalCoverage(t *testing.T) {
 	err = applySpaceModuleUpdates(ctx, txMockIns, modPIns)
 	assert.Error(t, err)
 }
-

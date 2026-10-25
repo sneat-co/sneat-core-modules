@@ -11,6 +11,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/auth/const4auth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/const4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/facade4oauth"
@@ -255,7 +256,8 @@ func userCodeKey(id string) *record.Key {
 }
 
 func authorizationCodeKey(id string) *record.Key {
-	return record.NewKeyWithID(const4oauth.AuthorizationCodesCollection, id)
+	// Authorization codes are global auth coordination, never tenant records.
+	return record.NewKeyWithParentAndID(record.NewKeyWithID("ext", const4auth.ExtensionID), const4oauth.AuthorizationCodesCollection, id)
 }
 
 func timePointer(value time.Time) *time.Time { return &value }

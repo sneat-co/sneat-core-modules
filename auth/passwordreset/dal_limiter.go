@@ -12,9 +12,10 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/auth/const4auth"
 )
 
-// DALLimiterCollectionName is the private, application-wide collection used
+// DALLimiterCollectionName is a private child collection of ext/auth used
 // for pre-login operational state. Password-reset requests are anonymous and
 // have no authenticated Space owner; these short-lived counters protect the
 // auth endpoint globally and contain only hashes and counts.
@@ -46,7 +47,7 @@ type limiterCounter struct {
 
 // NewDALLimiter constructs a distributed limiter over the application's
 // existing DAL database. Firestore TTL can remove inactive documents by the
-// ExpiresAt field; a reused key overwrites its existing document each window.
+// expiresAt field; a reused key overwrites its existing document each window.
 func NewDALLimiter(db dal.DB, config DALLimiterConfig) (*DALLimiter, error) {
 	if db == nil {
 		return nil, errors.New("passwordreset: DAL database is required for distributed limiter")
@@ -126,7 +127,7 @@ func (l *DALLimiter) Allow(ctx context.Context, key string) (bool, error) {
 }
 
 func newLimiterRecord(id string) record.Record {
-	key := record.NewKeyWithID(DALLimiterCollectionName, id)
+	key := record.NewKeyWithParentAndID(record.NewKeyWithID("ext", const4auth.ExtensionID), DALLimiterCollectionName, id)
 	return record.NewRecordWithData(key, new(limiterCounter))
 }
 

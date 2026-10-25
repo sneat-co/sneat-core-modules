@@ -28,6 +28,7 @@ func TestNewStore(t *testing.T) {
 func TestStore_Allowance_notFoundIsZeroUsage(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	db.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec record.Record) error {
 		rec.SetError(record.ErrRecordNotFound)
 		return record.ErrRecordNotFound
@@ -57,6 +58,7 @@ func TestStore_Allowance_dbError(t *testing.T) {
 func TestStore_Allowance_getNonNotFoundError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	wantErr := errors.New("firestore unavailable")
 	db.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec record.Record) error {
 		rec.SetError(wantErr)
@@ -74,6 +76,7 @@ func TestStore_Allowance_getNonNotFoundError(t *testing.T) {
 func TestStore_Consume_getNonNotFoundError(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	ctx := facade.WithSneatDB(context.Background(), dal.NewDB(db))
 	wantErr := errors.New("firestore unavailable")
 
@@ -102,6 +105,7 @@ func TestStore_Consume_getNonNotFoundError(t *testing.T) {
 func TestStore_Consume_validateErrorPropagates(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	ctx := facade.WithSneatDB(context.Background(), dal.NewDB(db))
 
 	db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
@@ -125,6 +129,7 @@ func TestStore_Consume_validateErrorPropagates(t *testing.T) {
 func TestStore_Consume_incrementsExistingCounter(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	ctx := facade.WithSneatDB(context.Background(), dal.NewDB(db))
 
 	db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
@@ -161,6 +166,7 @@ func TestStore_Consume_incrementsExistingCounter(t *testing.T) {
 func TestStore_Consume_zeroTokensStillReturnsAllowance(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	ctx := facade.WithSneatDB(context.Background(), dal.NewDB(db))
 
 	db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
@@ -265,6 +271,7 @@ func TestStore_Settle_topsUpAndRefunds(t *testing.T) {
 func TestStore_Reserve_workerIsRetrySafeAndFailsClosed(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	db := mock_dal.NewMockBackend(ctrl)
+	db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	ctx := facade.WithSneatDB(context.Background(), dal.NewDB(db))
 	var sets int
 	db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
@@ -320,6 +327,7 @@ func TestStore_ReserveAndSettle_errors(t *testing.T) {
 		t.Run(name+" get error", func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			db := mock_dal.NewMockBackend(ctrl)
+			db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 			db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 				DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, _ ...dal.TransactionOption) error {
 					tx := mock_dal.NewMockReadwriteTransaction(ctrl)

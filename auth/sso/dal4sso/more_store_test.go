@@ -13,7 +13,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/sso/const4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dbo4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/facade4sso"
-	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -158,7 +157,7 @@ func TestKeys(t *testing.T) {
 
 func TestStore_GetConfig(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, err := NewStore(memDB)
 	require.NoError(t, err)
 
@@ -186,7 +185,7 @@ func TestStore_GetConfig(t *testing.T) {
 
 func TestStore_SaveConfig_ValidationAndErrors(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, err := NewStore(memDB)
 	require.NoError(t, err)
 
@@ -268,7 +267,7 @@ func TestStore_SaveConfig_TxErrors(t *testing.T) {
 
 	// 1. getOptional config fails
 	mDB := mockDB{
-		DB: sneatcoretesting.NewMemoryDB(),
+		DB: protectedStoreDB(t),
 		txHook: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return mockTx{
 				ReadwriteTransaction: tx,
@@ -284,7 +283,7 @@ func TestStore_SaveConfig_TxErrors(t *testing.T) {
 	assert.ErrorIs(t, err, failErr)
 
 	// Save initial config in memoryDB first
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 	cfg1 := validTestConfig("sp1", 1)
 	require.NoError(t, store.SaveConfig(ctx, cfg1))
@@ -381,7 +380,7 @@ func TestStore_SaveConfig_TxErrors(t *testing.T) {
 
 func TestStore_DeleteConfig(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, err := NewStore(memDB)
 	require.NoError(t, err)
 
@@ -451,7 +450,7 @@ func TestStore_DeleteConfig_TxErrors(t *testing.T) {
 	now := time.Now().UTC()
 
 	setupDB := func() (dal.DB, dbo4sso.Config) {
-		memDB := sneatcoretesting.NewMemoryDB()
+		memDB := protectedStoreDB(t)
 		s, _ := NewStore(memDB)
 		cfg := validTestConfig("sp_err", 1)
 		_ = s.SaveConfig(ctx, cfg)
@@ -554,7 +553,7 @@ func TestStore_DeleteConfig_TxErrors(t *testing.T) {
 
 func TestStore_GetHostRoute(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	_, err := store.GetHostRoute(ctx, "unknown.test")
@@ -574,7 +573,7 @@ func TestStore_GetHostRoute(t *testing.T) {
 
 func TestStore_PutFlow_Errors(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	// Validation error
@@ -614,7 +613,7 @@ func TestStore_PutFlow_Errors(t *testing.T) {
 func TestStore_ConsumeFlow_TxError(t *testing.T) {
 	ctx := context.Background()
 	failErr := errors.New("get flow error")
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	mDB := mockDB{
 		DB: memDB,
 		txHook: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
@@ -631,7 +630,7 @@ func TestStore_ConsumeFlow_TxError(t *testing.T) {
 
 func TestStore_Activate_ValidationsAndErrors(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 	now := time.Now().UTC()
 
@@ -724,7 +723,7 @@ func TestStore_Activate_TxErrors(t *testing.T) {
 	}
 
 	setup := func() dal.DB {
-		memDB := sneatcoretesting.NewMemoryDB()
+		memDB := protectedStoreDB(t)
 		s, _ := NewStore(memDB)
 		cfgDraft := cfg
 		cfgDraft.Status = const4sso.StatusConfigured
@@ -820,7 +819,7 @@ func TestStore_Activate_TxErrors(t *testing.T) {
 
 func TestStore_GetExternalIdentity(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	_, err := store.GetExternalIdentity(ctx, "nonexistent")
@@ -840,7 +839,7 @@ func TestStore_GetExternalIdentity(t *testing.T) {
 
 func TestStore_LinkExternalIdentity(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	// 1. Validation error
@@ -881,7 +880,7 @@ func TestStore_LinkExternalIdentity(t *testing.T) {
 
 func TestStore_Exchange(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	// 1. PutExchange validation error
@@ -927,7 +926,7 @@ func TestStore_Exchange(t *testing.T) {
 
 func TestStore_AppendAudit(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	// Validation error
@@ -948,7 +947,7 @@ func TestStore_Get_GenericError(t *testing.T) {
 	ctx := context.Background()
 	failErr := errors.New("generic getter failure")
 	mDB := mockDB{
-		DB:     sneatcoretesting.NewMemoryDB(),
+		DB:     protectedStoreDB(t),
 		getErr: failErr,
 	}
 	store, _ := NewStore(mDB)

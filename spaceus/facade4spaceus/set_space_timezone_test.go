@@ -45,6 +45,7 @@ func setupMockDBForSetSpaceTimezone(
 	t.Helper()
 	ctrl := gomock.NewController(t)
 	mockDB := mock_dal.NewMockBackend(ctrl)
+	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 
 	mockDB.EXPECT().
 		RunReadwriteTransaction(gomock.Any(), gomock.Any()).
@@ -123,6 +124,7 @@ func TestSetSpaceTimezone_non_member_rejected(t *testing.T) {
 	spaceDbo := newValidSpaceDbo([]string{testUserID})
 	ctrl := gomock.NewController(t)
 	mockDB := mock_dal.NewMockBackend(ctrl)
+	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockDB.EXPECT().
 		RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
