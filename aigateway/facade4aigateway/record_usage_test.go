@@ -50,6 +50,8 @@ func TestRecordUsage_insertsRecord(t *testing.T) {
 	ctrl := gomock.NewController(t)
 
 	db := mock_dal.NewMockBackend(ctrl)
+
+	db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	ctx := facade.WithSneatDB(context.Background(), dal.NewDB(db))
 
 	db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
