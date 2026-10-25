@@ -57,7 +57,7 @@ func TestQuestionMoneyFirestoreEmulatorRoundtrip(t *testing.T) {
 	}
 	paidCall, found := f.call(paid.CallID)
 	if !found || !paidCall.AdmittedAt.Equal(admissionTime(now)) || len(paidCall.MoneyCounters) != 1 ||
-		paidCall.MoneyCounters[0].Segments[1].ID != "2026-10" {
+		paidCall.MoneyCounters[0].Segments[len(paidCall.MoneyCounters[0].Segments)-1].ID != "2026-10" {
 		t.Fatalf("paid call did not roundtrip: %+v", paidCall)
 	}
 	if err := f.s.SettlePaidMoney(f.ctx, aicloud.PaidMoneySettlement{CallID: paid.CallID, FinalKnown: true, FinalCostMicroEUR: 7}); err != nil {
@@ -78,8 +78,8 @@ func TestQuestionMoneyFirestoreEmulatorRoundtrip(t *testing.T) {
 	}
 	freeCall, found := f.call(free.CallID)
 	if !found || !freeCall.AdmittedAt.Equal(admissionTime(now)) || len(freeCall.MoneyCounters) != 2 ||
-		freeCall.MoneyCounters[0].Segments[0].Collection != "fakeFreePeople" ||
-		freeCall.MoneyCounters[1].Segments[0].Collection != "fakeFreeGlobal" {
+		freeCall.MoneyCounters[0].Segments[1].Collection != "fakeFreePeople" ||
+		freeCall.MoneyCounters[1].Segments[1].Collection != "fakeFreeGlobal" {
 		t.Fatalf("Free call lost person/global order: %+v", freeCall)
 	}
 	if err := f.s.SettleFreeMoney(f.ctx, aicloud.FreeMoneySettlement{CallID: free.CallID, FinalKnown: true, FinalCostMicroEUR: 9}); err != nil {
@@ -125,7 +125,7 @@ func TestQuestionMoneyFirestoreEmulatorRoundtrip(t *testing.T) {
 	}
 	// The actual SDK read proves the DAL transaction committed a compatible
 	// record, rather than merely returning nil from Transaction.Set.
-	snapshot, err := client.Collection(dbo4aicloud.QuestionCallCollection).Doc(free.CallID).Get(ctx)
+	snapshot, err := client.Doc(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCallCollection, free.CallID).String()).Get(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

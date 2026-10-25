@@ -62,7 +62,7 @@ func assertReservedBeforeSend(t *testing.T, r *meterRig, store *scriptedStore, b
 	if admitted.Prepared.BodySHA256 != hex.EncodeToString(digest[:]) {
 		return fmt.Errorf("transport body differs from admitted digest")
 	}
-	callRec := record.NewRecordWithData(record.NewKeyWithID(dbo4aicloud.QuestionCallCollection, admitted.CallID), &dbo4aicloud.QuestionCallDbo{})
+	callRec := record.NewRecordWithData(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCallCollection, admitted.CallID), &dbo4aicloud.QuestionCallDbo{})
 	if err := r.db.Get(r.ctx, callRec); err != nil {
 		return fmt.Errorf("no durable call before transport: %w", err)
 	}
@@ -152,7 +152,7 @@ func TestGuardedHTTPJourneyBindsOnePreparedBodyAndDurableReplay(t *testing.T) {
 			if admitted.Prepared.BodySHA256 != hex.EncodeToString(digest[:]) {
 				t.Fatalf("sent body differs from reserved digest: %s", sentBody)
 			}
-			callRec := record.NewRecordWithData(record.NewKeyWithID(dbo4aicloud.QuestionCallCollection, admitted.CallID), &dbo4aicloud.QuestionCallDbo{})
+			callRec := record.NewRecordWithData(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCallCollection, admitted.CallID), &dbo4aicloud.QuestionCallDbo{})
 			if err := r.db.Get(r.ctx, callRec); err != nil {
 				t.Fatal(err)
 			}

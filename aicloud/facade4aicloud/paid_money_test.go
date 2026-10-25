@@ -13,7 +13,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/aicloud/dbo4aicloud"
 )
 
-func moneyFenceKey() *record.Key { return record.NewKeyWithID("testMoneyFences", "a1") }
+func moneyFenceKey() *record.Key { return dbo4aicloud.InfrastructureKey("testMoneyFences", "a1") }
 func moneyMonthKey(period string) *record.Key {
 	return record.NewKeyWithParentAndID(moneyFenceKey(), "months", period)
 }

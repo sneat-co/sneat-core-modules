@@ -10,22 +10,22 @@ import (
 	"github.com/strongo/validation"
 )
 
-// QuestionCollection is the top-level collection of question records: one per
-// (user, UUID question key) or (product, user, legacy digest). It is server-only: no document carries a `userIDs` or
-// `spaceIDs` field, so no client can read it. A record holds identifiers, counts and
-// times, never the text of a question or of an answer.
+// QuestionCollection is a private ext/aicloud child collection of question records: one per
+// (user, UUID question key) or (product, user, legacy digest). Authorization and
+// explicit Firestore rules must deny client access. Records contain identifiers,
+// counts and times, never question or answer text.
 const QuestionCollection = "aiCloudQuestions"
 
 // QuestionCallCollection stores immutable admission references and mutable settlement
 // state, one document per admitted model call. It is server-only.
 const QuestionCallCollection = "aiCloudQuestionCalls"
 
-// QuestionDayCollection is the top-level collection of a person's questions for a UTC
+// QuestionDayCollection is a private ext/aicloud child collection of a person's questions for a UTC
 // day: one per (product, user, day), whichever account pays. Server-only, like
 // QuestionCollection.
 const QuestionDayCollection = "aiCloudQuestionDays"
 
-// QuestionPersonCollection is the top-level collection holding, for each person of a
+// QuestionPersonCollection is a private ext/aicloud child collection holding, for each person of a
 // product, the month of their first admitted question: one per (product, user), beside
 // QuestionDayCollection. Server-only, like QuestionCollection.
 const QuestionPersonCollection = "aiCloudQuestionPeople"

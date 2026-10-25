@@ -14,7 +14,7 @@ import (
 )
 
 // DecisionCacheStore is the Firestore-backed aicloud.DecisionCacheStore: one
-// document per cache key in the top-level aiCloudDecisionCache collection.
+// document per cache key in the private ext/aicloud/aiCloudDecisionCache collection.
 type DecisionCacheStore struct{}
 
 var _ aicloud.DecisionCacheStore = DecisionCacheStore{}
@@ -72,7 +72,7 @@ func (DecisionCacheStore) Touch(ctx context.Context, key string, now, expiresAt 
 }
 
 func newDecisionCacheRecord(key string, dbo *dbo4aicloud.DecisionCacheDbo) record.WithID[string] {
-	return record.NewWithID(key, record.NewKeyWithID(dbo4aicloud.DecisionCacheCollection, key), dbo)
+	return record.NewWithID(key, dbo4aicloud.InfrastructureKey(dbo4aicloud.DecisionCacheCollection, key), dbo)
 }
 
 func toEntry(d *dbo4aicloud.DecisionCacheDbo) aicloud.DecisionCacheEntry {

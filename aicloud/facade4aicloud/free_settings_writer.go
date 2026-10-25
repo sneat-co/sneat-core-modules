@@ -87,7 +87,7 @@ func (w FreeSettingsWriter) Change(ctx context.Context, command FreeSettingsChan
 		return zero, ErrFreeSettingsInvalid
 	}
 	// A copied key retains the trusted target even if a resolver reuses its pointer.
-	target := record.NewKeyWithID(key.Collection(), key.ID.(string))
+	target := snapshotSettingsKey(key)
 	actor, err := w.Authorizer.AuthorizeFreeSettingsChange(ctx, cmd.Mode, cmd.Product)
 	if err != nil || actor == "" || strings.TrimSpace(actor) != actor {
 		return zero, ErrFreeSettingsDenied
@@ -169,11 +169,27 @@ func (w FreeSettingsWriter) Change(ctx context.Context, command FreeSettingsChan
 }
 
 func canonicalSettingsKey(key *record.Key) bool {
-	if key == nil || key.Parent() != nil || !freeSettingsSegment.MatchString(key.Collection()) {
+	if key == nil || !freeSettingsSegment.MatchString(key.Collection()) {
 		return false
+	}
+	if parent := key.Parent(); parent != nil {
+		owner, ok := parent.ID.(string)
+		if parent.Parent() != nil || parent.Collection() != "ext" || !ok || len(owner) > 128 || !freeSettingsID.MatchString(owner) {
+			return false
+		}
 	}
 	id, ok := key.ID.(string)
 	return ok && len(id) <= 128 && freeSettingsID.MatchString(id) && record.ValidateStringID(id) == nil && key.Validate() == nil
+}
+
+// Snapshot every parent before calling an external authorizer; a key resolver
+// may reuse and mutate its own key objects while the transaction is in flight.
+func snapshotSettingsKey(key *record.Key) *record.Key {
+	var parent *record.Key
+	if key.Parent() != nil {
+		parent = snapshotSettingsKey(key.Parent())
+	}
+	return record.NewKeyWithParentAndID(parent, key.Collection(), key.ID.(string))
 }
 
 func canonicalOperationID(id string) bool {

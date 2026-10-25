@@ -68,11 +68,13 @@ func (t *noReadAfterWriteTx) Set(ctx context.Context, rec record.Record) error {
 	return t.ReadwriteTransaction.Set(ctx, rec)
 }
 
-func freeSettingsKey() *record.Key { return record.NewKeyWithID("fakeFreeSettings", "p") }
+func freeSettingsKey() *record.Key { return dbo4aicloud.InfrastructureKey("fakeFreeSettings", "p") }
 func freePersonKey(user, period string) *record.Key {
-	return record.NewKeyWithParentAndID(record.NewKeyWithID("fakeFreePeople", user), "months", period)
+	return record.NewKeyWithParentAndID(dbo4aicloud.InfrastructureKey("fakeFreePeople", user), "months", period)
 }
-func freeGlobalKey(period string) *record.Key { return record.NewKeyWithID("fakeFreeGlobal", period) }
+func freeGlobalKey(period string) *record.Key {
+	return dbo4aicloud.InfrastructureKey("fakeFreeGlobal", period)
+}
 
 func freeMoneyRequest(user, question, call string, maximum int64) aicloud.AdmitRequest {
 	r := admitReq(user, question)

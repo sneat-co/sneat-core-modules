@@ -243,6 +243,8 @@ func TestFreeSettingsWriterKeyValidationAndFrozenTarget(t *testing.T) {
 		record.NewKeyWithID("validRoot", 42), record.NewKeyWithID("validRoot", "a/b"),
 		record.NewKeyWithID("validRoot", "%2F"),
 		record.NewKeyWithParentAndID(record.NewKeyWithID("parent", "p"), "child", "c"),
+		record.NewKeyWithParentAndID(record.NewKeyWithID("ext", 42), "child", "c"),
+		record.NewKeyWithParentAndID(record.NewKeyWithParentAndID(record.NewKeyWithID("ext", "aicloud"), "nested", "p"), "child", "c"),
 	}
 	for _, key := range badKeys {
 		port.key = key
@@ -268,6 +270,7 @@ func TestFreeSettingsWriterKeyValidationAndFrozenTarget(t *testing.T) {
 		t.Fatal("authorizer barrier not reached")
 	}
 	port.key.ID = "changed-after-resolution"
+	port.key.Parent().ID = "changed-owner-after-resolution"
 	close(release)
 	if err := <-result; err != nil {
 		t.Fatal(err)
