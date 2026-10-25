@@ -13,7 +13,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/const4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/facade4oauth"
-	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -91,7 +90,7 @@ func TestNewStore(t *testing.T) {
 	_, err := NewStore(nil)
 	assert.Error(t, err)
 
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	s, err := NewStore(memDB)
 	require.NoError(t, err)
 	assert.NotNil(t, s)
@@ -99,7 +98,7 @@ func TestNewStore(t *testing.T) {
 
 func TestStore_CreateDeviceAuthorization_ValidationAndErrors(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	now := time.Now().UTC()
@@ -175,7 +174,7 @@ func TestStore_CreateDeviceAuthorization_ValidationAndErrors(t *testing.T) {
 
 func TestStore_GetDeviceAuthorizationByUserCode(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	// Not found user code
@@ -226,7 +225,7 @@ func TestStore_GetDeviceAuthorizationByUserCode(t *testing.T) {
 
 func TestStore_PrepareDeviceExchange_Branches(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	now := time.Now().UTC()
@@ -272,7 +271,7 @@ func TestStore_PrepareDeviceExchange_Branches(t *testing.T) {
 
 func TestStore_ConsumeAndDecideDeviceAuthorization_Errors(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	now := time.Now().UTC()
@@ -314,7 +313,7 @@ func TestStore_ConsumeAndDecideDeviceAuthorization_Errors(t *testing.T) {
 
 func TestStore_RevokeAndIsGrantActive(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 	store, _ := NewStore(memDB)
 
 	now := time.Now().UTC()
@@ -422,7 +421,7 @@ func TestStore_RevokeAndIsGrantActive(t *testing.T) {
 
 func TestStore_GenericDBErrors(t *testing.T) {
 	ctx := context.Background()
-	memDB := sneatcoretesting.NewMemoryDB()
+	memDB := protectedStoreDB(t)
 
 	// Generic error in get
 	errDB := mockDB{DB: memDB, getErr: errors.New("read failed")}

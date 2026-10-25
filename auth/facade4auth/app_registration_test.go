@@ -10,13 +10,14 @@ import (
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-go-core/dto4auth"
+	"github.com/sneat-co/sneat-go-core/firestorepolicy"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/strongo/strongoapp/appuser"
 )
 
 func TestRecordUserAppRegistrationTxIsAtomicAndIdempotentPerApp(t *testing.T) {
-	db := sneatcoretesting.NewMemoryDB()
+	db := protectedRegistrationDB(t)
 	ctx := context.Background()
 	createdEvents := make([]UserAppRegistration, 0, 3)
 	for i, appID := range []string{"sneat", "sneat", "datatug"} {
@@ -38,7 +39,7 @@ func TestRecordUserAppRegistrationTxIsAtomicAndIdempotentPerApp(t *testing.T) {
 		t.Fatalf("created events = %+v", createdEvents)
 	}
 	for _, event := range createdEvents {
-		outbox := record.NewRecordWithData(record.NewKeyWithID(RegistrationOutboxCollection, event.EventID), &UserAppRegistration{})
+		outbox := record.NewRecordWithData(RegistrationOutboxKey(event.EventID), &UserAppRegistration{})
 		if err := db.Get(ctx, outbox); err != nil {
 			t.Fatalf("outbox for %s missing: %v", event.AppID, err)
 		}
@@ -50,7 +51,7 @@ func TestRecordUserAppRegistrationTxIsAtomicAndIdempotentPerApp(t *testing.T) {
 }
 
 func TestRecordUserAppRegistrationRejectsUnknownAppWithoutWrites(t *testing.T) {
-	db := sneatcoretesting.NewMemoryDB()
+	db := protectedRegistrationDB(t)
 	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		_, _, err := RecordUserAppRegistrationTx(ctx, tx, "user-1", "free-form", time.Now())
 		return err
@@ -59,7 +60,7 @@ func TestRecordUserAppRegistrationRejectsUnknownAppWithoutWrites(t *testing.T) {
 		t.Fatal("unknown app ID was accepted")
 	}
 	markerID, _ := RegistrationMarkerID("user-1", "sneat")
-	marker := record.NewRecord(record.NewKeyWithID(RegistrationMarkerCollection, markerID))
+	marker := record.NewRecord(RegistrationMarkerKey(markerID))
 	if err := db.Get(context.Background(), marker); !record.IsNotFound(err) {
 		t.Fatalf("unknown app created or obscured a marker: %v", err)
 	}
@@ -90,11 +91,11 @@ func TestCreateUserRecordsForAppCommitsUserAndPerAppEventsTogether(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		marker := record.NewRecordWithData(record.NewKeyWithID(RegistrationMarkerCollection, id), &userAppRegistrationMarker{})
+		marker := record.NewRecordWithData(RegistrationMarkerKey(id), &userAppRegistrationMarker{})
 		if err := db.Get(ctx, marker); err != nil {
 			t.Errorf("marker for %s missing after idempotent registration: %v", appID, err)
 		}
-		outbox := record.NewRecordWithData(record.NewKeyWithID(RegistrationOutboxCollection, id), &UserAppRegistration{})
+		outbox := record.NewRecordWithData(RegistrationOutboxKey(id), &UserAppRegistration{})
 		if err := db.Get(ctx, outbox); err != nil {
 			t.Errorf("outbox for %s missing after idempotent registration: %v", appID, err)
 		}
@@ -102,7 +103,7 @@ func TestCreateUserRecordsForAppCommitsUserAndPerAppEventsTogether(t *testing.T)
 }
 
 func TestConcurrentRegistrationRequestsCreateOnePerAppOutboxEvent(t *testing.T) {
-	db := sneatcoretesting.NewMemoryDB()
+	db := protectedRegistrationDB(t)
 	const workers = 12
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -137,4 +138,13 @@ func TestConcurrentRegistrationRequestsCreateOnePerAppOutboxEvent(t *testing.T) 
 	if createdCount != 1 {
 		t.Fatalf("created %d logical events under contention, want exactly one", createdCount)
 	}
+}
+
+func protectedRegistrationDB(t *testing.T) dal.DB {
+	t.Helper()
+	db, e := firestorepolicy.ProtectRootCollections(sneatcoretesting.NewMemoryDB())
+	if e != nil {
+		t.Fatal(e)
+	}
+	return db
 }

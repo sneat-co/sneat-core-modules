@@ -122,6 +122,7 @@ func TestUserDalsSimple(t *testing.T) {
 
 	// CreateAnonymousUser with mock DB
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackend.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		txMock.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec record.Record, opts ...dal.InsertOption) error {
@@ -138,6 +139,7 @@ func TestUserDalsSimple(t *testing.T) {
 
 	// CreateUser error on tx.Insert
 	mockBackendErr := mock_dal.NewMockBackend(mockCtrl)
+	mockBackendErr.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackendErr.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		txMock.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(errors.New("insert fail")).Times(1)
@@ -290,6 +292,7 @@ func TestLoginCodeDalGae(t *testing.T) {
 
 	// 2. DB with Get error (non-NotFound)
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackend.EXPECT().Get(gomock.Any(), gomock.Any()).Return(errors.New("db get fail")).Times(1)
 	ctxWithMockDB := facade.WithSneatDB(ctx, dal.NewDB(mockBackend))
 	_, err = codeDal.NewLoginCode(ctxWithMockDB, "user1")
@@ -298,6 +301,7 @@ func TestLoginCodeDalGae(t *testing.T) {
 	// 3. DB Get NotFound -> tx runs
 	// a. tx.Get unexpected error
 	mockBackend2 := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend2.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackend2.EXPECT().Get(gomock.Any(), gomock.Any()).Return(record.ErrRecordNotFound).AnyTimes()
 	mockBackend2.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
@@ -310,6 +314,7 @@ func TestLoginCodeDalGae(t *testing.T) {
 
 	// b. tx.Get returns nil (existing code created recently -> warning, not created)
 	mockBackend3 := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend3.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackend3.EXPECT().Get(gomock.Any(), gomock.Any()).Return(record.ErrRecordNotFound).AnyTimes()
 	mockBackend3.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
@@ -326,6 +331,7 @@ func TestLoginCodeDalGae(t *testing.T) {
 
 	// c. tx.Get returns nil with old Created (> 1 hour) but tx.Set fails
 	mockBackend4 := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend4.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackend4.EXPECT().Get(gomock.Any(), gomock.Any()).Return(record.ErrRecordNotFound).AnyTimes()
 	mockBackend4.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
@@ -381,6 +387,7 @@ func TestLoginCodeDalGae(t *testing.T) {
 	// 4. tx.Set fails
 	failCode := 33333
 	mockBackend5 := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend5.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackend5.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		txMock.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec record.Record) error {
@@ -398,6 +405,7 @@ func TestLoginCodeDalGae(t *testing.T) {
 
 	// 4b. tx.Get fails with non-record.ErrRecordNotFound
 	mockBackendGetErr := mock_dal.NewMockBackend(mockCtrl)
+	mockBackendGetErr.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackendGetErr.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		txMock.EXPECT().Get(gomock.Any(), gomock.Any()).Return(errors.New("tx get non-not-found error")).Times(1)
@@ -616,6 +624,7 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 		return nil
 	}
 	mockBackendApply := mock_dal.NewMockBackend(mockCtrl)
+	mockBackendApply.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackendApply.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 		txMock2 := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		txMock2.EXPECT().Get(gomock.Any(), gomock.Any()).Return(record.ErrRecordNotFound).AnyTimes()
@@ -642,6 +651,7 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 		}, nil
 	}
 	mockBackendWorkerErr := mock_dal.NewMockBackend(mockCtrl)
+	mockBackendWorkerErr.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockBackendWorkerErr.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 		txMock3 := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		txMock3.EXPECT().Get(gomock.Any(), gomock.Any()).Return(record.ErrRecordNotFound).AnyTimes()

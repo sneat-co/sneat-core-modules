@@ -114,6 +114,7 @@ func TestDecisionCacheStore_readErrorsPropagate(t *testing.T) {
 	t.Run("Get", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		db := mock_dal.NewMockBackend(ctrl)
+		db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 		db.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec record.Record) error {
 			rec.SetError(wantErr)
 			return wantErr
@@ -127,6 +128,7 @@ func TestDecisionCacheStore_readErrorsPropagate(t *testing.T) {
 	t.Run("Touch", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		db := mock_dal.NewMockBackend(ctrl)
+		db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 		db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, _ ...dal.TransactionOption) error {
 				tx := mock_dal.NewMockReadwriteTransaction(ctrl)
@@ -147,6 +149,7 @@ func TestDecisionCacheStore_readErrorsPropagate(t *testing.T) {
 	t.Run("Touch of a corrupt record", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		db := mock_dal.NewMockBackend(ctrl)
+		db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 		db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 			DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, _ ...dal.TransactionOption) error {
 				tx := mock_dal.NewMockReadwriteTransaction(ctrl)

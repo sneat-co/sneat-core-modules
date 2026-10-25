@@ -106,7 +106,7 @@ func readOperatorCustomerProfile(ctx facade.ContextWithUser, targetUID string) (
 		if err != nil {
 			return OperatorCustomerProfile{}, err
 		}
-		marker := record.NewRecordWithData(record.NewKeyWithID(facade4auth.RegistrationMarkerCollection, id), &struct{}{})
+		marker := record.NewRecordWithData(facade4auth.RegistrationMarkerKey(id), &struct{}{})
 		if err := db.Get(ctx, marker); err != nil {
 			if record.IsNotFound(err) {
 				continue

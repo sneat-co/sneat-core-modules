@@ -33,7 +33,7 @@ func (fakeContactusSpaceContributor) BuildSpaceCreationRecords(
 	_ time.Time,
 	_ string,
 ) ([]record.Record, error) {
-	rec := record.NewRecordWithData(record.NewKeyWithID("contactus", "contactus_"+string(spaceID)), &struct{}{})
+	rec := record.NewRecordWithData(record.NewKeyWithParentAndID(record.NewKeyWithID("spaces", string(spaceID)), "ext", "contactus"), &struct{}{})
 	rec.MarkAsChanged()
 	rec.SetError(nil)
 	return []record.Record{rec}, nil
@@ -83,6 +83,7 @@ func Test_InitUserRecord(t *testing.T) {
 
 			mockCtrl := gomock.NewController(t)
 			db := mock_dal.NewMockBackend(mockCtrl)
+			db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 			db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 				DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 					isContextWithUser := gomock.Cond(func(ctx context.Context) bool {

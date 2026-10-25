@@ -10,12 +10,11 @@ import (
 
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/facade4oauth"
-	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 func TestStoreDeviceAuthorizationIsAtomicAndSingleUse(t *testing.T) {
 	ctx := context.Background()
-	store, err := NewStore(sneatcoretesting.NewMemoryDB())
+	store, err := NewStore(protectedStoreDB(t))
 	if err != nil {
 		t.Fatal(err)
 	}
