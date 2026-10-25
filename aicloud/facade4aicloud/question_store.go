@@ -375,7 +375,7 @@ func (s *QuestionStore) writeAdmission(ctx context.Context, tx dal.ReadwriteTran
 	if err = tx.Set(ctx, q); err != nil {
 		return err
 	}
-	if err = tx.Set(ctx, record.NewRecordWithData(record.NewKeyWithID(dbo4aicloud.QuestionCallCollection, req.CallID), call)); err != nil {
+	if err = tx.Set(ctx, record.NewRecordWithData(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCallCollection, req.CallID), call)); err != nil {
 		return err
 	}
 	res.CallID, res.GenerationID, res.AdmissionPeriodID = call.CallID, call.GenerationID, call.AdmissionPeriodID
@@ -534,12 +534,12 @@ func load(ctx context.Context, tx getter, rec record.Record, data validator) (fo
 
 func newQuestionRecord(product, userID, key string) record.Record {
 	id := dbo4aicloud.QuestionDocID(product, userID, key)
-	return record.NewRecordWithData(record.NewKeyWithID(dbo4aicloud.QuestionCollection, id), &dbo4aicloud.QuestionDbo{})
+	return record.NewRecordWithData(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCollection, id), &dbo4aicloud.QuestionDbo{})
 }
 
 func newPersonRecord(product, userID string) record.Record {
 	id := dbo4aicloud.PersonDocID(product, userID)
-	return record.NewRecordWithData(record.NewKeyWithID(dbo4aicloud.QuestionPersonCollection, id), &dbo4aicloud.QuestionPersonDbo{})
+	return record.NewRecordWithData(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionPersonCollection, id), &dbo4aicloud.QuestionPersonDbo{})
 }
 
 // validateIf validates a record that is about to be written, and only then.
@@ -552,7 +552,7 @@ func validateIf(write bool, v validator) error {
 
 func newDayRecord(product, userID, day string) record.Record {
 	id := dbo4aicloud.DocID(product, userID, day)
-	return record.NewRecordWithData(record.NewKeyWithID(dbo4aicloud.QuestionDayCollection, id), &dbo4aicloud.QuestionDayDbo{})
+	return record.NewRecordWithData(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionDayCollection, id), &dbo4aicloud.QuestionDayDbo{})
 }
 
 // startsNewQuestion says the call is not another call of the question on record: there

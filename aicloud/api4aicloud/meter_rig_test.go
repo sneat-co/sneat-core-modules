@@ -390,7 +390,7 @@ func (r *meterRig) used(account string) int64 {
 func (r *meterRig) readQuestion(user, key string) (*dbo4aicloud.QuestionDbo, bool) {
 	r.t.Helper()
 	d := &dbo4aicloud.QuestionDbo{}
-	err := r.db.Get(r.ctx, record.NewRecordWithData(record.NewKeyWithID(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("datatug", user, key)), d))
+	err := r.db.Get(r.ctx, record.NewRecordWithData(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDocID("datatug", user, key)), d))
 	if record.IsNotFound(err) {
 		return d, false
 	}
@@ -403,7 +403,7 @@ func (r *meterRig) readQuestion(user, key string) (*dbo4aicloud.QuestionDbo, boo
 func (r *meterRig) readDay(user string) int64 {
 	r.t.Helper()
 	d := &dbo4aicloud.QuestionDayDbo{}
-	key := record.NewKeyWithID(dbo4aicloud.QuestionDayCollection, dbo4aicloud.DocID("datatug", user, r.clock.Format("2006-01-02")))
+	key := dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionDayCollection, dbo4aicloud.DocID("datatug", user, r.clock.Format("2006-01-02")))
 	if err := r.db.Get(r.ctx, record.NewRecordWithData(key, d)); err != nil && !record.IsNotFound(err) {
 		r.t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func (r *meterRig) readDay(user string) int64 {
 func (r *meterRig) firstMonth(user string) string {
 	r.t.Helper()
 	d := &dbo4aicloud.QuestionPersonDbo{}
-	key := record.NewKeyWithID(dbo4aicloud.QuestionPersonCollection, dbo4aicloud.PersonDocID("datatug", user))
+	key := dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionPersonCollection, dbo4aicloud.PersonDocID("datatug", user))
 	if err := r.db.Get(r.ctx, record.NewRecordWithData(key, d)); err != nil && !record.IsNotFound(err) {
 		r.t.Fatal(err)
 	}
@@ -427,9 +427,9 @@ func (r *meterRig) everythingStored(accounts ...string) string {
 	r.t.Helper()
 	var parts []string
 	for _, collection := range []string{dbo4aicloud.QuestionCollection, dbo4aicloud.QuestionDayCollection, dbo4aicloud.QuestionPersonCollection} {
-		query := dal.From(dal.NewRootCollectionRef(collection, "")).NewQuery().
+		query := dal.From(dal.NewCollectionRef(collection, "", dbo4aicloud.InfrastructureRootKey())).NewQuery().
 			SelectIntoRecord(func() record.Record {
-				return record.NewRecordWithData(record.NewIncompleteKey(collection, reflect.String, nil), new(map[string]any)).SetError(nil)
+				return record.NewRecordWithData(record.NewIncompleteKey(collection, reflect.String, dbo4aicloud.InfrastructureRootKey()), new(map[string]any)).SetError(nil)
 			})
 		records, err := dal.ExecuteQueryAndReadAllToRecords(r.ctx, query, r.db)
 		if err != nil {

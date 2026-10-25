@@ -35,12 +35,10 @@ func sameAdmissionIntent(call *dbo4aicloud.QuestionCallDbo, req aicloud.AdmitReq
 	if err != nil {
 		return false, err
 	}
-	// A day record has this one fixed, string-ID segment. Unlike a host-supplied
-	// counter key it cannot have an unsupported key component.
-	dayPath := []dbo4aicloud.CounterSegment{{
-		Collection: dbo4aicloud.QuestionDayCollection,
-		ID:         dbo4aicloud.DocID(req.Product, req.UserID, dayKey(req.Now)),
-	}}
+	// Deployment-owned day keys contain only string IDs. Replay must compare
+	// their complete hierarchy, including the extension namespace.
+	dayPath, _ := counterPath(newDayRecord(req.Product, req.UserID, dayKey(req.Now)).Key())
+
 	var moneyPaths []dbo4aicloud.CounterPath
 	for _, key := range req.MoneyCounterKeys {
 		path, err := counterPath(key)
@@ -63,7 +61,7 @@ func sameAdmissionIntent(call *dbo4aicloud.QuestionCallDbo, req aicloud.AdmitReq
 }
 
 func newCallRecord(id string) record.Record {
-	return record.NewRecordWithData(record.NewKeyWithID(dbo4aicloud.QuestionCallCollection, id), &dbo4aicloud.QuestionCallDbo{})
+	return record.NewRecordWithData(dbo4aicloud.InfrastructureKey(dbo4aicloud.QuestionCallCollection, id), &dbo4aicloud.QuestionCallDbo{})
 }
 
 func counterPath(key *record.Key) ([]dbo4aicloud.CounterSegment, error) {
