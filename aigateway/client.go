@@ -3,11 +3,9 @@
 // metering) is wired in the host, so backends depend only on this package and
 // never pull in a vendor SDK.
 //
-// Every call is metered: the tokens the provider reports and the cost computed
-// from the model price table are attributed to a product and, where known, a
-// user and space, then recorded via facade4aigateway. That is the whole point
-// of routing AI calls through here rather than calling a vendor SDK directly —
-// usage and cost become queryable per product and per user.
+// Provider-reported token usage and versioned cost estimates are attributed to
+// a product and, where known, a user and space. Missing usage stays unknown;
+// products retain failed and ambiguous inference attempts in their own store.
 package aigateway
 
 import "context"
@@ -68,6 +66,11 @@ type Response struct {
 	Cost     Cost       // explicit evidence and tariff; zero unknown is never actual zero
 	Model    string     // the model the provider actually served
 	Usage    Usage
+	// UsageKnown distinguishes a complete provider token report (including an
+	// explicitly reported zero) from missing, partial or invalid usage. It is
+	// independent of Cost.Kind: known token counts may have an unknown tariff.
+	// The zero value is conservative for existing client implementations.
+	UsageKnown bool
 	// CostMicroUSD is the cost in micro-USD (1e-6 USD) from the model price
 	// table; 0 when the served model has no price entry (the usage is still
 	// recorded with its token counts so cost can be backfilled).
