@@ -52,6 +52,7 @@ func TestMoreAccessAuthority(t *testing.T) {
 
 	// c. Space unavailable (db.Get fails or not exists or invalid)
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 	mockBackend.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound).Times(1)
 	ctxMockDB := facade.WithSneatDB(ctx, dal.NewDB(mockBackend))
 	assert.ErrorIs(t, authority.VerifyActiveOrdinarySpace(ctxMockDB, "valid_space", "module"), facade.ErrUnauthorized)
@@ -85,6 +86,7 @@ func TestMoreAccessAuthority(t *testing.T) {
 
 	// c. Space or actor unavailable (db.GetMulti fails)
 	mockBackend2 := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend2.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 	mockBackend2.EXPECT().GetMulti(gomock.Any(), gomock.Any()).Return(errors.New("getmulti fail")).Times(1)
 	ctxMockDB2 := facade.WithSneatDB(ctx, dal.NewDB(mockBackend2))
 	assert.ErrorIs(t, authority.AuthorizeCurrentRoles(ctxMockDB2, "valid_space", "u1", []string{const4contactus.SpaceMemberRoleOwner}), facade.ErrUnauthorized)
@@ -392,6 +394,7 @@ func TestMoreGetSpaceAndListChildSpaces(t *testing.T) {
 		return tx.Set(c, spaceBelong.Record)
 	})
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 	mockBackend.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(c context.Context, r dalrecord.Record) error {
 		sd := r.Data().(*dbo4spaceus.SpaceDbo)
 		*sd = *spaceBelong.Data
@@ -589,6 +592,7 @@ func TestMoreManagedSpaceDirectory(t *testing.T) {
 
 	// 3. Actor not found
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 	mockBackend.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound).Times(1)
 	ctxMockDB := facade.NewContextWithUser(facade.WithSneatDB(ctx, dal.NewDB(mockBackend)), userCtx1)
 	_, err = directory.ListActiveOrdinarySpacesForRoles(ctxMockDB, "module", []string{const4contactus.SpaceMemberRoleOwner})
@@ -878,6 +882,7 @@ func TestMoreCreateSpaceBranches(t *testing.T) {
 
 	// 2. RequestID tx.Get unexpected error
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 	mockBackend.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(c context.Context, f dal.RWTxWorker, opts ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		txMock.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
@@ -1441,6 +1446,7 @@ func TestMoreCreateChildSpaceBranches(t *testing.T) {
 			return memDB, nil
 		}
 		mockDBFail := mock_dal.NewMockBackend(gomock.NewController(t))
+		mockDBFail.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 		mockTxFail := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
 		mockDBFail.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
 			func(c context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
@@ -1574,6 +1580,7 @@ func TestMoreCreateSpaceExtraBranches(t *testing.T) {
 
 	// 7. dal.ApplyChanges fails in CreateSpace (line 62)
 	mockDB := mock_dal.NewMockBackend(mockCtrl)
+	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 	mockTxFailInsert := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 	mockDB.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(c context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
@@ -1660,6 +1667,7 @@ func TestMoreDirectoryGetMultiError(t *testing.T) {
 	directory := NewCurrentManagedSpaceDirectory()
 
 	mockDB := mock_dal.NewMockBackend(mockCtrl)
+	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 	mockDB.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(c context.Context, r dalrecord.Record) error {
 		r.SetError(nil)
 		u := r.Data().(*dbo4userus.UserDbo)
@@ -1723,6 +1731,7 @@ func TestMoreUpdateSpaceTitleExtraBranches(t *testing.T) {
 
 	// 1. tx.GetMulti fails (line 45)
 	mockDB := mock_dal.NewMockBackend(mockCtrl)
+	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 	mockTx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 	mockDB.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(c context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
@@ -1841,4 +1850,3 @@ func TestMoreRenamePublicSlugBranches(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to store renamed public slug on space record")
 }
-

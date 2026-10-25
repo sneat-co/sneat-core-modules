@@ -35,6 +35,7 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 	setupMockDb := func(insertMultiTimes int) facade.ContextWithUser {
 		mockCtrl := gomock.NewController(t)
 		db := mock_dal.NewMockBackend(mockCtrl)
+		db.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 		tx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		assertContextWithDeadLine := gomock.Cond(func(x context.Context) bool {
 			_, ok := x.Deadline()

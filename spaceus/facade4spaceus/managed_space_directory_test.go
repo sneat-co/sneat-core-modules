@@ -213,6 +213,7 @@ func TestCurrentManagedSpaceDirectory_FailsClosedForInvalidRequestsAndUnavailabl
 func TestCurrentManagedSpaceDirectory_FailsClosedForStorageOutage(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	backend := mock_dal.NewMockBackend(ctrl)
+	backend.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 	boom := errors.New("storage outage")
 	backend.EXPECT().Get(gomock.Any(), gomock.Any()).Return(boom).Times(1)
 	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), dal.NewDB(backend)), "directory-organiser")

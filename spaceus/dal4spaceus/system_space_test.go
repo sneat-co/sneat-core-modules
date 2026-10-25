@@ -83,6 +83,7 @@ func TestRunModuleSpaceWorkerWithUserCtx_SystemSpaceRejectsUnauthenticated(t *te
 	provider := func(ctx context.Context) (dal.DB, error) {
 		ctrl := gomock.NewController(t)
 		db := mock_dal.NewMockBackend(ctrl)
+		db.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 		// The space is loaded outside the transaction; mark it as a System space.
 		db.EXPECT().Get(gomock.Any(), gomock.Any()).Times(1).DoAndReturn(
 			func(ctx context.Context, record dalrecord.Record) error {

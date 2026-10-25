@@ -46,6 +46,7 @@ func TestRunModuleSpaceWorker(t *testing.T) {
 	provider := func(ctx context.Context) (dal.DB, error) {
 		ctrl := gomock.NewController(t)
 		db := mock_dal.NewMockBackend(ctrl)
+		db.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 		isContextWithUser := gomock.Cond(func(ctx context.Context) bool {
 			return facade.GetUserContext(ctx) != nil
 		})

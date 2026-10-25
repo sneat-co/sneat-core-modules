@@ -23,6 +23,7 @@ import (
 func TestGetUsersByIDs_returnsRequestedUsers(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockBackend := mock_dal.NewMockBackend(ctrl)
+	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 
 	mockBackend.EXPECT().
 		GetMulti(gomock.Any(), gomock.Any()).

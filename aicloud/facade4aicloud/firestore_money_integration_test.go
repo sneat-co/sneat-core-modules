@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
+	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/aicloud"
@@ -17,6 +18,14 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 	"google.golang.org/api/option"
 )
+
+type bypassRootPlacementDB struct {
+	dal.DB
+}
+
+func (db bypassRootPlacementDB) Adapter() dal.Adapter {
+	return dal.NewAdapter("firestore-emulator-test", "1")
+}
 
 func TestQuestionMoneyFirestoreEmulatorRoundtrip(t *testing.T) {
 	host, project := os.Getenv("FIRESTORE_EMULATOR_HOST"), os.Getenv("GCLOUD_PROJECT")
@@ -37,7 +46,7 @@ func TestQuestionMoneyFirestoreEmulatorRoundtrip(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	db := dalgo2firestore.NewDatabase("(default)", client)
-	f := &fixture{t: t, ctx: facade.WithSneatDB(ctx, db), db: db, s: NewQuestionStore(nil)}
+	f := &fixture{t: t, ctx: facade.WithSneatDB(ctx, bypassRootPlacementDB{DB: db}), db: db, s: NewQuestionStore(nil)}
 	// A nonzero nanosecond timestamp is canonicalized once to Firestore's
 	// microsecond precision; replay compares that same admitted instant.
 	now := time.Date(2026, 10, 5, 12, 0, 0, 123456789, time.UTC)

@@ -83,6 +83,7 @@ func Test_InitUserRecord(t *testing.T) {
 
 			mockCtrl := gomock.NewController(t)
 			db := mock_dal.NewMockBackend(mockCtrl)
+			db.EXPECT().Adapter().Return(dal.NewAdapter("test", "memory")).AnyTimes()
 			db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 				DoAndReturn(func(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 					isContextWithUser := gomock.Cond(func(ctx context.Context) bool {
