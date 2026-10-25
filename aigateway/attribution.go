@@ -7,10 +7,11 @@ import "context"
 // stack — e.g. a product's LLM port whose signature has no attribution
 // parameter — still meters correctly without threading extra parameters.
 type Attribution struct {
-	Product string
-	UserID  string
-	SpaceID string
-	Purpose string
+	Product  string
+	UserID   string
+	SpaceID  string
+	Purpose  string
+	Resource InferenceAttribution
 }
 
 type attributionCtxKey struct{}
@@ -44,5 +45,6 @@ func ResolveAttribution(ctx context.Context, r Request) Attribution {
 	if r.Purpose != "" {
 		a.Purpose = r.Purpose
 	}
+	a.Resource = mergeInferenceAttribution(a.Resource, r.Resource)
 	return a
 }
