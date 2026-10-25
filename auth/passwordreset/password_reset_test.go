@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"firebase.google.com/go/v4/auth"
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/sneat-co/sneat-go-core/emails"
 )
 
@@ -519,7 +518,7 @@ func TestSenderFuncDelegates(t *testing.T) {
 }
 
 func TestDALLimiterSharesCooldownAndGlobalCapAcrossInstances(t *testing.T) {
-	db := dalgo2memory.New(dalgo2memory.FirestoreProfile())
+	db := protectedLimiterDB(t)
 	config := DALLimiterConfig{MaxRequestsPerKey: 1, MaxRequestsPerWindow: 2, Window: time.Hour}
 	first, err := NewDALLimiter(db, config)
 	if err != nil {
@@ -552,7 +551,7 @@ func TestDALLimiterRejectsMissingDatabaseAndUnsupportedKeys(t *testing.T) {
 	if _, err := (*DALLimiter)(nil).Allow(context.Background(), "email:hash"); err == nil {
 		t.Fatal("nil limiter accepted")
 	}
-	limiter, err := NewDALLimiter(dalgo2memory.New(dalgo2memory.FirestoreProfile()), DALLimiterConfig{})
+	limiter, err := NewDALLimiter(protectedLimiterDB(t), DALLimiterConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +562,7 @@ func TestDALLimiterRejectsMissingDatabaseAndUnsupportedKeys(t *testing.T) {
 
 func TestDALLimiterConcurrentGlobalAdmissionsAreAtomic(t *testing.T) {
 	const maxAdmitted = 7
-	limiter, err := NewDALLimiter(dalgo2memory.New(dalgo2memory.FirestoreProfile()), DALLimiterConfig{
+	limiter, err := NewDALLimiter(protectedLimiterDB(t), DALLimiterConfig{
 		MaxRequestsPerKey: 100, MaxRequestsPerWindow: maxAdmitted, Window: time.Hour,
 	})
 	if err != nil {

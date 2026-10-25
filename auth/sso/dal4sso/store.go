@@ -29,28 +29,34 @@ func configKey(spaceID string) *record.Key {
 	return coretypes.NewSpaceModuleKey(coretypes.SpaceID(spaceID), coretypes.ExtID(const4sso.ExtensionID))
 }
 
+// Global SSO claims and one-use coordination belong to ext/sso. Tenant
+// configuration continues to use spaces/{space}/ext/sso through configKey.
+func infrastructureKey(collection, id string) *record.Key {
+	return record.NewKeyWithParentAndID(record.NewKeyWithID("ext", const4sso.ExtensionID), collection, id)
+}
+
 func domainKey(domain string) *record.Key {
-	return record.NewKeyWithID(const4sso.DomainCollection, domain)
+	return infrastructureKey(const4sso.DomainCollection, domain)
 }
 
 func hostKey(host string) *record.Key {
-	return record.NewKeyWithID(const4sso.HostCollection, host)
+	return infrastructureKey(const4sso.HostCollection, host)
 }
 
 func flowKey(stateHash string) *record.Key {
-	return record.NewKeyWithID(const4sso.FlowCollection, stateHash)
+	return infrastructureKey(const4sso.FlowCollection, stateHash)
 }
 
 func identityKey(key string) *record.Key {
-	return record.NewKeyWithID(const4sso.IdentityCollection, key)
+	return infrastructureKey(const4sso.IdentityCollection, key)
 }
 
 func exchangeKey(codeHash string) *record.Key {
-	return record.NewKeyWithID(const4sso.ExchangeCollection, codeHash)
+	return infrastructureKey(const4sso.ExchangeCollection, codeHash)
 }
 
 func auditKey(id string) *record.Key {
-	return record.NewKeyWithID(const4sso.AuditCollection, id)
+	return infrastructureKey(const4sso.AuditCollection, id)
 }
 
 func (s *Store) GetConfig(ctx context.Context, spaceID string) (dbo4sso.Config, error) {
