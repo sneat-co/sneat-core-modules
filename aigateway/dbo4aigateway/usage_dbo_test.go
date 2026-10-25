@@ -50,3 +50,16 @@ func TestUsageDbo_Validate_errors(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageDboInvalidCacheUsage(t *testing.T) {
+	for _, v := range []UsageDbo{
+		{Product: "p", Model: "m", InputTokens: 1, CacheReadInputTokens: -1},
+		{Product: "p", Model: "m", InputTokens: 1, CacheWriteInputTokens: -1},
+		{Product: "p", Model: "m", InputTokens: 1, CacheReadInputTokens: 2},
+		{Product: "p", Model: "m", InputTokens: 2, CacheReadInputTokens: 1, CacheWriteInputTokens: 2},
+	} {
+		if err := v.Validate(); err == nil {
+			t.Fatal("invalid cache accepted")
+		}
+	}
+}

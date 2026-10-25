@@ -38,10 +38,11 @@ type Message struct {
 // WithAttribution); an explicitly-set field always wins.
 type Request struct {
 	// Attribution — the metering keys for this call.
-	Product string // owning product, e.g. "sourcer"
-	UserID  string // acting user; for background runs, the owner
-	SpaceID string // optional tenant/space
-	Purpose string // fine-grained tag, e.g. "qualify", "price-estimate"
+	Product  string               // owning product, e.g. "sourcer"
+	UserID   string               // acting user; for background runs, the owner
+	SpaceID  string               // optional tenant/space
+	Purpose  string               // fine-grained tag, e.g. "qualify", "price-estimate"
+	Resource InferenceAttribution // optional per-attempt resource linkage
 
 	// Prompt.
 	Model     string // optional; the host default is used when empty
@@ -52,15 +53,21 @@ type Request struct {
 
 // Usage is the token count reported by the provider for a call.
 type Usage struct {
-	InputTokens  int64
-	OutputTokens int64
+	// InputTokens includes cache reads/writes. Provider adapters normalize vendors
+	// whose input count excludes cached tokens into this common total.
+	InputTokens           int64
+	OutputTokens          int64
+	CacheReadInputTokens  int64
+	CacheWriteInputTokens int64
 }
 
 // Response is the completion result plus the metered usage and computed cost.
 type Response struct {
-	Text  string
-	Model string // the model the provider actually served
-	Usage Usage
+	Text     string
+	Provider ProviderID // configured provider that actually handled the request
+	Cost     Cost       // explicit evidence and tariff; zero unknown is never actual zero
+	Model    string     // the model the provider actually served
+	Usage    Usage
 	// CostMicroUSD is the cost in micro-USD (1e-6 USD) from the model price
 	// table; 0 when the served model has no price entry (the usage is still
 	// recorded with its token counts so cost can be backfilled).
