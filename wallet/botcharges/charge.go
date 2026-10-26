@@ -44,11 +44,11 @@ func (v *ChargeDbo) Validate() error {
 }
 
 const chargesCollection = "charges"
-const botPlatformsCollection = "botPlatforms"
+const botPlatformsCollection = "platforms"
 const botsCollection = "bots"
 
 func newMessengerChargeKey(platform, bot, chargeID string) *dalrecord.Key {
-	botPlatformKey := dalrecord.NewKeyWithID(botPlatformsCollection, platform)
+	botPlatformKey := dalrecord.NewKeyWithParentAndID(dalrecord.NewKeyWithID("ext", "bots"), botPlatformsCollection, platform)
 	botKey := dalrecord.NewKeyWithParentAndID(botPlatformKey, botsCollection, bot)
 	return dalrecord.NewKeyWithParentAndID(botKey, chargesCollection, chargeID)
 }
