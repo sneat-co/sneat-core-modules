@@ -54,8 +54,11 @@ func ClaimPublicSlug(
 				return err
 			}
 			if space.Data.PublicSlug != nil {
+				if err := validateStoredPublicSlug(space.Data); err != nil {
+					return err
+				}
 				return fmt.Errorf("%w: %q in namespace %q; use RenamePublicSlug to change it",
-					ErrPublicSlugAlreadyClaimed, space.Data.PublicSlug.Slug, space.Data.PublicSlug.Namespace)
+					ErrPublicSlugAlreadyClaimed, space.Data.PublicSlug.Slug, space.Data.PublicSlug.Scope)
 			}
 
 			var claimedBy string
@@ -73,7 +76,7 @@ func ClaimPublicSlug(
 				return claimErr
 			}
 
-			info := &dbo4spaceus.PublicSlugInfo{Namespace: request.Namespace, Slug: claimed}
+			info := &dbo4spaceus.PublicSlugInfo{Scope: request.Namespace, Slug: claimed}
 			space.Data.PublicSlug = info
 			if err = dal4spaceus.TxUpdateSpace(ctx, tx, params.Started, space, []update.Update{
 				update.ByFieldName("publicSlug", info),

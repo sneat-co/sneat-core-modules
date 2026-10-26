@@ -33,3 +33,15 @@ func validatePublicSlugOwner(namespace slugs.Namespace, space *dbo4spaceus.Space
 	}
 	return nil
 }
+
+// Retired namespace text is never interpreted as ownership. A retained space
+// remains loadable, but stale denormalized slug metadata is not authority.
+func validateStoredPublicSlug(space *dbo4spaceus.SpaceDbo) error {
+	if space.PublicSlug == nil {
+		return fmt.Errorf("%w: public slug has no explicit scope", facade.ErrBadRequest)
+	}
+	if err := validatePublicSlugOwner(space.PublicSlug.Scope, space); err != nil {
+		return fmt.Errorf("%w: public slug has no valid explicit scope: %v", facade.ErrBadRequest, err)
+	}
+	return nil
+}

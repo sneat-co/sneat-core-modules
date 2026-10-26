@@ -464,7 +464,7 @@ func TestMorePublicSlugBranches(t *testing.T) {
 	// c. space already has PublicSlug
 	spaceWithSlug := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo([]string{"user1"}))
 	spaceWithSlug.Data.Modules = []string{"communitycentrum"}
-	spaceWithSlug.Data.PublicSlug = &dbo4spaceus.PublicSlugInfo{Namespace: slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, Slug: "existing-slug"}
+	spaceWithSlug.Data.PublicSlug = &dbo4spaceus.PublicSlugInfo{Scope: slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, Slug: "existing-slug"}
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Set(c, spaceWithSlug.Record)
 	})
@@ -1027,7 +1027,7 @@ func TestTxUpdateSpaceFailures(t *testing.T) {
 
 	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo([]string{"u1"}))
 	space.Data.Modules = []string{"communitycentrum"}
-	space.Data.PublicSlug = &dbo4spaceus.PublicSlugInfo{Namespace: slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, Slug: "old-slug"}
+	space.Data.PublicSlug = &dbo4spaceus.PublicSlugInfo{Scope: slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, Slug: "old-slug"}
 	space.Data.Metrics = []*dbo4spaceus.SpaceMetric{
 		{ID: "m1", Title: "Metric 1", Type: "int", Mode: "personal"},
 		{ID: "m2", Title: "Metric 2", Type: "int", Mode: "personal"},

@@ -144,8 +144,11 @@ func claimRegisteredSlug(
 	space := params.Space
 
 	if space.Data.PublicSlug != nil {
+		if err := validateStoredPublicSlug(space.Data); err != nil {
+			return err
+		}
 		expected := slugs.Namespace{ExtensionID: request.ExtensionID, Kind: profile.SlugKind}
-		if space.Data.PublicSlug.Namespace != expected {
+		if space.Data.PublicSlug.Scope != expected {
 			return fmt.Errorf("%w: existing public slug belongs to a different extension namespace", facade.ErrBadRequest)
 		}
 		response.PublicSlug = string(space.Data.PublicSlug.Slug)
@@ -173,7 +176,7 @@ func claimRegisteredSlug(
 		return err
 	}
 
-	info := &dbo4spaceus.PublicSlugInfo{Namespace: slugs.Namespace{ExtensionID: request.ExtensionID, Kind: profile.SlugKind}, Slug: claimed}
+	info := &dbo4spaceus.PublicSlugInfo{Scope: slugs.Namespace{ExtensionID: request.ExtensionID, Kind: profile.SlugKind}, Slug: claimed}
 	space.Data.PublicSlug = info
 	params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("publicSlug", info))
 	space.Record.MarkAsChanged()

@@ -7,6 +7,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/slugs"
 )
 
@@ -61,6 +62,12 @@ func ResolvePublicSlug(ctx context.Context, getter dal.ReadSession, namespace sl
 	if resolved.Space, err = GetSpaceByID(ctx, getter, coretypes.SpaceID(claim.TargetID)); err != nil {
 		return resolved, fmt.Errorf("public slug %q in namespace %q resolved to space %q but it could not be loaded: %w",
 			slug, namespace, claim.TargetID, err)
+	}
+	if err := validateStoredPublicSlug(resolved.Space.Data); err != nil {
+		return resolved, err
+	}
+	if resolved.Space.Data.PublicSlug.Scope != namespace {
+		return resolved, fmt.Errorf("%w: public slug scope mismatch", facade.ErrBadRequest)
 	}
 	if err := validatePublicSlugOwner(namespace, resolved.Space.Data); err != nil {
 		return resolved, err

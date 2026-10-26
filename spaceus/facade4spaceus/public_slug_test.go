@@ -57,7 +57,7 @@ func TestClaimPublicSlug_ClaimSucceedsAndResolves(t *testing.T) {
 	require.NotNil(t, got.Data.PublicSlug)
 	// Hyphens are kept — unlike getUniqueSpaceID, which strips them.
 	require.Equal(t, slugs.Slug("st-mary-s-village-hall"), got.Data.PublicSlug.Slug)
-	require.Equal(t, publicSlugNamespace, got.Data.PublicSlug.Namespace)
+	require.Equal(t, publicSlugNamespace, got.Data.PublicSlug.Scope)
 
 	// The record was updated in the same transaction as the claim.
 	reloaded := dbo4spaceus.NewSpaceEntry(spaceID)

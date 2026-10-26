@@ -18,8 +18,10 @@ const PublicSlugTargetKind slugs.TargetKind = "space"
 // the default for every existing space and remains fully supported — see
 // spaceus' public-slug feature, requirement 6 ("purely additive").
 type PublicSlugInfo struct {
-	// Namespace records the explicit extension owner and public claim kind.
-	Namespace slugs.Namespace `json:"namespace" firestore:"namespace"`
+	// Scope records explicit ownership under a new field. Retained records may
+	// still carry the retired string-valued namespace field; decoders ignore it.
+	// An absent Scope never authorizes a claim, rename, resolution or replay.
+	Scope slugs.Namespace `json:"scope" firestore:"scope"`
 
 	// Slug is the normalised, human-readable slug itself. Unlike the space
 	// ID produced by getUniqueSpaceID, hyphens are kept — a readable public
