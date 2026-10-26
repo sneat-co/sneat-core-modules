@@ -9,14 +9,14 @@ go 1.27.0
 //replace github.com/dal-go/dalgo => ../../dal-go/dalgo
 
 require (
-	cloud.google.com/go/firestore v1.26.0
+	cloud.google.com/go/firestore v1.29.0
 	firebase.google.com/go/v4 v4.22.0
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/crediterra/money v0.4.2
 	github.com/crewjam/saml v0.5.1
-	github.com/dal-go/dalgo v0.95.1
-	github.com/dal-go/dalgo2firestore v0.10.40
+	github.com/dal-go/dalgo v0.95.3
+	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/record v0.1.5
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -29,18 +29,18 @@ require (
 	github.com/sneat-co/sneat-go-core v0.71.14
 	github.com/sneat-co/sneat-translations v0.10.14
 	github.com/stretchr/testify v1.12.1
-	github.com/strongo/aichat v0.15.0
+	github.com/strongo/aichat v0.15.1
 	github.com/strongo/delaying v0.2.10
-	github.com/strongo/i18n v0.8.24
+	github.com/strongo/i18n v0.8.25
 	github.com/strongo/logus v0.4.8
 	github.com/strongo/random v0.0.3
 	github.com/strongo/slice v0.3.14
-	github.com/strongo/strongoapp v0.31.71
-	github.com/strongo/validation v0.0.16
+	github.com/strongo/strongoapp v0.31.72
+	github.com/strongo/validation v0.0.17
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/oauth2 v0.37.0
-	google.golang.org/api v0.305.0
+	google.golang.org/api v0.308.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 )
@@ -59,7 +59,7 @@ require (
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.56.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.56.0 // indirect
 	github.com/MicahParks/keyfunc v1.9.0 // indirect
-	github.com/RoaringBitmap/roaring/v2 v2.29.0 // indirect
+	github.com/RoaringBitmap/roaring/v2 v2.30.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/beevik/etree v1.7.0 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
@@ -103,6 +103,6 @@ require (
 	google.golang.org/appengine/v2 v2.0.6 // indirect
 	google.golang.org/genproto v0.0.0-20260715232425-e75dac1f907d // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260715232425-e75dac1f907d // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20261005182115-fad411399dd8 // indirect
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261019180522-ce908d29299b // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
