@@ -145,7 +145,7 @@ func claimRegisteredSlug(
 
 	if space.Data.PublicSlug != nil {
 		expected := slugs.Namespace{ExtensionID: request.ExtensionID, Kind: profile.SlugKind}
-		if profile.SlugKind != "" && space.Data.PublicSlug.Namespace != expected {
+		if space.Data.PublicSlug.Namespace != expected {
 			return fmt.Errorf("%w: existing public slug belongs to a different extension namespace", facade.ErrBadRequest)
 		}
 		response.PublicSlug = string(space.Data.PublicSlug.Slug)

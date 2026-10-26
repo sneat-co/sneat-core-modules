@@ -270,3 +270,22 @@ func TestRegisterSpaceRejectsForeignSlugOnReplay(t *testing.T) {
 	_, err = RegisterSpace(ctx, venueRegistration())
 	require.ErrorIs(t, err, facade.ErrBadRequest)
 }
+
+func TestRegisterSpaceNoSlugProfileRejectsForeignReplay(t *testing.T) {
+	ctx := setupRegisterSpace(t)
+	request := venueRegistration()
+	first, err := RegisterSpace(ctx, request)
+	require.NoError(t, err)
+	extension.NewExtension("nourl", extension.RegisterSpaceProfile(extension.SpaceRegistrationProfile{SpaceType: coretypes.SpaceTypeCompany}))
+	request.ExtensionID = "nourl"
+	request.CountryID = "FR"
+	_, err = RegisterSpace(ctx, request)
+	require.ErrorIs(t, err, facade.ErrBadRequest)
+	db, err := facade.GetSneatDB(ctx)
+	require.NoError(t, err)
+	space := dbo4spaceus.NewSpaceEntry(first.SpaceID)
+	require.NoError(t, db.Get(ctx, space.Record))
+	require.NotContains(t, space.Data.Modules, "nourl")
+	require.Equal(t, "IE", space.Data.CountryID)
+	require.Equal(t, slugs.Namespace{ExtensionID: gametableExtID, Kind: gametableNamespace}, space.Data.PublicSlug.Namespace)
+}
