@@ -291,6 +291,10 @@ func MatchServedModel(s TariffSnapshot, served string) (ModelIdentityEvidence, e
 // error. FailureCode is sanitized and must never contain a vendor error/body,
 // endpoint, credential or request. Usage presence remains Response.UsageKnown.
 type CompletionOutcome struct {
+	// CacheWrite preserves observed TTL detail, even when invalid. Known is false
+	// when absent/partial; it never changes aggregate Response.UsageKnown.
+	// Consumers validate it against aggregate usage with EstimateUsageAtTariff.
+	CacheWrite  CacheWriteBreakdown
 	Response    Response
 	Dispatch    DispatchEvidence
 	FailureCode string
