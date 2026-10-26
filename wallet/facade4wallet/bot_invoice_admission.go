@@ -99,10 +99,11 @@ func botWalletInvoiceAdmissionKey(userID, payload string) *record.Key {
 }
 
 // IssueBotWalletInvoice persists immutable payer proof before the caller may
-// send an invoice. ContinuationPayload is a trusted server continuation, never
-// a raw successful_payment payload. Issuance does not contact any provider.
+// send an invoice. Nonempty continuations are unsupported until a durable,
+// independently idempotent continuation authority exists; issuance rejects them
+// before any provider payment. Issuance does not contact any provider.
 func IssueBotWalletInvoice(ctx facade.ContextWithUser, binding BotWalletInvoiceBinding, continuationPayload string) (string, error) {
-	if !binding.valid(ctx.User().GetUserID()) {
+	if !binding.valid(ctx.User().GetUserID()) || continuationPayload != "" {
 		return "", ErrBotWalletInvoiceUnavailable
 	}
 	db, err := facade.GetSneatDB(ctx)
@@ -130,7 +131,7 @@ func readBotWalletInvoice(ctx context.Context, tx dal.Getter, userID, payload st
 	if err := tx.Get(ctx, r); err != nil {
 		return a, key, err
 	}
-	if !r.Exists() || a.Version != 1 || a.Binding != binding || a.CreatedAtUTC.IsZero() {
+	if !r.Exists() || a.Version != 1 || a.Binding != binding || a.CreatedAtUTC.IsZero() || a.ContinuationPayload != "" {
 		return a, key, ErrBotWalletInvoiceUnavailable
 	}
 	return a, key, nil

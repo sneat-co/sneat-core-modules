@@ -56,7 +56,7 @@ func TestBotWalletInvoiceFreshNativeRoundTripAndRetainedUserFence(t *testing.T) 
 	seedInvoiceUser(t, db, b.AppUserID)
 	seedInvoiceUser(t, db, "recreated-user")
 	ctx := invoiceContext(db, b.AppUserID)
-	payload, err := IssueBotWalletInvoice(ctx, b, "product:trusted-continuation")
+	payload, err := IssueBotWalletInvoice(ctx, b, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestBotWalletInvoiceFreshNativeRoundTripAndRetainedUserFence(t *testing.T) 
 	}
 	request := BotWalletInvoiceSettlement{Binding: b, InvoicePayload: payload, MessengerChargeID: "tg_original"}
 	got, err := SettleBotWalletInvoice(ctx, request)
-	if err != nil || got.TransactionID == "" || got.Balance != 100 || got.AlreadyProcessed || got.ContinuationPayload != "product:trusted-continuation" {
+	if err != nil || got.TransactionID == "" || got.Balance != 100 || got.AlreadyProcessed || got.ContinuationPayload != "" {
 		t.Fatalf("settlement=%+v %v", got, err)
 	}
 	if err := ValidateBotWalletInvoice(ctx, b, payload); err == nil {
@@ -220,6 +220,9 @@ func TestBotWalletInvoiceIssuanceAndStoreFailuresFailBeforePayment(t *testing.T)
 			t.Fatal("invalid issuance returned payable payload")
 		}
 	}
+	if payload, err := IssueBotWalletInvoice(ctx, b, "unsupported:continuation"); err == nil || payload != "" {
+		t.Fatal("unsupported continuation became payable")
+	}
 	unavailable := facade.NewContextWithUserID(withDB(nil, errInvoiceStore), b.AppUserID)
 	if payload, err := IssueBotWalletInvoice(unavailable, b, ""); !errors.Is(err, errInvoiceStore) || payload != "" {
 		t.Fatalf("unavailable issuance=%s %v", payload, err)
@@ -250,6 +253,20 @@ func TestBotWalletInvoiceRejectsPartialConsumptionAndMissingCharge(t *testing.T)
 	if err := db.Get(t.Context(), record.NewRecordWithData(key, &a)); err != nil {
 		t.Fatal(err)
 	}
+	a.ContinuationPayload = "unsupported:workflow"
+	if err := db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(key, &a))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateBotWalletInvoice(ctx, b, payload); err == nil {
+		t.Fatal("unbacked continuation approved before payment")
+	}
+	request.MessengerChargeID = "uncommitted_charge"
+	if _, err := SettleBotWalletInvoice(ctx, request); err == nil {
+		t.Fatal("unbacked continuation consumed a payment")
+	}
+	a.ContinuationPayload = ""
 	a.MessengerChargeID = "uncommitted_charge"
 	if err := db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Set(ctx, record.NewRecordWithData(key, &a))
