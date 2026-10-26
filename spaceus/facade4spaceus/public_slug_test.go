@@ -9,16 +9,24 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/extension"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/slugs"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/require"
 )
 
-const publicSlugNamespace = slugs.Namespace("communitycentrum:space")
+var publicSlugNamespace = slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}
+
+func registerPublicSlugProfile() {
+	extension.NewExtension("communitycentrum", extension.RegisterSpaceProfile(extension.SpaceRegistrationProfile{SpaceType: coretypes.SpaceTypeCompany, SlugKind: "space"}))
+}
 
 func newSpaceForPublicSlug(spaceID coretypes.SpaceID, userIDs ...string) dbo4spaceus.SpaceEntry {
-	return dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo(userIDs))
+	registerPublicSlugProfile()
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo(userIDs))
+	space.Data.Modules = []string{"communitycentrum"}
+	return space
 }
 
 func insertPublicSlugFixtures(t *testing.T, db dal.DB, records ...record.Record) {
@@ -204,4 +212,30 @@ func TestRenamePublicSlug_RequiresExistingClaim(t *testing.T) {
 		NewSlug:      "st-marys-hall",
 	})
 	require.ErrorIs(t, err, ErrNoPublicSlugToRename)
+}
+
+// Invalid scopes must fail before any claim is written, and ordinary membership
+// does not let a caller claim a product namespace its space does not own.
+func TestPublicSlugOwnerBinding(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	space := newSpaceForPublicSlug("ownedspace", testUserID)
+	insertPublicSlugFixtures(t, db, space.Record)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), testUserID)
+	for _, namespace := range []slugs.Namespace{
+		{ExtensionID: "communitycentrum", Kind: "space", SpaceID: "ownedspace"},
+		{ExtensionID: "communitycentrum", Kind: "other"},
+		{ExtensionID: "unknown", Kind: "space"},
+	} {
+		_, err := ClaimPublicSlug(ctx, dto4spaceus.ClaimPublicSlugRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "ownedspace"}, Namespace: namespace, Slug: "hall"})
+		require.Error(t, err)
+		_, err = ResolvePublicSlug(context.Background(), db, namespace, "hall")
+		require.Error(t, err)
+	}
+	space.Data.Modules = nil
+	require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, space.Record) }))
+	_, err := ClaimPublicSlug(ctx, dto4spaceus.ClaimPublicSlugRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "ownedspace"}, Namespace: publicSlugNamespace, Slug: "hall"})
+	require.ErrorIs(t, err, facade.ErrBadRequest)
+	rows, err := slugs.Enumerate(ctx, db, publicSlugNamespace)
+	require.NoError(t, err)
+	require.Empty(t, rows)
 }

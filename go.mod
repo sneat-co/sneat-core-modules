@@ -26,7 +26,7 @@ require (
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
-	github.com/sneat-co/sneat-go-core v0.71.14
+	github.com/sneat-co/sneat-go-core v0.71.15-0.20261026091424-5b0c5c812b82
 	github.com/sneat-co/sneat-translations v0.10.14
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.1

@@ -407,6 +407,7 @@ func TestMoreGetSpaceAndListChildSpaces(t *testing.T) {
 }
 
 func TestMorePublicSlugBranches(t *testing.T) {
+	registerPublicSlugProfile()
 	ctx := context.Background()
 	userCtx := facade.NewUserContext("user1")
 	spaceID := coretypes.SpaceID("space_slug")
@@ -416,32 +417,32 @@ func TestMorePublicSlugBranches(t *testing.T) {
 
 	// a. TargetKind is not space (claim with different target kind)
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-		_, err := slugs.Claim(c, tx, "ns", "other-target", "id1", "other_target_kind")
+		_, err := slugs.Claim(c, tx, slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, "other-target", "id1", "other_target_kind")
 		return err
 	})
-	_, err := ResolvePublicSlug(ctx, memDB, "ns", "other-target")
+	_, err := ResolvePublicSlug(ctx, memDB, slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, "other-target")
 	assert.Error(t, err)
 
 	// b. Claim is tombstoned (via rename)
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-		_, err := slugs.Claim(c, tx, "ns", "old-slug", "space1", dbo4spaceus.PublicSlugTargetKind)
+		_, err := slugs.Claim(c, tx, slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, "old-slug", "space1", dbo4spaceus.PublicSlugTargetKind)
 		if err != nil {
 			return err
 		}
-		_, err = slugs.Rename(c, tx, "ns", "old-slug", "new-slug", "space1", dbo4spaceus.PublicSlugTargetKind)
+		_, err = slugs.Rename(c, tx, slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, "old-slug", "new-slug", "space1", dbo4spaceus.PublicSlugTargetKind)
 		return err
 	})
-	resolved, err := ResolvePublicSlug(ctx, memDB, "ns", "old-slug")
+	resolved, err := ResolvePublicSlug(ctx, memDB, slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, "old-slug")
 	assert.NoError(t, err)
 	assert.True(t, resolved.Tombstoned)
 	assert.Equal(t, slugs.Slug("new-slug"), resolved.SuccessorSlug)
 
 	// c. GetSpaceByID fails (claim points to nonexistent space)
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-		_, err := slugs.Claim(c, tx, "ns", "ghost-space", "ghost_space_id", dbo4spaceus.PublicSlugTargetKind)
+		_, err := slugs.Claim(c, tx, slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, "ghost-space", "ghost_space_id", dbo4spaceus.PublicSlugTargetKind)
 		return err
 	})
-	_, err = ResolvePublicSlug(ctx, memDB, "ns", "ghost-space")
+	_, err = ResolvePublicSlug(ctx, memDB, slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, "ghost-space")
 	assert.Error(t, err)
 
 	// 2. ClaimPublicSlug:
@@ -454,7 +455,7 @@ func TestMorePublicSlugBranches(t *testing.T) {
 	ctxMemDB := facade.NewContextWithUser(facade.WithSneatDB(ctx, memDB), userCtx)
 	claimReq := dto4spaceus.ClaimPublicSlugRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
-		Namespace:    "ns",
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		Slug:         "slug1",
 	}
 	_, err = ClaimPublicSlug(ctxMemDB, claimReq)
@@ -462,7 +463,8 @@ func TestMorePublicSlugBranches(t *testing.T) {
 
 	// c. space already has PublicSlug
 	spaceWithSlug := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo([]string{"user1"}))
-	spaceWithSlug.Data.PublicSlug = &dbo4spaceus.PublicSlugInfo{Namespace: "ns", Slug: "existing-slug"}
+	spaceWithSlug.Data.Modules = []string{"communitycentrum"}
+	spaceWithSlug.Data.PublicSlug = &dbo4spaceus.PublicSlugInfo{Namespace: slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, Slug: "existing-slug"}
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Set(c, spaceWithSlug.Record)
 	})
@@ -477,7 +479,7 @@ func TestMorePublicSlugBranches(t *testing.T) {
 	// b. params.GetRecords fails
 	renameReq := dto4spaceus.RenamePublicSlugRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "nonexistent"},
-		Namespace:    "ns",
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		NewSlug:      "new-slug",
 	}
 	_, err = RenamePublicSlug(ctxMemDB, renameReq)
@@ -485,12 +487,13 @@ func TestMorePublicSlugBranches(t *testing.T) {
 
 	// c. current == nil
 	spaceNoSlug := dbo4spaceus.NewSpaceEntryWithDbo("space_no_slug", newValidSpaceDbo([]string{"user1"}))
+	spaceNoSlug.Data.Modules = []string{"communitycentrum"}
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Set(c, spaceNoSlug.Record)
 	})
 	renameReqNoSlug := dto4spaceus.RenamePublicSlugRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "space_no_slug"},
-		Namespace:    "ns",
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		NewSlug:      "new-slug",
 	}
 	_, err = RenamePublicSlug(ctxMemDB, renameReqNoSlug)
@@ -499,7 +502,7 @@ func TestMorePublicSlugBranches(t *testing.T) {
 	// d. namespace mismatch
 	renameReqWrongNS := dto4spaceus.RenamePublicSlugRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
-		Namespace:    "wrong_ns",
+		Namespace:    slugs.Namespace{ExtensionID: "other", Kind: "space"},
 		NewSlug:      "new-slug",
 	}
 	_, err = RenamePublicSlug(ctxMemDB, renameReqWrongNS)
@@ -1013,6 +1016,7 @@ func TestMoreAccessAuthoritySuspended(t *testing.T) {
 }
 
 func TestTxUpdateSpaceFailures(t *testing.T) {
+	registerPublicSlugProfile()
 	origTxUpdate := dal4spaceus.TxUpdateSpace
 	defer func() { dal4spaceus.TxUpdateSpace = origTxUpdate }()
 
@@ -1022,7 +1026,8 @@ func TestTxUpdateSpaceFailures(t *testing.T) {
 	memDB := sneatcoretesting.NewMemoryDB()
 
 	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo([]string{"u1"}))
-	space.Data.PublicSlug = &dbo4spaceus.PublicSlugInfo{Namespace: "ns", Slug: "old-slug"}
+	space.Data.Modules = []string{"communitycentrum"}
+	space.Data.PublicSlug = &dbo4spaceus.PublicSlugInfo{Namespace: slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, Slug: "old-slug"}
 	space.Data.Metrics = []*dbo4spaceus.SpaceMetric{
 		{ID: "m1", Title: "Metric 1", Type: "int", Mode: "personal"},
 		{ID: "m2", Title: "Metric 2", Type: "int", Mode: "personal"},
@@ -1062,7 +1067,7 @@ func TestTxUpdateSpaceFailures(t *testing.T) {
 	})
 	_, err = ClaimPublicSlug(ctxMemDB, dto4spaceus.ClaimPublicSlugRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
-		Namespace:    "ns",
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		Slug:         "new-claim-slug",
 	})
 	assert.Error(t, err)
@@ -1070,7 +1075,7 @@ func TestTxUpdateSpaceFailures(t *testing.T) {
 	// 5. RenamePublicSlug TxUpdateSpace fails
 	dal4spaceus.TxUpdateSpace = origTxUpdate
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-		_, err := slugs.Claim(c, tx, "ns", "old-slug", string(spaceID), dbo4spaceus.PublicSlugTargetKind)
+		_, err := slugs.Claim(c, tx, slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, "old-slug", string(spaceID), dbo4spaceus.PublicSlugTargetKind)
 		return err
 	})
 	dal4spaceus.TxUpdateSpace = func(ctx context.Context, tx dal.ReadwriteTransaction, started time.Time, space dbo4spaceus.SpaceEntry, updates []update.Update, opts ...dal.Precondition) error {
@@ -1078,7 +1083,7 @@ func TestTxUpdateSpaceFailures(t *testing.T) {
 	}
 	_, err = RenamePublicSlug(ctxMemDB, dto4spaceus.RenamePublicSlugRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
-		Namespace:    "ns",
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		NewSlug:      "renamed-slug",
 	})
 	assert.Error(t, err)
@@ -1086,12 +1091,12 @@ func TestTxUpdateSpaceFailures(t *testing.T) {
 	// 6. RenamePublicSlug renameErr != nil (line 66)
 	dal4spaceus.TxUpdateSpace = origTxUpdate
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-		_, err := slugs.Claim(c, tx, "ns", "taken-slug", "other_space", dbo4spaceus.PublicSlugTargetKind)
+		_, err := slugs.Claim(c, tx, slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}, "taken-slug", "other_space", dbo4spaceus.PublicSlugTargetKind)
 		return err
 	})
 	_, err = RenamePublicSlug(ctxMemDB, dto4spaceus.RenamePublicSlugRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
-		Namespace:    "ns",
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		NewSlug:      "taken-slug",
 	})
 	assert.Error(t, err)

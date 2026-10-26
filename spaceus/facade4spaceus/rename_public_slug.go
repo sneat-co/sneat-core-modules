@@ -42,6 +42,9 @@ func RenamePublicSlug(
 				return fmt.Errorf("failed to load space: %w", err)
 			}
 			space = params.Space
+			if err := validatePublicSlugOwner(request.Namespace, space.Data); err != nil {
+				return err
+			}
 			current := space.Data.PublicSlug
 			if current == nil {
 				return fmt.Errorf("%w: use ClaimPublicSlug", ErrNoPublicSlugToRename)
