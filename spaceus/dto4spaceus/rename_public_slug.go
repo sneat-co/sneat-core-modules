@@ -27,6 +27,9 @@ func (v RenamePublicSlugRequest) Validate() error {
 	if err := slugs.ValidateNamespace(v.Namespace); err != nil {
 		return validation.NewErrBadRequestFieldValue("namespace", err.Error())
 	}
+	if v.Namespace.SpaceID != "" {
+		return validation.NewErrBadRequestFieldValue("namespace.spaceID", "public space namespaces must be global")
+	}
 	if strings.TrimSpace(v.NewSlug) == "" {
 		return validation.NewErrRequestIsMissingRequiredField("newSlug")
 	}

@@ -1,7 +1,7 @@
 // Copyright 2026 Sneat.app
 
 // Package facade4aicloud persists AI cloud daily allowance counters into the
-// top-level aiCloudAllowance collection (see dbo4aicloud). It is the
+// ext/aicloud/allowances collection (see dbo4aicloud). It is the
 // Firestore-backed aicloud.UsageStore the host wires into api4aicloud.
 package facade4aicloud
 
@@ -135,7 +135,7 @@ func (s Store) Settle(ctx context.Context, userID, product string, delta int64, 
 
 func newAllowanceRecord(product, userID, day string) record.WithID[string] {
 	id := dbo4aicloud.DocID(product, userID, day)
-	key := record.NewKeyWithID(dbo4aicloud.Collection, id)
+	key := dbo4aicloud.InfrastructureKey(dbo4aicloud.Collection, id)
 	return record.NewWithID(id, key, &dbo4aicloud.AllowanceDbo{Product: product, UserID: userID, Day: day})
 }
 

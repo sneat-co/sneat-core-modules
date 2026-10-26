@@ -11,12 +11,12 @@ import (
 func TestRenamePublicSlugRequestValidate(t *testing.T) {
 	require.NoError(t, (RenamePublicSlugRequest{
 		SpaceRequest: SpaceRequest{SpaceID: coretypes.SpaceID("space1")},
-		Namespace:    slugs.Namespace("communitycentrum:space"),
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		NewSlug:      "st-marys-hall",
 	}).Validate())
 	require.Error(t, (RenamePublicSlugRequest{
 		SpaceRequest: SpaceRequest{SpaceID: ""},
-		Namespace:    slugs.Namespace("communitycentrum:space"),
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		NewSlug:      "st-marys-hall",
 	}).Validate(), "spaceID is required")
 	require.Error(t, (RenamePublicSlugRequest{
@@ -25,6 +25,6 @@ func TestRenamePublicSlugRequestValidate(t *testing.T) {
 	}).Validate(), "namespace is required")
 	require.Error(t, (RenamePublicSlugRequest{
 		SpaceRequest: SpaceRequest{SpaceID: coretypes.SpaceID("space1")},
-		Namespace:    slugs.Namespace("communitycentrum:space"),
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 	}).Validate(), "newSlug is required")
 }

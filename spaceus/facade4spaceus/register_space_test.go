@@ -26,7 +26,7 @@ import (
 const (
 	registerTestUserID = "usr_register_1"
 	gametableExtID     = coretypes.ExtID("gametable")
-	gametableNamespace = "gametable:space"
+	gametableNamespace = "space"
 )
 
 // noopContactusContributor stands in for the contactus module, which registers
@@ -52,8 +52,8 @@ func setupRegisterSpace(t *testing.T) facade.ContextWithUser {
 	extension.ResetSpaceProfilesForTest()
 	t.Cleanup(extension.ResetSpaceProfilesForTest)
 	extension.NewExtension(gametableExtID, extension.RegisterSpaceProfile(extension.SpaceRegistrationProfile{
-		SpaceType:     coretypes.SpaceTypeCompany,
-		SlugNamespace: gametableNamespace,
+		SpaceType: coretypes.SpaceTypeCompany,
+		SlugKind:  gametableNamespace,
 	}))
 
 	db := sneatcoretesting.NewMemoryDB()
@@ -109,7 +109,7 @@ func TestRegisterSpace(t *testing.T) {
 		assert.Contains(t, space.Data.Modules, string(gametableExtID))
 		assert.Equal(t, "IE", space.Data.CountryID)
 		require.NotNil(t, space.Data.PublicSlug)
-		assert.Equal(t, slugs.Namespace(gametableNamespace), space.Data.PublicSlug.Namespace)
+		assert.Equal(t, slugs.Namespace{ExtensionID: gametableExtID, Kind: gametableNamespace}, space.Data.PublicSlug.Scope)
 	})
 
 	t.Run("replaying the same RequestID resolves to the same space", func(t *testing.T) {
@@ -255,4 +255,59 @@ func TestIsOrdinarySpaceType(t *testing.T) {
 	assert.False(t, isOrdinarySpaceType(coretypes.SpaceTypeSystem))
 	assert.False(t, isOrdinarySpaceType(coretypes.SpaceTypeSpot))
 	assert.False(t, isOrdinarySpaceType("something-else"))
+}
+
+func TestRegisterSpaceRejectsForeignSlugOnReplay(t *testing.T) {
+	ctx := setupRegisterSpace(t)
+	first, err := RegisterSpace(ctx, venueRegistration())
+	require.NoError(t, err)
+	db, err := facade.GetSneatDB(ctx)
+	require.NoError(t, err)
+	space := dbo4spaceus.NewSpaceEntry(first.SpaceID)
+	require.NoError(t, db.Get(ctx, space.Record))
+	space.Data.PublicSlug.Scope = slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"}
+	require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, space.Record) }))
+	_, err = RegisterSpace(ctx, venueRegistration())
+	require.ErrorIs(t, err, facade.ErrBadRequest)
+}
+
+func TestRegisterSpaceNoSlugProfileRejectsForeignReplay(t *testing.T) {
+	ctx := setupRegisterSpace(t)
+	request := venueRegistration()
+	first, err := RegisterSpace(ctx, request)
+	require.NoError(t, err)
+	extension.NewExtension("nourl", extension.RegisterSpaceProfile(extension.SpaceRegistrationProfile{SpaceType: coretypes.SpaceTypeCompany}))
+	request.ExtensionID = "nourl"
+	request.CountryID = "FR"
+	_, err = RegisterSpace(ctx, request)
+	require.ErrorIs(t, err, facade.ErrBadRequest)
+	db, err := facade.GetSneatDB(ctx)
+	require.NoError(t, err)
+	space := dbo4spaceus.NewSpaceEntry(first.SpaceID)
+	require.NoError(t, db.Get(ctx, space.Record))
+	require.NotContains(t, space.Data.Modules, "nourl")
+	require.Equal(t, "IE", space.Data.CountryID)
+	require.Equal(t, slugs.Namespace{ExtensionID: gametableExtID, Kind: gametableNamespace}, space.Data.PublicSlug.Scope)
+}
+
+func TestRegisterSpaceRetainedSlugWithoutScopeFailsClosed(t *testing.T) {
+	ctx := setupRegisterSpace(t)
+	request := venueRegistration()
+	first, err := RegisterSpace(ctx, request)
+	require.NoError(t, err)
+	db, err := facade.GetSneatDB(ctx)
+	require.NoError(t, err)
+	space := dbo4spaceus.NewSpaceEntry(first.SpaceID)
+	require.NoError(t, db.Get(ctx, space.Record))
+	space.Data.PublicSlug.Scope = slugs.Namespace{}
+	require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, space.Record) }))
+	request.CountryID = "FR"
+	_, err = RegisterSpace(ctx, request)
+	require.ErrorIs(t, err, facade.ErrBadRequest)
+	reloaded := dbo4spaceus.NewSpaceEntry(first.SpaceID)
+	require.NoError(t, db.Get(ctx, reloaded.Record))
+	require.Equal(t, "IE", reloaded.Data.CountryID)
+	require.Equal(t, space.Data.Modules, reloaded.Data.Modules)
+	require.Equal(t, slugs.Namespace{}, reloaded.Data.PublicSlug.Scope)
+	require.Equal(t, space.Data.PublicSlug.Slug, reloaded.Data.PublicSlug.Slug)
 }

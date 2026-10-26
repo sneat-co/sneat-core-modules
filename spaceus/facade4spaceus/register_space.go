@@ -144,12 +144,19 @@ func claimRegisteredSlug(
 	space := params.Space
 
 	if space.Data.PublicSlug != nil {
+		if err := validateStoredPublicSlug(space.Data); err != nil {
+			return err
+		}
+		expected := slugs.Namespace{ExtensionID: request.ExtensionID, Kind: profile.SlugKind}
+		if space.Data.PublicSlug.Scope != expected {
+			return fmt.Errorf("%w: existing public slug belongs to a different extension namespace", facade.ErrBadRequest)
+		}
 		response.PublicSlug = string(space.Data.PublicSlug.Slug)
 		return nil
 	}
 	// A product with no public URL scheme has nothing to claim, and a caller
 	// that supplied no slug is not asking for one. Neither is an error.
-	if profile.SlugNamespace == "" || request.Slug == "" {
+	if profile.SlugKind == "" || request.Slug == "" {
 		return nil
 	}
 
@@ -158,7 +165,7 @@ func claimRegisteredSlug(
 		claimedBy = user.GetUserID()
 	}
 	claimed, err := slugs.Claim(
-		ctx, tx, slugs.Namespace(profile.SlugNamespace), request.Slug,
+		ctx, tx, slugs.Namespace{ExtensionID: request.ExtensionID, Kind: profile.SlugKind}, request.Slug,
 		string(response.SpaceID), dbo4spaceus.PublicSlugTargetKind,
 		slugs.WithClaimedBy(claimedBy),
 	)
@@ -169,7 +176,7 @@ func claimRegisteredSlug(
 		return err
 	}
 
-	info := &dbo4spaceus.PublicSlugInfo{Namespace: slugs.Namespace(profile.SlugNamespace), Slug: claimed}
+	info := &dbo4spaceus.PublicSlugInfo{Scope: slugs.Namespace{ExtensionID: request.ExtensionID, Kind: profile.SlugKind}, Slug: claimed}
 	space.Data.PublicSlug = info
 	params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("publicSlug", info))
 	space.Record.MarkAsChanged()

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/sneat-go-core/firestorepolicy"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
@@ -98,5 +99,25 @@ func TestSaveAndIsProcessedCharge(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestChargePlacementUnderApprovedBotsNamespace(t *testing.T) {
+	raw := sneatcoretesting.NewMemoryDB()
+	db, err := firestorepolicy.ProtectRootCollections(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := newMessengerChargeKey("telegram", "SneatBot", "provider")
+	if got := key.String(); got != "ext/bots/platforms/telegram/bots/SneatBot/charges/provider" {
+		t.Fatal(got)
+	}
+	if err := db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return SaveCharge(ctx, tx, "telegram", "SneatBot", &ChargeDbo{Currency: "EUR", TotalAmount: 100, ProviderChargeID: "provider", UserID: "user"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := IsProcessedCharge(t.Context(), db, "telegram", "SneatBot", "provider"); err != nil || !exists {
+		t.Fatalf("charge absent: %v %v", exists, err)
 	}
 }

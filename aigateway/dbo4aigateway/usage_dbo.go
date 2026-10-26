@@ -11,7 +11,7 @@ import (
 
 // UsageDbo is one recorded AI completion: token usage and computed cost,
 // attributed to a product and, where known, a user and space. Records are
-// append-only — one row per call in the top-level aiUsage collection. Per
+// append-only — one row per call in the ext/aigateway/usage collection. Per
 // product / per user / per day rollups are derived by query over these rows.
 type UsageDbo struct {
 	Provider              aigateway.ProviderID           `json:"provider,omitempty" firestore:"provider,omitempty"`

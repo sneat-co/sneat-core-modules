@@ -11,9 +11,9 @@ import (
 	"github.com/strongo/validation"
 )
 
-// Collection is the top-level Firestore collection of daily allowance
+// Collection is the extension-owned Firestore collection of daily allowance
 // counters. One document per (product, user, day).
-const Collection = "aiCloudAllowance"
+const Collection = "allowances"
 
 // AllowanceDbo is one user's token usage counter for one product on one UTC
 // calendar day. The document ID is DocID(product, userID, day) so a

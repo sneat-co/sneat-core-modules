@@ -11,7 +11,7 @@ import (
 func TestClaimPublicSlugRequestValidate(t *testing.T) {
 	require.NoError(t, (ClaimPublicSlugRequest{
 		SpaceRequest: SpaceRequest{SpaceID: coretypes.SpaceID("space1")},
-		Namespace:    slugs.Namespace("communitycentrum:space"),
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		Slug:         "st-marys-village-hall",
 	}).Validate())
 	require.Error(t, (ClaimPublicSlugRequest{
@@ -20,10 +20,10 @@ func TestClaimPublicSlugRequestValidate(t *testing.T) {
 	}).Validate(), "namespace is required")
 	require.Error(t, (ClaimPublicSlugRequest{
 		SpaceRequest: SpaceRequest{SpaceID: coretypes.SpaceID("space1")},
-		Namespace:    slugs.Namespace("communitycentrum:space"),
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 	}).Validate(), "slug is required")
 	require.Error(t, (ClaimPublicSlugRequest{
-		Namespace: slugs.Namespace("communitycentrum:space"),
+		Namespace: slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 		Slug:      "st-marys-village-hall",
 	}).Validate(), "spaceID is required")
 }

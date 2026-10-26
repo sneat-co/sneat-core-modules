@@ -28,10 +28,8 @@ var ErrPublicSlugAlreadyClaimed = errors.New("space already has a public slug")
 // dbo4spaceus.PublicSlugInfo) so rendering the space's canonical public URL
 // never needs a query.
 //
-// The namespace is entirely caller-supplied (dto4spaceus.ClaimPublicSlugRequest):
-// spaceus does not hardcode any one extension's namespace such as
-// NoticeBoard's "communitycentrum:space" — any extension that owns a public
-// URL scheme for spaces passes its own.
+// The server validates the explicit global namespace against the extension's
+// registered profile and the target space's module membership.
 //
 // This is a different contract from getUniqueSpaceID (used by CreateSpace to
 // derive the space's ID): that function generates an ID and resolves
@@ -52,9 +50,15 @@ func ClaimPublicSlug(
 				return fmt.Errorf("failed to load space: %w", err)
 			}
 			space = params.Space
+			if err := validatePublicSlugOwner(request.Namespace, space.Data); err != nil {
+				return err
+			}
 			if space.Data.PublicSlug != nil {
+				if err := validateStoredPublicSlug(space.Data); err != nil {
+					return err
+				}
 				return fmt.Errorf("%w: %q in namespace %q; use RenamePublicSlug to change it",
-					ErrPublicSlugAlreadyClaimed, space.Data.PublicSlug.Slug, space.Data.PublicSlug.Namespace)
+					ErrPublicSlugAlreadyClaimed, space.Data.PublicSlug.Slug, space.Data.PublicSlug.Scope)
 			}
 
 			var claimedBy string
@@ -72,7 +76,7 @@ func ClaimPublicSlug(
 				return claimErr
 			}
 
-			info := &dbo4spaceus.PublicSlugInfo{Namespace: request.Namespace, Slug: claimed}
+			info := &dbo4spaceus.PublicSlugInfo{Scope: request.Namespace, Slug: claimed}
 			space.Data.PublicSlug = info
 			if err = dal4spaceus.TxUpdateSpace(ctx, tx, params.Started, space, []update.Update{
 				update.ByFieldName("publicSlug", info),

@@ -9,10 +9,9 @@ import (
 
 // ClaimPublicSlugRequest claims a public slug for a space.
 //
-// Namespace is entirely caller-supplied (e.g. NoticeBoard would pass
-// "communitycentrum:space") — spaceus never hardcodes one extension's
-// namespace into the request. Slug keeps its hyphens: it is normalised by
-// slugs.Claim, not by getUniqueSpaceID's hyphen-stripping rules.
+// Namespace explicitly names the extension and public claim kind. The server
+// checks its registered profile and the space's extension membership. SpaceID
+// inside Namespace is rejected: public-space names use a global owner scope.
 type ClaimPublicSlugRequest struct {
 	SpaceRequest
 	Namespace slugs.Namespace `json:"namespace"`
@@ -26,6 +25,9 @@ func (v ClaimPublicSlugRequest) Validate() error {
 	}
 	if err := slugs.ValidateNamespace(v.Namespace); err != nil {
 		return validation.NewErrBadRequestFieldValue("namespace", err.Error())
+	}
+	if v.Namespace.SpaceID != "" {
+		return validation.NewErrBadRequestFieldValue("namespace.spaceID", "public space namespaces must be global")
 	}
 	if strings.TrimSpace(v.Slug) == "" {
 		return validation.NewErrRequestIsMissingRequiredField("slug")

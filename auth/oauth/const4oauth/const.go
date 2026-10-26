@@ -6,8 +6,8 @@ package const4oauth
 const (
 	ExtensionID = "oauth"
 
-	DeviceAuthorizationsCollection = "oauthDeviceAuthorizations"
-	DeviceUserCodesCollection      = "oauthDeviceUserCodes"
+	DeviceAuthorizationsCollection = "deviceAuthorizations"
+	DeviceUserCodesCollection      = "deviceUserCodes"
 	AuthorizationCodesCollection   = "oauthAuthorizationCodes"
 
 	DeviceGrantType    = "urn:ietf:params:oauth:grant-type:device_code"

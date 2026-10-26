@@ -42,13 +42,19 @@ func RenamePublicSlug(
 				return fmt.Errorf("failed to load space: %w", err)
 			}
 			space = params.Space
+			if err := validatePublicSlugOwner(request.Namespace, space.Data); err != nil {
+				return err
+			}
 			current := space.Data.PublicSlug
 			if current == nil {
 				return fmt.Errorf("%w: use ClaimPublicSlug", ErrNoPublicSlugToRename)
 			}
-			if current.Namespace != request.Namespace {
+			if err := validateStoredPublicSlug(space.Data); err != nil {
+				return err
+			}
+			if current.Scope != request.Namespace {
 				return fmt.Errorf("%w: space's public slug is claimed in namespace %q, not %q",
-					facade.ErrBadRequest, current.Namespace, request.Namespace)
+					facade.ErrBadRequest, current.Scope, request.Namespace)
 			}
 
 			var claimedBy string
@@ -66,7 +72,7 @@ func RenamePublicSlug(
 				return renameErr
 			}
 
-			info := &dbo4spaceus.PublicSlugInfo{Namespace: request.Namespace, Slug: claimed}
+			info := &dbo4spaceus.PublicSlugInfo{Scope: request.Namespace, Slug: claimed}
 			space.Data.PublicSlug = info
 			if err = dal4spaceus.TxUpdateSpace(ctx, tx, params.Started, space, []update.Update{
 				update.ByFieldName("publicSlug", info),

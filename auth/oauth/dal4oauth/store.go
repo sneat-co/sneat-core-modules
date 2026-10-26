@@ -247,17 +247,20 @@ func newRecord(key *record.Key, data any) record.Record {
 	return rec
 }
 
+// authRootKey owns global authentication coordination, never a tenant grant.
+func authRootKey() *record.Key { return record.NewKeyWithID("ext", const4auth.ExtensionID) }
+
 func deviceKey(id string) *record.Key {
-	return record.NewKeyWithID(const4oauth.DeviceAuthorizationsCollection, id)
+	return record.NewKeyWithParentAndID(authRootKey(), const4oauth.DeviceAuthorizationsCollection, id)
 }
 
 func userCodeKey(id string) *record.Key {
-	return record.NewKeyWithID(const4oauth.DeviceUserCodesCollection, id)
+	return record.NewKeyWithParentAndID(authRootKey(), const4oauth.DeviceUserCodesCollection, id)
 }
 
 func authorizationCodeKey(id string) *record.Key {
 	// Authorization codes are global auth coordination, never tenant records.
-	return record.NewKeyWithParentAndID(record.NewKeyWithID("ext", const4auth.ExtensionID), const4oauth.AuthorizationCodesCollection, id)
+	return record.NewKeyWithParentAndID(authRootKey(), const4oauth.AuthorizationCodesCollection, id)
 }
 
 func timePointer(value time.Time) *time.Time { return &value }

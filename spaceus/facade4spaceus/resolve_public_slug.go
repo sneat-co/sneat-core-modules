@@ -7,6 +7,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/slugs"
 )
 
@@ -41,13 +42,15 @@ type ResolvedPublicSlug struct {
 // claimed and later released reports Tombstoned true, with SuccessorSlug set
 // when the release was a rename — route that to a 301.
 func ResolvePublicSlug(ctx context.Context, getter dal.ReadSession, namespace slugs.Namespace, slug string) (resolved ResolvedPublicSlug, err error) {
+	if err := validatePublicSlugNamespace(namespace); err != nil {
+		return resolved, err
+	}
 	claim, err := slugs.Resolve(ctx, getter, namespace, slug)
 	if err != nil {
 		return resolved, err
 	}
 	if claim.TargetKind != dbo4spaceus.PublicSlugTargetKind {
-		// Namespaces are opaque to slugs, so this is only reachable if a
-		// caller reused a spaceus namespace for a non-space claim.
+		// Public namespace ownership does not make a non-space target valid.
 		return resolved, fmt.Errorf("public slug %q in namespace %q names a %q, not a space",
 			slug, namespace, claim.TargetKind)
 	}
@@ -59,6 +62,15 @@ func ResolvePublicSlug(ctx context.Context, getter dal.ReadSession, namespace sl
 	if resolved.Space, err = GetSpaceByID(ctx, getter, coretypes.SpaceID(claim.TargetID)); err != nil {
 		return resolved, fmt.Errorf("public slug %q in namespace %q resolved to space %q but it could not be loaded: %w",
 			slug, namespace, claim.TargetID, err)
+	}
+	if err := validateStoredPublicSlug(resolved.Space.Data); err != nil {
+		return resolved, err
+	}
+	if resolved.Space.Data.PublicSlug.Scope != namespace {
+		return resolved, fmt.Errorf("%w: public slug scope mismatch", facade.ErrBadRequest)
+	}
+	if err := validatePublicSlugOwner(namespace, resolved.Space.Data); err != nil {
+		return resolved, err
 	}
 	return resolved, nil
 }
