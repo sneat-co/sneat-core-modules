@@ -26,7 +26,7 @@ model; an exhausted allowance is HTTP 429 with
 `response.completed`, and the resulting `ai.Allowance` is attached to that
 event's `Usage.Allowance` so a client sees its remaining quota in-band. See
 `facade4aicloud.Store` for the Firestore-backed implementation (one
-document per product/user/day, `aiCloudAllowance` collection).
+document per product/user/day, `ext/aicloud/allowances` collection).
 
 ## Question meter (opt-in per product)
 

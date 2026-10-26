@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/aigateway/dbo4aigateway"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"go.uber.org/mock/gomock"
@@ -57,7 +58,15 @@ func TestRecordUsage_insertsRecord(t *testing.T) {
 	db.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).
 		DoAndReturn(func(ctx context.Context, worker dal.RWTxWorker, _ ...dal.TransactionOption) error {
 			tx := mock_dal.NewMockReadwriteTransaction(ctrl)
-			tx.EXPECT().Insert(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+			tx.EXPECT().Insert(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec record.Record, _ ...dal.InsertOption) error {
+				if got := rec.Key().Collection(); got != "usage" {
+					t.Fatalf("collection=%s", got)
+				}
+				if got := rec.Key().Parent().String(); got != "ext/aigateway" {
+					t.Fatalf("parent=%s", got)
+				}
+				return nil
+			})
 			return worker(ctx, tx)
 		})
 

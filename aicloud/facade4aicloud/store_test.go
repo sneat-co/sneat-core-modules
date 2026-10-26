@@ -355,3 +355,10 @@ func TestStore_ReserveAndSettle_validateTheRecord(t *testing.T) {
 		t.Error("Settle must refuse a record with no product")
 	}
 }
+
+func TestAllowanceRecordPlacement(t *testing.T) {
+	rec := newAllowanceRecord("product", "user", "2026-10-26")
+	if got := rec.Record.Key().String(); got != "ext/aicloud/allowances/product_user_2026-10-26" {
+		t.Fatalf("allowance key = %s", got)
+	}
+}
