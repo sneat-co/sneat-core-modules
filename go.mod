@@ -29,7 +29,7 @@ require (
 	github.com/sneat-co/sneat-go-core v0.72.0
 	github.com/sneat-co/sneat-translations v0.10.15
 	github.com/stretchr/testify v1.12.1
-	github.com/strongo/aichat v0.15.1
+	github.com/strongo/aichat v0.15.3
 	github.com/strongo/delaying v0.2.10
 	github.com/strongo/i18n v0.8.25
 	github.com/strongo/logus v0.4.8
@@ -40,7 +40,7 @@ require (
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/oauth2 v0.37.0
-	google.golang.org/api v0.308.0
+	google.golang.org/api v0.309.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 )
