@@ -65,11 +65,11 @@ func RegisterSpace(
 		return response, fmt.Errorf("%w: %s", ErrExtensionRegistersNoSpaces, request.ExtensionID)
 	}
 
-	created, err := CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{
+	created, err := createSpaceWithCreatorRoles(ctx, dto4spaceus.CreateSpaceRequest{
 		Type:      profile.SpaceType,
 		Title:     request.Title,
 		RequestID: request.RequestID,
-	})
+	}, profile.CreatorRoles)
 	if err != nil {
 		return response, fmt.Errorf("failed to create space for extension %s: %w", request.ExtensionID, err)
 	}

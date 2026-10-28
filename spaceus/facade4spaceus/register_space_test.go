@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -83,6 +84,71 @@ func venueRegistration() dto4spaceus.RegisterSpaceRequest {
 		CountryID:   "IE",
 		Slug:        "the-gathering",
 	}
+}
+
+type registrationRoleContributor struct {
+	roles []string
+}
+
+func (v *registrationRoleContributor) BuildSpaceCreationRecords(
+	_ coretypes.SpaceID, _ string, brief briefs4contactus.ContactBrief, _ time.Time, _ string,
+) ([]record.Record, error) {
+	v.roles = append([]string(nil), brief.Roles...)
+	return nil, nil
+}
+
+func TestRegisterSpaceCreatorRolesAndRevocation(t *testing.T) {
+	ctx := setupRegisterSpace(t)
+	extension.ResetSpaceProfilesForTest()
+	extension.NewExtension(gametableExtID, extension.RegisterSpaceProfile(extension.SpaceRegistrationProfile{
+		SpaceType:    coretypes.SpaceTypeCompany,
+		CreatorRoles: []string{"admin", "admin", "member"},
+	}))
+	contributor := new(registrationRoleContributor)
+	RegisterContactusSpaceContributor(contributor)
+	request := venueRegistration()
+	request.Slug = ""
+	registered, err := RegisterSpace(ctx, request)
+	require.NoError(t, err)
+	db, err := facade.GetSneatDB(ctx)
+	require.NoError(t, err)
+	user := dbo4userus.NewUserEntry(registerTestUserID)
+	require.NoError(t, db.Get(ctx, user.Record))
+	require.ElementsMatch(t, []string{"member", "creator", "owner", "contributor", "admin"}, user.Data.Spaces[string(registered.SpaceID)].Roles)
+	require.ElementsMatch(t, user.Data.Spaces[string(registered.SpaceID)].Roles, contributor.roles)
+	authority := NewCurrentSpaceAccessAuthority()
+	require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return authority.AuthorizeCurrentRolesInSession(ctx, tx, registered.SpaceID, string(gametableExtID), registerTestUserID, []string{"admin"})
+	}))
+
+	// A retry must never restore a role revoked after the initial creation.
+	roles := []string{"member", "creator", "owner", "contributor"}
+	require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, user.Key, []update.Update{update.ByFieldPath([]string{"spaces", string(registered.SpaceID), "roles"}, roles)})
+	}))
+	replayed, err := RegisterSpace(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, registered.SpaceID, replayed.SpaceID)
+	require.ErrorIs(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return authority.AuthorizeCurrentRolesInSession(ctx, tx, registered.SpaceID, string(gametableExtID), registerTestUserID, []string{"admin"})
+	}), facade.ErrUnauthorized)
+}
+
+func TestRegisterSpaceRejectsInvalidCreatorRoleBeforeCreation(t *testing.T) {
+	ctx := setupRegisterSpace(t)
+	extension.ResetSpaceProfilesForTest()
+	extension.NewExtension(gametableExtID, extension.RegisterSpaceProfile(extension.SpaceRegistrationProfile{
+		SpaceType:    coretypes.SpaceTypeCompany,
+		CreatorRoles: []string{"made-up-admin"},
+	}))
+	_, err := RegisterSpace(ctx, venueRegistration())
+	require.ErrorContains(t, err, "invalid registration creator role")
+	db, err := facade.GetSneatDB(ctx)
+	require.NoError(t, err)
+	user := dbo4userus.NewUserEntry(registerTestUserID)
+	require.NoError(t, db.Get(ctx, user.Record))
+	require.Empty(t, user.Data.SpaceIDs)
+	require.Empty(t, user.Data.Spaces)
 }
 
 func TestRegisterSpace(t *testing.T) {

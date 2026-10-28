@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,12 +42,26 @@ var generateMemberContactID = person.GenerateIDFromNameOrRandom
 func CreateSpace(
 	ctx facade.ContextWithUser,
 	request dto4spaceus.CreateSpaceRequest,
+) (CreateSpaceParams, error) {
+	return createSpaceWithCreatorRoles(ctx, request, nil)
+}
+
+// Extra roles come only from the server's extension profile, never a request.
+func createSpaceWithCreatorRoles(
+	ctx facade.ContextWithUser,
+	request dto4spaceus.CreateSpaceRequest,
+	creatorRoles []string,
 ) (
 	createSpaceParams CreateSpaceParams,
 	err error,
 ) {
 	if err = request.Validate(); err != nil {
 		return
+	}
+	for _, role := range creatorRoles {
+		if !isStandardSpaceRole(role) {
+			return createSpaceParams, fmt.Errorf("invalid registration creator role %q", role)
+		}
 	}
 	err = dal4userus.RunUserWorker(ctx, true,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) (err error) {
@@ -55,7 +70,7 @@ func CreateSpace(
 				Changes: new(dalrecord.Changes),
 			}
 			now := time.Now()
-			if err = CreateSpaceTxWorker(ctx, tx, now, request, &createSpaceParams); err != nil {
+			if err = createSpaceTxWithCreatorRoles(ctx, tx, now, request, &createSpaceParams, creatorRoles); err != nil {
 				return
 			}
 			if err = dal.ApplyChanges(ctx, tx, createSpaceParams.Changes); err != nil {
@@ -73,6 +88,17 @@ func CreateSpaceTxWorker(
 	createdAt time.Time,
 	request dto4spaceus.CreateSpaceRequest,
 	params *CreateSpaceParams,
+) error {
+	return createSpaceTxWithCreatorRoles(ctx, tx, createdAt, request, params, nil)
+}
+
+func createSpaceTxWithCreatorRoles(
+	ctx context.Context,
+	tx dal.ReadwriteTransaction,
+	createdAt time.Time,
+	request dto4spaceus.CreateSpaceRequest,
+	params *CreateSpaceParams,
+	creatorRoles []string,
 ) (
 	err error,
 ) {
@@ -185,6 +211,11 @@ func CreateSpaceTxWorker(
 	}
 	if request.Type == coretypes.SpaceTypeFamily {
 		roles = append(roles, const4contactus.SpaceMemberRoleAdult)
+	}
+	for _, role := range creatorRoles {
+		if !slices.Contains(roles, role) {
+			roles = append(roles, role)
+		}
 	}
 	spaceContactBrief.Roles = roles
 
