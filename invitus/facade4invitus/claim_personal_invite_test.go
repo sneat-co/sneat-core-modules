@@ -338,6 +338,59 @@ func TestValidatePersonalInviteClaimProof(t *testing.T) {
 	)
 }
 
+func TestPersonalInviteMirrorsValidatedMemberRoles(t *testing.T) {
+	for _, grant := range []string{"member", "admin"} {
+		t.Run(grant, func(t *testing.T) {
+			ctx := context.Background()
+			spaceID := coretypes.SpaceID("workforce1")
+			brief := &briefs4contactus.ContactBrief{
+				Type:       briefs4contactus.ContactTypePerson,
+				Names:      &person.NameFields{FirstName: "Mentor"},
+				Gender:     dbmodels.GenderUnknown,
+				AgeGroup:   dbmodels.AgeGroupAdult,
+				RolesField: with.RolesField{Roles: []string{"member"}},
+			}
+			session := &fakeSpaceContactsSession{space: dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
+				SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeCompany, Title: "TEST Workforce", Status: dbmodels.StatusActive},
+			})}
+			session.seedContact("mentorcontact", brief)
+			member := newFakeMemberContact("mentorcontact")
+			member.contactBase.ContactBrief = *brief
+			finalMember, err := updateContactusSpaceRecord(ctx, "MentorUID", member.ID(), grant, session, member)
+			require.NoError(t, err)
+			require.Equal(t, brief.Roles, finalMember.Roles, "member record must receive the newly granted role too")
+			memberTx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
+			memberTx.EXPECT().Update(gomock.Any(), member.Key(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ *dalrecord.Key, updates []update.Update, _ ...dal.Precondition) error {
+					require.Contains(t, updates, update.ByFieldName("roles", brief.Roles), "persist the validated roles on the member document")
+					return nil
+				})
+			require.NoError(t, updateMemberRecord(ctx, memberTx, "MentorUID", member, member.contactBase, finalMember))
+			user := dbo4userus.NewUserEntry("MentorUID")
+			user.Data.ContactBase = *member.contactBase
+			user.Data.Status = dbmodels.StatusActive
+			user.Data.CountryID = with.UnknownCountryID
+			user.Data.Created = dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}}
+			user.Record.SetError(nil)
+			tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
+			tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+			request := ClaimPersonalInviteRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID}}
+			invite := NewInviteEntryWithDbo("invite1", &dbo4invitus.InviteDbo{Roles: []string{"contributor"}})
+			require.NoError(t, createOrUpdateUserRecord(ctx, tx, time.Now(), user, request, member, session, finalMember, invite, grant))
+			userBrief := user.Data.GetUserSpaceInfoByID(spaceID)
+			require.NotNil(t, userBrief)
+			require.Equal(t, brief.Roles, userBrief.Roles, "invite resource roles are not Space membership roles")
+			require.True(t, userBrief.HasRole(grant))
+			finalMember.Roles[0] = "owner"
+			require.NotContains(t, userBrief.Roles, "owner", "returned contact state must not alias Core roles")
+			userBrief.Roles = []string{"member"}
+			require.NoError(t, createOrUpdateUserRecord(ctx, tx, time.Now(), user, request, member, session, finalMember, invite, grant))
+			require.Equal(t, []string{"member"}, userBrief.Roles, "retry must not restore revoked roles")
+		})
+	}
+}
+
 func Test_createOrUpdateUserRecord(t *testing.T) {
 	ctx := context.Background()
 	type args struct {
@@ -504,7 +557,7 @@ func TestCreateOrUpdateUserRecordPersistsRequiredContactID(t *testing.T) {
 		request,
 		member,
 		session,
-		&briefs4contactus.ContactBase{},
+		&briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{RolesField: with.RolesField{Roles: []string{"member"}}}},
 		invite,
 		const4contactus.SpaceMemberRoleMember,
 	)
@@ -1160,7 +1213,7 @@ func TestCustomerClaimClosesTheSecondReadGate(t *testing.T) {
 		require.NoError(t, createOrUpdateUserRecord(
 			context.Background(), tx, time.Now(), user, request,
 			newFakeMemberContact(contactID), &fakeSpaceContactsSession{space: space},
-			&briefs4contactus.ContactBase{}, invite, grantedRole))
+			&briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{RolesField: with.RolesField{Roles: []string{grantedRole}}}}, invite, grantedRole))
 		return user
 	}
 

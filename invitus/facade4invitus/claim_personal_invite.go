@@ -276,6 +276,8 @@ func updateMemberRecord(
 	spaceMember *briefs4contactus.ContactBase,
 ) (err error) {
 	updates := []update.Update{update.ByFieldName("userID", uid)}
+	member.ContactBase().Roles = slices.Clone(spaceMember.Roles)
+	updates = append(updates, update.ByFieldName("roles", member.ContactBase().Roles))
 	updates = updatePersonDetails(member.ContactBase(), requestMember, spaceMember, updates)
 	if err = tx.Update(ctx, member.Key(), updates); err != nil {
 		return err
@@ -474,6 +476,8 @@ func updateContactusSpaceRecord(
 				session.AppendSpaceModuleUpdates(
 					update.ByFieldPath([]string{"contacts", contactID, "roles"}, m.Roles))
 			}
+			// The returned value was copied before AddRole could grow the slice.
+			spaceMember.Roles = slices.Clone(m.Roles)
 			break
 		}
 	}
@@ -551,7 +555,7 @@ func createOrUpdateUserRecord(
 		userSpaceInfo := dbo4userus.UserSpaceBrief{
 			SpaceBrief:    session.Space().Data.SpaceBrief,
 			UserContactID: member.ID(),
-			Roles:         invite.Data.Roles, // TODO: Validate roles?
+			Roles:         slices.Clone(spaceMember.Roles),
 		}
 		if err = userSpaceInfo.Validate(); err != nil {
 			return fmt.Errorf("invalid user space info: %w", err)
