@@ -26,7 +26,7 @@ require (
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.12
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
-	github.com/sneat-co/sneat-go-core v0.72.0
+	github.com/sneat-co/sneat-go-core v0.72.2
 	github.com/sneat-co/sneat-translations v0.10.15
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.3
@@ -82,7 +82,7 @@ require (
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.8.1 // indirect
-	github.com/strongo/analytics v0.2.10 // indirect
+	github.com/strongo/analytics v0.2.12 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
 	github.com/tuigoff/tuigoff v0.8.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
