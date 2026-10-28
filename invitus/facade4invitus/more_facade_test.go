@@ -1064,9 +1064,10 @@ func TestClaimPersonalInvite_UnitBranches(t *testing.T) {
 	sessionForNewUser := &fakeSpaceContactsSession{space: spaceForNewUser}
 	spaceMemberBaseNew := &briefs4contactus.ContactBase{
 		ContactBrief: briefs4contactus.ContactBrief{
-			Type:   briefs4contactus.ContactTypePerson,
-			Names:  &person.NameFields{FirstName: "Test"},
-			Gender: "unknown",
+			RolesField: with.RolesField{Roles: []string{"member"}},
+			Type:       briefs4contactus.ContactTypePerson,
+			Names:      &person.NameFields{FirstName: "Test"},
+			Gender:     "unknown",
 		},
 	}
 	mockTx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(errors.New("insert user err"))
@@ -1390,7 +1391,7 @@ func TestClaimPersonalInvite_AdditionalCoverage(t *testing.T) {
 	// 2. updatePersonDetails when member.Names.FirstName == "" and spaceMember.Names.FirstName != ""
 	pBase := &briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Names: &person.NameFields{}}}
 	mBase := &briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: ""}}}
-	sBase := &briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "SpaceFirst"}}}
+	sBase := &briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Names: &person.NameFields{FirstName: "SpaceFirst"}, RolesField: with.RolesField{Roles: []string{"member"}}}}
 	updates := updatePersonDetails(pBase, mBase, sBase, []update.Update{})
 	assert.Equal(t, "SpaceFirst", pBase.Names.FirstName)
 	assert.NotEmpty(t, updates)
