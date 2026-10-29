@@ -7,10 +7,10 @@ import (
 	"time"
 
 	dalrecord "github.com/dal-go/record"
-	"github.com/strongo/strongoapp/appuser"
-	"github.com/strongo/strongoapp/person"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/strongo/strongoapp/appuser"
+	"github.com/strongo/strongoapp/person"
 )
 
 func TestEmail_KeysAndValidation(t *testing.T) {

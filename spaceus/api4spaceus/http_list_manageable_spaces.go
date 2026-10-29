@@ -47,4 +47,3 @@ var listActiveOrdinarySpacesForRoles = func(ctx facade.ContextWithUser, extensio
 	return facade4spaceus.NewCurrentManagedSpaceDirectory().
 		ListActiveOrdinarySpacesForRoles(ctx, extensionID, roles)
 }
-

@@ -36,4 +36,3 @@ func httpPostCreateSpace(w http.ResponseWriter, r *http.Request) {
 }
 
 var createSpace = facade4spaceus.CreateSpace
-

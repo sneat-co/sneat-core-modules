@@ -22,4 +22,3 @@ func httpPostCreateChildSpace(w http.ResponseWriter, r *http.Request) {
 }
 
 var createChildSpace = facade4spaceus.CreateChildSpace
-

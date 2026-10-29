@@ -27,4 +27,3 @@ func httpPostRegisterSpace(w http.ResponseWriter, r *http.Request) {
 }
 
 var registerSpace = facade4spaceus.RegisterSpace
-

@@ -36,4 +36,3 @@ func httpPostGetSpaceJoinInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 var getSpaceJoinInfo = facade4invitus.GetSpaceJoinInfo
-
