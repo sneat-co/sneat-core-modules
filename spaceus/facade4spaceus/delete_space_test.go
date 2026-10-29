@@ -362,8 +362,9 @@ func TestDeleteSpace_Refusals(t *testing.T) {
 		}, want: ErrDeleteSpacePublicSlug},
 		{name: "host_extensions_undeclared", option: func(f *deleteFixture) { f.skipHostDeclaration = true }, want: ErrDeleteSpaceHostUndeclared},
 		{name: "host_module_without_cleanup", option: func(f *deleteFixture) {
-			// A loaded module whose data might sit under a phantom ext parent.
-			DeclareHostExtensions(extension.NewExtension("listus"))
+			// A module whose data might sit under a phantom ext parent, required
+			// by the host before it declares (single-shot) its extensions.
+			RequireSpaceDataCleanup("listus")
 		}, want: ErrDeleteSpaceNoCleanup},
 		{name: "ext_data_of_unregistered_module", option: func(f *deleteFixture) {
 			// Data under an ext ID that is neither in Space.Modules nor declared.
@@ -620,4 +621,8 @@ func TestSpaceDataRegistryPanics(t *testing.T) {
 	assert.Panics(t, func() { RegisterPendingSpaceInvitesReader(nil) })
 	assert.Panics(t, func() { RequireSpaceDataCleanup("") })
 	assert.Panics(t, func() { DeclareHostExtensions(nil) })
+	DeclareHostExtensions()
+	assert.PanicsWithValue(t, "DeclareHostExtensions: host extensions are already declared", func() {
+		DeclareHostExtensions()
+	}, "a second declaration must never widen or reopen deletion")
 }

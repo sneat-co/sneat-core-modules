@@ -158,9 +158,16 @@ never orphan or silently destroy data a module stored in the Space.
 
 ## Open Questions
 
-- The host (sneat-go) must call `facade4spaceus.DeclareHostExtensions` with
-  every extension it registers; until then every delete refuses with
+- The host (sneat-go) must call `facade4spaceus.DeclareHostExtensions` exactly
+  once, before serving, with every extension it registers; a second call
+  panics. Until then every delete refuses with
   `space_delete_host_extensions_undeclared`.
+- The declared set must cover every module that writes Space data anywhere in
+  the deployment, not only the modules this host loads: a module writing
+  `spaces/{id}/ext/{module}/...` from another service sharing the database is
+  added with `facade4spaceus.RequireSpaceDataCleanup` before declaring.
+  Otherwise its data under a phantom `ext/{module}` parent (one with no
+  document, which the ext scan cannot see) would be orphaned.
 - contactus (`sneat-co/contactus`) and every other non-core module the host
   loads must register a participant; until then a delete refuses with
   `space_delete_module_without_cleanup`.

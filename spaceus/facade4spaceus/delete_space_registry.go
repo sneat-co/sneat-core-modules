@@ -59,10 +59,13 @@ func RequireSpaceDataCleanup(moduleIDs ...coretypes.ExtID) {
 	}
 }
 
-// DeclareHostExtensions is called once by the host composition root with every
-// extension it registers (core and non-core alike). Each one then needs a
-// cleanup participant before any Space can be deleted. Calling it again adds
-// to the set.
+// DeclareHostExtensions is called exactly once by the host composition root,
+// before it serves requests, with every extension it registers (core and
+// non-core alike). Each one then needs a cleanup participant before any Space
+// can be deleted. The declaration opens deletion, so a second call panics: a
+// partial first declaration must never silently open it. Modules that write
+// Space data only from another service sharing the database are not loaded
+// here; the host adds them with RequireSpaceDataCleanup before declaring.
 func DeclareHostExtensions(configs ...extension.Config) {
 	ids := make([]coretypes.ExtID, 0, len(configs))
 	for _, config := range configs {
@@ -70,6 +73,12 @@ func DeclareHostExtensions(configs ...extension.Config) {
 			panic("DeclareHostExtensions: nil extension config")
 		}
 		ids = append(ids, config.ID())
+	}
+	spaceDataRegistry.Lock()
+	declared := spaceDataRegistry.hostDeclared
+	spaceDataRegistry.Unlock()
+	if declared {
+		panic("DeclareHostExtensions: host extensions are already declared")
 	}
 	RequireSpaceDataCleanup(ids...)
 	spaceDataRegistry.Lock()
