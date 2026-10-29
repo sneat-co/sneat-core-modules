@@ -12,6 +12,7 @@ Feature specifications for this project.
 |---------|--------|-------------|
 | [Core Space Capability Authority](core-space-capability/README.md) | Stable | Authenticated ordinary-space capability markers and bounded authority reservations for extension adapters. |
 | [Interaction and AI usage telemetry](interaction-ai-telemetry/README.md) | Implementing | Record authenticated interactions, detection paths, actions, and AI calls from ecosystem clients in BigQuery. |
+| [Space Delete and Invite Revoke](space-delete-and-invite-revoke/README.md) | Implementing | Owner-only revoke of a Space's pending invites, and fail-safe deletion of an emptied group Space with module cleanup participants. |
 
 ## Open Questions
 
