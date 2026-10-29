@@ -124,6 +124,12 @@ func (s *Service) CreateMassInvite(
 			if err := session.GetRecords(ctx, tx); err != nil {
 				return err
 			}
+			// A gated Space admits people only through its product's own flow.
+			// A mass invite would be claimable through the generic ClaimInvite
+			// by anyone holding it, so none is minted there.
+			if spaceInviteGate(session.Space()) != "" {
+				return ErrInviteGated
+			}
 			// Deterministic, least-authority-first: same authority cap as the
 			// personal-invite route, so it must resolve the caller the same way.
 			_, callerBrief := contactBriefByUserID(session, uid)

@@ -55,8 +55,8 @@ func createInviteToContactTx(
 	// caller inviting a player passes "customer" so the invitee is added as
 	// a customer, never a member (founder ruling, 2026-08-19).
 	memberRole string,
-	// gate product-gates the invite (see dbo4invitus.InviteDbo.Gate). Empty
-	// keeps it claimable by every claim path.
+	// gate is the Space's invite gate (dbo4spaceus.SpaceDbo.InviteGate),
+	// stamped on the invite. Empty keeps it claimable by every claim path.
 	gate string,
 ) (invite InviteEntry, err error) {
 	if space != nil {

@@ -637,10 +637,6 @@ func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
 		storedRole string
 		// requestedRole is what this request asks for.
 		requestedRole string
-		// storedGate / requestedGate are the product gate on file and the one
-		// this request asks for (see dbo4invitus.InviteDbo.Gate).
-		storedGate    string
-		requestedGate string
 		wantReuse     bool
 	}{
 		{
@@ -676,26 +672,6 @@ func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
 			inviterRoles:  []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember},
 			storedRole:    "",
 			requestedRole: "",
-			wantReuse:     true,
-		},
-		{
-			// A gated request handed the stored UNGATED invite would give the
-			// invitee a link Sneat's generic accept takes, bypassing the
-			// owning product's checks (founder 2026-10-29).
-			name:          "gated request must not be satisfied by a stored ungated invite",
-			inviterRoles:  []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember},
-			requestedGate: "datatug.project_join",
-		},
-		{
-			name:         "ungated request must not be satisfied by a stored gated invite",
-			inviterRoles: []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember},
-			storedGate:   "datatug.project_join",
-		},
-		{
-			name:          "a matching gate still reuses",
-			inviterRoles:  []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleMember},
-			storedGate:    "datatug.project_join",
-			requestedGate: "datatug.project_join",
 			wantReuse:     true,
 		},
 		{
@@ -737,7 +713,6 @@ func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
 					invite := rec.Data().(*dbo4invitus.InviteDbo)
 					invite.Status = dbo4invitus.InviteStatusPending
 					invite.MemberRole = tt.storedRole
-					invite.Gate = tt.storedGate
 					rec.SetError(nil)
 					return nil
 				})
@@ -780,7 +755,6 @@ func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
 					ContactID: inviteeContactID,
 				}},
 				MemberRole: tt.requestedRole,
-				Gate:       tt.requestedGate,
 			}
 
 			resp, err := service.CreateOrReuseInviteToContact(ctx, request, func() dbmodels.RemoteClientInfo {
@@ -809,8 +783,6 @@ func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
 				dbo4invitus.InviteStatusRevoked)
 			require.Equal(t, tt.requestedRole, resp.Invite.Data.MemberRole,
 				"the freshly minted invite must grant exactly what this request asked for")
-			require.Equal(t, tt.requestedGate, resp.Invite.Data.Gate,
-				"the freshly minted invite must carry exactly the gate this request asked for")
 		})
 	}
 }
