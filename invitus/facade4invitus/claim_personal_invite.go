@@ -60,12 +60,29 @@ type ClaimPersonalInviteResponse struct {
 }
 
 // ClaimPersonalInvite accepts personal invite and joins user to a space.
-// If needed, a user record should be created
+// If needed, a user record should be created.
+//
+// It refuses a product-gated invite (dbo4spaceus.SpaceDbo.InviteGate) with
+// ErrInviteGated; the owning product claims those through
+// ClaimPersonalInviteWithOptions with AllowGate.
 func ClaimPersonalInvite(
 	ctx facade.ContextWithUser, request ClaimPersonalInviteRequest,
 ) (
 	response ClaimPersonalInviteResponse, err error,
 ) {
+	return ClaimPersonalInviteWithOptions(ctx, request)
+}
+
+// ClaimPersonalInviteWithOptions is ClaimPersonalInvite with claim options.
+// Pass AllowGate(gate) to claim an invite gated by `gate` -- the gate stamped
+// on the invite, else its Space's InviteGate; without it a gated invite is
+// refused with ErrInviteGated before anything is written.
+func ClaimPersonalInviteWithOptions(
+	ctx facade.ContextWithUser, request ClaimPersonalInviteRequest, opts ...ClaimOption,
+) (
+	response ClaimPersonalInviteResponse, err error,
+) {
+	options := newClaimOptions(opts)
 	if err = request.Validate(); err != nil {
 		return
 	}
@@ -87,6 +104,13 @@ func ClaimPersonalInvite(
 				return err
 			}
 			if err = validatePersonalInviteClaimProof(response.Invite, request.SpaceID, request.Pin, uid); err != nil {
+				return err
+			}
+			// After the pin check, so the refusal reveals nothing to a caller
+			// without the invite's proof; before any write, for both accept
+			// and decline.
+			gate := effectiveInviteGate(response.Invite.Data.Gate, spaceInviteGate(response.Space))
+			if err = validateInviteGate(gate, options); err != nil {
 				return err
 			}
 

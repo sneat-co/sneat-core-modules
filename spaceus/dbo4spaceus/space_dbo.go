@@ -197,6 +197,19 @@ type SpaceDbo struct {
 	// facade4spaceus.ClaimPublicSlug; nil (the default) means it has not.
 	// Claiming one is optional and purely additive — see PublicSlugInfo.
 	PublicSlug *PublicSlugInfo `json:"publicSlug,omitempty" firestore:"publicSlug,omitempty"`
+
+	// InviteGate names the product flow that alone may admit people to this
+	// Space through an invite, for example "datatug.project_join". Empty (the
+	// default) means ungated.
+	//
+	// It is set server-side by the product that creates the Space, in the
+	// creating transaction (DataTug stamps its dedicated project Spaces). In
+	// a gated Space, invitus stamps the gate on every personal invite it
+	// mints, refuses mass invites, and its generic claim paths -- including
+	// the public accept_personal_invite route -- refuse the invite with 403
+	// invite_gated; only the owning product claims it, in-process, with
+	// facade4invitus.AllowGate. See spec/features/invite-product-gate.
+	InviteGate string `json:"inviteGate,omitempty" firestore:"inviteGate,omitempty"`
 }
 
 //func (v *SpaceDbo) SetNumberOf(name string, value int) (update update.Update) {
@@ -236,6 +249,9 @@ func (v *SpaceDbo) Validate() error {
 	}
 	if err := v.Timezone.Validate(); err != nil {
 		return fmt.Errorf("invalid 'timezone' field: %w", err)
+	}
+	if err := ValidateInviteGate(v.InviteGate); err != nil {
+		return validation.NewErrBadRecordFieldValue("inviteGate", err.Error())
 	}
 	{ // Validate "numberOf" field
 		//validateCounter := func(counterName, briefsFieldName string, briefsCount int) error {

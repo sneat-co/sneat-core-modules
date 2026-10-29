@@ -31,6 +31,8 @@ type massInviteAccess struct {
 	spaceID     coretypes.SpaceID
 	callerUID   string
 	callerRoles []const4contactus.SpaceMemberRole
+	// spaceInviteGate is the Space's dbo4spaceus.SpaceDbo.InviteGate.
+	spaceInviteGate string
 	// ran records that the worker actually executed (i.e. the request got past
 	// request validation and reached the space transaction).
 	ran bool
@@ -51,6 +53,7 @@ func (a *massInviteAccess) RunSpaceContactsTx(
 	}
 	space := dbo4spaceus.NewSpaceEntryWithDbo(request.SpaceID, &dbo4spaceus.SpaceDbo{
 		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeGroup, Title: "A venue"},
+		InviteGate: a.spaceInviteGate,
 	})
 	session := &fakeSpaceContactsSession{space: space}
 	if a.callerUID != "" {

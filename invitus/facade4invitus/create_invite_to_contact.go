@@ -365,6 +365,9 @@ func createPersonalInvite(
 		request.Message,
 		toContactID.Avatar,
 		request.MemberRole,
+		// Every personal invite into a gated Space carries the Space's gate,
+		// whichever route minted it -- including the public create routes.
+		spaceInviteGate(session.Space()),
 	)
 	if err != nil {
 		err = fmt.Errorf("failed to create an invite record for a member: %w", err)

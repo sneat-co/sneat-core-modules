@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	core "github.com/sneat-co/sneat-go-core"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -66,6 +67,15 @@ type InviteDbo struct {
 	// member (founder ruling, 2026-08-19: on a venue Space, member means
 	// employee and can manage venue content).
 	MemberRole string `json:"memberRole,omitempty" firestore:"memberRole,omitempty"`
+
+	// Gate is the invite gate of the Space (dbo4spaceus.SpaceDbo.InviteGate)
+	// stamped when the invite was minted. Empty means ungated. A claim treats
+	// the invite as gated by Gate, or by its Space's current InviteGate when
+	// Gate is empty, and refuses it unless the caller passed the matching
+	// facade4invitus.AllowGate. The copy lets claim paths that never load the
+	// Space (facade4invitus.ClaimInvite) refuse a gated invite with no extra
+	// read.
+	Gate string `json:"gate,omitempty" firestore:"gate,omitempty"`
 
 	// Mass invite fields
 	Limit         int `json:"limit,omitempty" firestore:"limit,omitempty"`
@@ -153,6 +163,9 @@ func (v InviteDbo) Validate() error {
 	// rejected for being present-but-blank.
 	if v.MemberRole != "" && strings.TrimSpace(v.MemberRole) == "" {
 		return validation.NewErrBadRecordFieldValue("memberRole", "should not be blank")
+	}
+	if err := dbo4spaceus.ValidateInviteGate(v.Gate); err != nil {
+		return validation.NewErrBadRecordFieldValue("gate", err.Error())
 	}
 	if v.Type == InviteTypePersonal && v.ToSpaceContactID == "" {
 		return validation.NewErrRecordIsMissingRequiredField("toSpaceContactID")

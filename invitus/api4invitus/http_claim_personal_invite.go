@@ -1,11 +1,13 @@
 package api4invitus
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
+	"github.com/strongo/logus"
 )
 
 var claimPersonalInvite = facade4invitus.ClaimPersonalInvite
@@ -24,7 +26,18 @@ func httpPostClaimPersonalInvite(w http.ResponseWriter, r *http.Request) {
 
 	request.RemoteClient = apicore.GetRemoteClientInfo(r)
 
+	// Public route: it never passes facade4invitus.AllowGate, so a
+	// product-gated invite is refused here (403) and stays claimable only
+	// in-process by the product that owns its gate.
 	_, err = claimPersonalInvite(ctx, request)
+
+	if errors.Is(err, facade4invitus.ErrInviteGated) {
+		// Answer with the bare sentinel so the response message starts with
+		// the stable code "invite_gated" however the transaction wrapped it;
+		// the full chain goes to the log first.
+		logus.Warningf(ctx, "httpPostClaimPersonalInvite: gated invite refused: %v", err)
+		err = facade4invitus.ErrInviteGated
+	}
 
 	apicore.IfNoErrorReturnOK(ctx, w, r, err)
 }

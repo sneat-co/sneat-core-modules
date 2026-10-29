@@ -59,6 +59,13 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 	if invite.Data.Pin != r.Pin {
 		return ErrInvitePinDoesNotMatch
 	}
+	// The generic claim never consumes a product-gated invite: no caller of it
+	// owns a gate, so it allows none. It does not load the Space, so it relies
+	// on the gate stamped on the invite when it was minted (mass invites are
+	// refused in a gated Space, so they never carry one).
+	if err = validateInviteGate(invite.Data.Gate, claimOptions{}); err != nil {
+		return err
+	}
 	if invite.Data.Type == dbo4invitus.InviteTypeMass {
 		if invite.Data.Status == dbo4invitus.InviteStatusSending {
 			invite.Data.Status = dbo4invitus.InviteStatusSent
