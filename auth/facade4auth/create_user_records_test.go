@@ -91,7 +91,7 @@ func Test_InitUserRecord(t *testing.T) {
 					})
 					tx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 					tx.EXPECT().Get(isContextWithUser, gomock.Any()).Return(record.ErrRecordNotFound).AnyTimes() // TODO: Assert gets
-					tx.EXPECT().Insert(isContextWithUser, gomock.Any()).Return(nil)                              // TODO: Assert inserts
+					tx.EXPECT().Insert(isContextWithUser, gomock.Any()).Return(nil).Times(3)                     // user record + registration marker + outbox event
 					tx.EXPECT().InsertMulti(isContextWithUser, gomock.Any()).Return(nil)                         // TODO: Assert inserts
 					return f(ctx, tx)
 				})
