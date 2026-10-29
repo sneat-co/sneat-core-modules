@@ -3,6 +3,8 @@ package facade4auth
 import (
 	"context"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,5 +147,95 @@ func TestDrainRegistrationOutboxRequiresDependencies(t *testing.T) {
 	}
 	if _, err := DrainRegistrationOutbox(context.Background(), protectedRegistrationDB(t), nil, 0); err == nil {
 		t.Fatal("nil notifier accepted")
+	}
+}
+
+// Firestore reads only firestore tags; a missing one stores the Go field name
+// and the drain's createdAt query silently matches nothing.
+func TestRegistrationRecordsHaveFirestoreTags(t *testing.T) {
+	for _, v := range []any{UserAppRegistration{}, userAppRegistrationMarker{}} {
+		typ := reflect.TypeOf(v)
+		for i := 0; i < typ.NumField(); i++ {
+			f := typ.Field(i)
+			name, _, _ := strings.Cut(f.Tag.Get("firestore"), ",")
+			jsonName, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			if name == "" || name != jsonName {
+				t.Errorf("%s.%s: firestore tag %q, json tag %q", typ.Name(), f.Name, name, jsonName)
+			}
+		}
+	}
+}
+
+func TestDrainRegistrationOutboxSkipsEventClaimedByAnotherDrain(t *testing.T) {
+	db := protectedRegistrationDB(t)
+	seedRegistrations(t, db, "u1", "u2")
+	var got []string
+	sent, err := DrainRegistrationOutbox(context.Background(), db, func(ctx context.Context, ev UserAppRegistration) error {
+		got = append(got, ev.UserID)
+		if ev.UserID == "u1" { // a concurrent drain claims u2 meanwhile
+			return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Delete(ctx, RegistrationOutboxKey(registrationEventID("u2", "")))
+			})
+		}
+		return nil
+	}, 10)
+	if err != nil || sent != 1 || len(got) != 1 {
+		t.Fatalf("sent=%d got=%v err=%v", sent, got, err)
+	}
+}
+
+type failingDB struct {
+	dal.DB
+	failTx    int // fail the n-th transaction (1-based)
+	tx        int
+	failQuery bool
+	failGet   bool
+}
+
+func (f *failingDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, options ...dal.TransactionOption) error {
+	f.tx++
+	if f.tx == f.failTx {
+		return errors.New("tx failed")
+	}
+	return f.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if f.failGet {
+			tx = failingGetTx{tx}
+		}
+		return worker(ctx, tx)
+	}, options...)
+}
+
+func (f *failingDB) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (dal.RecordsReader, error) {
+	if f.failQuery {
+		return nil, errors.New("query failed")
+	}
+	return f.DB.ExecuteQueryToRecordsReader(ctx, query)
+}
+
+type failingGetTx struct{ dal.ReadwriteTransaction }
+
+func (failingGetTx) Get(context.Context, record.Record) error { return errors.New("get failed") }
+
+func TestDrainRegistrationOutboxTransactionFailures(t *testing.T) {
+	notifyErr := func(context.Context, UserAppRegistration) error { return errors.New("down") }
+	ok := func(context.Context, UserAppRegistration) error { return nil }
+	for _, tt := range []struct {
+		name   string
+		failTx int
+		notify func(context.Context, UserAppRegistration) error
+	}{
+		{"claim fails", 1, ok},
+		{"put back fails", 2, notifyErr},
+		{"query fails", -1, ok},
+		{"claim read fails", -2, ok},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db := protectedRegistrationDB(t)
+			seedRegistrations(t, db, "u1")
+			fdb := &failingDB{DB: db, failTx: tt.failTx, failQuery: tt.failTx == -1, failGet: tt.failTx == -2}
+			if sent, err := DrainRegistrationOutbox(context.Background(), fdb, tt.notify, 10); err == nil || sent != 0 {
+				t.Fatalf("sent=%d err=%v", sent, err)
+			}
+		})
 	}
 }

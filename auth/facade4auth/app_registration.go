@@ -53,16 +53,19 @@ func RegistrationApps() []RegistrationApp {
 // AppID is empty for a new user created without a trusted app identity.
 // NewUser tells a first-ever user record apart from an existing user's first
 // registration in another app.
+//
+// Events written before the firestore tags existed store Go field names
+// (CreatedAt, ...), so DrainRegistrationOutbox never selects them.
 type UserAppRegistration struct {
-	EventID   string    `json:"eventId"`
-	UserID    string    `json:"userId"`
-	AppID     string    `json:"appId"`
-	NewUser   bool      `json:"newUser,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	EventID   string    `json:"eventId" firestore:"eventId"`
+	UserID    string    `json:"userId" firestore:"userId"`
+	AppID     string    `json:"appId" firestore:"appId"`
+	NewUser   bool      `json:"newUser,omitempty" firestore:"newUser,omitempty"`
+	CreatedAt time.Time `json:"createdAt" firestore:"createdAt"`
 }
 
 type userAppRegistrationMarker struct {
-	EventID string `json:"eventId"`
+	EventID string `json:"eventId" firestore:"eventId"`
 }
 
 // RecordUserAppRegistrationTx adds the once-per-user/app marker and minimal
@@ -124,10 +127,10 @@ func SetRegistrationRecordedHook(hook func(context.Context)) {
 const DefaultRegistrationDrainLimit = 50
 
 // DrainRegistrationOutbox hands queued registration events to notify, oldest
-// first, and deletes each one notify accepted. A failed notify stops the drain
-// and keeps that event and the rest queued for the next drain. Delivery is
-// at-least-once: a crash between notify and delete, or two concurrent drains,
-// can repeat a notice.
+// first. Each event is claimed (deleted in a transaction) before notify, so
+// overlapping drains never send it twice. A failed notify puts the event back
+// and stops the drain, keeping it and the rest for the next drain. A crash
+// between claim and notify loses that one notice.
 func DrainRegistrationOutbox(ctx context.Context, db dal.DB, notify func(context.Context, UserAppRegistration) error, limit int) (sent int, err error) {
 	if db == nil || notify == nil {
 		return 0, errors.New("registration outbox drain requires a database and notifier")
@@ -151,15 +154,31 @@ func DrainRegistrationOutbox(ctx context.Context, db dal.DB, notify func(context
 		return 0, fmt.Errorf("failed to read registration outbox: %w", err)
 	}
 	for _, rec := range records {
-		event := *rec.Data().(*UserAppRegistration)
-		if err = notify(ctx, event); err != nil {
-			return sent, fmt.Errorf("failed to notify registration: %w", err)
-		}
 		key := rec.Key()
+		var event UserAppRegistration
+		claimed := false
 		if err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			event, claimed = UserAppRegistration{}, false
+			if err := tx.Get(ctx, record.NewRecordWithData(key, &event)); record.IsNotFound(err) {
+				return nil // another drain claimed it
+			} else if err != nil {
+				return err
+			}
+			claimed = true
 			return tx.Delete(ctx, key)
 		}); err != nil {
-			return sent, fmt.Errorf("failed to delete notified registration: %w", err)
+			return sent, fmt.Errorf("failed to claim registration: %w", err)
+		}
+		if !claimed {
+			continue
+		}
+		if err = notify(ctx, event); err != nil {
+			if putErr := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Insert(ctx, record.NewRecordWithData(key, &event))
+			}); putErr != nil {
+				err = errors.Join(err, putErr)
+			}
+			return sent, fmt.Errorf("failed to notify registration: %w", err)
 		}
 		sent++
 	}
