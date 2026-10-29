@@ -34,6 +34,13 @@ type InviteContactRequest struct {
 	// inviting a player sets this to "customer" so the invitee is added as a
 	// customer, never a member (founder ruling, 2026-08-19).
 	MemberRole string `json:"memberRole,omitempty"`
+
+	// Gate product-gates the invite (see dbo4invitus.InviteDbo.Gate): Sneat's
+	// generic claim paths refuse it and only
+	// ClaimPersonalInviteWithOptions(..., AllowGate(Gate)) accepts it. It is
+	// set by in-process product code only and never decoded from a client's
+	// JSON body, so the public create routes always mint ungated invites.
+	Gate string `json:"-"`
 }
 
 const maxMessageSize = 1000
@@ -51,6 +58,9 @@ func (v InviteContactRequest) Validate() error {
 	//}
 	if err := v.To.Validate(); err != nil {
 		return validation.NewErrBadRequestFieldValue("to", err.Error())
+	}
+	if err := dbo4invitus.ValidateInviteGate(v.Gate); err != nil {
+		return validation.NewErrBadRequestFieldValue("gate", err.Error())
 	}
 	if len(v.Message) > maxMessageSize {
 		return validation.NewErrBadRequestFieldValue("message", fmt.Sprintf("message length limit is %d characters max", maxMessageSize))
@@ -193,8 +203,12 @@ func (s *Service) createOrReuseInviteToContact(
 				// So an invite is only reusable when its stored grant BOTH still
 				// passes the cap for the caller as they are now AND matches what
 				// this request asked for. Otherwise it is REVOKED and replaced.
+				// The same holds for the product gate: a gated request is never
+				// handed an ungated invite (which Sneat's generic accept would
+				// take), nor an ungated request a gated one.
 				if isReusablePersonalInviteStatus(invite.Data.Status) &&
-					isReusableForRequestedRole(fromContactBrief, invite.Data.MemberRole, request.MemberRole) {
+					isReusableForRequestedRole(fromContactBrief, invite.Data.MemberRole, request.MemberRole) &&
+					isReusableForRequestedGate(invite.Data.Gate, request.Gate) {
 					response.Invite = invite
 					return
 				}
@@ -365,6 +379,7 @@ func createPersonalInvite(
 		request.Message,
 		toContactID.Avatar,
 		request.MemberRole,
+		request.Gate,
 	)
 	if err != nil {
 		err = fmt.Errorf("failed to create an invite record for a member: %w", err)

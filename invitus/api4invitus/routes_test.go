@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,7 +82,32 @@ func TestHttpPostClaimPersonalInvite(t *testing.T) {
 		t.Fatalf("expected 500, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// 4. Success
+	// 4. Gated invite: the public route answers 403 with the stable code,
+	// however deeply the transaction wrapped the refusal.
+	for _, path := range []string{"/v0/invites/accept_personal_invite", "/v0/invites/decline_personal_invite"} {
+		claimPersonalInvite = func(ctx facade.ContextWithUser, request facade4invitus.ClaimPersonalInviteRequest) (facade4invitus.ClaimPersonalInviteResponse, error) {
+			return facade4invitus.ClaimPersonalInviteResponse{}, fmt.Errorf("contacts tx: %w", facade4invitus.ErrInviteGated)
+		}
+		w = httptest.NewRecorder()
+		r = httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"spaceID":"s1","inviteID":"i1","operation":"accept","pin":"123456"}`))
+		httpPostClaimPersonalInvite(w, r)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403 for a gated invite, got %d: %s", path, w.Code, w.Body.String())
+		}
+		var body struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: response is not JSON: %v: %s", path, err, w.Body.String())
+		}
+		if !strings.HasPrefix(body.Error.Message, "forbidden: "+facade4invitus.InviteGatedCode+":") {
+			t.Fatalf("%s: expected the message to lead with the %q code, got %q", path, facade4invitus.InviteGatedCode, body.Error.Message)
+		}
+	}
+
+	// 5. Success
 	claimPersonalInvite = func(ctx facade.ContextWithUser, request facade4invitus.ClaimPersonalInviteRequest) (facade4invitus.ClaimPersonalInviteResponse, error) {
 		return facade4invitus.ClaimPersonalInviteResponse{}, nil
 	}

@@ -42,6 +42,7 @@ func TestCreateInviteToContactTxUsesCanonicalPendingStatus(t *testing.T) {
 		"",
 		nil,
 		"",
+		"",
 	)
 	require.NoError(t, err)
 	require.Equal(t, dbo4invitus.InviteStatusPending, invite.Data.Status)
@@ -84,6 +85,7 @@ func TestCreateInviteToContactTxCarriesMemberRole(t *testing.T) {
 		"",
 		nil,
 		"customer",
+		"",
 	)
 	require.NoError(t, err)
 	require.Equal(t, "customer", invite.Data.MemberRole)
@@ -135,6 +137,7 @@ func TestCreateInviteToContactTxCanonicalizesLegacyPersonalSpaceTitle(t *testing
 		true,
 		"",
 		nil,
+		"",
 		"",
 	)
 	require.Empty(t, space.Title, "legacy 'private' space title must be cleared, same as a 'personal' space")

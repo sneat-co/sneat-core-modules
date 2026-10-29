@@ -1320,33 +1320,33 @@ func TestCreatePersonalInvite_TxBranches(t *testing.T) {
 
 	// 1. space.Validate() fails
 	invalidSpace := &dbo4invitus.InviteSpace{Type: ""}
-	_, err := createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", invalidSpace, from, to, false, "msg", nil, "")
+	_, err := createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", invalidSpace, from, to, false, "msg", nil, "", "")
 	assert.Error(t, err)
 
 	// 2. to.Validate() fails
 	invalidTo := dbo4invitus.InviteTo{}
-	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", space, from, invalidTo, false, "msg", nil, "")
+	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", space, from, invalidTo, false, "msg", nil, "", "")
 	assert.Error(t, err)
 
 	// 3. from.Validate() fails
 	invalidFrom := dbo4invitus.InviteFrom{}
-	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", space, invalidFrom, to, false, "msg", nil, "")
+	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", space, invalidFrom, to, false, "msg", nil, "", "")
 	assert.Error(t, err)
 
 	// 4. spaceID == ""
-	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "", space, from, to, false, "msg", nil, "")
+	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "", space, from, to, false, "msg", nil, "", "")
 	assert.Error(t, err)
 
 	// 5. to.Address invalid parse
 	invalidAddrTo := to
 	invalidAddrTo.Channel = "link"
 	invalidAddrTo.Address = "invalid @@@ address"
-	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", space, from, invalidAddrTo, false, "msg", nil, "")
+	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", space, from, invalidAddrTo, false, "msg", nil, "", "")
 	assert.Error(t, err)
 
 	// 6. tx.Insert error
 	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(errors.New("tx insert fail"))
-	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", space, from, to, false, "msg", nil, "")
+	_, err = createInviteToContactTx(context.Background(), tx, "u-1", remoteClient, "space1", space, from, to, false, "msg", nil, "", "")
 	assert.Error(t, err)
 }
 

@@ -67,6 +67,20 @@ type InviteDbo struct {
 	// employee and can manage venue content).
 	MemberRole string `json:"memberRole,omitempty" firestore:"memberRole,omitempty"`
 
+	// Gate names the product flow that alone may claim this invite, for
+	// example "datatug.project_join". Empty means ungated: every claim path
+	// may accept it, exactly as before this field existed.
+	//
+	// A gated invite is refused by Sneat's generic claim paths -- the public
+	// accept_personal_invite / decline_personal_invite routes and the
+	// facade4invitus.ClaimPersonalInvite / ClaimInvite facades -- with
+	// facade4invitus.ErrInviteGated (403, code "invite_gated"). Only the
+	// owning product claims it, in-process, through
+	// facade4invitus.ClaimPersonalInviteWithOptions(ctx, request,
+	// facade4invitus.AllowGate(gate)), after its own checks (DataTug's
+	// join_project checks the joiner's plan first; founder 2026-10-29).
+	Gate string `json:"gate,omitempty" firestore:"gate,omitempty"`
+
 	// Mass invite fields
 	Limit         int `json:"limit,omitempty" firestore:"limit,omitempty"`
 	AcceptedCount int `json:"acceptedCount,omitempty" firestore:"acceptedCount,omitempty"`
@@ -153,6 +167,9 @@ func (v InviteDbo) Validate() error {
 	// rejected for being present-but-blank.
 	if v.MemberRole != "" && strings.TrimSpace(v.MemberRole) == "" {
 		return validation.NewErrBadRecordFieldValue("memberRole", "should not be blank")
+	}
+	if err := ValidateInviteGate(v.Gate); err != nil {
+		return validation.NewErrBadRecordFieldValue("gate", err.Error())
 	}
 	if v.Type == InviteTypePersonal && v.ToSpaceContactID == "" {
 		return validation.NewErrRecordIsMissingRequiredField("toSpaceContactID")
