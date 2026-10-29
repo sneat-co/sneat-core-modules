@@ -83,7 +83,7 @@ func recordRegistrationTx(ctx context.Context, tx dal.ReadwriteTransaction, user
 		return false, UserAppRegistration{}, fmt.Errorf("registration event requires a transaction and verified user")
 	}
 	app, ok := LookupRegistrationApp(appID)
-	if !ok && !(appID == "" && newUser) {
+	if !ok && (appID != "" || !newUser) {
 		return false, UserAppRegistration{}, fmt.Errorf("%w: %q", ErrUnknownRegistrationApp, appID)
 	}
 	if now.IsZero() {
