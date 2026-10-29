@@ -1726,7 +1726,7 @@ func TestMoreService_FinalMissingBlocks(t *testing.T) {
 		SpaceID: "space_saml_active", Protocol: const4sso.ProtocolSAML, Status: const4sso.StatusActive,
 		EmailDomains: []string{"saml.test"}, Version: 1, SAMLIDPEntityID: "idp", SAMLIDPMetadataXML: "<meta/>",
 		DomainVerification: &dbo4sso.DomainVerification{VerifiedAt: &f.now},
-		TrustEvidence: "evidence", VerifiedAt: &f.now, VerifiedByUserID: "uid-owner",
+		TrustEvidence:      "evidence", VerifiedAt: &f.now, VerifiedByUserID: "uid-owner",
 		UpdatedAt: f.now, UpdatedByUserID: "uid-owner",
 	}
 	f.store.domains["saml.test"] = dbo4sso.DomainRoute{

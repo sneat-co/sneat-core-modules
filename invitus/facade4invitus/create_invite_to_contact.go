@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record/update"
@@ -403,9 +404,15 @@ func createPersonalInvite(
 // silently DOWNGRADE a refused elevated invite into a working ordinary one --
 // an empty MemberRole resolves to SpaceMemberRoleMember on claim. Same rule as
 // the audit/revoke recipe for the pre-cap window.
+//
+// It also stamps the existing `revoked` time so the audit trail records when.
+// InviteDbo has no revokedBy field; who revoked is not recorded.
 func revokeInvite(ctx context.Context, tx dal.ReadwriteTransaction, invite InviteEntry) error {
+	now := time.Now()
 	invite.Data.Status = dbo4invitus.InviteStatusRevoked
+	invite.Data.Revoked = now
 	return tx.Update(ctx, invite.Key, []update.Update{
 		update.ByFieldName("status", dbo4invitus.InviteStatusRevoked),
+		update.ByFieldName("revoked", now),
 	})
 }

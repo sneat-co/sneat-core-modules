@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	rsaGenerateKey         = rsa.GenerateKey
+	rsaGenerateKey        = rsa.GenerateKey
 	x509CreateCertificate = x509.CreateCertificate
 	x509ParseCertificate  = x509.ParseCertificate
 	signingMaterialSeam   = SigningMaterial

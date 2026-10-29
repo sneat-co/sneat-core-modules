@@ -31,6 +31,7 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		"POST /v0/invites/create_mass_invite",
 		"POST /v0/invites/accept_personal_invite",
 		"POST /v0/invites/decline_personal_invite",
+		"POST /v0/invites/revoke_space_invites",
 	}
 	for _, exp := range expected {
 		if _, ok := routes[exp]; !ok {

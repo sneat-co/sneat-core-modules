@@ -45,6 +45,7 @@ func CoreExtensionsWithOptions(options CoreExtensionsOptions) ([]extension.Confi
 	if err != nil {
 		return nil, err
 	}
+	RegisterCoreSpaceDataCleanup()
 	return []extension.Config{
 		auth.Extension(),
 		generic.Extension(),

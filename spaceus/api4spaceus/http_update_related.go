@@ -22,4 +22,3 @@ func httpPostUpdateRelated(w http.ResponseWriter, r *http.Request) {
 }
 
 var updateRelatedAndIDsOfSpaceItem = facade4linkage.UpdateRelatedAndIDsOfSpaceItem
-

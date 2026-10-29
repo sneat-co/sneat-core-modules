@@ -10,4 +10,5 @@ func RegisterHttpRoutes(handle func(method, path string, handler http.HandlerFun
 	handle(http.MethodPost, "/v0/invites/create_mass_invite", httpPostCreateMassInvite)
 	handle(http.MethodPost, "/v0/invites/accept_personal_invite", httpPostClaimPersonalInvite)
 	handle(http.MethodPost, "/v0/invites/decline_personal_invite", httpPostClaimPersonalInvite)
+	handle(http.MethodPost, "/v0/invites/revoke_space_invites", httpPostRevokeSpaceInvites)
 }

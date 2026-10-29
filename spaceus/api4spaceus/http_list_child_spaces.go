@@ -26,4 +26,3 @@ func httpPostListChildSpaces(w http.ResponseWriter, r *http.Request) {
 }
 
 var listChildSpaces = facade4spaceus.ListChildSpaces
-

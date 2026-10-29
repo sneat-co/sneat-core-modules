@@ -85,6 +85,7 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		"POST /v0/spaces/list_manageable",
 		"POST /v0/spaces/list_child_spaces",
 		"POST /v0/spaces/create_child_space",
+		"POST /v0/spaces/delete_space",
 		"POST /v0/space/join_info",
 		"POST /v0/space/refuse_to_join_space",
 		"POST /v0/space/add_metric",
