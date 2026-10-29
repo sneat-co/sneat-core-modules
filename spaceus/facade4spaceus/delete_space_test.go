@@ -10,7 +10,6 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
-	"github.com/sneat-co/sneat-core-modules/invitus/contract4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
@@ -19,6 +18,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/extension"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -31,18 +31,20 @@ const (
 	delPersonalID coretypes.SpaceID = "personalspace"
 	delOwnerID                      = "owner-1"
 	delMemberID                     = "member-1"
-	delModuleID   coretypes.ExtID   = "datatug"
+	// delModuleID stores data in the Space (an ext record) but is NOT listed
+	// in Space.Modules: it is discovered from the data.
+	delModuleID coretypes.ExtID = "datatug"
 )
 
-// fakeCleanup is a participant whose prepared plan deletes its module's ext
-// record. It records how it was called.
+// fakeCleanupParticipant's prepared plan deletes its module's ext record.
 type fakeCleanupParticipant struct {
-	notEmpty      bool
-	nilCleanup    bool
-	prepareErr    error
-	deleteErr     error
-	prepared      []contract4spaceus.SpaceDataCleanupRequest
-	deletedModule []coretypes.ExtID
+	notEmpty       bool
+	nilCleanup     bool
+	readsOnDelete  bool
+	prepareErr     error
+	deleteErr      error
+	prepared       []contract4spaceus.SpaceDataCleanupRequest
+	deletedModules []coretypes.ExtID
 }
 
 type fakeCleanup struct {
@@ -67,33 +69,33 @@ func (c *fakeCleanup) DeleteSpaceData(ctx context.Context, tx dal.ReadwriteTrans
 	if c.participant.deleteErr != nil {
 		return c.participant.deleteErr
 	}
-	c.participant.deletedModule = append(c.participant.deletedModule, c.request.ModuleID)
-	return tx.Delete(ctx, dbo4spaceus.NewSpaceModuleKey(c.request.SpaceID, c.request.ModuleID))
+	key := dbo4spaceus.NewSpaceModuleKey(c.request.SpaceID, c.request.ModuleID)
+	if c.participant.readsOnDelete { // a misbehaving participant
+		if err := tx.Get(ctx, dalrecord.NewRecordWithData(key, &map[string]any{})); err != nil {
+			return err
+		}
+	}
+	c.participant.deletedModules = append(c.participant.deletedModules, c.request.ModuleID)
+	return tx.Delete(ctx, key)
 }
 
-// withDeleteSpaceRegistry swaps the participant registry and invites reader
-// for the duration of a test.
-func withDeleteSpaceRegistry(t *testing.T, reader contract4invitus.PendingSpaceInvitesReader, participants map[coretypes.ExtID]contract4spaceus.SpaceDataCleanupParticipant) {
+// withDeleteSpaceRegistry replaces the space-data registry for one test.
+func withDeleteSpaceRegistry(t *testing.T) {
 	t.Helper()
-	spaceDataCleanupParticipants.Lock()
-	prevParticipants := spaceDataCleanupParticipants.byModule
-	spaceDataCleanupParticipants.byModule = make(map[coretypes.ExtID]contract4spaceus.SpaceDataCleanupParticipant)
-	spaceDataCleanupParticipants.Unlock()
-	pendingSpaceInvites.Lock()
-	prevReader := pendingSpaceInvites.reader
-	pendingSpaceInvites.reader = reader
-	pendingSpaceInvites.Unlock()
+	spaceDataRegistry.Lock()
+	prevParticipants, prevRequired := spaceDataRegistry.participants, spaceDataRegistry.required
+	prevDeclared, prevReader := spaceDataRegistry.hostDeclared, spaceDataRegistry.invitesReader
+	spaceDataRegistry.participants = make(map[coretypes.ExtID]contract4spaceus.SpaceDataCleanupParticipant)
+	spaceDataRegistry.required = make(map[coretypes.ExtID]bool)
+	spaceDataRegistry.hostDeclared = false
+	spaceDataRegistry.invitesReader = nil
+	spaceDataRegistry.Unlock()
 	t.Cleanup(func() {
-		spaceDataCleanupParticipants.Lock()
-		spaceDataCleanupParticipants.byModule = prevParticipants
-		spaceDataCleanupParticipants.Unlock()
-		pendingSpaceInvites.Lock()
-		pendingSpaceInvites.reader = prevReader
-		pendingSpaceInvites.Unlock()
+		spaceDataRegistry.Lock()
+		defer spaceDataRegistry.Unlock()
+		spaceDataRegistry.participants, spaceDataRegistry.required = prevParticipants, prevRequired
+		spaceDataRegistry.hostDeclared, spaceDataRegistry.invitesReader = prevDeclared, prevReader
 	})
-	for moduleID, participant := range participants {
-		RegisterSpaceDataCleanupParticipant(moduleID, participant)
-	}
 }
 
 type deleteFixture struct {
@@ -101,13 +103,17 @@ type deleteFixture struct {
 	contactus   *fakeCleanupParticipant
 	module      *fakeCleanupParticipant
 	space       dbo4spaceus.SpaceEntry
+	owner       dbo4userus.UserEntry
 	extraWrites []dalrecord.Record
+	// skipHostDeclaration leaves the host extensions undeclared.
+	skipHostDeclaration bool
 }
 
 type deleteFixtureOption func(f *deleteFixture)
 
 func newDeleteSpaceFixture(t *testing.T, options ...deleteFixtureOption) *deleteFixture {
 	t.Helper()
+	withDeleteSpaceRegistry(t)
 	f := &deleteFixture{
 		contactus: new(fakeCleanupParticipant),
 		module:    new(fakeCleanupParticipant),
@@ -115,32 +121,35 @@ func newDeleteSpaceFixture(t *testing.T, options ...deleteFixtureOption) *delete
 	data := newValidSpaceDbo([]string{delOwnerID})
 	data.Type = coretypes.SpaceTypeGroup
 	data.Title = "Delete me"
-	data.Modules = []string{string(delModuleID)}
 	f.space = dbo4spaceus.NewSpaceEntryWithDbo(delSpaceID, data)
-	for _, option := range options {
-		option(f)
-	}
-	withDeleteSpaceRegistry(t, facade4invitus.NewSpaceInvites(), map[coretypes.ExtID]contract4spaceus.SpaceDataCleanupParticipant{
-		const4contactus.ExtensionID: f.contactus,
-		delModuleID:                 f.module,
-	})
 
 	personal := newValidSpaceDbo([]string{delOwnerID})
 	personal.Type = coretypes.SpaceTypePersonal
 	personalSpace := dbo4spaceus.NewSpaceEntryWithDbo(delPersonalID, personal)
 
-	owner := newUserForRename(delOwnerID, f.space, const4contactus.SpaceMemberRoleOwner)
-	owner.Data.SetSpaceBrief(delPersonalID, &dbo4userus.UserSpaceBrief{
+	f.owner = newUserForRename(delOwnerID, f.space, const4contactus.SpaceMemberRoleOwner)
+	f.owner.Data.SetSpaceBrief(delPersonalID, &dbo4userus.UserSpaceBrief{
 		SpaceBrief:    personal.SpaceBrief,
 		UserContactID: delOwnerID + "-contact",
 		Roles:         []string{const4contactus.SpaceMemberRoleOwner},
 	})
-	owner.Data.DefaultSpaceID = string(delSpaceID)
+	f.owner.Data.DefaultSpaceID = string(delSpaceID)
+
+	for _, option := range options {
+		option(f)
+	}
+
+	RegisterPendingSpaceInvitesReader(facade4invitus.NewSpaceInvites())
+	RegisterSpaceDataCleanupParticipant(const4contactus.ExtensionID, f.contactus)
+	RegisterSpaceDataCleanupParticipant(delModuleID, f.module)
+	if !f.skipHostDeclaration {
+		DeclareHostExtensions(extension.NewExtension(const4contactus.ExtensionID))
+	}
 
 	records := []dalrecord.Record{
 		f.space.Record,
 		personalSpace.Record,
-		owner.Record,
+		f.owner.Record,
 		newExtRecord(delSpaceID, const4contactus.ExtensionID),
 		newExtRecord(delSpaceID, delModuleID),
 		newReservationRecord(t, delSpaceID, "reservation-1"),
@@ -182,7 +191,7 @@ func (f *deleteFixture) exists(t *testing.T, key *dalrecord.Key) bool {
 	return rec.Exists()
 }
 
-func (f *deleteFixture) owner(t *testing.T) dbo4userus.UserEntry {
+func (f *deleteFixture) reloadOwner(t *testing.T) dbo4userus.UserEntry {
 	t.Helper()
 	owner := dbo4userus.NewUserEntry(delOwnerID)
 	require.NoError(t, f.db.Get(context.Background(), owner.Record))
@@ -196,7 +205,7 @@ func (f *deleteFixture) requireUntouched(t *testing.T) {
 	assert.True(t, f.exists(t, dbo4spaceus.NewSpaceModuleKey(delSpaceID, const4contactus.ExtensionID)), "contactus ext record")
 	assert.True(t, f.exists(t, dbo4spaceus.NewSpaceModuleKey(delSpaceID, delModuleID)), "module ext record")
 	assert.True(t, f.exists(t, dbo4spaceus.NewCapabilityReservationEntry(delSpaceID, "reservation-1").Key), "reservation")
-	owner := f.owner(t)
+	owner := f.reloadOwner(t)
 	assert.NotNil(t, owner.Data.Spaces[string(delSpaceID)])
 	assert.Contains(t, owner.Data.SpaceIDs, string(delSpaceID))
 	assert.Equal(t, string(delSpaceID), owner.Data.DefaultSpaceID)
@@ -206,47 +215,130 @@ func deleteRequest() dto4spaceus.SpaceRequest {
 	return dto4spaceus.SpaceRequest{SpaceID: delSpaceID}
 }
 
-func TestDeleteSpace_HappyPath(t *testing.T) {
-	f := newDeleteSpaceFixture(t)
-	require.NoError(t, DeleteSpace(f.ctx(delOwnerID), deleteRequest()))
-
+func (f *deleteFixture) requireDeleted(t *testing.T) {
+	t.Helper()
 	assert.False(t, f.exists(t, dbo4spaceus.NewSpaceKey(delSpaceID)), "space record deleted")
 	assert.False(t, f.exists(t, dbo4spaceus.NewSpaceModuleKey(delSpaceID, const4contactus.ExtensionID)), "contactus ext deleted")
 	assert.False(t, f.exists(t, dbo4spaceus.NewSpaceModuleKey(delSpaceID, delModuleID)), "module ext deleted")
 	assert.False(t, f.exists(t, dbo4spaceus.NewCapabilityReservationEntry(delSpaceID, "reservation-1").Key), "reservation deleted")
 	assert.True(t, f.exists(t, dbo4spaceus.NewSpaceKey(delPersonalID)), "other spaces stay")
-
-	owner := f.owner(t)
+	owner := f.reloadOwner(t)
 	assert.NotContains(t, owner.Data.Spaces, string(delSpaceID))
 	assert.Equal(t, []string{string(delPersonalID)}, owner.Data.SpaceIDs)
 	assert.Empty(t, owner.Data.DefaultSpaceID)
 	require.NoError(t, owner.Data.Validate())
+}
+
+func TestDeleteSpace_HappyPath(t *testing.T) {
+	f := newDeleteSpaceFixture(t)
+	require.NoError(t, DeleteSpace(f.ctx(delOwnerID), deleteRequest()))
+	f.requireDeleted(t)
 
 	want := []contract4spaceus.SpaceDataCleanupRequest{{SpaceID: delSpaceID, ModuleID: const4contactus.ExtensionID, ActorUserID: delOwnerID}}
 	assert.Equal(t, want, f.contactus.prepared)
-	assert.Equal(t, []coretypes.ExtID{delModuleID}, f.module.deletedModule)
+	assert.Equal(t, []coretypes.ExtID{delModuleID}, f.module.deletedModules,
+		"a module found in spaces/{id}/ext is asked although it is not in Space.Modules")
+}
+
+// readsBeforeWritesDB enforces Firestore's rule the memory DAL does not:
+// once a transaction has written, any further read fails.
+type readsBeforeWritesDB struct {
+	dal.DB
+}
+
+var errReadAfterWrite = errors.New("read after write in a transaction")
+
+func (db readsBeforeWritesDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return f(ctx, &readsBeforeWritesTx{ReadwriteTransaction: tx})
+	}, options...)
+}
+
+type readsBeforeWritesTx struct {
+	dal.ReadwriteTransaction
+	wrote bool
+}
+
+func (tx *readsBeforeWritesTx) Get(ctx context.Context, record dalrecord.Record) error {
+	if tx.wrote {
+		return errReadAfterWrite
+	}
+	return tx.ReadwriteTransaction.Get(ctx, record)
+}
+
+func (tx *readsBeforeWritesTx) GetMulti(ctx context.Context, records []dalrecord.Record) error {
+	if tx.wrote {
+		return errReadAfterWrite
+	}
+	return tx.ReadwriteTransaction.GetMulti(ctx, records)
+}
+
+func (tx *readsBeforeWritesTx) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (dal.RecordsReader, error) {
+	if tx.wrote {
+		return nil, errReadAfterWrite
+	}
+	return tx.ReadwriteTransaction.ExecuteQueryToRecordsReader(ctx, query)
+}
+
+func (tx *readsBeforeWritesTx) Update(ctx context.Context, key *dalrecord.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+	tx.wrote = true
+	return tx.ReadwriteTransaction.Update(ctx, key, updates, preconditions...)
+}
+
+func (tx *readsBeforeWritesTx) Delete(ctx context.Context, key *dalrecord.Key) error {
+	tx.wrote = true
+	return tx.ReadwriteTransaction.Delete(ctx, key)
+}
+
+func (tx *readsBeforeWritesTx) DeleteMulti(ctx context.Context, keys []*dalrecord.Key) error {
+	tx.wrote = true
+	return tx.ReadwriteTransaction.DeleteMulti(ctx, keys)
+}
+
+func (f *deleteFixture) guardedCtx() facade.ContextWithUser {
+	return facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), readsBeforeWritesDB{DB: f.db}), delOwnerID)
+}
+
+func TestDeleteSpace_AllReadsBeforeWrites(t *testing.T) {
+	f := newDeleteSpaceFixture(t)
+	require.NoError(t, DeleteSpace(f.guardedCtx(), deleteRequest()))
+	f.requireDeleted(t)
+}
+
+func TestDeleteSpace_ReadsBeforeWritesGuardCatchesParticipant(t *testing.T) {
+	f := newDeleteSpaceFixture(t, func(f *deleteFixture) { f.module.readsOnDelete = true })
+	err := DeleteSpace(f.guardedCtx(), deleteRequest())
+	require.ErrorIs(t, err, errReadAfterWrite)
+	f.requireUntouched(t)
+
+	// The guard's query and multi-get paths refuse after a write too.
+	require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		guarded := &readsBeforeWritesTx{ReadwriteTransaction: tx, wrote: true}
+		require.ErrorIs(t, guarded.GetMulti(ctx, nil), errReadAfterWrite)
+		_, qErr := guarded.ExecuteQueryToRecordsReader(ctx, nil)
+		require.ErrorIs(t, qErr, errReadAfterWrite)
+		return nil
+	}))
 }
 
 func TestDeleteSpace_KeepsOtherDefaultSpaceAndNoReservations(t *testing.T) {
-	f := newDeleteSpaceFixture(t, func(f *deleteFixture) { f.space.Data.Modules = nil })
-	owner := f.owner(t)
+	f := newDeleteSpaceFixture(t)
 	require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		if err := tx.Update(ctx, owner.Key, []update.Update{update.ByFieldName("defaultSpaceRef", string(delPersonalID))}); err != nil {
+		if err := tx.Update(ctx, f.owner.Key, []update.Update{update.ByFieldName("defaultSpaceRef", string(delPersonalID))}); err != nil {
 			return err
 		}
 		return tx.Delete(ctx, dbo4spaceus.NewCapabilityReservationEntry(delSpaceID, "reservation-1").Key)
 	}))
 	require.NoError(t, DeleteSpace(f.ctx(delOwnerID), deleteRequest()))
-	assert.Equal(t, string(delPersonalID), f.owner(t).Data.DefaultSpaceID)
-	assert.Empty(t, f.module.prepared, "a module not in Space.Modules is not asked")
-	assert.True(t, f.exists(t, dbo4spaceus.NewSpaceModuleKey(delSpaceID, delModuleID)))
+	assert.Equal(t, string(delPersonalID), f.reloadOwner(t).Data.DefaultSpaceID)
 }
 
 func TestDeleteSpace_Refusals(t *testing.T) {
-	member := func(f *deleteFixture) {
-		f.space.Data.UserIDs = append(f.space.Data.UserIDs, delMemberID)
-		m := newUserForRename(delMemberID, f.space, const4contactus.SpaceMemberRoleOwner)
-		f.extraWrites = append(f.extraWrites, m.Record)
+	addMember := func(role string) deleteFixtureOption {
+		return func(f *deleteFixture) {
+			f.space.Data.UserIDs = append(f.space.Data.UserIDs, delMemberID)
+			f.extraWrites = append(f.extraWrites, newUserForRename(delMemberID, f.space, role).Record)
+		}
 	}
 	for _, tc := range []struct {
 		name    string
@@ -256,28 +348,36 @@ func TestDeleteSpace_Refusals(t *testing.T) {
 		want    *DeleteSpaceRefusal
 		class   error
 	}{
-		{name: "space_not_found", spaceID: "nospace", want: ErrDeleteSpaceSpaceNotFound, class: facade.ErrBadRequest},
+		// N6: a missing Space is indistinguishable from a Space the caller does not own.
+		{name: "missing_space", spaceID: "nospace", want: ErrDeleteSpaceNotOwner, class: facade.ErrForbidden},
 		{name: "non_member_without_user", actorID: "stranger", want: ErrDeleteSpaceNotOwner, class: facade.ErrForbidden},
-		{name: "member_not_owner", actorID: delMemberID, option: func(f *deleteFixture) {
-			f.space.Data.UserIDs = append(f.space.Data.UserIDs, delMemberID)
-			f.extraWrites = append(f.extraWrites, newUserForRename(delMemberID, f.space, const4contactus.SpaceMemberRoleMember).Record)
-		}, want: ErrDeleteSpaceNotOwner, class: facade.ErrForbidden},
-		{name: "user_without_brief", actorID: delMemberID, option: func(f *deleteFixture) {
-			f.space.Data.UserIDs = append(f.space.Data.UserIDs, delMemberID)
-			other := dbo4spaceus.NewSpaceEntryWithDbo(delPersonalID, f.space.Data)
-			f.extraWrites = append(f.extraWrites, newUserForRename(delMemberID, other, const4contactus.SpaceMemberRoleOwner).Record)
-		}, want: ErrDeleteSpaceNotOwner, class: facade.ErrForbidden},
+		{name: "member_not_owner", actorID: delMemberID, option: addMember(const4contactus.SpaceMemberRoleMember), want: ErrDeleteSpaceNotOwner, class: facade.ErrForbidden},
+		{name: "merged_owner", option: func(f *deleteFixture) { f.owner.Data.MergedIntoUserID = "survivor" }, want: ErrDeleteSpaceNotOwner, class: facade.ErrForbidden},
+		{name: "inactive_owner", option: func(f *deleteFixture) { f.owner.Data.Status = dbmodels.StatusArchived }, want: ErrDeleteSpaceNotOwner, class: facade.ErrForbidden},
 		{name: "family_space", option: func(f *deleteFixture) { f.space.Data.Type = coretypes.SpaceTypeFamily }, want: ErrDeleteSpaceNotGroup},
-		{name: "company_space", option: func(f *deleteFixture) {
-			f.space.Data.Type = coretypes.SpaceTypeCompany
-		}, want: ErrDeleteSpaceNotGroup},
-		{name: "other_users", option: member, want: ErrDeleteSpaceOtherUsers},
+		{name: "company_space", option: func(f *deleteFixture) { f.space.Data.Type = coretypes.SpaceTypeCompany }, want: ErrDeleteSpaceNotGroup},
+		{name: "other_users", option: addMember(const4contactus.SpaceMemberRoleOwner), want: ErrDeleteSpaceOtherUsers},
 		{name: "public_slug", option: func(f *deleteFixture) {
 			f.space.Data.PublicSlug = &dbo4spaceus.PublicSlugInfo{Slug: "my-club"}
 		}, want: ErrDeleteSpacePublicSlug},
-		{name: "module_without_cleanup", option: func(f *deleteFixture) {
-			f.space.Data.Modules = append(f.space.Data.Modules, "unknownmod")
+		{name: "host_extensions_undeclared", option: func(f *deleteFixture) { f.skipHostDeclaration = true }, want: ErrDeleteSpaceHostUndeclared},
+		{name: "host_module_without_cleanup", option: func(f *deleteFixture) {
+			// A loaded module whose data might sit under a phantom ext parent.
+			DeclareHostExtensions(extension.NewExtension("listus"))
 		}, want: ErrDeleteSpaceNoCleanup},
+		{name: "ext_data_of_unregistered_module", option: func(f *deleteFixture) {
+			// Data under an ext ID that is neither in Space.Modules nor declared.
+			f.extraWrites = append(f.extraWrites, newExtRecord(delSpaceID, "assetus"))
+		}, want: ErrDeleteSpaceNoCleanup},
+		{name: "listed_module_without_cleanup", option: func(f *deleteFixture) {
+			f.space.Data.Modules = []string{"unknownmod"}
+		}, want: ErrDeleteSpaceNoCleanup},
+		{name: "too_many_ext_records", option: func(f *deleteFixture) {
+			for i := range MaxExtRecordsScannedOnSpaceDelete {
+				id := coretypes.ExtID(fmt.Sprintf("bulk%03d", i))
+				f.extraWrites = append(f.extraWrites, newExtRecord(delSpaceID, id))
+			}
+		}, want: ErrDeleteSpaceTooManyCoreRecords},
 		{name: "child_space", option: func(f *deleteFixture) {
 			child := newValidSpaceDbo([]string{delOwnerID})
 			child.Type = coretypes.SpaceTypeGroup
@@ -285,7 +385,13 @@ func TestDeleteSpace_Refusals(t *testing.T) {
 			f.extraWrites = append(f.extraWrites, dbo4spaceus.NewSpaceEntryWithDbo("childspace", child).Record)
 		}, want: ErrDeleteSpaceChildSpaces},
 		{name: "pending_invite", option: func(f *deleteFixture) {
-			f.extraWrites = append(f.extraWrites, pendingInviteRecord("inv1", dbo4invitus.InviteStatusSent))
+			f.extraWrites = append(f.extraWrites, inviteRecord("inv1", dbo4invitus.InviteStatusSent))
+		}, want: ErrDeleteSpacePendingInvites},
+		{name: "legacy_active_invite", option: func(f *deleteFixture) {
+			f.extraWrites = append(f.extraWrites, legacyInviteRecord("inv-active", "active"))
+		}, want: ErrDeleteSpacePendingInvites},
+		{name: "legacy_empty_status_invite", option: func(f *deleteFixture) {
+			f.extraWrites = append(f.extraWrites, legacyInviteRecord("inv-empty", ""))
 		}, want: ErrDeleteSpacePendingInvites},
 		{name: "contactus_data_remains", option: func(f *deleteFixture) { f.contactus.notEmpty = true }, want: ErrDeleteSpaceModuleData},
 		{name: "nil_cleanup", option: func(f *deleteFixture) { f.module.nilCleanup = true }, want: ErrDeleteSpaceModuleData},
@@ -320,29 +426,55 @@ func TestDeleteSpace_Refusals(t *testing.T) {
 			assert.Contains(t, err.Error(), tc.want.Code)
 			assert.NotEmpty(t, refusal.Detail)
 			f.requireUntouched(t)
-			assert.Empty(t, f.contactus.deletedModule)
-			assert.Empty(t, f.module.deletedModule)
+			assert.Empty(t, f.contactus.deletedModules)
+			assert.Empty(t, f.module.deletedModules)
 		})
 	}
 }
 
-func pendingInviteRecord(id string, status dbo4invitus.InviteStatus) dalrecord.Record {
-	invite := facade4invitus.NewInviteEntryWithDbo(id, &dbo4invitus.InviteDbo{
-		Status: status, Pin: "1234", SpaceID: delSpaceID, FromUserID: delOwnerID, Address: "m@example.com", Roles: []string{"contributor"},
+func TestDeleteSpace_NotOwnerDetailIsTheSameForMissingSpace(t *testing.T) {
+	f := newDeleteSpaceFixture(t)
+	missing := DeleteSpace(f.ctx(delOwnerID), dto4spaceus.SpaceRequest{SpaceID: "nospace"})
+	foreign := DeleteSpace(f.ctx("stranger"), deleteRequest())
+	require.Error(t, missing)
+	assert.Equal(t, missing.Error(), foreign.Error())
+}
+
+func inviteRecord(id string, status dbo4invitus.InviteStatus) dalrecord.Record {
+	invite := facade4invitus.NewInviteEntryWithDbo(id, inviteDbo(id, status))
+	return invite.Record
+}
+
+func inviteDbo(id string, status dbo4invitus.InviteStatus) *dbo4invitus.InviteDbo {
+	dbo := &dbo4invitus.InviteDbo{
+		Status: status, Pin: "1234", SpaceID: delSpaceID, FromUserID: delOwnerID, Address: "m@example.com",
+		Roles:     []string{"contributor"},
 		CreatedAt: time.Now(),
 		Created:   dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}},
-	})
-	invite.Data.Type = dbo4invitus.InviteTypeMass
-	invite.Data.Channel = "email"
-	invite.Data.From = dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{UserID: delOwnerID, ContactID: "c", Title: "Owner"}}
-	return invite.Record
+	}
+	dbo.Type = dbo4invitus.InviteTypeMass
+	dbo.Channel = "email"
+	dbo.From = dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{UserID: delOwnerID, ContactID: "c", Title: "Owner"}}
+	return dbo
+}
+
+// legacyInviteDbo stores an invite the way an older version did: today's
+// InviteDbo.Validate refuses its "active" or empty status.
+type legacyInviteDbo struct {
+	dbo4invitus.InviteDbo
+}
+
+func (legacyInviteDbo) Validate() error { return nil }
+
+func legacyInviteRecord(id string, status dbo4invitus.InviteStatus) dalrecord.Record {
+	return dalrecord.NewRecordWithData(facade4invitus.NewInviteKey(id), &legacyInviteDbo{InviteDbo: *inviteDbo(id, status)})
 }
 
 func TestDeleteSpace_NonPendingInvitesDoNotBlock(t *testing.T) {
 	f := newDeleteSpaceFixture(t, func(f *deleteFixture) {
 		f.extraWrites = append(f.extraWrites,
-			pendingInviteRecord("accepted", dbo4invitus.InviteStatusAccepted),
-			pendingInviteRecord("revoked", dbo4invitus.InviteStatusRevoked))
+			inviteRecord("accepted", dbo4invitus.InviteStatusAccepted),
+			inviteRecord("revoked", dbo4invitus.InviteStatusRevoked))
 	})
 	require.NoError(t, DeleteSpace(f.ctx(delOwnerID), deleteRequest()))
 	assert.True(t, f.exists(t, facade4invitus.NewInviteKey("revoked")), "invite records are kept as audit trail")
@@ -350,9 +482,9 @@ func TestDeleteSpace_NonPendingInvitesDoNotBlock(t *testing.T) {
 
 func TestDeleteSpace_NoInvitesReader(t *testing.T) {
 	f := newDeleteSpaceFixture(t)
-	pendingSpaceInvites.Lock()
-	pendingSpaceInvites.reader = nil
-	pendingSpaceInvites.Unlock()
+	spaceDataRegistry.Lock()
+	spaceDataRegistry.invitesReader = nil
+	spaceDataRegistry.Unlock()
 	err := DeleteSpace(f.ctx(delOwnerID), deleteRequest())
 	require.ErrorIs(t, err, ErrDeleteSpaceInvitesUnverified)
 	f.requireUntouched(t)
@@ -430,16 +562,20 @@ func (tx *faultyDeleteTx) DeleteMulti(ctx context.Context, keys []*dalrecord.Key
 }
 
 func TestDeleteSpace_TransactionFaultsRollBack(t *testing.T) {
+	// Query order: ext scan (1), child spaces (2), one invites query per
+	// pending-like status (3-7), capability reservations (8).
 	for _, tc := range []struct {
-		name   string
-		fault  faultyDeleteDB
-		option deleteFixtureOption
+		name          string
+		fault         faultyDeleteDB
+		option        deleteFixtureOption
+		failingReader bool
 	}{
 		{name: "records_read", fault: faultyDeleteDB{failMulti: true}},
-		{name: "child_spaces_query", fault: faultyDeleteDB{failQueryNumber: 1}},
-		{name: "invites_query", fault: faultyDeleteDB{failQueryNumber: 2}},
-		{name: "reservations_query", fault: faultyDeleteDB{failQueryNumber: 5}},
-		{name: "invites_reader"},
+		{name: "ext_scan_query", fault: faultyDeleteDB{failQueryNumber: 1}},
+		{name: "child_spaces_query", fault: faultyDeleteDB{failQueryNumber: 2}},
+		{name: "invites_query", fault: faultyDeleteDB{failQueryNumber: 3}},
+		{name: "reservations_query", fault: faultyDeleteDB{failQueryNumber: 8}},
+		{name: "invites_reader", failingReader: true},
 		{name: "participant_prepare", option: func(f *deleteFixture) { f.contactus.prepareErr = errInjected }},
 		{name: "participant_delete_after_first_write", option: func(f *deleteFixture) { f.module.deleteErr = errInjected }},
 		{name: "reservations_delete", fault: faultyDeleteDB{failDeleteMulti: true}},
@@ -452,7 +588,7 @@ func TestDeleteSpace_TransactionFaultsRollBack(t *testing.T) {
 				options = append(options, tc.option)
 			}
 			f := newDeleteSpaceFixture(t, options...)
-			if tc.name == "invites_reader" {
+			if tc.failingReader {
 				RegisterPendingSpaceInvitesReader(failingInvitesReader{})
 			}
 			fault := tc.fault
@@ -477,8 +613,11 @@ func TestDeleteSpaceRefusal(t *testing.T) {
 	assert.NotErrorIs(t, err, facade.ErrForbidden)
 }
 
-func TestRegisterSpaceDataCleanupParticipantPanics(t *testing.T) {
+func TestSpaceDataRegistryPanics(t *testing.T) {
+	withDeleteSpaceRegistry(t)
 	assert.Panics(t, func() { RegisterSpaceDataCleanupParticipant("", new(fakeCleanupParticipant)) })
 	assert.Panics(t, func() { RegisterSpaceDataCleanupParticipant("m", nil) })
 	assert.Panics(t, func() { RegisterPendingSpaceInvitesReader(nil) })
+	assert.Panics(t, func() { RequireSpaceDataCleanup("") })
+	assert.Panics(t, func() { DeclareHostExtensions(nil) })
 }

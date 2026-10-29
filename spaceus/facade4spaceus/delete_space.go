@@ -6,17 +6,15 @@ import (
 	"reflect"
 	"slices"
 	"sort"
-	"sync"
 
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
-	"github.com/sneat-co/sneat-core-modules/invitus/contract4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
-	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -24,7 +22,6 @@ import (
 // Refusal codes of DeleteSpace. Each is the prefix of the error message and is
 // matched with errors.Is against the exported Err* sentinels below.
 const (
-	DeleteSpaceCodeSpaceNotFound      = "space_delete_space_not_found"
 	DeleteSpaceCodeNotOwner           = "space_delete_not_owner"
 	DeleteSpaceCodeNotGroup           = "space_delete_not_group"
 	DeleteSpaceCodeOtherUsers         = "space_delete_other_users"
@@ -32,15 +29,21 @@ const (
 	DeleteSpaceCodePublicSlug         = "space_delete_public_slug"
 	DeleteSpaceCodePendingInvites     = "space_delete_pending_invites"
 	DeleteSpaceCodeInvitesUnverified  = "space_delete_invites_unverified"
+	DeleteSpaceCodeHostUndeclared     = "space_delete_host_extensions_undeclared"
 	DeleteSpaceCodeNoCleanup          = "space_delete_module_without_cleanup"
 	DeleteSpaceCodeModuleData         = "space_delete_module_data_remains"
 	DeleteSpaceCodeTooManyCoreRecords = "space_delete_too_many_core_records"
 )
 
+// notOwnerDetail is the only detail a not-owner refusal carries, so a missing
+// Space and a non-owner look identical.
+const notOwnerDetail = "caller is not a current owner of the space"
+
 // DeleteSpaceRefusal is the error DeleteSpace returns when a precondition does
 // not hold. Nothing is written when it is returned. It wraps facade.ErrForbidden
-// (not the owner) or facade.ErrBadRequest (every other refusal), so the HTTP
-// layer answers 403 or 400, and its message starts with the stable Code.
+// (not the owner, including a missing Space) or facade.ErrBadRequest (every
+// other refusal), so the HTTP layer answers 403 or 400, and its message starts
+// with the stable Code.
 type DeleteSpaceRefusal struct {
 	Code   string
 	Detail string
@@ -69,7 +72,6 @@ func newDeleteSpaceRefusal(code string, class error) *DeleteSpaceRefusal {
 
 // Sentinels for errors.Is(err, ErrDeleteSpace...).
 var (
-	ErrDeleteSpaceSpaceNotFound      = newDeleteSpaceRefusal(DeleteSpaceCodeSpaceNotFound, facade.ErrBadRequest)
 	ErrDeleteSpaceNotOwner           = newDeleteSpaceRefusal(DeleteSpaceCodeNotOwner, facade.ErrForbidden)
 	ErrDeleteSpaceNotGroup           = newDeleteSpaceRefusal(DeleteSpaceCodeNotGroup, facade.ErrBadRequest)
 	ErrDeleteSpaceOtherUsers         = newDeleteSpaceRefusal(DeleteSpaceCodeOtherUsers, facade.ErrBadRequest)
@@ -77,6 +79,7 @@ var (
 	ErrDeleteSpacePublicSlug         = newDeleteSpaceRefusal(DeleteSpaceCodePublicSlug, facade.ErrBadRequest)
 	ErrDeleteSpacePendingInvites     = newDeleteSpaceRefusal(DeleteSpaceCodePendingInvites, facade.ErrBadRequest)
 	ErrDeleteSpaceInvitesUnverified  = newDeleteSpaceRefusal(DeleteSpaceCodeInvitesUnverified, facade.ErrBadRequest)
+	ErrDeleteSpaceHostUndeclared     = newDeleteSpaceRefusal(DeleteSpaceCodeHostUndeclared, facade.ErrBadRequest)
 	ErrDeleteSpaceNoCleanup          = newDeleteSpaceRefusal(DeleteSpaceCodeNoCleanup, facade.ErrBadRequest)
 	ErrDeleteSpaceModuleData         = newDeleteSpaceRefusal(DeleteSpaceCodeModuleData, facade.ErrBadRequest)
 	ErrDeleteSpaceTooManyCoreRecords = newDeleteSpaceRefusal(DeleteSpaceCodeTooManyCoreRecords, facade.ErrBadRequest)
@@ -88,76 +91,29 @@ func refuseDeleteSpace(sentinel *DeleteSpaceRefusal, format string, args ...any)
 
 // MaxCapabilityReservationsDeletedWithSpace bounds the Core-owned capability
 // reservation evidence (spaces/{id}/_capabilityReservations) one DeleteSpace
-// transaction removes. More than this refuses the deletion with
-// DeleteSpaceCodeTooManyCoreRecords instead of risking Firestore's 500-write
-// transaction limit.
+// transaction removes. More refuses with DeleteSpaceCodeTooManyCoreRecords
+// instead of risking Firestore's 500-write transaction limit.
 const MaxCapabilityReservationsDeletedWithSpace = 100
 
-// alwaysPresentSpaceDataModules are modules whose records CreateSpace writes
-// for EVERY Space, whether or not they appear in SpaceDbo.Modules: the
-// contactus contributor inserts the Space's contactus record and the creator's
-// member contact. Deletion therefore needs their participants too.
-var alwaysPresentSpaceDataModules = []coretypes.ExtID{const4contactus.ExtensionID}
-
-var spaceDataCleanupParticipants = struct {
-	sync.RWMutex
-	byModule map[coretypes.ExtID]contract4spaceus.SpaceDataCleanupParticipant
-}{byModule: make(map[coretypes.ExtID]contract4spaceus.SpaceDataCleanupParticipant)}
-
-// RegisterSpaceDataCleanupParticipant registers the cleanup participant of a
-// module that stores data in Spaces. A module (or the host composing it)
-// calls it once at startup; registering again for the same module replaces
-// the previous participant.
-func RegisterSpaceDataCleanupParticipant(moduleID coretypes.ExtID, participant contract4spaceus.SpaceDataCleanupParticipant) {
-	if moduleID == "" {
-		panic("RegisterSpaceDataCleanupParticipant: moduleID is empty")
-	}
-	if participant == nil {
-		panic("RegisterSpaceDataCleanupParticipant: participant is nil")
-	}
-	spaceDataCleanupParticipants.Lock()
-	defer spaceDataCleanupParticipants.Unlock()
-	spaceDataCleanupParticipants.byModule[moduleID] = participant
-}
-
-func getSpaceDataCleanupParticipant(moduleID coretypes.ExtID) contract4spaceus.SpaceDataCleanupParticipant {
-	spaceDataCleanupParticipants.RLock()
-	defer spaceDataCleanupParticipants.RUnlock()
-	return spaceDataCleanupParticipants.byModule[moduleID]
-}
-
-var pendingSpaceInvites = struct {
-	sync.RWMutex
-	reader contract4invitus.PendingSpaceInvitesReader
-}{}
-
-// RegisterPendingSpaceInvitesReader wires the invitus reader DeleteSpace uses
-// to refuse a Space that still has pending invites. invitus.Extension()
-// registers facade4invitus.NewSpaceInvites(). Without a reader DeleteSpace
-// refuses with DeleteSpaceCodeInvitesUnverified.
-func RegisterPendingSpaceInvitesReader(reader contract4invitus.PendingSpaceInvitesReader) {
-	if reader == nil {
-		panic("RegisterPendingSpaceInvitesReader: reader is nil")
-	}
-	pendingSpaceInvites.Lock()
-	defer pendingSpaceInvites.Unlock()
-	pendingSpaceInvites.reader = reader
-}
-
-func getPendingSpaceInvitesReader() contract4invitus.PendingSpaceInvitesReader {
-	pendingSpaceInvites.RLock()
-	defer pendingSpaceInvites.RUnlock()
-	return pendingSpaceInvites.reader
-}
+// MaxExtRecordsScannedOnSpaceDelete bounds the keys-only scan of
+// spaces/{id}/ext that discovers modules holding data. More ext records than
+// this refuses with DeleteSpaceCodeTooManyCoreRecords.
+const MaxExtRecordsScannedOnSpaceDelete = 100
 
 // DeleteSpace deletes a group Space whose owner is its only remaining user.
 //
-// It refuses (see the DeleteSpaceCode* constants) unless the caller is the
-// Space owner, the Space type is group, Space.UserIDs is exactly [caller], the
-// Space has no child Spaces, no claimed public slug and no pending invites,
-// and every module that holds data in it (SpaceDbo.Modules plus
-// alwaysPresentSpaceDataModules) has a registered cleanup participant whose
-// prepared cleanup reports IsEmpty.
+// It refuses (see the DeleteSpaceCode* constants) unless the caller is a
+// current owner (dal4spaceus.ReadSpaceOwnerInSession), the Space type is group,
+// Space.UserIDs is exactly [caller], the Space has no child Spaces, no claimed
+// public slug and no pending invites, the host has declared its extensions,
+// and every module that may hold data in it has a registered cleanup
+// participant whose prepared cleanup reports IsEmpty.
+//
+// Modules asked are the union of: every host-declared or required module,
+// every ext record ID found under spaces/{id}/ext, and SpaceDbo.Modules (which
+// only ever adds requirements). The ext scan cannot see "phantom" ext parents
+// (subcollections under a missing ext/{module} document), which is why the
+// host-declared set is mandatory.
 //
 // In one transaction, after all reads, it then runs each participant's
 // DeleteSpaceData, deletes Core's capability reservation evidence, removes the
@@ -187,21 +143,15 @@ type spaceDeletionPlan struct {
 
 // prepareSpaceDeletion performs every read and every refusal check.
 func prepareSpaceDeletion(ctx context.Context, tx dal.ReadwriteTransaction, spaceID coretypes.SpaceID, actorID string) (plan spaceDeletionPlan, err error) {
-	plan.space = dbo4spaceus.NewSpaceEntry(spaceID)
-	plan.user = dbo4userus.NewUserEntry(actorID)
-	if err = tx.GetMulti(ctx, []dalrecord.Record{plan.space.Record, plan.user.Record}); err != nil {
-		return plan, fmt.Errorf("failed to load space and user records: %w", err)
-	}
-	if !plan.space.Record.Exists() {
-		return plan, refuseDeleteSpace(ErrDeleteSpaceSpaceNotFound, "space %s does not exist", spaceID)
+	// Authorize before revealing anything about the Space, including whether
+	// it exists.
+	if plan.space, plan.user, err = dal4spaceus.ReadSpaceOwnerInSession(ctx, tx, spaceID, actorID); err != nil {
+		if dal4spaceus.IsNotSpaceOwner(err) {
+			return plan, refuseDeleteSpace(ErrDeleteSpaceNotOwner, notOwnerDetail)
+		}
+		return plan, err
 	}
 	space := plan.space.Data
-	if !plan.user.Record.Exists() || !slices.Contains(space.UserIDs, actorID) {
-		return plan, refuseDeleteSpace(ErrDeleteSpaceNotOwner, "caller is not a member of the space")
-	}
-	if brief := plan.user.Data.GetUserSpaceInfoByID(spaceID); brief == nil || !brief.HasRole(const4contactus.SpaceMemberRoleOwner) {
-		return plan, refuseDeleteSpace(ErrDeleteSpaceNotOwner, "caller is not an owner of the space")
-	}
 	if spaceType := coretypes.CanonicalSpaceType(space.Type); spaceType != coretypes.SpaceTypeGroup {
 		return plan, refuseDeleteSpace(ErrDeleteSpaceNotGroup, "space type %q can not be deleted, only %q", space.Type, coretypes.SpaceTypeGroup)
 	}
@@ -212,15 +162,26 @@ func prepareSpaceDeletion(ctx context.Context, tx dal.ReadwriteTransaction, spac
 		return plan, refuseDeleteSpace(ErrDeleteSpacePublicSlug, "space has claimed public slug %q", space.PublicSlug.Slug)
 	}
 
-	participants, err := spaceDataCleanupParticipantsFor(space)
+	registry := snapshotSpaceDataRegistry()
+	if !registry.hostDeclared {
+		return plan, refuseDeleteSpace(ErrDeleteSpaceHostUndeclared, "the host has not declared its extensions (facade4spaceus.DeclareHostExtensions)")
+	}
+	if registry.invitesReader == nil {
+		return plan, refuseDeleteSpace(ErrDeleteSpaceInvitesUnverified, "no pending invites reader is registered")
+	}
+
+	extIDs, err := spaceExtRecordIDs(ctx, tx, spaceID)
 	if err != nil {
 		return plan, err
 	}
-
+	participants, err := registry.participantsFor(space, extIDs)
+	if err != nil {
+		return plan, err
+	}
 	if err = refuseIfHasChildSpaces(ctx, tx, spaceID); err != nil {
 		return plan, err
 	}
-	if err = refuseIfHasPendingInvites(ctx, tx, spaceID); err != nil {
+	if err = refuseIfHasPendingInvites(ctx, tx, registry.invitesReader, spaceID); err != nil {
 		return plan, err
 	}
 	if plan.reservations, err = capabilityReservationKeys(ctx, tx, spaceID); err != nil {
@@ -246,20 +207,19 @@ type moduleParticipant struct {
 	participant contract4spaceus.SpaceDataCleanupParticipant
 }
 
-// spaceDataCleanupParticipantsFor resolves a participant for every module that
-// holds data in the space, in a deterministic order, refusing on the first
-// module without one.
-func spaceDataCleanupParticipantsFor(space *dbo4spaceus.SpaceDbo) ([]moduleParticipant, error) {
-	moduleIDs := slices.Clone(alwaysPresentSpaceDataModules)
+// participantsFor resolves a participant for every module that may hold data
+// in the space, in a deterministic order, refusing on the first without one.
+func (registry spaceDataRegistrySnapshot) participantsFor(space *dbo4spaceus.SpaceDbo, extIDs []coretypes.ExtID) ([]moduleParticipant, error) {
+	moduleIDs := slices.Clone(registry.required)
+	moduleIDs = append(moduleIDs, extIDs...)
 	for _, module := range space.Modules {
-		if moduleID := coretypes.ExtID(module); !slices.Contains(moduleIDs, moduleID) {
-			moduleIDs = append(moduleIDs, moduleID)
-		}
+		moduleIDs = append(moduleIDs, coretypes.ExtID(module))
 	}
 	sort.Slice(moduleIDs, func(i, j int) bool { return moduleIDs[i] < moduleIDs[j] })
+	moduleIDs = slices.Compact(moduleIDs)
 	participants := make([]moduleParticipant, 0, len(moduleIDs))
 	for _, moduleID := range moduleIDs {
-		participant := getSpaceDataCleanupParticipant(moduleID)
+		participant := registry.participants[moduleID]
 		if participant == nil {
 			return nil, refuseDeleteSpace(ErrDeleteSpaceNoCleanup, "module %s has no registered space data cleanup participant", moduleID)
 		}
@@ -268,14 +228,33 @@ func spaceDataCleanupParticipantsFor(space *dbo4spaceus.SpaceDbo) ([]moduleParti
 	return participants, nil
 }
 
+// spaceExtRecordIDs runs a bounded keys-only query of spaces/{id}/ext.
+func spaceExtRecordIDs(ctx context.Context, tx dal.ReadSession, spaceID coretypes.SpaceID) ([]coretypes.ExtID, error) {
+	query := dal.From(dal.NewCollectionRef(dbo4spaceus.SpaceModulesCollection, "", dbo4spaceus.NewSpaceKey(spaceID))).
+		NewQuery().
+		Limit(MaxExtRecordsScannedOnSpaceDelete + 1).
+		SelectKeysOnly(reflect.String)
+	records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, tx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query space ext records: %w", err)
+	}
+	if len(records) > MaxExtRecordsScannedOnSpaceDelete {
+		return nil, refuseDeleteSpace(ErrDeleteSpaceTooManyCoreRecords,
+			"space has more than %d ext records", MaxExtRecordsScannedOnSpaceDelete)
+	}
+	ids := make([]coretypes.ExtID, len(records))
+	for i, rec := range records {
+		ids[i] = coretypes.ExtID(fmt.Sprint(rec.Key().ID))
+	}
+	return ids, nil
+}
+
 func refuseIfHasChildSpaces(ctx context.Context, tx dal.ReadSession, spaceID coretypes.SpaceID) error {
 	query := dal.From(dal.NewRootCollectionRef(dbo4spaceus.SpacesCollection, "")).
 		NewQuery().
 		WhereField("parentSpaceID", dal.Equal, string(spaceID)).
 		Limit(1).
-		SelectIntoRecord(func() dalrecord.Record {
-			return dalrecord.NewRecordWithIncompleteKey(dbo4spaceus.SpacesCollection, reflect.String, new(dbo4spaceus.SpaceDbo))
-		})
+		SelectKeysOnly(reflect.String)
 	records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, tx)
 	if err != nil {
 		return fmt.Errorf("failed to query child spaces: %w", err)
@@ -286,11 +265,7 @@ func refuseIfHasChildSpaces(ctx context.Context, tx dal.ReadSession, spaceID cor
 	return nil
 }
 
-func refuseIfHasPendingInvites(ctx context.Context, tx dal.ReadSession, spaceID coretypes.SpaceID) error {
-	reader := getPendingSpaceInvitesReader()
-	if reader == nil {
-		return refuseDeleteSpace(ErrDeleteSpaceInvitesUnverified, "no pending invites reader is registered")
-	}
+func refuseIfHasPendingInvites(ctx context.Context, tx dal.ReadSession, reader contract4spaceus.PendingSpaceInvitesReader, spaceID coretypes.SpaceID) error {
 	hasPending, err := reader.HasPendingSpaceInvitesInSession(ctx, tx, spaceID)
 	if err != nil {
 		return fmt.Errorf("failed to check pending invites: %w", err)
@@ -305,9 +280,7 @@ func capabilityReservationKeys(ctx context.Context, tx dal.ReadSession, spaceID 
 	query := dal.From(dal.NewCollectionRef(dbo4spaceus.CapabilityReservationsCollection, "", dbo4spaceus.NewSpaceKey(spaceID))).
 		NewQuery().
 		Limit(MaxCapabilityReservationsDeletedWithSpace + 1).
-		SelectIntoRecord(func() dalrecord.Record {
-			return dalrecord.NewRecordWithIncompleteKey(dbo4spaceus.CapabilityReservationsCollection, reflect.String, new(dbo4spaceus.CapabilityReservationDbo))
-		})
+		SelectKeysOnly(reflect.String)
 	records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, tx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query capability reservations: %w", err)
@@ -318,7 +291,7 @@ func capabilityReservationKeys(ctx context.Context, tx dal.ReadSession, spaceID 
 	}
 	keys := make([]*dalrecord.Key, len(records))
 	for i, rec := range records {
-		keys[i] = dbo4spaceus.NewCapabilityReservationEntry(spaceID, rec.Key().ID.(string)).Key
+		keys[i] = dbo4spaceus.NewCapabilityReservationEntry(spaceID, fmt.Sprint(rec.Key().ID)).Key
 	}
 	return keys, nil
 }

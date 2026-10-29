@@ -5,17 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/contract4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
-	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
-	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
-	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/validation"
@@ -73,7 +71,8 @@ func RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeSpaceInvitesRe
 }
 
 // RevokeSpaceInvites revokes pending-like invites (pending, sending, sent) of a
-// Space. Only a Space owner may call it. Invites are marked revoked, never
+// Space. Only a current Space owner may call it (dal4spaceus.ReadSpaceOwnerInSession);
+// a missing Space answers the same 403 as a non-owner. Invites are marked revoked, never
 // deleted (see revokeInvite). Invites in any other state are left untouched;
 // naming such an invite by ID is a no-op that reports RevokedCount 0.
 func (s *Service) RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeSpaceInvitesRequest) (response RevokeSpaceInvitesResponse, err error) {
@@ -84,7 +83,7 @@ func (s *Service) RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeS
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		response = RevokeSpaceInvitesResponse{} // reset on transaction retry
 		// All reads come before the first write (Firestore transaction rule).
-		if err := authorizeSpaceOwnerInSession(ctx, tx, request.SpaceID, actorID); err != nil {
+		if _, _, err := dal4spaceus.ReadSpaceOwnerInSession(ctx, tx, request.SpaceID, actorID); err != nil {
 			return err
 		}
 		var invites []InviteEntry
@@ -110,30 +109,6 @@ func (s *Service) RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeS
 		return nil
 	})
 	return response, err
-}
-
-// authorizeSpaceOwnerInSession requires the actor to be a current member of
-// the Space (Space.UserIDs) whose own Space brief carries the owner role.
-func authorizeSpaceOwnerInSession(ctx context.Context, session dal.ReadSession, spaceID coretypes.SpaceID, actorID string) error {
-	if actorID == "" {
-		return fmt.Errorf("%w: authentication is required", facade.ErrUnauthorized)
-	}
-	space := dbo4spaceus.NewSpaceEntry(spaceID)
-	actor := dbo4userus.NewUserEntry(actorID)
-	if err := session.GetMulti(ctx, []dalrecord.Record{space.Record, actor.Record}); err != nil {
-		return fmt.Errorf("failed to load space and actor records: %w", err)
-	}
-	if !space.Record.Exists() {
-		return fmt.Errorf("%w: space not found: %s", facade.ErrBadRequest, spaceID)
-	}
-	if !actor.Record.Exists() || !slices.Contains(space.Data.UserIDs, actorID) {
-		return fmt.Errorf("%w: only a space owner may revoke its invites", facade.ErrForbidden)
-	}
-	brief := actor.Data.GetUserSpaceInfoByID(spaceID)
-	if brief == nil || !brief.HasRole(const4contactus.SpaceMemberRoleOwner) {
-		return fmt.Errorf("%w: only a space owner may revoke its invites", facade.ErrForbidden)
-	}
-	return nil
 }
 
 // getRevocableSpaceInvite loads one invite of the Space. It returns no invite
@@ -185,17 +160,18 @@ func queryPendingSpaceInvites(ctx context.Context, session dal.ReadSession, spac
 	return invites, nil
 }
 
-// SpaceInvites is the invitus implementation of the contract4invitus ports.
+// SpaceInvites implements contract4invitus.SpaceInviteRevoker and the
+// consumer-owned contract4spaceus.PendingSpaceInvitesReader.
 // It resolves the database from the call context.
 type SpaceInvites struct{}
 
 var (
 	_ contract4invitus.SpaceInviteRevoker        = (*SpaceInvites)(nil)
-	_ contract4invitus.PendingSpaceInvitesReader = (*SpaceInvites)(nil)
+	_ contract4spaceus.PendingSpaceInvitesReader = (*SpaceInvites)(nil)
 )
 
-// NewSpaceInvites returns the invitus implementation of the contract4invitus
-// ports, for the host to wire into modules that need them.
+// NewSpaceInvites returns the invitus implementation of both ports, for the
+// host to wire into modules that need them.
 func NewSpaceInvites() *SpaceInvites {
 	return new(SpaceInvites)
 }

@@ -11,6 +11,7 @@ import (
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -163,6 +164,53 @@ func TestRevokeSpaceInvites_AllPendingLike(t *testing.T) {
 	assert.Equal(t, RevokeSpaceInvitesResponse{}, response)
 }
 
+// legacyInviteDbo stores an invite exactly as an older version wrote it: its
+// status ("active" or empty) is refused by today's InviteDbo.Validate, so the
+// fixture bypasses validation the way the old writer did.
+type legacyInviteDbo struct {
+	dbo4invitus.InviteDbo
+}
+
+func (legacyInviteDbo) Validate() error { return nil }
+
+func legacyInvite(id string, status dbo4invitus.InviteStatus) dalrecord.Record {
+	invite := revokeTestInvite(id, revokeSpaceID, status)
+	return dalrecord.NewRecordWithData(invite.Key, &legacyInviteDbo{InviteDbo: *invite.Data})
+}
+
+func TestRevokeSpaceInvites_LegacyLiveStatuses(t *testing.T) {
+	f := newRevokeFixture(t, revokeOwnerID, legacyInvite("legacy-active", "active"), legacyInvite("legacy-empty", ""))
+	port := NewSpaceInvites()
+	has, err := port.HasPendingSpaceInvitesInSession(f.ctx, f.db, revokeSpaceID)
+	require.NoError(t, err)
+	assert.True(t, has)
+
+	response, err := RevokeSpaceInvites(f.ctx, RevokeSpaceInvitesRequest{SpaceRequest: spaceRequest(), InviteID: "legacy-empty"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, response.RevokedCount)
+
+	response, err = RevokeSpaceInvites(f.ctx, RevokeSpaceInvitesRequest{SpaceRequest: spaceRequest()})
+	require.NoError(t, err)
+	assert.Equal(t, 4, response.RevokedCount, "pending, sending, sent and legacy active")
+	f.requireStatuses(t, map[string]dbo4invitus.InviteStatus{
+		"legacy-active": dbo4invitus.InviteStatusRevoked,
+		"legacy-empty":  dbo4invitus.InviteStatusRevoked,
+	})
+	has, err = port.HasPendingSpaceInvitesInSession(f.ctx, f.db, revokeSpaceID)
+	require.NoError(t, err)
+	assert.False(t, has)
+}
+
+func TestRevokeSpaceInvites_StampsRevokedTime(t *testing.T) {
+	f := newRevokeFixture(t, revokeOwnerID)
+	before := time.Now()
+	_, err := RevokeSpaceInvites(f.ctx, RevokeSpaceInvitesRequest{SpaceRequest: spaceRequest(), InviteID: "pending"})
+	require.NoError(t, err)
+	invite := NewInviteEntry("pending")
+	require.NoError(t, f.db.Get(context.Background(), invite.Record))
+	assert.False(t, invite.Data.Revoked.Before(before), "revoked time must be set by the revoke")
+}
+
 func TestRevokeSpaceInvites_SingleInvite(t *testing.T) {
 	f := newRevokeFixture(t, revokeOwnerID)
 	response, err := RevokeSpaceInvites(f.ctx, RevokeSpaceInvitesRequest{SpaceRequest: spaceRequest(), InviteID: "sent"})
@@ -204,7 +252,8 @@ func TestRevokeSpaceInvites_Authority(t *testing.T) {
 	}{
 		{name: "ordinary_member", actorID: revokeMemberID, target: revokeSpaceID, wantErr: facade.ErrForbidden},
 		{name: "non_member_without_user_record", actorID: "stranger", target: revokeSpaceID, wantErr: facade.ErrForbidden},
-		{name: "missing_space", actorID: revokeOwnerID, target: "nospace", wantErr: facade.ErrBadRequest},
+		// N6: a missing Space answers exactly like a Space the caller does not own.
+		{name: "missing_space", actorID: revokeOwnerID, target: "nospace", wantErr: dal4spaceus.ErrNotSpaceOwner},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newRevokeFixture(t, tc.actorID)
@@ -227,12 +276,6 @@ func TestRevokeSpaceInvites_OwnerWithoutBrief(t *testing.T) {
 	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), "stray")
 	_, err := RevokeSpaceInvites(ctx, RevokeSpaceInvitesRequest{SpaceRequest: spaceRequest()})
 	require.ErrorIs(t, err, facade.ErrForbidden)
-}
-
-func TestAuthorizeSpaceOwnerInSession_Unauthenticated(t *testing.T) {
-	f := newRevokeFixture(t, revokeOwnerID)
-	err := authorizeSpaceOwnerInSession(context.Background(), f.db, revokeSpaceID, "")
-	require.ErrorIs(t, err, facade.ErrUnauthorized)
 }
 
 func TestRevokeSpaceInvitesRequest_Validate(t *testing.T) {
@@ -390,4 +433,73 @@ func TestRevokeSpaceInvites_TransactionFaultsRollBack(t *testing.T) {
 			})
 		})
 	}
+}
+
+// readsBeforeWritesDB enforces Firestore's transaction rule that the memory
+// DAL does not: once a transaction has written, any further read fails.
+type readsBeforeWritesDB struct {
+	dal.DB
+}
+
+var errReadAfterWrite = errors.New("read after write in a transaction")
+
+func (db readsBeforeWritesDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return f(ctx, &readsBeforeWritesTx{ReadwriteTransaction: tx})
+	}, options...)
+}
+
+type readsBeforeWritesTx struct {
+	dal.ReadwriteTransaction
+	wrote bool
+}
+
+func (tx *readsBeforeWritesTx) Get(ctx context.Context, record dalrecord.Record) error {
+	if tx.wrote {
+		return errReadAfterWrite
+	}
+	return tx.ReadwriteTransaction.Get(ctx, record)
+}
+
+func (tx *readsBeforeWritesTx) GetMulti(ctx context.Context, records []dalrecord.Record) error {
+	if tx.wrote {
+		return errReadAfterWrite
+	}
+	return tx.ReadwriteTransaction.GetMulti(ctx, records)
+}
+
+func (tx *readsBeforeWritesTx) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (dal.RecordsReader, error) {
+	if tx.wrote {
+		return nil, errReadAfterWrite
+	}
+	return tx.ReadwriteTransaction.ExecuteQueryToRecordsReader(ctx, query)
+}
+
+func (tx *readsBeforeWritesTx) Update(ctx context.Context, key *dalrecord.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+	tx.wrote = true
+	return tx.ReadwriteTransaction.Update(ctx, key, updates, preconditions...)
+}
+
+func TestRevokeSpaceInvites_AllReadsBeforeWrites(t *testing.T) {
+	f := newRevokeFixture(t, revokeOwnerID, manyPendingInvites(MaxInvitesRevokedPerTransaction)...)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), readsBeforeWritesDB{DB: f.db}), revokeOwnerID)
+
+	response, err := RevokeSpaceInvites(ctx, RevokeSpaceInvitesRequest{SpaceRequest: spaceRequest(), InviteID: "sent"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, response.RevokedCount)
+
+	revoked, err := NewSpaceInvites().RevokePendingSpaceInvites(ctx, revokeSpaceID)
+	require.NoError(t, err)
+	assert.Equal(t, MaxInvitesRevokedPerTransaction+2, revoked)
+
+	// The guard itself works: a read after a write is refused.
+	err = f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		guarded := &readsBeforeWritesTx{ReadwriteTransaction: tx, wrote: true}
+		require.ErrorIs(t, guarded.Get(ctx, NewInviteEntry("pending").Record), errReadAfterWrite)
+		require.ErrorIs(t, guarded.GetMulti(ctx, nil), errReadAfterWrite)
+		_, qErr := guarded.ExecuteQueryToRecordsReader(ctx, nil)
+		require.ErrorIs(t, qErr, errReadAfterWrite)
+		return nil
+	})
+	require.NoError(t, err)
 }
