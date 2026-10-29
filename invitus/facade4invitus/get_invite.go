@@ -22,7 +22,7 @@ func GetPersonalInviteByID(ctx context.Context, getter dal.ReadSession, id strin
 }
 
 func GetInviteByInlineQueryID(ctx context.Context, getter dal.ReadSession, inlineQueryID string) (invite InviteEntry, err error) {
-	q := dal.From(dal.NewCollectionRef(InvitesCollection, "", nil)).NewQuery().
+	q := dal.From(dal.NewCollectionRef(InvitesCollection, "", invitesParentKey())).NewQuery().
 		WhereField("inlineQueryID", dal.Equal, inlineQueryID).
 		Limit(1).
 		SelectIntoRecord(func() dalrecord.Record {
