@@ -19,12 +19,14 @@ import (
 	"github.com/strongo/validation"
 )
 
+func invitesParentKey() *record.Key { return record.NewKeyWithID("ext", "invitus") }
+
 func NewInviteKey(inviteID string) *record.Key {
-	return record.NewKeyWithID(InvitesCollection, inviteID)
+	return record.NewKeyWithParentAndID(invitesParentKey(), InvitesCollection, inviteID)
 }
 
 func NewInviteKeyWithoutID() *record.Key {
-	return record.NewIncompleteKey(InvitesCollection, reflect.String, nil)
+	return record.NewIncompleteKey(InvitesCollection, reflect.String, invitesParentKey())
 }
 
 var randomPinCode = func() string {
@@ -123,7 +125,7 @@ func createInviteToContactTx(
 	}
 
 	var inviteKey *record.Key
-	inviteKey, _ = record.NewKeyWithOptions(InvitesCollection, dal.WithRandomStringID(dal.RandomLength(6)))
+	inviteKey, _ = record.NewKeyWithOptions(InvitesCollection, record.WithParentKey(invitesParentKey()), dal.WithRandomStringID(dal.RandomLength(6)))
 	inviteRecord := record.NewRecordWithData(inviteKey, inviteDbo)
 	//invite.ID = randomInviteID()
 	//inviteKey := NewInviteKey(invite.ID)
