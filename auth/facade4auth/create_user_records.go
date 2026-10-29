@@ -113,6 +113,8 @@ func CreateUserRecordsTxWorkerForApp(
 		panic("userInfo is nil")
 	}
 
+	isNewUser := !params.User.Record.Exists()
+
 	// TODO: Should we do it after spaces creation so we update user with spaces brief?
 	// Caution required as can be tricky - check createDefaultUserSpacesTx does not expect user record to exist.
 	if err = createOrUpdateUserRecord(userInfo, userToCreate, params); err != nil {
@@ -124,12 +126,14 @@ func CreateUserRecordsTxWorkerForApp(
 			return fmt.Errorf("failed to create default user spaces: %w", err)
 		}
 	}
-	if appID != "" {
+	// A new user without a trusted app still gets one app-less event, so
+	// operators hear about every registration, e.g. bot sign-ups.
+	if appID != "" || isNewUser {
 		userID := params.User.ID
 		if userID == "" {
 			return fmt.Errorf("registration event has no verified user ID")
 		}
-		if _, _, err = RecordUserAppRegistrationTx(ctx, tx, userID, appID, time.Now()); err != nil {
+		if _, _, err = recordRegistrationTx(ctx, tx, userID, appID, isNewUser, time.Now()); err != nil {
 			return fmt.Errorf("failed to record app registration: %w", err)
 		}
 	}
