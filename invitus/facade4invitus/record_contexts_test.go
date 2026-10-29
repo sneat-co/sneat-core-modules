@@ -4,6 +4,16 @@ import (
 	"testing"
 )
 
+func TestInviteStorageNamespace(t *testing.T) {
+	if got := NewInviteKey("invite-id").String(); got != "ext/invitus/invites/invite-id" {
+		t.Fatal(got)
+	}
+	key := NewInviteKeyWithoutID()
+	if key.Parent() == nil || key.Parent().String() != "ext/invitus" || key.Collection() != "invites" {
+		t.Fatal(key)
+	}
+}
+
 func TestNewMassInviteEntry(t *testing.T) {
 	type args struct {
 		id string

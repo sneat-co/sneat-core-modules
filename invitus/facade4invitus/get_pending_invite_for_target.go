@@ -2,7 +2,6 @@ package facade4invitus
 
 import (
 	"context"
-	"reflect"
 
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
@@ -18,7 +17,7 @@ func GetPendingInviteForTarget(ctx context.Context, userID, spaceID, targetType,
 }
 
 func (s *Service) GetPendingInviteForTarget(ctx context.Context, userID, spaceID, targetType, targetID string) (invite InviteEntry, err error) {
-	invitesCollection := dal.NewRootCollectionRef("invites", "i")
+	invitesCollection := dal.NewCollectionRef(InvitesCollection, "i", invitesParentKey())
 	var q = dal.From(invitesCollection).NewQuery().
 		WhereField("fromUserID", dal.Equal, userID).
 		WhereField("spaceID", dal.Equal, spaceID).
@@ -27,7 +26,7 @@ func (s *Service) GetPendingInviteForTarget(ctx context.Context, userID, spaceID
 		WhereField("status", dal.Equal, string(dbo4invitus.InviteStatusPending)).
 		Limit(1).
 		SelectIntoRecord(func() dalrecord.Record {
-			return dalrecord.NewRecordWithIncompleteKey(InvitesCollection, reflect.String, new(dbo4invitus.InviteDbo))
+			return dalrecord.NewRecordWithData(NewInviteKeyWithoutID(), new(dbo4invitus.InviteDbo))
 		})
 	var records []dalrecord.Record
 	records, err = dal.ExecuteQueryAndReadAllToRecords(ctx, q, s.db)
