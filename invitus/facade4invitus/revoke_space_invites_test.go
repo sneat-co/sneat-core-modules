@@ -27,10 +27,11 @@ import (
 	"github.com/strongo/strongoapp/with"
 )
 
+const revokeSpaceID coretypes.SpaceID = "revokespace"
+
 const (
-	revokeSpaceID  coretypes.SpaceID = "revokespace"
-	revokeOwnerID                    = "owner-user"
-	revokeMemberID                   = "member-user"
+	revokeOwnerID  = "owner-user"
+	revokeMemberID = "member-user"
 )
 
 func revokeTestSpace(userIDs ...string) dbo4spaceus.SpaceEntry {

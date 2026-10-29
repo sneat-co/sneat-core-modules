@@ -89,9 +89,10 @@ func TestReadSpaceOwnerInSession(t *testing.T) {
 				return nil
 			}))
 			actorID, spaceID := tc.actorID, tc.spaceID
-			if actorID == "" {
+			switch actorID {
+			case "":
 				actorID = ownerID
-			} else if actorID == "-" {
+			case "-":
 				actorID = ""
 			}
 			if spaceID == "" {
