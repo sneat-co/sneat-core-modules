@@ -585,3 +585,15 @@ func TestHttpPostUpdateRelated(t *testing.T) {
 		}
 	})
 }
+
+// An 18-digit PIN must reach the facade whole, not narrowed to 32 bits.
+func TestHttpPostRefuseToJoinSpaceKeepsLongPin(t *testing.T) {
+	const longPin = "123456789012345678"
+	request := refuseToJoinSpaceRequest{SpaceID: "s1", Pin: longPin}
+	if err := request.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if request.Pin != longPin {
+		t.Fatalf("got %v", request.Pin)
+	}
+}

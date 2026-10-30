@@ -17,10 +17,6 @@ func TestCreateInviteToContactTxUsesCanonicalPendingStatus(t *testing.T) {
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil)
 
-	previousRandomPinCode := randomPinCode
-	randomPinCode = func() string { return "1234" }
-	t.Cleanup(func() { randomPinCode = previousRandomPinCode })
-
 	invite, err := createInviteToContactTx(
 		context.Background(),
 		tx,
@@ -59,10 +55,6 @@ func TestCreateInviteToContactTxCarriesMemberRole(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil)
-
-	previousRandomPinCode := randomPinCode
-	randomPinCode = func() string { return "1234" }
-	t.Cleanup(func() { randomPinCode = previousRandomPinCode })
 
 	invite, err := createInviteToContactTx(
 		context.Background(),
@@ -111,10 +103,6 @@ func TestCreateInviteToContactTxCanonicalizesLegacyPersonalSpaceTitle(t *testing
 	ctrl := gomock.NewController(t)
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 	// No Insert() expected: validation fails before persistence is attempted.
-
-	previousRandomPinCode := randomPinCode
-	randomPinCode = func() string { return "1234" }
-	t.Cleanup(func() { randomPinCode = previousRandomPinCode })
 
 	space := &dbo4invitus.InviteSpace{Type: coretypes.SpaceType("private"), Title: "Legacy Personal Space"}
 	_, err := createInviteToContactTx(

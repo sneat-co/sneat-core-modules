@@ -14,7 +14,7 @@ import (
 // refuseToJoinSpaceRequest request
 type refuseToJoinSpaceRequest struct {
 	SpaceID string `json:"id"`
-	Pin     int32  `json:"pin"`
+	Pin     string `json:"pin"`
 }
 
 // Validate validates request
@@ -40,15 +40,16 @@ func httpPostRefuseToJoinSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	var pin int
-	if pin, err = strconv.Atoi(q.Get("pin")); err != nil {
+	// Only checked as an integer, never narrowed: a link invite's PIN has 18 digits.
+	pin := q.Get("pin")
+	if _, err = strconv.Atoi(pin); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = w.Write([]byte("pin is expected to be an integer"))
 		return
 	}
 	request := refuseToJoinSpaceRequest{
 		SpaceID: q.Get("id"),
-		Pin:     int32(pin),
+		Pin:     pin,
 	}
 	err = refuseToJoinSpace(ctx, request)
 	apicore.IfNoErrorReturnOK(ctx, w, r, err)

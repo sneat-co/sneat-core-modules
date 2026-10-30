@@ -713,6 +713,7 @@ func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
 					invite := rec.Data().(*dbo4invitus.InviteDbo)
 					invite.Status = dbo4invitus.InviteStatusPending
 					invite.MemberRole = tt.storedRole
+					invite.Pin = "123456789012345678"
 					rec.SetError(nil)
 					return nil
 				})

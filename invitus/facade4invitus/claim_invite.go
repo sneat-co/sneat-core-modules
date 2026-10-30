@@ -125,13 +125,17 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 	invite = NewInviteEntry(r.InviteID)
 	now := time.Now()
 	userID := ctx.User().GetUserID()
+	var pinRefusal error
 	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		if err = tx.Get(ctx, invite.Record); err != nil {
+			return
+		}
+		if pinRefusal, err = spendInvitePinAttempt(ctx, tx, invite, r.Pin); err != nil || pinRefusal != nil {
 			return
 		}
 		return claimInviteTx(ctx, tx, now, userID, invite, r)
 	}); err != nil {
 		return
 	}
-	return
+	return invite, pinRefusal
 }

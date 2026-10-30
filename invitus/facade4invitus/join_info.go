@@ -2,10 +2,12 @@ package facade4invitus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
@@ -104,12 +106,26 @@ func (s *Service) GetSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 
 func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest) (response JoinInfoResponse, err error) {
 
-	var inviteDbo *dbo4invitus.InviteDbo
-	inviteDbo, _, err = GetInviteByID(ctx, s.db, request.InviteID)
+	var invite InviteEntry
+	var refusal error
+	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+		if invite, err = GetPersonalInviteByID(ctx, tx, request.InviteID); err != nil {
+			return err
+		}
+		if invite.Data.To == nil {
+			// A mass invite names no invitee, so this route has nothing to show
+			// for it. Before the PIN check: it was a right-or-wrong oracle, a 403
+			// or a nil dereference, on the short PINs some mass invites carry.
+			refusal = ErrInviteUnavailable
+			return nil
+		}
+		refusal, err = spendInvitePinAttempt(ctx, tx, invite, request.Pin)
+		return err
+	})
 	// An unknown invite ID is a BAD REQUEST, not a server error: the ID comes
 	// from a link the caller pasted, so a withdrawn invite or a typo is normal
 	// user input. As a 500 it paged on-call and told the invitee nothing.
-	if dalrecord.IsNotFound(err) || (err == nil && inviteDbo == nil) {
+	if dalrecord.IsNotFound(err) {
 		err = validation.NewErrBadRequestFieldValue("id",
 			"invite not found by ID: "+request.InviteID)
 		return
@@ -118,12 +134,26 @@ func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 		err = fmt.Errorf("failed to get invite record by ID=%s: %w", request.InviteID, err)
 		return
 	}
-
-	if !invitePinMatches(inviteDbo.Pin, request.Pin) {
+	if errors.Is(refusal, ErrInvitePinDoesNotMatch) {
 		err = fmt.Errorf("%v: %w",
 			validation.NewErrBadRequestFieldValue("pin", "invalid pin"),
 			facade.ErrForbidden,
 		)
+		return
+	}
+	if refusal != nil {
+		err = refusal
+		return
+	}
+
+	inviteDbo := invite.Data
+	// After the PIN check, so a caller without the PIN learns nothing of the
+	// invite's state.
+	if !isInviteLiveForJoinInfo(inviteDbo, time.Now()) {
+		if isReopenableAcceptedInvite(inviteDbo) {
+			return acceptedInviteJoinInfo(inviteDbo), nil
+		}
+		err = ErrInviteUnavailable
 		return
 	}
 	var memberBrief *briefs4contactus.ContactBrief
@@ -150,4 +180,36 @@ func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 		}
 	}
 	return response, nil
+}
+
+// isInviteLiveForJoinInfo reports whether an invite may still be described in
+// full. A revoked, accepted, declined or expired one is not: its PIN has no
+// further use, yet it would keep reading out the invitee's address, including
+// after an invite was revoked and replaced.
+func isInviteLiveForJoinInfo(invite *dbo4invitus.InviteDbo, now time.Time) bool {
+	return dbo4invitus.IsPendingLikeInviteStatus(invite.Status) &&
+		(invite.Expires.IsZero() || invite.Expires.After(now))
+}
+
+// isReopenableAcceptedInvite reports whether an accepted invite still answers,
+// in the reduced form of acceptedInviteJoinInfo. DataTug's join page needs
+// spaceID from join_info to send a member who reopens their link to the project,
+// and to resume a join interrupted after the invite was claimed. Only product
+// gates use that flow, and only a long PIN is safe to keep answering to.
+func isReopenableAcceptedInvite(invite *dbo4invitus.InviteDbo) bool {
+	return invite.Status == dbo4invitus.InviteStatusAccepted &&
+		invite.Gate != "" && isLongInvitePin(invite.Pin)
+}
+
+// acceptedInviteJoinInfo carries what DataTug's join page reads, and nothing
+// about the invitee: no `to`, no member, no inviter address, no message.
+func acceptedInviteJoinInfo(invite *dbo4invitus.InviteDbo) (response JoinInfoResponse) {
+	if invite.Space != nil {
+		response.Space = *invite.Space
+	}
+	response.SpaceID = invite.SpaceID
+	response.Invite.Status = invite.Status
+	response.Invite.Created = invite.CreatedAt
+	response.Invite.From.Title = invite.From.Title
+	return response
 }

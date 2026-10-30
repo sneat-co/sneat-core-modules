@@ -95,6 +95,7 @@ func ClaimPersonalInviteWithOptions(
 	// this flow authorises the mutation by the invite ID + PIN inside the same
 	// transaction.
 	claimTxCtx := facade.SpaceAccessAuthorizedByCaller(ctx)
+	var pinRefusal error
 	err = contactusAccess.RunSpaceContactsTx(claimTxCtx, request.SpaceRequest,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, session SpaceContactsSession) error {
 			response.Space = session.Space()
@@ -103,13 +104,22 @@ func ClaimPersonalInviteWithOptions(
 			if response.Invite, member, err = getPersonalInviteRecords(ctx, tx, session, request.InviteID); err != nil {
 				return err
 			}
+			// The target first, so that a wrong spaceID says nothing about the PIN
+			// and spends no attempt. A refused PIN commits its count, so it is
+			// returned after the transaction rather than from this worker.
+			if err = validatePersonalInviteClaimTarget(response.Invite, request.SpaceID); err != nil {
+				return err
+			}
+			if pinRefusal, err = spendInvitePinAttempt(ctx, tx, response.Invite, request.Pin); err != nil || pinRefusal != nil {
+				return err
+			}
 			if err = validatePersonalInviteClaimProof(response.Invite, request.SpaceID, request.Pin, uid); err != nil {
 				return err
 			}
 			// After the pin check, so the refusal reveals nothing to a caller
 			// without the invite's proof; before any write, for both accept
 			// and decline. "Wrong pin" and "gated" do differ, but a gated PIN
-			// is too long to find that way (see gatedInvitePinDigits), while
+			// is too long to find that way (see longInvitePinDigits), while
 			// checking the gate first would tell every caller it is gated.
 			gate := effectiveInviteGate(response.Invite.Data.Gate, spaceInviteGate(response.Space))
 			if err = validateInviteGate(gate, options); err != nil {
@@ -185,6 +195,9 @@ func ClaimPersonalInviteWithOptions(
 			}
 			return err
 		})
+	if err == nil {
+		err = pinRefusal
+	}
 	return
 }
 

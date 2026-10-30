@@ -47,6 +47,11 @@ type InviteDbo struct {
 	// TODO: Document purpose
 	Attempts int `json:"attempts,omitempty" firestore:"attempts,omitempty"`
 
+	// PinFailures counts wrong PINs tried on this invite, across join_info,
+	// accept, decline and every server instance. It is only ever written in the
+	// transaction that read it. See facade4invitus.spendInvitePinAttempt.
+	PinFailures int `json:"pinFailures,omitempty" firestore:"pinFailures,omitempty"`
+
 	// Personal invite fields
 	Address          string            `json:"address,omitempty" firestore:"address,omitempty"` // Can be empty for a channel=link
 	ToSpaceContactID string            `json:"toSpaceContactId" firestore:"toSpaceContactId"`   // in format "<SPACE_ID>:<MEMBER_ID>"

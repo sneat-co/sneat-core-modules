@@ -1515,6 +1515,7 @@ func TestClaimPersonalInvite_WorkerBranches(t *testing.T) {
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
 	prevCA := contactusAccess
 	defer func() { contactusAccess = prevCA }()
+	tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil) // the wrong PIN is counted
 	contactusAccess = &fakeClaimContactusAccess{tx: tx, session: session}
 	reqWrongPin := ClaimPersonalInviteRequest{
 		ClaimInviteRequest: ClaimInviteRequest{InviteRequest: InviteRequest{InviteID: "i-claim", Pin: "wrong-pin"}, Operation: InviteClaimOperationAccept},

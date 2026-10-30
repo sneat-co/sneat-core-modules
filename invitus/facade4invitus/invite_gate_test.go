@@ -201,7 +201,9 @@ func TestClaimPersonalInviteGate(t *testing.T) {
 	})
 
 	t.Run("a wrong pin is refused before the gate is revealed", func(t *testing.T) {
-		register(t, mock_dal.NewMockReadwriteTransaction(gomock.NewController(t)), newSession(testInviteGate, testInviteGate))
+		tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
+		tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil) // the short PIN's attempt is counted
+		register(t, tx, newSession(testInviteGate, testInviteGate))
 		request := newRequest(InviteClaimOperationAccept)
 		request.Pin = "9999"
 		_, err := ClaimPersonalInvite(ctx, request)

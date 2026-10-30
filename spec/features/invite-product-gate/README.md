@@ -75,6 +75,9 @@ refuses them. The Firestore rules are not changed.
    returning a gated invite. `personal_invite` hides the pin but returns
    `gate` to any caller that knows the invite ID and Space ID, so the gate
    itself is not secret; only claiming is gated.
+   `join_info` answers an accepted gated invite with a long pin in reduced
+   form (Space, status, inviter title), so a member reopening their link
+   reaches the project; it refuses every other finished invite.
 7. **No extra reads.** Both checks use the Space the claim and create
    transactions already load (`session.Space()`).
 
