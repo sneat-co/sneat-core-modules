@@ -19,6 +19,7 @@ import (
 
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/const4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
+	"github.com/sneat-co/sneat-go-core/sneatauth"
 )
 
 var (
@@ -121,6 +122,7 @@ type Service struct {
 	issuer   TokenIssuer
 	verifier IdentityVerifier
 	config   Config
+	product  *productMode
 }
 
 func NewService(store Store, issuer TokenIssuer, verifier IdentityVerifier, config Config) (*Service, error) {
@@ -175,20 +177,23 @@ type ClientPreview struct {
 }
 
 type TokenResponse struct {
-	AccessToken string `json:"access_token"`
-	TokenType   string `json:"token_type"`
-	ExpiresIn   int    `json:"expires_in"`
-	Scope       string `json:"scope"`
-	Audience    string `json:"aud"`
+	CredentialFamily sneatauth.CredentialFamily `json:"credential_family,omitempty"`
+	AccessToken      string                     `json:"access_token"`
+	TokenType        string                     `json:"token_type"`
+	ExpiresIn        int                        `json:"expires_in"`
+	Scope            string                     `json:"scope"`
+	Audience         string                     `json:"aud"`
 }
 
 type UserInfoResponse struct {
-	Subject  string   `json:"sub"`
-	Audience string   `json:"aud"`
-	ClientID string   `json:"client_id"`
-	Product  string   `json:"product"`
-	Scope    string   `json:"scope"`
-	Scopes   []string `json:"scopes"`
+	CredentialFamily sneatauth.CredentialFamily `json:"credential_family,omitempty"`
+	FirebaseProject  string                     `json:"firebase_project,omitempty"`
+	Subject          string                     `json:"sub"`
+	Audience         string                     `json:"aud"`
+	ClientID         string                     `json:"client_id"`
+	Product          string                     `json:"product"`
+	Scope            string                     `json:"scope"`
+	Scopes           []string                   `json:"scopes"`
 }
 
 func (s *Service) StartDevice(ctx context.Context, request DeviceStartRequest) (DeviceStartResponse, error) {
@@ -214,11 +219,19 @@ func (s *Service) StartDevice(ctx context.Context, request DeviceStartRequest) (
 		ClientID: client.ID, Audience: client.Audience, Product: client.Product, Scopes: scopes, Device: request.Device,
 		Status: dbo4oauth.StatusPending, CreatedAt: now, ExpiresAt: expires, PollIntervalSeconds: 5,
 	}
+	if s.product != nil {
+		authorization.CredentialFamily = s.product.family()
+		authorization.CredentialIssuer = s.product.issuer
+		authorization.FirebaseProject = s.product.project
+	}
 	ref := dbo4oauth.UserCodeRef{AuthorizationID: authorizationID, ExpiresAt: expires}
 	if err = s.store.CreateDeviceAuthorization(ctx, authorizationID, s.hash(normalizeUserCode(userCode)), authorization, ref); err != nil {
 		return DeviceStartResponse{}, err
 	}
 	verificationURI := s.config.PublicOrigin + "/device"
+	if s.product != nil {
+		verificationURI = s.product.issuer + "/device"
+	}
 	return DeviceStartResponse{
 		DeviceCode: deviceCode, UserCode: userCode, VerificationURI: verificationURI,
 		VerificationURIComplete: verificationURI + "#code=" + url.QueryEscape(userCode), ExpiresIn: 600, Interval: 5,
@@ -229,6 +242,9 @@ func (s *Service) PreviewDevice(ctx context.Context, userCode string) (DevicePre
 	_, authorization, err := s.store.GetDeviceAuthorizationByUserCode(ctx, s.hash(normalizeUserCode(userCode)))
 	if err != nil {
 		return DevicePreview{}, err
+	}
+	if !s.sourceFamilyMatches(authorization.CredentialFamily, authorization.CredentialIssuer, authorization.FirebaseProject, authorization.FirebaseTenant) {
+		return DevicePreview{}, ErrInvalidGrant
 	}
 	if !s.config.Now().Before(authorization.ExpiresAt) {
 		return DevicePreview{}, ErrExpired
@@ -248,18 +264,27 @@ func (s *Service) DecideDevice(ctx context.Context, userCode, userID string, app
 	if strings.TrimSpace(userID) == "" {
 		return ErrInvalidGrant
 	}
-	id, _, err := s.store.GetDeviceAuthorizationByUserCode(ctx, s.hash(normalizeUserCode(userCode)))
+	id, authorization, err := s.store.GetDeviceAuthorizationByUserCode(ctx, s.hash(normalizeUserCode(userCode)))
 	if err != nil {
 		return err
+	}
+	if !s.sourceFamilyMatches(authorization.CredentialFamily, authorization.CredentialIssuer, authorization.FirebaseProject, authorization.FirebaseTenant) {
+		return ErrInvalidGrant
 	}
 	return s.store.DecideDeviceAuthorization(ctx, id, userID, approve, s.config.Now().UTC())
 }
 
 func (s *Service) ExchangeDevice(ctx context.Context, clientID, deviceCode string) (TokenResponse, error) {
+	if s.product != nil {
+		return s.exchangeProductDevice(ctx, clientID, deviceCode)
+	}
 	authorizationID := s.hash(strings.TrimSpace(deviceCode))
 	authorization, outcome, err := s.store.PrepareDeviceExchange(ctx, authorizationID, clientID, s.config.Now().UTC())
 	if err != nil {
 		return TokenResponse{}, err
+	}
+	if !s.sourceFamilyMatches(authorization.CredentialFamily, authorization.CredentialIssuer, authorization.FirebaseProject, authorization.FirebaseTenant) {
+		return TokenResponse{}, ErrInvalidGrant
 	}
 	switch outcome {
 	case DeviceExchangePending:
@@ -339,6 +364,11 @@ func (s *Service) Authorize(ctx context.Context, userID string, request Authoriz
 		RedirectURI: preview.RedirectURI, Scopes: preview.Scopes, CodeChallenge: request.CodeChallenge,
 		CreatedAt: now, ExpiresAt: now.Add(5 * time.Minute),
 	}
+	if s.product != nil {
+		record.CredentialFamily = s.product.family()
+		record.CredentialIssuer = s.product.issuer
+		record.FirebaseProject = s.product.project
+	}
 	if err = s.store.PutAuthorizationCode(ctx, s.hash(code), record); err != nil {
 		return AuthorizeResponse{}, err
 	}
@@ -346,6 +376,9 @@ func (s *Service) Authorize(ctx context.Context, userID string, request Authoriz
 }
 
 func (s *Service) ExchangeAuthorizationCode(ctx context.Context, clientID, code, redirectURI, verifier string) (TokenResponse, error) {
+	if s.product != nil {
+		return s.exchangeProductCode(ctx, clientID, code, redirectURI, verifier)
+	}
 	if !validPKCEVerifier(verifier) {
 		return TokenResponse{}, ErrInvalidGrant
 	}
@@ -353,6 +386,9 @@ func (s *Service) ExchangeAuthorizationCode(ctx context.Context, clientID, code,
 	record, err := s.store.GetAuthorizationCode(ctx, codeID)
 	if err != nil {
 		return TokenResponse{}, err
+	}
+	if !s.sourceFamilyMatches(record.CredentialFamily, record.CredentialIssuer, record.FirebaseProject, record.FirebaseTenant) {
+		return TokenResponse{}, ErrInvalidGrant
 	}
 	if !s.config.Now().Before(record.ExpiresAt) || record.ConsumedAt != nil || record.ClientID != clientID || record.RedirectURI != redirectURI {
 		return TokenResponse{}, ErrInvalidGrant
@@ -375,6 +411,9 @@ func (s *Service) ExchangeAuthorizationCode(ctx context.Context, clientID, code,
 }
 
 func (s *Service) UserInfo(ctx context.Context, rawIDToken string) (UserInfoResponse, error) {
+	if s.product != nil {
+		return s.productUserInfo(ctx, rawIDToken)
+	}
 	identity, err := s.verifier.VerifyIDToken(ctx, rawIDToken)
 	if err != nil || identity.UserID == "" || identity.ClientID == "" || identity.GrantID == "" {
 		return UserInfoResponse{}, ErrInvalidGrant
@@ -397,6 +436,9 @@ func (s *Service) AuthenticateBrowser(ctx context.Context, rawIDToken string) (s
 }
 
 func (s *Service) Revoke(ctx context.Context, rawIDToken, clientID string) error {
+	if s.product != nil {
+		return s.revokeProduct(ctx, rawIDToken, clientID)
+	}
 	identity, err := s.verifier.VerifyIDToken(ctx, rawIDToken)
 	if err != nil || identity.UserID == "" || identity.GrantID == "" || identity.ClientID == "" {
 		return ErrInvalidGrant

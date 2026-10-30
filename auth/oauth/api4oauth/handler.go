@@ -18,6 +18,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/facade4oauth"
 	"github.com/sneat-co/sneat-go-core/extension"
+	"github.com/sneat-co/sneat-go-core/sneatauth"
 )
 
 const maxRequestBytes = 32 * 1024
@@ -29,6 +30,7 @@ type Handler struct {
 	mux     *http.ServeMux
 	web     FirebaseWebConfig
 	csp     string
+	prefix  string
 }
 
 // FirebaseWebConfig configures the OAuth HTTP surface. The JSON fields are the
@@ -63,6 +65,16 @@ func (v FirebaseWebConfig) Validate() error {
 	return nil
 }
 
+// validateProduct permits only the exact server-configured v1 realm, rather
+// than silently changing the legacy validator's shared-project boundary.
+func (v FirebaseWebConfig) validateProduct() error {
+	if v.ProjectID == "" || !isBareHost(v.AuthDomain) || !isBareHost(v.PublicHost()) ||
+		strings.TrimSpace(v.APIKey) == "" || strings.TrimSpace(v.AppID) == "" || strings.TrimSpace(v.MessagingSenderID) == "" || len(v.OriginSecret) < 32 {
+		return errors.New("product OAuth web configuration is incomplete")
+	}
+	return nil
+}
+
 // PublicHost returns the host the OAuth server is published on: OAuthHost, or
 // AuthDomain when OAuthHost is unset.
 func (v FirebaseWebConfig) PublicHost() string {
@@ -92,13 +104,34 @@ func isBareHost(host string) bool {
 }
 
 func NewHandler(service *facade4oauth.Service, web FirebaseWebConfig) (*Handler, error) {
+	if service != nil && service.ProductIssuer() != "" {
+		return nil, errors.New("product OAuth requires its versioned HTTP constructor")
+	}
+	return newHandler(service, web, "")
+}
+
+// NewProductHandler is dormant until a composition root explicitly mounts it.
+// It only accepts the versioned family and matching configured Firebase realm.
+func NewProductHandler(service *facade4oauth.Service, web FirebaseWebConfig) (*Handler, error) {
+	if service == nil || service.ProductIssuer() != "https://"+web.PublicHost()+sneatauth.ProductDelegationPath ||
+		service.ProductFirebaseProject() != web.ProjectID {
+		return nil, errors.New("product OAuth HTTP realm does not match service")
+	}
+	return newHandler(service, web, sneatauth.ProductDelegationPath)
+}
+
+func newHandler(service *facade4oauth.Service, web FirebaseWebConfig, prefix string) (*Handler, error) {
 	if service == nil {
 		return nil, errors.New("OAuth HTTP service is required")
 	}
-	if err := web.Validate(); err != nil {
+	validate := web.Validate
+	if prefix != "" {
+		validate = web.validateProduct
+	}
+	if err := validate(); err != nil {
 		return nil, err
 	}
-	h := &Handler{service: service, mux: http.NewServeMux(), web: web, csp: pageCSP(web.AuthDomain)}
+	h := &Handler{service: service, mux: http.NewServeMux(), web: web, csp: pageCSP(web.AuthDomain), prefix: prefix}
 	h.mux.HandleFunc("GET /oauth/firebase-config", h.firebaseConfig)
 	h.mux.HandleFunc("POST /oauth/device/code", h.deviceCode)
 	h.mux.HandleFunc("GET /device", h.devicePreview)
@@ -147,6 +180,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusNoContent)
 		return
+	}
+	if h.prefix != "" {
+		if !strings.HasPrefix(r.URL.Path, h.prefix+"/") || r.URL.RawPath != "" {
+			http.NotFound(w, r)
+			return
+		}
+		r = r.Clone(r.Context())
+		u := *r.URL
+		u.Path = strings.TrimPrefix(u.Path, h.prefix)
+		r.URL = &u
 	}
 	h.mux.ServeHTTP(w, r)
 }
@@ -295,6 +338,10 @@ func pageCSP(authDomain string) string {
 }
 
 func (h *Handler) writeHTML(w http.ResponseWriter, page string) {
+	if h.prefix != "" {
+		page = strings.ReplaceAll(page, "'/oauth", "'"+h.prefix+"/oauth")
+		page = strings.ReplaceAll(page, "'/device", "'"+h.prefix+"/device")
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", h.csp)
 	w.Header().Set("X-Frame-Options", "DENY")

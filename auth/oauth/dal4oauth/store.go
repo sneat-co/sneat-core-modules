@@ -17,13 +17,16 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/facade4oauth"
 )
 
-type Store struct{ db dal.DB }
+type Store struct {
+	db  dal.DB
+	now func() time.Time
+}
 
 func NewStore(db dal.DB) (*Store, error) {
 	if db == nil {
 		return nil, errors.New("OAuth store requires a DALgo database")
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, now: time.Now}, nil
 }
 
 func (s *Store) CreateDeviceAuthorization(ctx context.Context, authorizationID, userCodeID string, authorization dbo4oauth.DeviceAuthorization, ref dbo4oauth.UserCodeRef) error {
