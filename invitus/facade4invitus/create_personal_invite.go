@@ -2,7 +2,10 @@ package facade4invitus
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
+	"io"
+	"math/big"
 	"net/mail"
 	"reflect"
 	"strings"
@@ -31,6 +34,41 @@ func NewInviteKeyWithoutID() *record.Key {
 
 var randomPinCode = func() string {
 	return random.Digits(4)
+}
+
+// gatedInvitePinDigits is the PIN length of a product-gated invite. A gated
+// invite is opened from a link, never typed, so its PIN can be long enough that
+// guessing it through an unauthenticated route is hopeless: 10^18 values, where
+// 4 digits fall to 10,000 requests. It stays within what join_info's strconv.Atoi
+// parses on 64-bit (19 digits can overflow int64).
+const gatedInvitePinDigits = 18
+
+// gatedInvitePinValues is the number of distinct gated PINs, 10^18.
+var gatedInvitePinValues = new(big.Int).Exp(big.NewInt(10), big.NewInt(gatedInvitePinDigits), nil)
+
+// gatedInvitePinEntropy is crypto/rand, a seam for tests. Gated PINs must not
+// come from strongo/random: it is math/rand seeded with the start time, so an
+// inviter who sees their own PIN could recover the seed and predict the next ones.
+var gatedInvitePinEntropy io.Reader = rand.Reader
+
+// newInvitePin mints the PIN for an invite carrying `gate`. Ungated invites keep
+// the short PIN that a person can type.
+func newInvitePin(gate string) (string, error) {
+	if gate == "" {
+		return randomPinCode(), nil
+	}
+	n, err := rand.Int(gatedInvitePinEntropy, gatedInvitePinValues)
+	if err != nil {
+		return "", fmt.Errorf("failed to generate a gated invite PIN: %w", err)
+	}
+	return fmt.Sprintf("%0*d", gatedInvitePinDigits, n), nil
+}
+
+// isInvitePinStrongEnough reports whether an existing invite's PIN meets what
+// `gate` requires, so a short PIN minted before its Space was gated (or before
+// gated PINs were long) is not handed out again.
+func isInvitePinStrongEnough(pin, gate string) bool {
+	return gate == "" || len(pin) >= gatedInvitePinDigits
 }
 
 // FailedToSendEmail error message
@@ -97,9 +135,13 @@ func createInviteToContactTx(
 		toAddressLower = strings.ToLower(toAddress.Address)
 	}
 	from.UserID = uid
+	var pin string
+	if pin, err = newInvitePin(gate); err != nil {
+		return
+	}
 	inviteDbo := &dbo4invitus.InviteDbo{
 		Status:     dbo4invitus.InviteStatusPending,
-		Pin:        randomPinCode(),
+		Pin:        pin,
 		SpaceID:    spaceID,
 		FromUserID: uid,
 		InviteBase: dbo4invitus.InviteBase{

@@ -192,9 +192,11 @@ func (s *Service) createOrReuseInviteToContact(
 				//
 				// So an invite is only reusable when its stored grant BOTH still
 				// passes the cap for the caller as they are now AND matches what
-				// this request asked for. Otherwise it is REVOKED and replaced.
+				// this request asked for. A gated invite must also carry a long
+				// PIN. Otherwise it is REVOKED and replaced.
 				if isReusablePersonalInviteStatus(invite.Data.Status) &&
-					isReusableForRequestedRole(fromContactBrief, invite.Data.MemberRole, request.MemberRole) {
+					isReusableForRequestedRole(fromContactBrief, invite.Data.MemberRole, request.MemberRole) &&
+					isInvitePinStrongEnough(invite.Data.Pin, effectiveInviteGate(invite.Data.Gate, spaceInviteGate(session.Space()))) {
 					response.Invite = invite
 					return
 				}

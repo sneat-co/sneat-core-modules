@@ -56,7 +56,7 @@ func ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite Invit
 }
 
 func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (err error) {
-	if invite.Data.Pin != r.Pin {
+	if !invitePinMatches(invite.Data.Pin, r.Pin) {
 		return ErrInvitePinDoesNotMatch
 	}
 	// The generic claim never consumes a product-gated invite: no caller of it
