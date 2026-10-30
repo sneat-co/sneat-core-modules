@@ -17,6 +17,13 @@ type WithRelatedAndIDsAndUserID struct {
 	ACL *dbo4acl.ACL `json:"acl,omitempty" firestore:"acl,omitempty"`
 }
 
+// NewWithRelatedAndIDsAndUserID allocates the embedded graph before a native
+// Firestore DataTo read. Its promoted fields cannot decode through a nil embed.
+// No relationships, user identity, or ACL authority are supplied by allocation.
+func NewWithRelatedAndIDsAndUserID() *WithRelatedAndIDsAndUserID {
+	return &WithRelatedAndIDsAndUserID{WithRelatedAndIDs: new(WithRelatedAndIDs)}
+}
+
 func (v *WithRelatedAndIDsAndUserID) Validate() error {
 	if err := v.WithUserID.Validate(); err != nil {
 		return err

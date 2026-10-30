@@ -53,6 +53,58 @@ func newProductProtocol(t *testing.T) (*Handler, *facade4oauth.Service, *time.Ti
 	return handler, service, &now, &calls
 }
 
+func TestProductCanonicalHTTPSPortPreservesIssuerAndLegacyBoundary(t *testing.T) {
+	now := time.Now().UTC()
+	project := "demo-datatug-access"
+	clock := func() time.Time { return now }
+	store, err := dal4oauth.NewProductStore(sneatcoretesting.NewMemoryDB(), clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := facade4oauth.NewProductService(store, realmProtocolFacts{project: project, now: now}, facade4oauth.ProductConfig{Config: facade4oauth.Config{Pepper: []byte("0123456789abcdef0123456789abcdef"), PublicOrigin: "https://localhost:19443", Now: clock}, FirebaseProject: project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := testFirebaseWebConfig()
+	web.ProjectID = project
+	web.AuthDomain = "localhost"
+	web.OAuthHost = "localhost:19443"
+	handler, err := NewProductHandler(service, web)
+	if err != nil {
+		t.Fatal("canonical configured HTTPS port refused", err)
+	}
+	if web.Validate() == nil {
+		t.Fatal("legacy web validator was broadened")
+	}
+	request := httptest.NewRequest(http.MethodPost, "https://localhost:19443"+sneatauth.ProductDelegationPath+"/oauth/device/code", strings.NewReader(url.Values{"client_id": {const4oauth.ClientIDDataTugCLI}}.Encode()))
+	request.Header.Set("Origin", "https://localhost:19443")
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	var start facade4oauth.DeviceStartResponse
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &start) != nil || !strings.HasPrefix(start.VerificationURI, "https://localhost:19443"+sneatauth.ProductDelegationPath+"/") {
+		t.Fatalf("configured issuer port lost: status=%d", response.Code)
+	}
+	request.Header.Set("Origin", "https://localhost:19444")
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != 403 {
+		t.Fatal("different browser origin port admitted", response.Code)
+	}
+	for _, host := range []string{"localhost:443", "localhost:", "localhost:19443/path", "LOCALHOST:19443"} {
+		bad := web
+		bad.OAuthHost = host
+		if bad.validateProduct() == nil {
+			t.Fatal("noncanonical product host accepted", host)
+		}
+	}
+	bad := web
+	bad.OAuthHost = "localhost:19444"
+	if _, err = NewProductHandler(service, bad); err == nil {
+		t.Fatal("configured web and service issuers diverged")
+	}
+}
+
 func productProtocolRequest(handler *Handler, method, path, contentType, bearer string, body io.Reader) *httptest.ResponseRecorder {
 	req := newTestRequest(method, sneatauth.ProductDelegationPath+path, body)
 	if contentType != "" {

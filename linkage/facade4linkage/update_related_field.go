@@ -101,7 +101,7 @@ func UpdateRelatedFields(
 			continue
 		}
 		key := dbo4spaceus.NewSpaceModuleItemKeyFromItemRef(spaceID, ref)
-		dbo := &dbo4linkage.WithRelatedAndIDsAndUserID{WithRelatedAndIDs: new(dbo4linkage.WithRelatedAndIDs)}
+		dbo := dbo4linkage.NewWithRelatedAndIDsAndUserID()
 		r := record.NewRecordWithData(key, dbo)
 		if err = tx.Get(ctx, r); err != nil {
 			return nil, err

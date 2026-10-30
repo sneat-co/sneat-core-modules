@@ -74,8 +74,7 @@ func UpdateRelatedItemTx(
 	relatedItemID := relatedItemRef.DocID()
 
 	key := dbo4spaceus.NewSpaceModuleItemKeyFromItemRef(spaceID, relatedItemRef)
-	dbo := new(dbo4linkage.WithRelatedAndIDsAndUserID)
-	dbo.WithRelatedAndIDs = new(dbo4linkage.WithRelatedAndIDs)
+	dbo := dbo4linkage.NewWithRelatedAndIDsAndUserID()
 	related := record.NewDataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID](relatedItemID, key, dbo)
 	if err = tx.Get(ctx, related.Record); err != nil {
 		return recordsUpdates, fmt.Errorf("failed to get related record: %w", err)
