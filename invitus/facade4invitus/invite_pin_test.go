@@ -47,23 +47,22 @@ func createInviteForPinTest(t *testing.T, tx dal.ReadwriteTransaction, gate, cha
 	)
 }
 
-func TestCreateInviteToContactTxPinFollowsGateAndChannel(t *testing.T) {
+func TestCreateInviteToContactTxMintsALongPinOnEveryChannel(t *testing.T) {
 	for _, tt := range []struct {
 		name, gate, channel, address string
-		want                         string
 	}{
-		{name: "gated link", gate: testInviteGate, channel: "link", want: longPinPattern},
-		{name: "gated email", gate: testInviteGate, channel: "email", address: "to@example.com", want: longPinPattern},
-		{name: "ungated link", channel: "link", want: longPinPattern},
-		{name: "ungated telegram", channel: "telegram", want: longPinPattern},
-		{name: "ungated email can be typed", channel: "email", address: "to@example.com", want: `^[0-9]{4}$`},
+		{name: "gated link", gate: testInviteGate, channel: "link"},
+		{name: "gated email", gate: testInviteGate, channel: "email", address: "to@example.com"},
+		{name: "ungated link", channel: "link"},
+		{name: "ungated telegram", channel: "telegram"},
+		{name: "ungated email", channel: "email", address: "to@example.com"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
 			tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil)
 			invite, err := createInviteForPinTest(t, tx, tt.gate, tt.channel, tt.address)
 			require.NoError(t, err)
-			assert.Regexp(t, tt.want, invite.Data.Pin)
+			assert.Regexp(t, longPinPattern, invite.Data.Pin)
 			request := JoinInfoRequest{InviteID: "invite1", Pin: invite.Data.Pin}
 			assert.NoError(t, request.Validate(), "join_info must accept the PIN it is going to be given")
 		})
@@ -85,29 +84,16 @@ func setInvitePinEntropy(t *testing.T, entropy io.Reader) {
 
 // Every PIN comes from the crypto/rand seam, and a small value keeps its digits.
 func TestNewInvitePinDrawsFromEntropySeam(t *testing.T) {
-	for _, tt := range []struct {
-		name, gate string
-		channel    dbo4invitus.InviteChannel
-		want       string
-	}{
-		{name: "gated", gate: testInviteGate, channel: "email", want: "000000000000000000"},
-		{name: "link", channel: "link", want: "000000000000000000"},
-		{name: "email", channel: "email", want: "0000"},
-		{name: "sms", channel: "sms", want: "0000"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			setInvitePinEntropy(t, bytes.NewReader(make([]byte, 64)))
-			pin, err := newInvitePin(tt.gate, tt.channel)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, pin)
-		})
-	}
+	setInvitePinEntropy(t, bytes.NewReader(make([]byte, 64)))
+	pin, err := NewInvitePin()
+	require.NoError(t, err)
+	assert.Equal(t, "000000000000000000", pin)
 }
 
-func TestNewLinkInvitePinIsLongAndVaries(t *testing.T) {
-	first, err := NewLinkInvitePin()
+func TestNewInvitePinIsLongAndVaries(t *testing.T) {
+	first, err := NewInvitePin()
 	require.NoError(t, err)
-	second, err := NewLinkInvitePin()
+	second, err := NewInvitePin()
 	require.NoError(t, err)
 	assert.Regexp(t, longPinPattern, first)
 	assert.NotEqual(t, first, second)
@@ -117,14 +103,6 @@ func TestLongPinDigitsStayWithinAtoi(t *testing.T) {
 	_, err := strconv.Atoi("999999999999999999")
 	require.NoError(t, err)
 	assert.Equal(t, 18, longInvitePinDigits)
-}
-
-func TestIsInvitePinStrongEnough(t *testing.T) {
-	assert.True(t, isInvitePinStrongEnough("1234", "", "email"), "a typed invite keeps its short PIN")
-	assert.True(t, isInvitePinStrongEnough("1234", "", "sms"))
-	assert.False(t, isInvitePinStrongEnough("1234", "", "link"))
-	assert.False(t, isInvitePinStrongEnough("1234", testInviteGate, "email"))
-	assert.True(t, isInvitePinStrongEnough("123456789012345678", testInviteGate, "link"))
 }
 
 func TestCreateOrReuseInviteToContactReplacesWeakPin(t *testing.T) {
@@ -149,9 +127,9 @@ func TestCreateOrReuseInviteToContactReplacesWeakPin(t *testing.T) {
 		{name: "gated with long PIN", spaceGate: testInviteGate, gate: testInviteGate, storedPin: longPin},
 		{name: "ungated link with short PIN", storedPin: "1234", wantReplaced: true},
 		{name: "ungated link with long PIN", storedPin: longPin},
-		{name: "ungated email with short PIN", storedPin: "1234", channel: "email"},
+		{name: "ungated email with short PIN", storedPin: "1234", channel: "email", wantReplaced: true},
 		{name: "ungated email with spent attempts", storedPin: "1234", channel: "email", pinFailures: invitePinAttemptLimit, wantReplaced: true},
-		{name: "ungated email one attempt left", storedPin: "1234", channel: "email", pinFailures: invitePinAttemptLimit - 1},
+		{name: "ungated email with long PIN", storedPin: longPin, channel: "email"},
 		{name: "long PIN keeps a stray count", storedPin: longPin, pinFailures: invitePinAttemptLimit},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -193,6 +171,7 @@ func TestCreateOrReuseInviteToContactReplacesWeakPin(t *testing.T) {
 			}, remoteClientInfo)
 			require.NoError(t, err)
 			if tt.wantReplaced {
+				assert.Regexp(t, longPinPattern, resp.Invite.Data.Pin)
 				assert.NotEqual(t, tt.storedPin, resp.Invite.Data.Pin)
 				assert.Equal(t, []string{existingInviteID}, session.deletedInviteBriefs)
 				return

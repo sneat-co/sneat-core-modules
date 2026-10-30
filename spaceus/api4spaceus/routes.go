@@ -19,7 +19,6 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	handle(http.MethodPost, "/v0/spaces/delete_space", httpPostDeleteSpace)
 	//
 	handle(http.MethodPost, "/v0/space/join_info", httpPostGetSpaceJoinInfo)
-	handle(http.MethodPost, "/v0/space/refuse_to_join_space", httpPostRefuseToJoinSpace)
 	handle(http.MethodPost, "/v0/space/add_metric", httpPostAddMetric)
 	handle(http.MethodPost, "/v0/space/remove_metrics", httpPostRemoveMetrics)
 	handle(http.MethodGet, "/v0/space", httpGetSpace)

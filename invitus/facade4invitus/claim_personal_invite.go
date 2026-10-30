@@ -94,6 +94,15 @@ func ClaimPersonalInviteWithOptions(
 	// authenticated UID above is retained and still used for business logic;
 	// this flow authorises the mutation by the invite ID + PIN inside the same
 	// transaction.
+	//
+	// A wrong long PIN is refused before any of that: the transaction spans the
+	// Space's records, and guesses must not hold up the real invitee's claim.
+	if db, dbErr := facade.GetSneatDB(ctx); dbErr == nil {
+		if invite, getErr := GetPersonalInviteByID(ctx, db, request.InviteID); getErr == nil &&
+			validatePersonalInviteClaimTarget(invite, request.SpaceID) == nil && isWrongLongInvitePin(invite, request.Pin) {
+			return response, ErrInvitePinDoesNotMatch
+		}
+	}
 	claimTxCtx := facade.SpaceAccessAuthorizedByCaller(ctx)
 	var pinRefusal error
 	err = contactusAccess.RunSpaceContactsTx(claimTxCtx, request.SpaceRequest,

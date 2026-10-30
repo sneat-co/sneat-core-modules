@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
@@ -106,44 +105,27 @@ func (s *Service) GetSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 
 func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest) (response JoinInfoResponse, err error) {
 
-	var invite InviteEntry
-	var refusal error
-	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
-		if invite, err = GetPersonalInviteByID(ctx, tx, request.InviteID); err != nil {
-			return err
-		}
-		if invite.Data.To == nil {
-			// A mass invite names no invitee, so this route has nothing to show
-			// for it. Before the PIN check: it was a right-or-wrong oracle, a 403
-			// or a nil dereference, on the short PINs some mass invites carry.
-			refusal = ErrInviteUnavailable
-			return nil
-		}
-		refusal, err = spendInvitePinAttempt(ctx, tx, invite, request.Pin)
-		return err
-	})
-	// An unknown invite ID is a BAD REQUEST, not a server error: the ID comes
-	// from a link the caller pasted, so a withdrawn invite or a typo is normal
-	// user input. As a 500 it paged on-call and told the invitee nothing.
+	invite, err := GetPersonalInviteByID(ctx, s.db, request.InviteID)
+	// An unknown invite ID answers as a wrong PIN does, so this anonymous route does
+	// not tell which IDs exist. Neither is a server error: the ID comes from a link
+	// the caller pasted, so a withdrawn invite or a typo is normal user input.
 	if dalrecord.IsNotFound(err) {
-		err = validation.NewErrBadRequestFieldValue("id",
-			"invite not found by ID: "+request.InviteID)
-		return
+		return response, errJoinInfoPinRefused()
 	}
 	if err != nil {
-		err = fmt.Errorf("failed to get invite record by ID=%s: %w", request.InviteID, err)
-		return
+		return response, fmt.Errorf("failed to get invite record by ID=%s: %w", request.InviteID, err)
 	}
-	if errors.Is(refusal, ErrInvitePinDoesNotMatch) {
-		err = fmt.Errorf("%v: %w",
-			validation.NewErrBadRequestFieldValue("pin", "invalid pin"),
-			facade.ErrForbidden,
-		)
-		return
+	if invite.Data.To == nil {
+		// A mass invite names no invitee, so this route has nothing to show for it.
+		// Before the PIN check: it was a right-or-wrong oracle, a 403 or a nil
+		// dereference, on the short PINs some mass invites carry.
+		return response, ErrInviteUnavailable
 	}
-	if refusal != nil {
-		err = refusal
-		return
+	if invite, err = verifyInvitePin(ctx, s.db, invite, request.Pin); err != nil {
+		if errors.Is(err, ErrInvitePinDoesNotMatch) {
+			err = errJoinInfoPinRefused()
+		}
+		return response, err
 	}
 
 	inviteDbo := invite.Data
@@ -180,6 +162,13 @@ func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 		}
 	}
 	return response, nil
+}
+
+func errJoinInfoPinRefused() error {
+	return fmt.Errorf("%v: %w",
+		validation.NewErrBadRequestFieldValue("pin", "invalid pin"),
+		facade.ErrForbidden,
+	)
 }
 
 // isInviteLiveForJoinInfo reports whether an invite may still be described in

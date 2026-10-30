@@ -73,8 +73,9 @@ refuses them. The Firestore rules are not changed.
    their test stubs compile as before.
 6. **Reading stays open.** `join_info` and `GET personal_invite` keep
    returning a gated invite. `personal_invite` hides the pin but returns
-   `gate` to any caller that knows the invite ID and Space ID, so the gate
-   itself is not secret; only claiming is gated.
+   `gate` to a signed-in member of the Space, so the gate itself is not secret
+   from its members; a signed-in non-member is refused as `unauthorized`. Only
+   claiming is gated.
    `join_info` answers an accepted gated invite with a long pin in reduced
    form (Space, status, inviter title), so a member reopening their link
    reaches the project; it refuses every other finished invite.

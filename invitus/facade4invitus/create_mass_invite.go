@@ -19,6 +19,9 @@ type CreateMassInviteRequest struct {
 	Invite dbo4invitus.InviteDbo `json:"invite"`
 }
 
+// massInvitePinPlaceholder only satisfies InviteDbo.Validate on a request's copy.
+const massInvitePinPlaceholder = "minted-by-CreateMassInvite"
+
 // Validate validates parameters for creating a mass invite.
 //
 // The type check is what keeps this endpoint a MASS-invite endpoint. The
@@ -38,7 +41,11 @@ type CreateMassInviteRequest struct {
 // validateGrantableMemberRole already treats an empty MemberRole as
 // automatically grantable for the identical reason -- this mirrors that
 // existing risk model rather than inventing a new one.
-func (request *CreateMassInviteRequest) Validate() error {
+func (request CreateMassInviteRequest) Validate() error {
+	if request.Invite.Pin == "" {
+		// CreateMassInvite mints the PIN, so a caller need not send one.
+		request.Invite.Pin = massInvitePinPlaceholder
+	}
 	if request.Invite.Type != dbo4invitus.InviteTypeMass {
 		return validation.NewErrBadRequestFieldValue("invite.type",
 			fmt.Sprintf("this endpoint creates mass invites only, got: %q", request.Invite.Type))
@@ -79,6 +86,11 @@ func (s *Service) CreateMassInvite(
 	// actually be written (it also cross-checks From.UserID == FromUserID).
 	request.Invite.FromUserID = uid
 	request.Invite.From.UserID = uid
+	// So is the PIN: a caller-chosen one could be as weak as it likes. Read it back
+	// from the response, not from what was sent.
+	if request.Invite.Pin, err = NewInvitePin(); err != nil {
+		return response, err
+	}
 	if getRemoteClientInfo != nil {
 		request.Invite.Created.Client = getRemoteClientInfo()
 	} else {

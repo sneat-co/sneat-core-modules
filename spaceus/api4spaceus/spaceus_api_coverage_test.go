@@ -23,7 +23,6 @@ import (
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
 	"github.com/strongo/strongoapp/with"
-	"github.com/strongo/validation"
 )
 
 func mockAuth(t *testing.T, uid string) {
@@ -87,7 +86,6 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		"POST /v0/spaces/create_child_space",
 		"POST /v0/spaces/delete_space",
 		"POST /v0/space/join_info",
-		"POST /v0/space/refuse_to_join_space",
 		"POST /v0/space/add_metric",
 		"POST /v0/space/remove_metrics",
 		"GET /v0/space",
@@ -338,56 +336,6 @@ func TestHttpPostGetSpaceJoinInfo(t *testing.T) {
 	})
 }
 
-func TestRefuseToJoinSpace(t *testing.T) {
-	ctx := facade.NewContextWithUserID(context.Background(), "u1")
-
-	// Validate fails: SpaceID is empty
-	req := refuseToJoinSpaceRequest{}
-	err := refuseToJoinSpace(ctx, req)
-	if err == nil || !validation.IsValidationError(err) {
-		t.Fatalf("expected validation error, got %v", err)
-	}
-
-	// Validate passes: returns not implemented
-	req = refuseToJoinSpaceRequest{SpaceID: "s1"}
-	err = refuseToJoinSpace(ctx, req)
-	if err == nil || err.Error() != "not implemented" {
-		t.Fatalf("expected not implemented error, got %v", err)
-	}
-}
-
-func TestHttpPostRefuseToJoinSpace(t *testing.T) {
-	t.Run("verify_failed", func(t *testing.T) {
-		origVerify := apicore.VerifyRequestAndCreateUserContext
-		defer func() { apicore.VerifyRequestAndCreateUserContext = origVerify }()
-		apicore.VerifyRequestAndCreateUserContext = func(w http.ResponseWriter, r *http.Request, options verify.RequestOptions) (facade.ContextWithUser, error) {
-			return nil, errors.New("verify error")
-		}
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/v0/space/refuse_to_join_space", strings.NewReader(`{}`))
-		httpPostRefuseToJoinSpace(w, r)
-	})
-
-	t.Run("bad_pin", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/v0/space/refuse_to_join_space?id=s1&pin=not_a_number", strings.NewReader(`{}`))
-		httpPostRefuseToJoinSpace(w, r)
-		if w.Code != http.StatusBadRequest {
-			t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
-		}
-	})
-
-	t.Run("refuse_called", func(t *testing.T) {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodPost, "/v0/space/refuse_to_join_space?id=s1&pin=1234", strings.NewReader(`{}`))
-		httpPostRefuseToJoinSpace(w, r)
-		// refuseToJoinSpace returns not implemented error
-		if w.Code != http.StatusInternalServerError {
-			t.Fatalf("expected 500, got %d: %s", w.Code, w.Body.String())
-		}
-	})
-}
-
 func TestHttpPostListChildSpaces(t *testing.T) {
 	origList := listChildSpaces
 	t.Cleanup(func() { listChildSpaces = origList })
@@ -584,16 +532,4 @@ func TestHttpPostUpdateRelated(t *testing.T) {
 			t.Fatalf("expected 204, got %d", w.Code)
 		}
 	})
-}
-
-// An 18-digit PIN must reach the facade whole, not narrowed to 32 bits.
-func TestHttpPostRefuseToJoinSpaceKeepsLongPin(t *testing.T) {
-	const longPin = "123456789012345678"
-	request := refuseToJoinSpaceRequest{SpaceID: "s1", Pin: longPin}
-	if err := request.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if request.Pin != longPin {
-		t.Fatalf("got %v", request.Pin)
-	}
 }

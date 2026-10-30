@@ -5,11 +5,13 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
 	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
@@ -223,15 +225,155 @@ func TestGetSpaceJoinInfoRightPinDoesNotResetTheCount(t *testing.T) {
 	assert.Equal(t, 1, storedInvite(t, db, "i-short").PinFailures)
 }
 
+// failingTxDB reads, but opens no transaction. An answer that does not need one
+// still comes back.
 type failingTxDB struct{ dal.DB }
 
 func (failingTxDB) RunReadwriteTransaction(context.Context, dal.RWTxWorker, ...dal.TransactionOption) error {
 	return errors.New("store down")
 }
 
+// txDB runs its worker on a given transaction.
+type txDB struct {
+	dal.DB
+	tx dal.ReadwriteTransaction
+}
+
+func (db txDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, _ ...dal.TransactionOption) error {
+	return worker(ctx, db.tx)
+}
+
+// failingReadDB fails the first read an unknown store error would hit.
+type failingReadDB struct{ dal.DB }
+
+func (failingReadDB) Get(context.Context, record.Record) error { return errors.New("store down") }
+
 func TestGetSpaceJoinInfoFailsClosedOnStoreFailure(t *testing.T) {
-	_, err := NewService(failingTxDB{}).GetSpaceJoinInfo(context.Background(), JoinInfoRequest{InviteID: "i-1", Pin: shortPin})
+	ctx := context.Background()
+	db := sneatcoretesting.NewMemoryDB()
+	storeInvite(t, db, "i-1", personalInviteForAttempts(shortPin, dbo4invitus.InviteStatusPending))
+
+	_, err := NewService(failingReadDB{db}).GetSpaceJoinInfo(ctx, JoinInfoRequest{InviteID: "i-1", Pin: shortPin})
 	assert.ErrorContains(t, err, "store down")
+	_, err = NewService(failingTxDB{db}).GetSpaceJoinInfo(ctx, JoinInfoRequest{InviteID: "i-1", Pin: shortPin})
+	assert.ErrorContains(t, err, "store down")
+	assert.NotErrorIs(t, err, facade.ErrForbidden)
+}
+
+// The burst bypass: if only a wrong guess writes, a right one never loses its
+// transaction to the wrong guesses around it. So a right short PIN writes too.
+func TestVerifyInvitePinRightShortPinWritesTheSameCount(t *testing.T) {
+	ctx := context.Background()
+	newTx := func(t *testing.T, failures int) *mock_dal.MockReadwriteTransaction {
+		tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
+		tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec record.Record) error {
+			*rec.Data().(*dbo4invitus.InviteDbo) = *personalInviteForAttempts(shortPin, dbo4invitus.InviteStatusPending)
+			rec.Data().(*dbo4invitus.InviteDbo).PinFailures = failures
+			rec.SetError(nil)
+			return nil
+		})
+		return tx
+	}
+	stale := NewInviteEntryWithDbo("i-1", personalInviteForAttempts(shortPin, dbo4invitus.InviteStatusPending))
+
+	t.Run("right", func(t *testing.T) {
+		tx := newTx(t, 2)
+		tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ *record.Key, updates []update.Update, _ ...dal.Precondition) error {
+			require.Len(t, updates, 1)
+			assert.Equal(t, 2, updates[0].Value(), "the count stays as it was")
+			return nil
+		})
+		invite, err := verifyInvitePin(ctx, txDB{tx: tx}, stale, shortPin)
+		assert.NoError(t, err)
+		assert.Equal(t, 2, invite.Data.PinFailures, "the answer comes from the transaction's read")
+	})
+	t.Run("right, but the write loses", func(t *testing.T) {
+		tx := newTx(t, 0)
+		tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("contention"))
+		_, err := verifyInvitePin(ctx, txDB{tx: tx}, stale, shortPin)
+		assert.ErrorContains(t, err, "contention", "no answer without the commit")
+	})
+	t.Run("the transaction cannot read", func(t *testing.T) {
+		tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
+		tx.EXPECT().Get(gomock.Any(), gomock.Any()).Return(errors.New("store down"))
+		_, err := verifyInvitePin(ctx, txDB{tx: tx}, stale, shortPin)
+		assert.ErrorContains(t, err, "store down")
+	})
+	t.Run("the limit reached since the first read", func(t *testing.T) {
+		tx := newTx(t, invitePinAttemptLimit) // no Update expected
+		_, err := verifyInvitePin(ctx, txDB{tx: tx}, stale, shortPin)
+		assert.ErrorIs(t, err, ErrInviteAttemptsExceeded)
+	})
+}
+
+// A long PIN and a used-up invite are answered with no transaction to contend on.
+func TestCheckInvitePinWithoutATransaction(t *testing.T) {
+	ctx := context.Background()
+	memory := sneatcoretesting.NewMemoryDB()
+	db := failingTxDB{memory}
+	storeInvite(t, memory, "i-long", personalInviteForAttempts(attemptsLongPin, dbo4invitus.InviteStatusPending))
+	usedUp := personalInviteForAttempts(shortPin, dbo4invitus.InviteStatusPending)
+	usedUp.PinFailures = invitePinAttemptLimit
+	storeInvite(t, memory, "i-used-up", usedUp)
+
+	invite, err := CheckInvitePin(ctx, db, "i-long", attemptsLongPin)
+	assert.NoError(t, err)
+	assert.Equal(t, attemptsLongPin, invite.Data.Pin)
+	_, err = CheckInvitePin(ctx, db, "i-long", "1")
+	assert.ErrorIs(t, err, ErrInvitePinDoesNotMatch)
+	_, err = CheckInvitePin(ctx, db, "i-used-up", shortPin)
+	assert.ErrorIs(t, err, ErrInviteAttemptsExceeded)
+	_, err = CheckInvitePin(ctx, db, "no-such-invite", shortPin)
+	assert.True(t, record.IsNotFound(err), "%v", err)
+}
+
+func TestCheckInvitePinSpendsTheSharedBudget(t *testing.T) {
+	ctx := context.Background()
+	db := sneatcoretesting.NewMemoryDB()
+	storeInvite(t, db, "i-short", personalInviteForAttempts(shortPin, dbo4invitus.InviteStatusPending))
+	_, err := CheckInvitePin(ctx, db, "i-short", "9999")
+	assert.ErrorIs(t, err, ErrInvitePinDoesNotMatch)
+	assert.Equal(t, 1, storedInvite(t, db, "i-short").PinFailures)
+	invite, err := CheckInvitePin(ctx, db, "i-short", shortPin)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, invite.Data.PinFailures)
+}
+
+// A wrong long PIN must not open a claim's transaction, which spans the Space's
+// records: that is what timed out the real invitee's accept under a guess flood.
+func TestClaimsRefuseAWrongLongPinWithoutATransaction(t *testing.T) {
+	memory := sneatcoretesting.NewMemoryDB()
+	invite := personalInviteForAttempts(attemptsLongPin, dbo4invitus.InviteStatusPending)
+	invite.To.ContactID = "c-to"
+	storeInvite(t, memory, "i-long", invite)
+	access := &claimContactusAccess{db: failingTxDB{memory}, session: &claimSession{}}
+	registerClaimAccess(t, access)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), memory), "u-1")
+	personal := func(spaceID coretypes.SpaceID, pin string) error {
+		_, err := ClaimPersonalInvite(ctx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				InviteRequest: InviteRequest{InviteID: "i-long", Pin: pin},
+				Operation:     InviteClaimOperationAccept,
+			},
+		})
+		return err
+	}
+
+	assert.ErrorIs(t, personal(attemptsSpaceID, "9999"), ErrInvitePinDoesNotMatch)
+	assert.ErrorContains(t, personal(attemptsSpaceID, attemptsLongPin), "store down", "the right PIN goes on to the transaction")
+	assert.ErrorContains(t, personal("otherspace", "9999"), "store down", "a wrong space is the transaction's refusal, as before")
+
+	service := NewService(failingTxDB{memory})
+	generic := func(pin string) error {
+		_, err := service.ClaimInvite(facade.NewContextWithUserID(context.Background(), "u-1"), ClaimInviteRequest{
+			InviteRequest: InviteRequest{InviteID: "i-long", Pin: pin},
+			Operation:     InviteClaimOperationDecline,
+		})
+		return err
+	}
+	assert.ErrorIs(t, generic("9999"), ErrInvitePinDoesNotMatch)
+	assert.ErrorContains(t, generic(attemptsLongPin), "store down")
 }
 
 func TestGetSpaceJoinInfoRefusesFinishedInvites(t *testing.T) {
@@ -458,6 +600,39 @@ func TestClaimInviteTxRefusesAWrongPin(t *testing.T) {
 }
 
 // join_info no longer calls this, but game adapters in other repositories do.
+func TestCreateMassInviteMintsThePinWhateverTheCallerSent(t *testing.T) {
+	newRequest := func(pin string) CreateMassInviteRequest {
+		invite := personalInviteForAttempts(pin, dbo4invitus.InviteStatusPending)
+		invite.Type = dbo4invitus.InviteTypeMass
+		invite.To, invite.ToSpaceContactID, invite.Address, invite.SpaceID, invite.Space = nil, "", "", "", nil
+		return CreateMassInviteRequest{Invite: *invite}
+	}
+	clientInfo := func() dbmodels.RemoteClientInfo {
+		return dbmodels.RemoteClientInfo{HostOrApp: "test", RemoteAddr: "127.0.0.1"}
+	}
+	ctx := facade.NewContextWithUserID(context.Background(), "u-from")
+	service := NewService(sneatcoretesting.NewMemoryDB())
+
+	for _, sent := range []string{"", "1"} {
+		request := newRequest(sent)
+		require.NoError(t, request.Validate(), "a caller need not send a PIN")
+		assert.Equal(t, sent, request.Invite.Pin, "validating does not touch the request")
+		response, err := service.CreateMassInvite(ctx, request, clientInfo)
+		require.NoError(t, err)
+		assert.Regexp(t, longPinPattern, response.Invite.Data.Pin)
+	}
+
+	setInvitePinEntropy(t, iotest.ErrReader(errors.New("no entropy")))
+	_, err := service.CreateMassInvite(ctx, newRequest(""), clientInfo)
+	assert.ErrorContains(t, err, "no entropy")
+}
+
+func TestInviteSmsCarriesThePinOnlyInItsLink(t *testing.T) {
+	text := InviteSmsText(context.Background(), InviteToSend{InviteID: "i-1", SpaceType: "group", Pin: attemptsLongPin})
+	assert.Contains(t, text, "#pin="+attemptsLongPin)
+	assert.NotContains(t, text, "(PIN:")
+}
+
 func TestGetInviteByIDReadsTheInvite(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	storeInvite(t, db, "i-1", personalInviteForAttempts(shortPin, dbo4invitus.InviteStatusPending))

@@ -125,6 +125,10 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 	invite = NewInviteEntry(r.InviteID)
 	now := time.Now()
 	userID := ctx.User().GetUserID()
+	// A wrong long PIN needs no transaction, so guesses do not contend with a claim.
+	if stored, getErr := GetPersonalInviteByID(ctx, s.db, r.InviteID); getErr == nil && isWrongLongInvitePin(stored, r.Pin) {
+		return invite, ErrInvitePinDoesNotMatch
+	}
 	var pinRefusal error
 	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		if err = tx.Get(ctx, invite.Record); err != nil {

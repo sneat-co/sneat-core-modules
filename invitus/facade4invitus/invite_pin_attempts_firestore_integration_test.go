@@ -5,6 +5,7 @@ package facade4invitus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -19,7 +20,6 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/strongo/validation"
 	"google.golang.org/api/option"
 )
 
@@ -55,23 +55,32 @@ func TestInvitePinAttemptsHoldAcrossInstancesOnFirestore(t *testing.T) {
 	})
 
 	_, err := admin.GetSpaceJoinInfo(ctx, JoinInfoRequest{InviteID: "missing" + inviteID, Pin: shortPin})
-	assert.True(t, validation.IsBadRequestError(err), "an unknown invite is still a bad request through a transaction: %v", err)
+	assert.ErrorIs(t, err, facade.ErrForbidden, "an unknown invite answers as a wrong PIN")
 
-	const guesses = 30
+	// Before the fix the right PIN read past a burst of contending wrong ones, so
+	// it is in the burst, late enough that all the wrong ones are already racing.
+	const guesses, rightAt = 30, 22
 	instances := []*Service{newInstance(), newInstance(), newInstance()}
 	var (
 		mu                    sync.Mutex
 		wrong, exceeded, fail int
 		wg                    sync.WaitGroup
+		rightOutcome          string
 	)
 	for i := 0; i < guesses; i++ {
 		wg.Add(1)
-		go func(service *Service) {
+		go func(i int, service *Service) {
 			defer wg.Done()
-			_, err := service.GetSpaceJoinInfo(ctx, JoinInfoRequest{InviteID: inviteID, Pin: "9999"})
+			pin := "9999"
+			if i == rightAt {
+				pin = shortPin
+			}
+			_, err := service.GetSpaceJoinInfo(ctx, JoinInfoRequest{InviteID: inviteID, Pin: pin})
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
+			case i == rightAt:
+				rightOutcome = fmt.Sprint(err)
 			case errors.Is(err, ErrInviteAttemptsExceeded):
 				exceeded++
 			case errors.Is(err, facade.ErrForbidden):
@@ -79,10 +88,10 @@ func TestInvitePinAttemptsHoldAcrossInstancesOnFirestore(t *testing.T) {
 			default:
 				fail++ // lost the transaction race: fails closed and is no answer
 			}
-		}(instances[i%len(instances)])
+		}(i, instances[i%len(instances)])
 	}
 	wg.Wait()
-	t.Logf("wrong=%d exceeded=%d failedClosed=%d", wrong, exceeded, fail)
+	t.Logf("wrong=%d exceeded=%d failedClosed=%d right=%s", wrong, exceeded, fail, rightOutcome)
 
 	stored := storedInvite(t, admin.db, inviteID)
 	assert.Equal(t, wrong, stored.PinFailures, "every PIN-dependent answer has its committed count")
@@ -95,4 +104,28 @@ func TestInvitePinAttemptsHoldAcrossInstancesOnFirestore(t *testing.T) {
 	}
 	_, err = admin.GetSpaceJoinInfo(ctx, JoinInfoRequest{InviteID: inviteID, Pin: shortPin})
 	assert.ErrorIs(t, err, ErrInviteAttemptsExceeded, "the right PIN is refused too")
+
+	// A long PIN's guesses open no transaction, so none of them fail and the real
+	// invitee's own read gets through among them.
+	longID := inviteID + "long"
+	require.NoError(t, admin.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, NewInviteEntryWithDbo(longID, personalInviteForAttempts(attemptsLongPin, dbo4invitus.InviteStatusPending)).Record)
+	}))
+	t.Cleanup(func() {
+		_ = admin.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Delete(ctx, NewInviteKey(longID))
+		})
+	})
+	for i := 0; i < guesses; i++ {
+		wg.Add(1)
+		go func(i int, service *Service) {
+			defer wg.Done()
+			_, err := service.GetSpaceJoinInfo(ctx, JoinInfoRequest{InviteID: longID, Pin: "9999"})
+			assert.ErrorIs(t, err, facade.ErrForbidden)
+		}(i, instances[i%len(instances)])
+	}
+	_, err = admin.GetSpaceJoinInfo(ctx, JoinInfoRequest{InviteID: longID, Pin: attemptsLongPin})
+	assert.NoError(t, err)
+	wg.Wait()
+	assert.Zero(t, storedInvite(t, admin.db, longID).PinFailures)
 }

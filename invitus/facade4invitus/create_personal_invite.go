@@ -31,57 +31,29 @@ func NewInviteKeyWithoutID() *record.Key {
 	return record.NewIncompleteKey(InvitesCollection, reflect.String, invitesParentKey())
 }
 
-// typedInvitePinDigits is the PIN length of an invite whose PIN a person may read
-// from an email or SMS and type in.
-const typedInvitePinDigits = 4
-
-// longInvitePinDigits is the PIN length of an invite that is opened from a link,
-// never typed, so its PIN can be long enough that guessing it through an
-// unauthenticated route is hopeless: 10^18 values, where 4 digits fall to 10,000
-// requests. It stays within what join_info's strconv.Atoi parses on 64-bit (19
-// digits can overflow int64).
+// longInvitePinDigits is the length of every new invite PIN. An invite is opened
+// from a link that carries its PIN, so the PIN can be long enough that guessing it
+// through an unauthenticated route is hopeless: 10^18 values, where 4 digits fall
+// to 10,000 requests. It stays within what join_info's strconv.Atoi parses on
+// 64-bit (19 digits can overflow int64).
 const longInvitePinDigits = 18
+
+// longInvitePinValues is the number of distinct PINs, 10^18.
+var longInvitePinValues = new(big.Int).Exp(big.NewInt(10), big.NewInt(longInvitePinDigits), nil)
 
 // invitePinEntropy is crypto/rand, a seam for tests. PINs must not come from
 // strongo/random: it is math/rand seeded with the start time, so an inviter who
 // sees their own PIN could recover the seed and predict the next ones.
 var invitePinEntropy io.Reader = rand.Reader
 
-func randomInvitePin(digits int) (string, error) {
-	n, err := rand.Int(invitePinEntropy, new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(digits)), nil))
+// NewInvitePin mints a PIN for a new invite. Code outside this package that mints
+// invites must use it rather than strongo/random.
+func NewInvitePin() (string, error) {
+	n, err := rand.Int(invitePinEntropy, longInvitePinValues)
 	if err != nil {
 		return "", fmt.Errorf("failed to generate an invite PIN: %w", err)
 	}
-	return fmt.Sprintf("%0*d", digits, n), nil
-}
-
-// NewLinkInvitePin mints a long PIN for an invite that is opened from a link.
-// Code outside this package that mints invites must use it rather than
-// strongo/random.
-func NewLinkInvitePin() (string, error) {
-	return randomInvitePin(longInvitePinDigits)
-}
-
-// requiresLongInvitePin reports whether an invite must carry a long PIN. Only an
-// ungated email or SMS invite shows a PIN somebody may type; a gated invite and
-// every link channel are opened from the link.
-func requiresLongInvitePin(gate string, channel dbo4invitus.InviteChannel) bool {
-	return gate != "" || (channel != "email" && channel != "sms")
-}
-
-// newInvitePin mints the PIN for an invite carrying `gate`, sent over `channel`.
-func newInvitePin(gate string, channel dbo4invitus.InviteChannel) (string, error) {
-	if requiresLongInvitePin(gate, channel) {
-		return NewLinkInvitePin()
-	}
-	return randomInvitePin(typedInvitePinDigits)
-}
-
-// isInvitePinStrongEnough reports whether an existing invite's PIN meets what
-// `gate` and `channel` require, so a short PIN minted before its Space was gated
-// (or before these PINs were long) is not handed out again.
-func isInvitePinStrongEnough(pin, gate string, channel dbo4invitus.InviteChannel) bool {
-	return !requiresLongInvitePin(gate, channel) || isLongInvitePin(pin)
+	return fmt.Sprintf("%0*d", longInvitePinDigits, n), nil
 }
 
 // FailedToSendEmail error message
@@ -149,7 +121,7 @@ func createInviteToContactTx(
 	}
 	from.UserID = uid
 	var pin string
-	if pin, err = newInvitePin(gate, to.Channel); err != nil {
+	if pin, err = NewInvitePin(); err != nil {
 		return
 	}
 	inviteDbo := &dbo4invitus.InviteDbo{

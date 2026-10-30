@@ -42,13 +42,13 @@ func defaultSendInviteSms(ctx context.Context, invite InviteToSend) (messageID s
 // InviteSmsText renders the invite SMS body in the recipient's locale. It reuses
 // the shared, localised invite subject copy (InviteEmailSubject — "You are
 // invited by X to join Y") as the lead sentence, then appends the plain-text join
-// link and the PIN, so the SMS carries everything the recipient needs to join and
+// link, which carries the PIN, so the SMS has everything the recipient needs to join and
 // its lead line is localised via the same sneat-translations key as the email.
 // It is the single source of the invite SMS copy, shared by the standalone default
 // and the converged sneat-go adopter so content never diverges between them.
 func InviteSmsText(ctx context.Context, invite InviteToSend) string {
 	lead := InviteEmailSubject(ctx, invite)
-	return fmt.Sprintf("%s: %s (PIN: %s)", lead, inviteJoinURL(invite), invite.Pin)
+	return fmt.Sprintf("%s: %s", lead, inviteJoinURL(invite))
 }
 
 // inviteJoinURL builds the plain-text /join link for an invite, mirroring the

@@ -4,26 +4,25 @@ import (
 	"context"
 	"testing"
 
+	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/require"
-	"github.com/strongo/validation"
 )
 
 // An invite ID reaches us from a link the invitee pasted, so an unknown one is
-// ordinary user input — a withdrawn invite, an already-deleted one, a typo.
-// Reported as a server error it paged on-call AND told the invitee nothing:
-// the join page has no error to show, so it spun on "Loading your invite…"
-// forever. As a bad request the API answers with a message the page can render.
-func TestGetSpaceJoinInfoReportsUnknownInviteAsBadRequest(t *testing.T) {
-	service := NewService(sneatcoretesting.NewMemoryDB())
+// ordinary user input — a withdrawn invite, an already-deleted one, a typo. It must
+// not be a server error, which paged on-call and told the invitee nothing, and it
+// must answer as a wrong PIN does, so this anonymous route does not tell which IDs
+// exist.
+func TestGetSpaceJoinInfoAnswersAnUnknownInviteAsAWrongPin(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	storeInvite(t, db, "known", personalInviteForAttempts(attemptsLongPin, dbo4invitus.InviteStatusPending))
+	service := NewService(db)
 
-	_, err := service.GetSpaceJoinInfo(context.Background(), JoinInfoRequest{
-		InviteID: "no-such-invite",
-		Pin:      "1234",
-	})
+	_, unknown := service.GetSpaceJoinInfo(context.Background(), JoinInfoRequest{InviteID: "no-such-invite", Pin: "1234"})
+	_, wrong := service.GetSpaceJoinInfo(context.Background(), JoinInfoRequest{InviteID: "known", Pin: "1234"})
 
-	require.Error(t, err)
-	require.True(t, validation.IsBadRequestError(err),
-		"unknown invite must be a bad request, got: %v", err)
-	require.Contains(t, err.Error(), "no-such-invite")
+	require.ErrorIs(t, unknown, facade.ErrForbidden)
+	require.EqualError(t, unknown, wrong.Error())
 }

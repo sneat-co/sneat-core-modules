@@ -91,7 +91,6 @@ func TestInviteSmsText_LocalizedLeadAndDeepLink(t *testing.T) {
 	for _, want := range []string{
 		"You are invited by Alice to join Acme",
 		"/join/team?id=inv123#pin=4242",
-		"PIN: 4242",
 	} {
 		if !strings.Contains(enText, want) {
 			t.Errorf("en SMS text missing %q; got: %s", want, enText)

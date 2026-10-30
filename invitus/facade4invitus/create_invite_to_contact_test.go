@@ -349,6 +349,7 @@ func TestCreateOrReuseInviteToContact_ResetsCreatedFlagPerRetryAttempt(t *testin
 		func(_ context.Context, rec record.Record) error {
 			invite := rec.Data().(*dbo4invitus.InviteDbo)
 			invite.Status = dbo4invitus.InviteStatusPending
+			invite.Pin = "123456789012345678"
 			invite.MessageID = "email:already-queued"
 			rec.SetError(nil)
 			return nil
@@ -439,6 +440,7 @@ func TestCreateOrReuseInviteToContact_RetriesReusableInviteWithoutMessageReceipt
 			loadCount++
 			invite := rec.Data().(*dbo4invitus.InviteDbo)
 			invite.Status = dbo4invitus.InviteStatusPending
+			invite.Pin = "123456789012345678"
 			invite.Channel = "email"
 			invite.Address = "invitee@example.com"
 			invite.ToSpaceContactID = string(spaceID) + ":" + inviteeContactID
@@ -530,6 +532,7 @@ func TestCreateOrReuseInviteToContact_ReceiptPersistenceFailureKeepsRetryAtLeast
 		func(_ context.Context, rec record.Record) error {
 			invite := rec.Data().(*dbo4invitus.InviteDbo)
 			invite.Status = dbo4invitus.InviteStatusPending
+			invite.Pin = "123456789012345678"
 			invite.Channel = "email"
 			invite.Address = "invitee@example.com"
 			invite.ToSpaceContactID = string(spaceID) + ":" + inviteeContactID

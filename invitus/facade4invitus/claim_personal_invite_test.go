@@ -2,6 +2,7 @@ package facade4invitus
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -226,6 +227,11 @@ func (fakeContactusAccess) GetSpaceMemberContactBrief(
 
 func init() {
 	RegisterContactusAccess(fakeContactusAccess{})
+	// Claims try a read before their transaction and go on without it. These tests
+	// mostly fake the transaction and bring no database.
+	facade.SetDefaultSneatDBProvider(func(context.Context) (dal.DB, error) {
+		return nil, errors.New("no database in this test")
+	})
 }
 
 func TestAcceptPersonalInvite(t *testing.T) {
