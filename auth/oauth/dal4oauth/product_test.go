@@ -15,7 +15,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/sneatauth"
 )
 
-var productStoreFailure = errors.New("fixture store failure")
+var errProductStoreFailure = errors.New("fixture store failure")
 
 type productDBFault struct {
 	dal.DB
@@ -27,7 +27,7 @@ type productDBFault struct {
 
 func (d *productDBFault) Get(ctx context.Context, rec record.Record) error {
 	if d.getErr {
-		return productStoreFailure
+		return errProductStoreFailure
 	}
 	return d.DB.Get(ctx, rec)
 }
@@ -37,13 +37,13 @@ func (d *productDBFault) RunReadwriteTransaction(ctx context.Context, fn dal.RWT
 		return d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 			err := fn(ctx, productTxFault{ReadwriteTransaction: tx, db: d})
 			if err == nil && rollback {
-				return productStoreFailure
+				return errProductStoreFailure
 			}
 			return err
 		}, options...)
 	}
 	if d.retry {
-		if err := run(true); !errors.Is(err, productStoreFailure) {
+		if err := run(true); !errors.Is(err, errProductStoreFailure) {
 			return err
 		}
 		d.retry = false
@@ -53,7 +53,7 @@ func (d *productDBFault) RunReadwriteTransaction(ctx context.Context, fn dal.RWT
 	}
 	err := run(false)
 	if err == nil && d.afterCommit {
-		return productStoreFailure
+		return errProductStoreFailure
 	}
 	return err
 }
@@ -65,13 +65,13 @@ type productTxFault struct {
 
 func (tx productTxFault) Get(ctx context.Context, rec record.Record) error {
 	if tx.db.getErr {
-		return productStoreFailure
+		return errProductStoreFailure
 	}
 	return tx.ReadwriteTransaction.Get(ctx, rec)
 }
 func (tx productTxFault) Insert(ctx context.Context, rec record.Record, options ...dal.InsertOption) error {
 	if tx.db.insertErr {
-		return productStoreFailure
+		return errProductStoreFailure
 	}
 	if value, ok := rec.Data().(*sneatauth.ProductDelegation); ok {
 		tx.db.inserted = append(tx.db.inserted, value.Digest)
@@ -80,7 +80,7 @@ func (tx productTxFault) Insert(ctx context.Context, rec record.Record, options 
 }
 func (tx productTxFault) Set(ctx context.Context, rec record.Record) error {
 	if tx.db.setErr {
-		return productStoreFailure
+		return errProductStoreFailure
 	}
 	return tx.ReadwriteTransaction.Set(ctx, rec)
 }
@@ -134,7 +134,7 @@ func TestProductStoreAtomicIssuanceFailureAndRetry(t *testing.T) {
 					if err != nil || principal.Digest != candidate.Digest || len(db.inserted) != 2 || db.inserted[0] != db.inserted[1] {
 						t.Fatalf("callback retry changed candidate or failed: %v", err)
 					}
-				} else if !errors.Is(err, productStoreFailure) || principal.Digest != "" {
+				} else if !errors.Is(err, errProductStoreFailure) || principal.Digest != "" {
 					t.Fatalf("failed/ambiguous exchange released a principal: %v", err)
 				}
 				db.getErr, db.insertErr, db.setErr, db.afterCommit = false, false, false, false
@@ -331,12 +331,12 @@ func TestProductRevokeCurrentRecordAndErrors(t *testing.T) {
 		}
 	}
 	db.getErr = true
-	if err := store.RevokeProductDelegation(ctx, candidate.Digest, candidate.Issuer, candidate.FirebaseProject, ""); !errors.Is(err, productStoreFailure) {
+	if err := store.RevokeProductDelegation(ctx, candidate.Digest, candidate.Issuer, candidate.FirebaseProject, ""); !errors.Is(err, errProductStoreFailure) {
 		t.Fatal("store error hidden", err)
 	}
 	db.getErr = false
 	db.setErr = true
-	if err := store.RevokeProductDelegation(ctx, candidate.Digest, candidate.Issuer, candidate.FirebaseProject, ""); !errors.Is(err, productStoreFailure) {
+	if err := store.RevokeProductDelegation(ctx, candidate.Digest, candidate.Issuer, candidate.FirebaseProject, ""); !errors.Is(err, errProductStoreFailure) {
 		t.Fatal("write error hidden", err)
 	}
 	db.setErr = false
