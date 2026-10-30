@@ -108,7 +108,9 @@ func ClaimPersonalInviteWithOptions(
 			}
 			// After the pin check, so the refusal reveals nothing to a caller
 			// without the invite's proof; before any write, for both accept
-			// and decline.
+			// and decline. "Wrong pin" and "gated" do differ, but a gated PIN
+			// is too long to find that way (see gatedInvitePinDigits), while
+			// checking the gate first would tell every caller it is gated.
 			gate := effectiveInviteGate(response.Invite.Data.Gate, spaceInviteGate(response.Space))
 			if err = validateInviteGate(gate, options); err != nil {
 				return err
@@ -186,6 +188,12 @@ func ClaimPersonalInviteWithOptions(
 	return
 }
 
+// invitePinMatches compares PINs in constant time, so response timing does not
+// help guess one digit at a time.
+func invitePinMatches(stored, given string) bool {
+	return subtle.ConstantTimeCompare([]byte(stored), []byte(given)) == 1
+}
+
 func validatePersonalInviteClaimProof(
 	invite InviteEntry,
 	spaceID coretypes.SpaceID,
@@ -194,7 +202,7 @@ func validatePersonalInviteClaimProof(
 	if err := validatePersonalInviteClaimTarget(invite, spaceID); err != nil {
 		return err
 	}
-	if subtle.ConstantTimeCompare([]byte(invite.Data.Pin), []byte(pin)) != 1 {
+	if !invitePinMatches(invite.Data.Pin, pin) {
 		return ErrInvitePinDoesNotMatch
 	}
 	if (invite.Data.Status == dbo4invitus.InviteStatusAccepted ||

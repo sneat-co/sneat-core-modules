@@ -119,7 +119,7 @@ func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 		return
 	}
 
-	if inviteDbo.Pin != request.Pin {
+	if !invitePinMatches(inviteDbo.Pin, request.Pin) {
 		err = fmt.Errorf("%v: %w",
 			validation.NewErrBadRequestFieldValue("pin", "invalid pin"),
 			facade.ErrForbidden,
