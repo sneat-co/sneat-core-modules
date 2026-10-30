@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/dal-go/dalgo/dal"
@@ -131,30 +130,32 @@ func getRevocableSpaceInvite(ctx context.Context, session dal.ReadSession, space
 }
 
 // queryPendingSpaceInvites returns at most limit pending-like invites of the
-// Space. Invites are root `invites/{id}` records that carry spaceID. It runs
-// one equality query per pending-like status rather than an `in` filter: the
-// equality form is supported identically by every DALgo adapter, including the
-// in-memory one the tests run against.
-func queryPendingSpaceInvites(ctx context.Context, session dal.ReadSession, spaceID coretypes.SpaceID, limit int) ([]InviteEntry, error) {
-	var invites []InviteEntry
-	for _, status := range dbo4invitus.PendingLikeInviteStatuses() {
-		remaining := limit - len(invites)
-		if remaining <= 0 {
+// Space. Invites are `ext/invitus/invites/{id}` records that carry spaceID. It
+// filters on spaceID alone and decides pending-like here: old invites may have
+// no status field at all, which no Firestore filter can match. The query is
+// bounded to one Space and stops reading once it has limit invites.
+func queryPendingSpaceInvites(ctx context.Context, session dal.ReadSession, spaceID coretypes.SpaceID, limit int) (invites []InviteEntry, err error) {
+	q := dal.From(dal.NewCollectionRef(InvitesCollection, "i", invitesParentKey())).NewQuery().
+		WhereField("spaceID", dal.Equal, string(spaceID)).
+		SelectIntoRecord(func() dalrecord.Record {
+			return dalrecord.NewRecordWithData(NewInviteKeyWithoutID(), new(dbo4invitus.InviteDbo))
+		})
+	reader, err := session.ExecuteQueryToRecordsReader(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query invites of space: %w", err)
+	}
+	defer func() { _ = reader.Close() }()
+	for len(invites) < limit {
+		record, err := reader.Next()
+		if errors.Is(err, dal.ErrNoMoreRecords) {
 			break
 		}
-		q := dal.From(dal.NewRootCollectionRef(InvitesCollection, "i")).NewQuery().
-			WhereField("spaceID", dal.Equal, string(spaceID)).
-			WhereField("status", dal.Equal, string(status)).
-			Limit(remaining).
-			SelectIntoRecord(func() dalrecord.Record {
-				return dalrecord.NewRecordWithIncompleteKey(InvitesCollection, reflect.String, new(dbo4invitus.InviteDbo))
-			})
-		records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, q, session)
 		if err != nil {
-			return nil, fmt.Errorf("failed to query %s invites of space: %w", status, err)
+			return nil, fmt.Errorf("failed to read invites of space: %w", err)
 		}
-		for _, record := range records {
-			invites = append(invites, NewInviteEntryWithDbo(record.Key().ID.(string), record.Data().(*dbo4invitus.InviteDbo)))
+		invite := record.Data().(*dbo4invitus.InviteDbo)
+		if dbo4invitus.IsPendingLikeInviteStatus(invite.Status) {
+			invites = append(invites, NewInviteEntryWithDbo(record.Key().ID.(string), invite))
 		}
 	}
 	return invites, nil

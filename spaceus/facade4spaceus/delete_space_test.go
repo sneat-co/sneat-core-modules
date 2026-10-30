@@ -575,7 +575,7 @@ func TestDeleteSpace_TransactionFaultsRollBack(t *testing.T) {
 		{name: "ext_scan_query", fault: faultyDeleteDB{failQueryNumber: 1}},
 		{name: "child_spaces_query", fault: faultyDeleteDB{failQueryNumber: 2}},
 		{name: "invites_query", fault: faultyDeleteDB{failQueryNumber: 3}},
-		{name: "reservations_query", fault: faultyDeleteDB{failQueryNumber: 8}},
+		{name: "reservations_query", fault: faultyDeleteDB{failQueryNumber: 4}},
 		{name: "invites_reader", failingReader: true},
 		{name: "participant_prepare", option: func(f *deleteFixture) { f.contactus.prepareErr = errInjected }},
 		{name: "participant_delete_after_first_write", option: func(f *deleteFixture) { f.module.deleteErr = errInjected }},
