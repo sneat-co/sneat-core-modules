@@ -48,6 +48,8 @@ type FirebaseWebConfig struct {
 	// port. It is separate from AuthDomain, the Firebase authDomain that the
 	// OAuth pages still sign in through. Empty means the OAuth server is served
 	// on AuthDomain, the single-host layout used before the host split.
+	// The product-only constructor also permits a canonical non-default HTTPS
+	// port, validated by the shared product realm contract. Legacy stays bare-host.
 	OAuthHost string `json:"-"`
 }
 
@@ -68,7 +70,7 @@ func (v FirebaseWebConfig) Validate() error {
 // validateProduct permits only the exact server-configured v1 realm, rather
 // than silently changing the legacy validator's shared-project boundary.
 func (v FirebaseWebConfig) validateProduct() error {
-	if v.ProjectID == "" || !isBareHost(v.AuthDomain) || !isBareHost(v.PublicHost()) ||
+	if v.ProjectID == "" || !isBareHost(v.AuthDomain) || sneatauth.ValidateProductDelegationRealm("https://"+v.PublicHost()+sneatauth.ProductDelegationPath, v.ProjectID, "") != nil ||
 		strings.TrimSpace(v.APIKey) == "" || strings.TrimSpace(v.AppID) == "" || strings.TrimSpace(v.MessagingSenderID) == "" || len(v.OriginSecret) < 32 {
 		return errors.New("product OAuth web configuration is incomplete")
 	}
