@@ -362,6 +362,7 @@ type faultyDB struct {
 	failGet    bool
 	failMulti  bool
 	failQuery  bool
+	failNext   bool
 	failUpdate int // fail the N-th Update (1-based); 0 = never
 }
 
@@ -397,8 +398,16 @@ func (tx *faultyTx) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Q
 	if tx.db.failQuery {
 		return nil, errInjected
 	}
-	return tx.ReadwriteTransaction.ExecuteQueryToRecordsReader(ctx, query)
+	reader, err := tx.ReadwriteTransaction.ExecuteQueryToRecordsReader(ctx, query)
+	if err == nil && tx.db.failNext {
+		reader = failingReader{RecordsReader: reader}
+	}
+	return reader, err
 }
+
+type failingReader struct{ dal.RecordsReader }
+
+func (failingReader) Next() (dalrecord.Record, error) { return nil, errInjected }
 
 func (tx *faultyTx) Update(ctx context.Context, key *dalrecord.Key, updates []update.Update, preconditions ...dal.Precondition) error {
 	tx.updates++
@@ -417,6 +426,7 @@ func TestRevokeSpaceInvites_TransactionFaultsRollBack(t *testing.T) {
 		{name: "space_read", fault: faultyDB{failMulti: true}},
 		{name: "invite_read", fault: faultyDB{failGet: true}, inviteID: "pending"},
 		{name: "invite_query", fault: faultyDB{failQuery: true}},
+		{name: "invite_next", fault: faultyDB{failNext: true}},
 		{name: "second_update", fault: faultyDB{failUpdate: 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
