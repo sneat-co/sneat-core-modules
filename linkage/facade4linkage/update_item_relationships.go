@@ -53,7 +53,7 @@ func txUpdateItemRelationships(
 	request dto4linkage.UpdateItemRequest,
 ) (item record.DataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID], err error) {
 	key := dbo4spaceus.NewSpaceModuleItemKey(request.SpaceID, request.ExtID, request.Collection, request.ItemID)
-	item = record.NewDataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID](request.ItemID, key, new(dbo4linkage.WithRelatedAndIDsAndUserID))
+	item = record.NewDataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID](request.ItemID, key, dbo4linkage.NewWithRelatedAndIDsAndUserID())
 	if err = tx.Get(ctx, item.Record); err != nil {
 		return item, err
 	}

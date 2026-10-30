@@ -104,7 +104,7 @@ func updateItemWithLatestRelationshipsFromRelatedItem(
 		key := dbo4spaceus.NewSpaceModuleItemKeyFromItemRef(spaceID, itemRef)
 		// The record id must match the document id used to build the key (the
 		// bare itemID with any "@{spaceID}" suffix stripped).
-		item := record.NewDataWithID(itemRef.DocID(), key, new(dbo4linkage.WithRelatedAndIDsAndUserID))
+		item := record.NewDataWithID(itemRef.DocID(), key, dbo4linkage.NewWithRelatedAndIDsAndUserID())
 		if err = tx.Get(ctx, item.Record); err != nil {
 			return err
 		}
