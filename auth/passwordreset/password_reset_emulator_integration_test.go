@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -179,7 +180,7 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 	}
 }
 
-func emulatorPost(ctx context.Context, host, endpoint string, payload any) error {
+func emulatorPost(ctx context.Context, host, endpoint string, payload any) (resultErr error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -194,7 +195,11 @@ func emulatorPost(ctx context.Context, host, endpoint string, payload any) error
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() {
+		if closeErr := response.Body.Close(); resultErr == nil && closeErr != nil {
+			resultErr = errors.New("Firebase Auth emulator response close failed")
+		}
+	}()
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("Firebase Auth emulator returned status %d", response.StatusCode)
 	}
