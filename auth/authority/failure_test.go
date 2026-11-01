@@ -101,13 +101,13 @@ func TestAuthorityCollisionAndExpiryDuringWorkReturnNoAuthority(t *testing.T) {
 		t.Run(collection, func(t *testing.T) {
 			s, db, _ := fixture(t)
 			s.config.Entropy = bytes.NewReader(make([]byte, 96))
-			id := "da1_" + strings.Repeat("A", 43)
+			id := "da1_" + strings.Repeat("a", 52)
 			k := authKey(collection, id)
 			if collection == "users" {
 				k = record.NewKeyWithID("users", id)
 			}
 			if collection == "authorityWitnesses" {
-				k = authKey(collection, "aw1_"+strings.Repeat("A", 43))
+				k = authKey(collection, "aw1_"+strings.Repeat("a", 52))
 			}
 			put(t, db, k, &map[string]string{"owned": "collision"})
 			a, err := s.Enroll(context.Background(), "owned.fixture.token")

@@ -102,11 +102,18 @@ func createSpaceTxWithCreatorRoles(
 ) (
 	err error,
 ) {
+	gate, err := creationAuthorityGate(ctx, tx, params.User.ID)
+	if err != nil {
+		return err
+	}
 	if request.Title == "" && (request.Type == coretypes.SpaceTypeFamily || request.Type == coretypes.SpaceTypePersonal) {
 		params.Space.ID, _ = params.User.Data.GetFirstSpaceBriefBySpaceType(request.Type)
 		if params.Space.ID != "" {
 			params.Space = dbo4spaceus.NewSpaceEntry(params.Space.ID)
 			err = tx.Get(ctx, params.Space.Record)
+			if err == nil && params.Space.Data.InviteGate != gate {
+				return facade.ErrUnauthorized
+			}
 			return
 		}
 	}
@@ -116,6 +123,9 @@ func createSpaceTxWithCreatorRoles(
 		spaceID = idempotentSpaceID(params.User.ID, request.RequestID)
 		existingSpace := dbo4spaceus.NewSpaceEntry(spaceID)
 		if err = tx.Get(ctx, existingSpace.Record); err == nil {
+			if existingSpace.Data.InviteGate != gate {
+				return facade.ErrUnauthorized
+			}
 			if err = validateIdempotentSpaceReplay(request, params.User, existingSpace); err != nil {
 				return err
 			}
@@ -137,6 +147,7 @@ func createSpaceTxWithCreatorRoles(
 	//	request.Title = "Family"
 	//}
 	params.Space.Data = &dbo4spaceus.SpaceDbo{
+		InviteGate: gate,
 		SpaceBrief: dbo4spaceus.SpaceBrief{
 			Type:      request.Type,
 			GroupKind: request.GroupKind,

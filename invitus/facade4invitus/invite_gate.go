@@ -1,7 +1,9 @@
 package facade4invitus
 
 import (
+	"context"
 	"fmt"
+	"github.com/dal-go/dalgo/dal"
 
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -22,7 +24,22 @@ var ErrInviteGated = fmt.Errorf("%w: %s: this invite can only be accepted throug
 type ClaimOption func(*claimOptions)
 
 type claimOptions struct {
-	allowedGates []string
+	allowedGates      []string
+	currentAuthority  func(context.Context, dal.ReadSession, ClaimAuthorityFacts) error
+	authorityRequired bool
+}
+
+// ClaimAuthorityFacts retain the stored gate and target alongside the claimant.
+// They are created by the facade after its existing PIN and gate checks.
+type ClaimAuthorityFacts struct {
+	ClaimantID, SpaceGate, InviteGate, TargetUserID string
+}
+
+// RequireCurrentClaimAuthority adds a product's native authority/revision check
+// on this claim's own transaction. It cannot replace PIN, gate, current inviter
+// role, claimable-target, entitlement or membership checks.
+func RequireCurrentClaimAuthority(check func(context.Context, dal.ReadSession, ClaimAuthorityFacts) error) ClaimOption {
+	return func(o *claimOptions) { o.currentAuthority = check; o.authorityRequired = true }
 }
 
 // AllowGate lets an in-process caller claim invites gated by `gate`. Only the

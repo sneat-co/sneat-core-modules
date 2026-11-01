@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
+	"encoding/base32"
 	"errors"
 	"io"
 	"strings"
@@ -254,10 +254,10 @@ func TestAuthorityConstructorEntropyAndIDFailures(t *testing.T) {
 	_, err := s.Enroll(context.Background(), "owned.fixture.token")
 	require.Equal(t, ErrUnavailable, err)
 	s.config.Entropy = bytes.NewReader(make([]byte, 96))
-	n.FirebaseUID = "da1_" + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	n.FirebaseUID = "da1_" + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(make([]byte, 32)))
 	s.config.Verifier = verifierFunc(func(context.Context, string) (NativeIdentity, error) { return n, nil })
 	_, err = s.Enroll(context.Background(), "owned.fixture.token")
 	require.Equal(t, ErrDenied, err)
 	require.False(t, randomID("wrong", "da1_"))
-	require.False(t, randomID("da1_"+strings.Repeat("!", 43), "da1_"))
+	require.False(t, randomID("da1_"+strings.Repeat("!", 52), "da1_"))
 }

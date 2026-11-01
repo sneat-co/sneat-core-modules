@@ -115,6 +115,19 @@ func ClaimPersonalInviteWithOptions(
 			if err = validateInviteGate(gate, options); err != nil {
 				return err
 			}
+			if options.authorityRequired {
+				if options.currentAuthority == nil {
+					return facade.ErrUnauthorized
+				}
+				var targetUserID string
+				if brief := member.ContactBase(); brief != nil {
+					targetUserID = brief.UserID
+				}
+				facts := ClaimAuthorityFacts{ClaimantID: uid, SpaceGate: spaceInviteGate(response.Space), InviteGate: response.Invite.Data.Gate, TargetUserID: targetUserID}
+				if err = options.currentAuthority(ctx, tx, facts); err != nil {
+					return err
+				}
+			}
 
 			user := dbo4userus.NewUserEntry(uid)
 			if err = dal4userus.GetUser(ctx, tx, user); err != nil {

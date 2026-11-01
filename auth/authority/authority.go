@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -142,7 +141,9 @@ func (s *Service) Enroll(ctx context.Context, bearer string) (VerifiedAuthority,
 	if _, err = io.ReadFull(s.config.Entropy, entropy[:]); err != nil {
 		return VerifiedAuthority{}, ErrUnavailable
 	}
-	id := func(prefix string, b []byte) string { return prefix + base64.RawURLEncoding.EncodeToString(b) }
+	id := func(prefix string, b []byte) string {
+		return prefix + strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
+	}
 	b := binding{Version: 1, AuthorityRealm: s.config.AuthorityRealm, FirebaseProject: s.config.FirebaseProject,
 		Provider: "google.com", Subject: native.Subject, AuthorityID: id("da1_", entropy[:32]), BindingID: id("ab1_", entropy[32:64]),
 		Revision: 1, CreatedAt: s.config.Now().Truncate(time.Microsecond).UTC(), Status: "active", WitnessID: id("aw1_", entropy[64:])}
@@ -350,11 +351,11 @@ func canonical(v string) bool {
 }
 
 func randomID(v, prefix string) bool {
-	if len(v) != len(prefix)+43 || !strings.HasPrefix(v, prefix) {
+	if len(v) != len(prefix)+52 || !strings.HasPrefix(v, prefix) {
 		return false
 	}
-	b, err := base64.RawURLEncoding.Strict().DecodeString(v[len(prefix):])
-	return err == nil && len(b) == 32 && prefix+base64.RawURLEncoding.EncodeToString(b) == v
+	b, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(v[len(prefix):]))
+	return err == nil && len(b) == 32 && prefix+strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b)) == v
 }
 
 func nilPort(v any) bool {

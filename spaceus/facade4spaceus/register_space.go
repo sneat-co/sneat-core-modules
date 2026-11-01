@@ -99,6 +99,10 @@ func configureRegisteredSpace(
 				return fmt.Errorf("failed to load the space just created: %w", err)
 			}
 			space := params.Space
+			gate, err := creationAuthorityGate(txCtx, tx, ctx.User().GetUserID())
+			if err != nil || space.Data.InviteGate != gate {
+				return facade.ErrUnauthorized
+			}
 
 			if !slices.Contains(space.Data.Modules, moduleID) {
 				space.Data.Modules = append(space.Data.Modules, moduleID)
