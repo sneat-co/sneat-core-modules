@@ -48,10 +48,11 @@ type ProductConfig struct {
 }
 
 type productMode struct {
-	store    ProductStore
-	issuer   string
-	project  string
-	lifetime time.Duration
+	store          ProductStore
+	issuer         string
+	project        string
+	lifetime       time.Duration
+	authorityRealm string
 }
 
 var productEntropy io.Reader = rand.Reader
@@ -64,6 +65,13 @@ func NewProductService(store ProductStore, verifier FirebaseIdentityVerifier, co
 	if nilProductDependency(store) || nilProductDependency(verifier) {
 		return nil, errors.New("product OAuth dependencies are incomplete")
 	}
+	if mode, ok := store.(authorityStoreMode); ok && mode.ProductAuthorityRealm() != "" {
+		return nil, ErrInvalidClient
+	}
+	return newProductService(store, productBrowserVerifier{verifier, config.FirebaseProject, config.Now}, config, false)
+}
+
+func newProductService(store ProductStore, verifier IdentityVerifier, config ProductConfig, authorityMode bool) (*Service, error) {
 	if config.Lifetime == 0 {
 		config.Lifetime = sneatauth.MaxProductDelegationLifetime
 	}
@@ -72,22 +80,14 @@ func NewProductService(store ProductStore, verifier FirebaseIdentityVerifier, co
 		config.Lifetime%time.Second != 0 || sneatauth.ValidateProductDelegationRealm(issuer, config.FirebaseProject, "") != nil {
 		return nil, sneatauth.ErrInvalidProductDelegation
 	}
-	service, err := NewService(store, noFirebaseIssuer{}, productBrowserVerifier{verifier, config.FirebaseProject, config.Now}, config.Config)
+	service, err := newService(store, noFirebaseIssuer{}, verifier, config.Config, authorityMode)
 	if err != nil {
 		return nil, err
 	}
-	// Snapshot policy containers: retaining a caller's mutable map/scope slices
-	// must not change future issuance or admission.
-	service.config.Pepper = slices.Clone(service.config.Pepper)
-	clients := make(map[string]ClientPolicy, len(service.config.Clients))
-	for id, client := range service.config.Clients {
-		client.AllowedScopes = slices.Clone(client.AllowedScopes)
-		client.DefaultScopes = slices.Clone(client.DefaultScopes)
-		client.RedirectURIs = slices.Clone(client.RedirectURIs)
-		clients[id] = client
-	}
-	service.config.Clients = clients
 	service.product = &productMode{store: store, issuer: issuer, project: config.FirebaseProject, lifetime: config.Lifetime}
+	if authorityMode {
+		service.product.authorityRealm = issuer
+	}
 	return service, nil
 }
 

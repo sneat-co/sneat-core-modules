@@ -4,6 +4,7 @@
 package api4oauth
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -12,8 +13,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 
+	"github.com/sneat-co/sneat-core-modules/auth/contract4authority"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/const4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/facade4oauth"
@@ -26,11 +29,12 @@ const maxRequestBytes = 32 * 1024
 const OriginSecretHeader = "X-Sneat-OAuth-Origin-Secret"
 
 type Handler struct {
-	service *facade4oauth.Service
-	mux     *http.ServeMux
-	web     FirebaseWebConfig
-	csp     string
-	prefix  string
+	service   *facade4oauth.Service
+	mux       *http.ServeMux
+	web       FirebaseWebConfig
+	csp       string
+	prefix    string
+	authority contract4authority.ProductAuthority
 }
 
 // FirebaseWebConfig configures the OAuth HTTP surface. The JSON fields are the
@@ -116,10 +120,39 @@ func NewHandler(service *facade4oauth.Service, web FirebaseWebConfig) (*Handler,
 // It only accepts the versioned family and matching configured Firebase realm.
 func NewProductHandler(service *facade4oauth.Service, web FirebaseWebConfig) (*Handler, error) {
 	if service == nil || service.ProductIssuer() != "https://"+web.PublicHost()+sneatauth.ProductDelegationPath ||
-		service.ProductFirebaseProject() != web.ProjectID {
+		service.ProductFirebaseProject() != web.ProjectID || service.ProductAuthorityRealm() != "" {
 		return nil, errors.New("product OAuth HTTP realm does not match service")
 	}
 	return newHandler(service, web, sneatauth.ProductDelegationPath)
+}
+
+// NewAuthorityProductHandler is composed only by the auth-owned same-DB
+// bundle. Native admission is confined to these product consent routes.
+func NewAuthorityProductHandler(service *facade4oauth.Service, authority contract4authority.ProductAuthority, web FirebaseWebConfig) (*Handler, error) {
+	realm := "https://" + web.PublicHost() + sneatauth.ProductDelegationPath
+	if service == nil || nilBrowserAuthority(authority) || service.ProductAuthorityRealm() != realm || service.ProductIssuer() != realm ||
+		service.ProductFirebaseProject() != web.ProjectID || authority.AuthorityRealm() != realm || authority.FirebaseProject() != web.ProjectID {
+		return nil, errors.New("authority product OAuth composition is incomplete")
+	}
+	handler, err := newHandler(service, web, sneatauth.ProductDelegationPath)
+	if err != nil {
+		return nil, err
+	}
+	handler.authority = authority
+	return handler, nil
+}
+
+func nilBrowserAuthority(value any) bool {
+	if value == nil {
+		return true
+	}
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 func newHandler(service *facade4oauth.Service, web FirebaseWebConfig, prefix string) (*Handler, error) {
@@ -290,10 +323,11 @@ func (h *Handler) devicePreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) deviceDecision(w http.ResponseWriter, r *http.Request) {
-	userID, ok := h.browserUser(w, r)
+	ctx, userID, cleanup, ok := h.browserUser(w, r)
 	if !ok {
 		return
 	}
+	defer cleanup()
 	var request struct {
 		UserCode string `json:"user_code"`
 		Decision string `json:"decision"`
@@ -305,7 +339,7 @@ func (h *Handler) deviceDecision(w http.ResponseWriter, r *http.Request) {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "decision must be approve or deny")
 		return
 	}
-	err := h.service.DecideDevice(r.Context(), request.UserCode, userID, request.Decision == "approve")
+	err := h.service.DecideDevice(ctx, request.UserCode, userID, request.Decision == "approve")
 	writeResult(w, map[string]string{"decision": request.Decision}, err)
 }
 
@@ -352,15 +386,16 @@ func (h *Handler) writeHTML(w http.ResponseWriter, page string) {
 }
 
 func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
-	userID, ok := h.browserUser(w, r)
+	ctx, userID, cleanup, ok := h.browserUser(w, r)
 	if !ok {
 		return
 	}
+	defer cleanup()
 	form, ok := readForm(w, r)
 	if !ok {
 		return
 	}
-	response, err := h.service.Authorize(r.Context(), userID, authorizeRequest(form))
+	response, err := h.service.Authorize(ctx, userID, authorizeRequest(form))
 	writeResult(w, response, err)
 }
 
@@ -439,13 +474,27 @@ func revokeForm(form url.Values) (token, clientID string, ok bool) {
 	return token, clientID, true
 }
 
-func (h *Handler) browserUser(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (h *Handler) browserUser(w http.ResponseWriter, r *http.Request) (context.Context, string, context.CancelFunc, bool) {
+	if h.authority != nil {
+		ctx, cleanup, err := h.authority.AuthenticateBrowserAuthority(r.Context(), bearerToken(r))
+		if err == nil && ctx != nil && cleanup != nil {
+			admission, ok := contract4authority.FromContext(ctx)
+			if ok && admission.AuthorityID() != "" && ctx.Err() == nil {
+				return ctx, admission.AuthorityID(), cleanup, true
+			}
+		}
+		if cleanup != nil {
+			cleanup()
+		}
+		writeOAuthError(w, http.StatusUnauthorized, "invalid_token", "a recent native sign-in is required")
+		return nil, "", nil, false
+	}
 	userID, err := h.service.AuthenticateBrowser(r.Context(), bearerToken(r))
 	if err != nil {
 		writeOAuthError(w, http.StatusUnauthorized, "invalid_token", "a valid Firebase ID token is required")
-		return "", false
+		return nil, "", nil, false
 	}
-	return userID, true
+	return r.Context(), userID, func() {}, true
 }
 
 func authorizeRequest(values url.Values) facade4oauth.AuthorizeRequest {

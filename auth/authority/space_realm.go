@@ -23,12 +23,24 @@ func (s *Service) VerifySpaceRealmInSession(ctx context.Context, reader dal.Read
 	if err := s.VerifyInSession(ctx, reader, actor); err != nil {
 		return err
 	}
+	if err := s.verifySpaceRealm(ctx, reader, spaceID); err != nil {
+		return err
+	}
+	if actor.original.Err() != nil || !s.validNative(ctx, actor.native) || !s.config.Now().Before(actor.ValidUntil()) {
+		return ErrDenied
+	}
+	return nil
+}
+
+func (s *Service) verifySpaceRealm(ctx context.Context, reader dal.ReadSession, spaceID coretypes.SpaceID) error {
+	if s == nil || ctx == nil || ctx.Err() != nil || nilPort(reader) || dbo4spaceus.ValidateSpaceID(spaceID) != nil {
+		return ErrDenied
+	}
 	space := dbo4spaceus.NewSpaceEntry(spaceID)
 	if err := reader.Get(ctx, space.Record); err != nil {
 		return readError(err)
 	}
-	if !space.Record.Exists() || space.Data.Validate() != nil || space.Data.Status != dbmodels.StatusActive || space.Data.InviteGate != s.InviteGate() ||
-		actor.original.Err() != nil || !s.validNative(ctx, actor.native) || !s.config.Now().Before(actor.ValidUntil()) {
+	if !space.Record.Exists() || space.Data.Validate() != nil || space.Data.Status != dbmodels.StatusActive || space.Data.InviteGate != s.InviteGate() || ctx.Err() != nil {
 		return ErrDenied
 	}
 	return nil

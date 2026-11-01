@@ -32,6 +32,9 @@ func NewProductStore(db dal.DB, now func() time.Time) (*Store, error) {
 
 func (s *Store) ExchangeProductDevice(ctx context.Context, id, client string, candidate facade4oauth.ProductIssuance) (principal sneatauth.ProductDelegation, outcome facade4oauth.DeviceExchangeOutcome, err error) {
 	outcome = facade4oauth.DeviceExchangeInvalid
+	if s.authority != nil && !validSourceID(id) {
+		return principal, outcome, facade4oauth.ErrInvalidGrant
+	}
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		// Reset callback outputs: a transaction retry must not retain a prior
 		// callback's ready result after the source has changed.
@@ -42,6 +45,9 @@ func (s *Store) ExchangeProductDevice(ctx context.Context, id, client string, ca
 			return getErr
 		}
 		now := s.now().UTC()
+		if guardErr := s.guardDevice(authorization, authorization.Status != dbo4oauth.StatusPending); guardErr != nil {
+			return guardErr
+		}
 		if authorization.Validate() != nil || !productSourceMatches(authorization.CredentialFamily, authorization.CredentialIssuer, authorization.FirebaseProject, authorization.FirebaseTenant, candidate) ||
 			authorization.ClientID != client || authorization.CredentialDigest != "" || authorization.ConsumedAt != nil || authorization.RevokedAt != nil {
 			return facade4oauth.ErrInvalidGrant
@@ -64,6 +70,12 @@ func (s *Store) ExchangeProductDevice(ctx context.Context, id, client string, ca
 			return nil
 		case dbo4oauth.StatusApproved:
 		default:
+			return facade4oauth.ErrInvalidGrant
+		}
+		if bindingErr := s.verifySourceBinding(ctx, tx, deviceAuthority(authorization)); bindingErr != nil {
+			return bindingErr
+		}
+		if s.authority != nil && (authorization.DecidedAt == nil || candidate.IssuedAt.Before(authorization.CreatedAt) || candidate.IssuedAt.Before(*authorization.DecidedAt)) {
 			return facade4oauth.ErrInvalidGrant
 		}
 		value := productPrincipal(candidate, id, authorization.UserID, authorization.ClientID, authorization.Audience, authorization.Product, authorization.Scopes)
@@ -89,11 +101,20 @@ func (s *Store) ExchangeProductDevice(ctx context.Context, id, client string, ca
 }
 
 func (s *Store) ExchangeProductCode(ctx context.Context, id, client, redirect, challenge string, candidate facade4oauth.ProductIssuance) (principal sneatauth.ProductDelegation, err error) {
+	if s.authority != nil && !validSourceID(id) {
+		return principal, facade4oauth.ErrInvalidGrant
+	}
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		principal = sneatauth.ProductDelegation{}
 		code, getErr := get[dbo4oauth.AuthorizationCode](ctx, tx, authorizationCodeKey(id))
 		if getErr != nil {
 			return getErr
+		}
+		if bindingErr := s.verifySourceBinding(ctx, tx, codeAuthority(code)); bindingErr != nil {
+			return bindingErr
+		}
+		if s.authority != nil && candidate.IssuedAt.Before(code.CreatedAt) {
+			return facade4oauth.ErrInvalidGrant
 		}
 		now := s.now().UTC()
 		if code.Validate() != nil || !productSourceMatches(code.CredentialFamily, code.CredentialIssuer, code.FirebaseProject, code.FirebaseTenant, candidate) ||
@@ -135,10 +156,25 @@ func productPrincipal(candidate facade4oauth.ProductIssuance, source, user, clie
 // GetProductDelegation returns detached current state; callers must validate
 // the configured realm and current expiry after I/O and apply a route policy.
 func (s *Store) GetProductDelegation(ctx context.Context, digest string) (sneatauth.ProductDelegation, error) {
-	if !sneatauth.ValidProductDelegationDigest(digest) {
+	if s == nil || ctx == nil || ctx.Err() != nil || !sneatauth.ValidProductDelegationDigest(digest) {
 		return sneatauth.ProductDelegation{}, facade4oauth.ErrInvalidGrant
 	}
+	if s.authority != nil {
+		var value sneatauth.ProductDelegation
+		err := s.db.RunReadonlyTransaction(ctx, func(ctx context.Context, reader dal.ReadTransaction) error {
+			var err error
+			value, err = s.GetProductDelegationInSession(ctx, reader, digest)
+			return err
+		})
+		if err != nil {
+			return sneatauth.ProductDelegation{}, err
+		}
+		return value, nil
+	}
 	value, err := get[sneatauth.ProductDelegation](ctx, s.db, productKey(digest))
+	if err == nil && !s.credentialMode(value) {
+		return sneatauth.ProductDelegation{}, facade4oauth.ErrInvalidGrant
+	}
 	return value.Clone(), err
 }
 
@@ -156,6 +192,12 @@ func (s *Store) RevokeProductDelegation(ctx context.Context, digest, issuer, pro
 		}
 		if err != nil {
 			return err
+		}
+		// Credentials outside this mode are unknown to this logout endpoint.
+		// The inactive-token exception grants no access and must not mutate an
+		// ordinary product's credential through the mapped protocol or vice versa.
+		if !s.credentialMode(value) {
+			return nil
 		}
 		if value.Validate() != nil || value.Digest != digest || value.Issuer != issuer || value.FirebaseProject != project ||
 			(client != "" && value.ClientID != client) {

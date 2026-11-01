@@ -277,15 +277,26 @@ func validNativeAt(project string, n NativeIdentity, now time.Time) bool {
 }
 
 func (s *Service) resolveInSession(ctx context.Context, reader dal.ReadSession, native NativeIdentity) (VerifiedAuthority, error) {
+	b, err := s.loadBindingInSession(ctx, reader, s.bindingID(native.Subject))
+	if err != nil {
+		return VerifiedAuthority{}, err
+	}
+	if b.Subject != native.Subject || b.AuthorityID == native.FirebaseUID || !s.validNative(ctx, native) {
+		return VerifiedAuthority{}, ErrDenied
+	}
+	return VerifiedAuthority{owner: s, native: native, bound: b}, nil
+}
+
+func (s *Service) loadBindingInSession(ctx context.Context, reader dal.ReadSession, key string) (binding, error) {
 	var b binding
-	if err := reader.Get(ctx, newRecord(authKey("authorityBindings", s.bindingID(native.Subject)), &b)); err != nil {
-		return VerifiedAuthority{}, readError(err)
+	if err := reader.Get(ctx, newRecord(authKey("authorityBindings", key), &b)); err != nil {
+		return binding{}, readError(err)
 	}
 	if b.Version != 1 || b.AuthorityRealm != s.config.AuthorityRealm || b.FirebaseProject != s.config.FirebaseProject || b.FirebaseTenant != "" ||
-		b.Provider != "google.com" || b.Subject != native.Subject || !randomID(b.AuthorityID, "da1_") || !randomID(b.BindingID, "ab1_") ||
+		b.Provider != "google.com" || !canonical(b.Subject) || key != s.bindingID(b.Subject) || !randomID(b.AuthorityID, "da1_") || !randomID(b.BindingID, "ab1_") ||
 		!randomID(b.WitnessID, "aw1_") || b.Revision <= 0 || b.Status != "active" || b.CreatedAt.IsZero() || b.CreatedAt.After(s.config.Now()) ||
-		!sneatauth.ValidProductDelegationDigest(b.WitnessSHA256) || b.AuthorityID == native.FirebaseUID {
-		return VerifiedAuthority{}, ErrDenied
+		!sneatauth.ValidProductDelegationDigest(b.WitnessSHA256) {
+		return binding{}, ErrDenied
 	}
 	var claim reverseClaim
 	var w witness
@@ -293,24 +304,24 @@ func (s *Service) resolveInSession(ctx context.Context, reader dal.ReadSession, 
 	for _, rec := range []record.Record{newRecord(authKey("authorityPrincipals", b.AuthorityID), &claim),
 		newRecord(authKey("authorityWitnesses", b.WitnessID), &w), user.Record} {
 		if err := reader.Get(ctx, rec); err != nil {
-			return VerifiedAuthority{}, readError(err)
+			return binding{}, readError(err)
 		}
 	}
 	encoded, marshalErr := json.Marshal(w)
 	if marshalErr != nil {
-		return VerifiedAuthority{}, ErrDenied
+		return binding{}, ErrDenied
 	}
 	digest := sha256.Sum256(encoded)
 	witnessBinding := b
 	witnessBinding.WitnessSHA256 = ""
 	// Current status/revision may advance only in a separately authorized flow;
 	// this initial enrollment reader deliberately accepts the original version.
-	if claim != (reverseClaim{1, s.bindingID(native.Subject), b.BindingID, b.WitnessID}) || w.Version != 1 || w.Purpose != "new-authority-no-inheritance" ||
-		w.Binding != witnessBinding || w.Native.Subject != native.Subject || !validNativeAt(s.config.FirebaseProject, w.Native, b.CreatedAt) || hex.EncodeToString(digest[:]) != b.WitnessSHA256 ||
-		user.Data.Validate() != nil || user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" || !s.validNative(ctx, native) {
-		return VerifiedAuthority{}, ErrDenied
+	if claim != (reverseClaim{1, key, b.BindingID, b.WitnessID}) || w.Version != 1 || w.Purpose != "new-authority-no-inheritance" ||
+		w.Binding != witnessBinding || w.Native.Subject != b.Subject || b.AuthorityID == w.Native.FirebaseUID || !validNativeAt(s.config.FirebaseProject, w.Native, b.CreatedAt) || hex.EncodeToString(digest[:]) != b.WitnessSHA256 ||
+		user.Data.Validate() != nil || user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" || ctx.Err() != nil {
+		return binding{}, ErrDenied
 	}
-	return VerifiedAuthority{owner: s, native: native, bound: b}, nil
+	return b, nil
 }
 
 func (s *Service) bindingID(subject string) string {
