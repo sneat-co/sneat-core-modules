@@ -155,6 +155,12 @@ func (readContext) Value(any) any { return nil }
 // same readonly session. Every held-result release guard must call Read anew
 // for current namespace/membership, retaining its original request deadline.
 // Pure profile tokens cannot enter this data-read API.
+// The callback must stage protected results privately, without writing to an
+// external response or publishing other side effects. Read performs a fresh
+// credential/binding check after the callback and may still refuse the result.
+// Publish staged output only after Read returns nil and the original request
+// and callback-captured ValidUntil remain current; discard staging on failure.
+// Read cannot roll back side effects performed by an arbitrary callback.
 func (p *ProductOAuth) Read(ctx context.Context, bearer string, read func(context.Context, dal.ReadSession, ReadAuthority) error) error {
 	if !p.usable() || !p.contextCurrent(ctx) || read == nil {
 		return ErrDenied
