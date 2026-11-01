@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -137,7 +138,7 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 			t.Error("close Firestore emulator client")
 		}
 	})
-	db := dalgo2firestore.NewDatabase("(default)", client)
+	db := &limiterDiagnosticDB{DB: dalgo2firestore.NewDatabase("(default)", client)}
 	config := DALLimiterConfig{MaxRequestsPerKey: 1, MaxRequestsPerWindow: 8, Window: time.Hour}
 	first, err := NewDALLimiter(db, config)
 	if err != nil {
@@ -171,6 +172,7 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 		}(i)
 	}
 	wait.Wait()
+	t.Logf("Firestore limiter diagnostics: %s", db.summary(ctx))
 	if got := admitted.Load(); got != 8 {
 		t.Fatalf("Firestore admitted %d requests, want global cap 8", got)
 	}
@@ -179,7 +181,7 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 	}
 }
 
-func emulatorPost(ctx context.Context, host, endpoint string, payload any) error {
+func emulatorPost(ctx context.Context, host, endpoint string, payload any) (resultErr error) {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -194,7 +196,11 @@ func emulatorPost(ctx context.Context, host, endpoint string, payload any) error
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() {
+		if closeErr := response.Body.Close(); resultErr == nil && closeErr != nil {
+			resultErr = errors.New("Firebase Auth emulator response close failed")
+		}
+	}()
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("Firebase Auth emulator returned status %d", response.StatusCode)
 	}

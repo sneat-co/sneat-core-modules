@@ -46,25 +46,28 @@ func (v DeviceInfo) Validate() error {
 }
 
 type DeviceAuthorization struct {
-	CredentialFamily    sneatauth.CredentialFamily `json:"credentialFamily,omitempty" firestore:"credentialFamily,omitempty"`
-	CredentialIssuer    string                     `json:"credentialIssuer,omitempty" firestore:"credentialIssuer,omitempty"`
-	FirebaseProject     string                     `json:"firebaseProject,omitempty" firestore:"firebaseProject,omitempty"`
-	FirebaseTenant      string                     `json:"firebaseTenant,omitempty" firestore:"firebaseTenant,omitempty"`
-	CredentialDigest    string                     `json:"credentialDigest,omitempty" firestore:"credentialDigest,omitempty"`
-	ClientID            string                     `json:"clientId" firestore:"clientId"`
-	Audience            string                     `json:"audience" firestore:"audience"`
-	Product             string                     `json:"product" firestore:"product"`
-	Scopes              []string                   `json:"scopes" firestore:"scopes"`
-	Device              DeviceInfo                 `json:"device,omitempty" firestore:"device,omitempty"`
-	Status              Status                     `json:"status" firestore:"status"`
-	UserID              string                     `json:"userId,omitempty" firestore:"userId,omitempty"`
-	CreatedAt           time.Time                  `json:"createdAt" firestore:"createdAt"`
-	ExpiresAt           time.Time                  `json:"expiresAt" firestore:"expiresAt"`
-	DecidedAt           *time.Time                 `json:"decidedAt,omitempty" firestore:"decidedAt,omitempty"`
-	ConsumedAt          *time.Time                 `json:"consumedAt,omitempty" firestore:"consumedAt,omitempty"`
-	RevokedAt           *time.Time                 `json:"revokedAt,omitempty" firestore:"revokedAt,omitempty"`
-	LastPollAt          *time.Time                 `json:"lastPollAt,omitempty" firestore:"lastPollAt,omitempty"`
-	PollIntervalSeconds int                        `json:"pollIntervalSeconds" firestore:"pollIntervalSeconds"`
+	AuthorityBindingVersion  int64                      `json:"authorityBindingVersion,omitempty" firestore:"authorityBindingVersion,omitempty"`
+	AuthorityBindingID       string                     `json:"authorityBindingID,omitempty" firestore:"authorityBindingID,omitempty"`
+	AuthorityBindingRevision int64                      `json:"authorityBindingRevision,omitempty" firestore:"authorityBindingRevision,omitempty"`
+	CredentialFamily         sneatauth.CredentialFamily `json:"credentialFamily,omitempty" firestore:"credentialFamily,omitempty"`
+	CredentialIssuer         string                     `json:"credentialIssuer,omitempty" firestore:"credentialIssuer,omitempty"`
+	FirebaseProject          string                     `json:"firebaseProject,omitempty" firestore:"firebaseProject,omitempty"`
+	FirebaseTenant           string                     `json:"firebaseTenant,omitempty" firestore:"firebaseTenant,omitempty"`
+	CredentialDigest         string                     `json:"credentialDigest,omitempty" firestore:"credentialDigest,omitempty"`
+	ClientID                 string                     `json:"clientId" firestore:"clientId"`
+	Audience                 string                     `json:"audience" firestore:"audience"`
+	Product                  string                     `json:"product" firestore:"product"`
+	Scopes                   []string                   `json:"scopes" firestore:"scopes"`
+	Device                   DeviceInfo                 `json:"device,omitempty" firestore:"device,omitempty"`
+	Status                   Status                     `json:"status" firestore:"status"`
+	UserID                   string                     `json:"userId,omitempty" firestore:"userId,omitempty"`
+	CreatedAt                time.Time                  `json:"createdAt" firestore:"createdAt"`
+	ExpiresAt                time.Time                  `json:"expiresAt" firestore:"expiresAt"`
+	DecidedAt                *time.Time                 `json:"decidedAt,omitempty" firestore:"decidedAt,omitempty"`
+	ConsumedAt               *time.Time                 `json:"consumedAt,omitempty" firestore:"consumedAt,omitempty"`
+	RevokedAt                *time.Time                 `json:"revokedAt,omitempty" firestore:"revokedAt,omitempty"`
+	LastPollAt               *time.Time                 `json:"lastPollAt,omitempty" firestore:"lastPollAt,omitempty"`
+	PollIntervalSeconds      int                        `json:"pollIntervalSeconds" firestore:"pollIntervalSeconds"`
 }
 
 func (v DeviceAuthorization) Validate() error {
@@ -99,22 +102,25 @@ func (v UserCodeRef) Validate() error {
 }
 
 type AuthorizationCode struct {
-	CredentialFamily sneatauth.CredentialFamily `json:"credentialFamily,omitempty" firestore:"credentialFamily,omitempty"`
-	CredentialIssuer string                     `json:"credentialIssuer,omitempty" firestore:"credentialIssuer,omitempty"`
-	FirebaseProject  string                     `json:"firebaseProject,omitempty" firestore:"firebaseProject,omitempty"`
-	FirebaseTenant   string                     `json:"firebaseTenant,omitempty" firestore:"firebaseTenant,omitempty"`
-	CredentialDigest string                     `json:"credentialDigest,omitempty" firestore:"credentialDigest,omitempty"`
-	ClientID         string                     `json:"clientId" firestore:"clientId"`
-	Audience         string                     `json:"audience" firestore:"audience"`
-	Product          string                     `json:"product" firestore:"product"`
-	UserID           string                     `json:"userId" firestore:"userId"`
-	RedirectURI      string                     `json:"redirectUri" firestore:"redirectUri"`
-	Scopes           []string                   `json:"scopes" firestore:"scopes"`
-	CodeChallenge    string                     `json:"codeChallenge" firestore:"codeChallenge"`
-	CreatedAt        time.Time                  `json:"createdAt" firestore:"createdAt"`
-	ExpiresAt        time.Time                  `json:"expiresAt" firestore:"expiresAt"`
-	ConsumedAt       *time.Time                 `json:"consumedAt,omitempty" firestore:"consumedAt,omitempty"`
-	RevokedAt        *time.Time                 `json:"revokedAt,omitempty" firestore:"revokedAt,omitempty"`
+	AuthorityBindingVersion  int64                      `json:"authorityBindingVersion,omitempty" firestore:"authorityBindingVersion,omitempty"`
+	AuthorityBindingID       string                     `json:"authorityBindingID,omitempty" firestore:"authorityBindingID,omitempty"`
+	AuthorityBindingRevision int64                      `json:"authorityBindingRevision,omitempty" firestore:"authorityBindingRevision,omitempty"`
+	CredentialFamily         sneatauth.CredentialFamily `json:"credentialFamily,omitempty" firestore:"credentialFamily,omitempty"`
+	CredentialIssuer         string                     `json:"credentialIssuer,omitempty" firestore:"credentialIssuer,omitempty"`
+	FirebaseProject          string                     `json:"firebaseProject,omitempty" firestore:"firebaseProject,omitempty"`
+	FirebaseTenant           string                     `json:"firebaseTenant,omitempty" firestore:"firebaseTenant,omitempty"`
+	CredentialDigest         string                     `json:"credentialDigest,omitempty" firestore:"credentialDigest,omitempty"`
+	ClientID                 string                     `json:"clientId" firestore:"clientId"`
+	Audience                 string                     `json:"audience" firestore:"audience"`
+	Product                  string                     `json:"product" firestore:"product"`
+	UserID                   string                     `json:"userId" firestore:"userId"`
+	RedirectURI              string                     `json:"redirectUri" firestore:"redirectUri"`
+	Scopes                   []string                   `json:"scopes" firestore:"scopes"`
+	CodeChallenge            string                     `json:"codeChallenge" firestore:"codeChallenge"`
+	CreatedAt                time.Time                  `json:"createdAt" firestore:"createdAt"`
+	ExpiresAt                time.Time                  `json:"expiresAt" firestore:"expiresAt"`
+	ConsumedAt               *time.Time                 `json:"consumedAt,omitempty" firestore:"consumedAt,omitempty"`
+	RevokedAt                *time.Time                 `json:"revokedAt,omitempty" firestore:"revokedAt,omitempty"`
 }
 
 func (v AuthorizationCode) Validate() error {

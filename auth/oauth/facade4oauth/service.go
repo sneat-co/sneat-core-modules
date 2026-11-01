@@ -126,8 +126,15 @@ type Service struct {
 }
 
 func NewService(store Store, issuer TokenIssuer, verifier IdentityVerifier, config Config) (*Service, error) {
+	return newService(store, issuer, verifier, config, false)
+}
+
+func newService(store Store, issuer TokenIssuer, verifier IdentityVerifier, config Config, authorityMode bool) (*Service, error) {
 	if store == nil || issuer == nil || verifier == nil {
 		return nil, errors.New("OAuth service dependencies are incomplete")
+	}
+	if mode, ok := store.(authorityStoreMode); !authorityMode && ok && mode.ProductAuthorityRealm() != "" {
+		return nil, ErrInvalidClient
 	}
 	if len(config.Pepper) < 32 {
 		return nil, errors.New("OAuth pepper must contain at least 32 bytes")
@@ -140,6 +147,22 @@ func NewService(store Store, issuer TokenIssuer, verifier IdentityVerifier, conf
 	if len(config.Clients) == 0 {
 		config.Clients = DefaultClients()
 	}
+	for key, policy := range config.Clients {
+		if !authorityMode && (const4oauth.IsAuthorityClientIdentifier(key) || const4oauth.IsAuthorityClientIdentifier(policy.ID) || const4oauth.IsAuthorityClientIdentifier(policy.Audience)) {
+			return nil, ErrInvalidClient
+		}
+	}
+	// Freeze policy in every mode: an ordinary caller must not inject a
+	// reserved client/audience after constructor validation.
+	config.Pepper = slices.Clone(config.Pepper)
+	clients := make(map[string]ClientPolicy, len(config.Clients))
+	for id, client := range config.Clients {
+		client.AllowedScopes = slices.Clone(client.AllowedScopes)
+		client.DefaultScopes = slices.Clone(client.DefaultScopes)
+		client.RedirectURIs = slices.Clone(client.RedirectURIs)
+		clients[id] = client
+	}
+	config.Clients = clients
 	if config.Now == nil {
 		config.Now = time.Now
 	}
@@ -223,6 +246,9 @@ func (s *Service) StartDevice(ctx context.Context, request DeviceStartRequest) (
 		authorization.CredentialFamily = s.product.family()
 		authorization.CredentialIssuer = s.product.issuer
 		authorization.FirebaseProject = s.product.project
+		if s.product.authorityRealm != "" {
+			authorization.AuthorityBindingVersion = 1
+		}
 	}
 	ref := dbo4oauth.UserCodeRef{AuthorizationID: authorizationID, ExpiresAt: expires}
 	if err = s.store.CreateDeviceAuthorization(ctx, authorizationID, s.hash(normalizeUserCode(userCode)), authorization, ref); err != nil {
@@ -368,6 +394,9 @@ func (s *Service) Authorize(ctx context.Context, userID string, request Authoriz
 		record.CredentialFamily = s.product.family()
 		record.CredentialIssuer = s.product.issuer
 		record.FirebaseProject = s.product.project
+		if s.product.authorityRealm != "" {
+			record.AuthorityBindingVersion = 1
+		}
 	}
 	if err = s.store.PutAuthorizationCode(ctx, s.hash(code), record); err != nil {
 		return AuthorizeResponse{}, err

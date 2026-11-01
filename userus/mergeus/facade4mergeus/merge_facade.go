@@ -9,8 +9,10 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/auth/contract4authority"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/mergeus/dbo4mergeus"
+	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/strongoapp/appuser"
 	"github.com/strongo/validation"
 )
@@ -191,6 +193,17 @@ func ExecuteMerge(
 		if proposal.Status != dbo4mergeus.MergeStatusConfirmed {
 			return validation.NewErrBadRequestFieldValue("status",
 				fmt.Sprintf("ExecuteMerge requires proposal in state 'confirmed'; got %q", proposal.Status))
+		}
+
+		// New product principals never inherit provider links or legacy powers
+		// through a generic merge. Check both protected routing claims in this
+		// transaction before reading or mutating user accounts. Even malformed
+		// claims and unavailable proof fail closed; claim contents grant nothing.
+		for _, id := range []string{survivorID, mergedID} {
+			protected, err := tx.Exists(ctx, contract4authority.PrincipalClaimKey(id))
+			if err != nil || protected {
+				return facade.ErrForbidden
+			}
 		}
 
 		// Step 2: load both user records.

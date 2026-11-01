@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/dalgo/mocks/mock_dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/auth/contract4authority"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
@@ -889,6 +890,9 @@ func TestMoreCreateSpaceBranches(t *testing.T) {
 	mockBackend.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(c context.Context, f dal.RWTxWorker, opts ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		txMock.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
+			if rec.Key().String() == contract4authority.PrincipalClaimKey(userWithFamily.ID).String() {
+				return dalrecord.ErrRecordNotFound
+			}
 			if rec.Key().Collection() == dbo4userus.UsersCollection {
 				ud := rec.Data().(*dbo4userus.UserDbo)
 				*ud = *userWithFamily.Data
@@ -905,6 +909,7 @@ func TestMoreCreateSpaceBranches(t *testing.T) {
 		RequestID: "req_err",
 	})
 	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to resolve create-space request")
 
 	// 3. RequestID replay errors:
 	// a. creator absent from space userIDs
@@ -939,11 +944,16 @@ func TestMoreCreateSpaceBranches(t *testing.T) {
 	}
 	createParams := CreateSpaceParams{User: userWithFamily}
 	txDummy := mock_dal.NewMockReadwriteTransaction(mockCtrl)
+	txDummy.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec dalrecord.Record) error {
+		require.Equal(t, contract4authority.PrincipalClaimKey(userWithFamily.ID).String(), rec.Key().String())
+		return dalrecord.ErrRecordNotFound
+	}).Times(1)
 	err = CreateSpaceTxWorker(ctx, txDummy, time.Now(), dto4spaceus.CreateSpaceRequest{
 		Type:  coretypes.SpaceTypeClub,
 		Title: "Club Test",
 	}, &createParams)
 	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to generate  member ContactID")
 	generateMemberContactID = origGen
 
 	// 5. contactusSpaceContributor == nil
@@ -1528,7 +1538,12 @@ func TestMoreCreateSpaceExtraBranches(t *testing.T) {
 	assert.Error(t, err)
 
 	mockTxGetErr := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	mockTxGetErr.EXPECT().Get(gomock.Any(), gomock.Any()).Return(errors.New("db read fail")).AnyTimes()
+	mockTxGetErr.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec dalrecord.Record) error {
+		if rec.Key().String() == contract4authority.PrincipalClaimKey(user.ID).String() {
+			return dalrecord.ErrRecordNotFound
+		}
+		return errors.New("db read fail")
+	}).AnyTimes()
 	paramsGetErr := &CreateSpaceParams{User: user, Changes: new(dalrecord.Changes)}
 	err = CreateSpaceTxWorker(ctx, mockTxGetErr, time.Now(), dto4spaceus.CreateSpaceRequest{
 		Type:  coretypes.SpaceTypeTeam,
