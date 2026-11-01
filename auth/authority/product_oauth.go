@@ -100,6 +100,7 @@ func (p *ProductOAuth) Lookup(ctx context.Context, digest string) (sneatauth.Pro
 type readScope struct {
 	owner     *ProductOAuth
 	ctx       context.Context
+	request   context.Context
 	principal sneatauth.ProductDelegation
 	until     time.Time
 	active    atomic.Bool
@@ -111,7 +112,7 @@ type readScope struct {
 type ReadAuthority struct{ scope *readScope }
 
 func (a ReadAuthority) current() bool {
-	return a.scope != nil && a.scope.active.Load() && a.scope.owner.contextCurrent(a.scope.ctx) && a.scope.owner.owner.config.Now().Before(a.scope.until)
+	return a.scope != nil && a.scope.active.Load() && a.scope.owner.contextCurrent(a.scope.request) && a.scope.owner.contextCurrent(a.scope.ctx) && a.scope.owner.owner.config.Now().Before(a.scope.until)
 }
 
 func (a ReadAuthority) AuthorityID() string {
@@ -170,15 +171,25 @@ func (p *ProductOAuth) Read(ctx context.Context, bearer string, read func(contex
 	defer cancel()
 	clean := readContext{bounded}
 	err = p.owner.config.DB.RunReadonlyTransaction(clean, func(txCtx context.Context, reader dal.ReadTransaction) error {
-		current, err := p.store.GetProductDelegationInSession(txCtx, reader, digest)
-		if err != nil {
-			return err
-		}
-		if !sameProduct(current, initial) || !p.contextCurrent(txCtx) || !slices.Contains(current.Scopes, "datatug:projects:read") {
+		// A database may supply a different callback context. Both its lifetime
+		// and the original caller must govern admission, I/O and scoped evidence.
+		if !p.contextCurrent(bounded) || !p.contextCurrent(txCtx) {
 			return ErrDenied
 		}
 		until, _ := bounded.Deadline()
-		scope := &readScope{owner: p, ctx: readContext{txCtx}, principal: current, until: until, reader: reader}
+		joined, cancelTx := context.WithDeadline(txCtx, until)
+		defer cancelTx()
+		stopRequest := context.AfterFunc(bounded, cancelTx)
+		defer stopRequest()
+		current, err := p.store.GetProductDelegationInSession(joined, reader, digest)
+		if err != nil {
+			return err
+		}
+		if !sameProduct(current, initial) || !p.contextCurrent(bounded) || !p.contextCurrent(joined) || !slices.Contains(current.Scopes, "datatug:projects:read") {
+			return ErrDenied
+		}
+		until, _ = joined.Deadline()
+		scope := &readScope{owner: p, ctx: readContext{joined}, request: bounded, principal: current, until: until, reader: reader}
 		func() {
 			scope.active.Store(true)
 			defer scope.active.Store(false)
@@ -187,7 +198,7 @@ func (p *ProductOAuth) Read(ctx context.Context, bearer string, read func(contex
 		if err != nil {
 			return err
 		}
-		if !p.contextCurrent(bounded) || current.ActiveAt(p.owner.config.Now()) != nil {
+		if !p.contextCurrent(bounded) || !p.contextCurrent(joined) || current.ActiveAt(p.owner.config.Now()) != nil {
 			return ErrDenied
 		}
 		return nil
