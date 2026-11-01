@@ -138,7 +138,7 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 			t.Error("close Firestore emulator client")
 		}
 	})
-	db := dalgo2firestore.NewDatabase("(default)", client)
+	db := &limiterDiagnosticDB{DB: dalgo2firestore.NewDatabase("(default)", client)}
 	config := DALLimiterConfig{MaxRequestsPerKey: 1, MaxRequestsPerWindow: 8, Window: time.Hour}
 	first, err := NewDALLimiter(db, config)
 	if err != nil {
@@ -172,6 +172,7 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 		}(i)
 	}
 	wait.Wait()
+	t.Logf("Firestore limiter diagnostics: %s", db.summary(ctx))
 	if got := admitted.Load(); got != 8 {
 		t.Fatalf("Firestore admitted %d requests, want global cap 8", got)
 	}
