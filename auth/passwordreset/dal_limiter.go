@@ -80,28 +80,29 @@ func (l *DALLimiter) Allow(ctx context.Context, key string) (bool, error) {
 	var allowed bool
 	err := l.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		now := l.now()
-		perKey, err := readCounter(ctx, tx, keyRecord)
-		if err != nil {
-			return err
-		}
 		var global limiterCounter
 		if emailRequest {
+			// Acquire the common counter before any per-key counter so email
+			// transactions never hold key locks while waiting for the global cap.
+			var err error
 			global, err = readCounter(ctx, tx, globalRecord)
 			if err != nil {
 				return err
 			}
-		}
-		perKey = currentWindow(perKey, now, l.window)
-		if perKey.Count >= l.perKeyLimit {
-			allowed = false
-			return nil
-		}
-		if emailRequest {
 			global = currentWindow(global, now, l.window)
 			if global.Count >= l.globalLimit {
 				allowed = false
 				return nil
 			}
+		}
+		perKey, err := readCounter(ctx, tx, keyRecord)
+		if err != nil {
+			return err
+		}
+		perKey = currentWindow(perKey, now, l.window)
+		if perKey.Count >= l.perKeyLimit {
+			allowed = false
+			return nil
 		}
 		perKey.Count++
 		perKey.ExpiresAt = now.Add(2 * l.window)
