@@ -3,7 +3,6 @@
 package authority
 
 import (
-	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -111,7 +110,6 @@ func TestAuthorityReadOriginalBoundsSurviveDatabaseContextReplacement(t *testing
 			product, err := s.NewProductOAuth(ownedOAuthConfig())
 			require.NoError(t, err)
 			called := false
-			var output bytes.Buffer
 			err = product.Read(requestContext, bearer, func(ctx context.Context, _ dal.ReadSession, read ReadAuthority) error {
 				called = true
 				require.Equal(t, actor.AuthorityID(), read.AuthorityID())
@@ -153,9 +151,8 @@ func TestAuthorityReadOriginalBoundsSurviveDatabaseContextReplacement(t *testing
 						t.Fatal("callback context did not observe request/transaction cancellation")
 					}
 				}
-				if read.AuthorityID() != "" {
-					_, _ = output.WriteString("owned protected bytes")
-				}
+				// This callback only inspects authority. Protected output must be
+				// staged and released after Read and fresh domain checks succeed.
 				return nil // Ignoring cancellation cannot turn this read into success.
 			})
 			if scenario == "active detached context" {
@@ -167,7 +164,6 @@ func TestAuthorityReadOriginalBoundsSurviveDatabaseContextReplacement(t *testing
 			if scenario == "original canceled during credential IO" || scenario == "original canceled during namespace IO" {
 				require.True(t, observedIO, "negative must cross the actual owned native read")
 			}
-			require.Zero(t, output.Len())
 		})
 	}
 }

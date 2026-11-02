@@ -29,6 +29,8 @@ func NewAuthorityProductService(store ProductStore, config ProductConfig) (*Serv
 	cli, web := legacy[const4oauth.ClientIDDataTugCLI], legacy[const4oauth.ClientIDDataTugWeb]
 	cli.ID, cli.Audience = const4oauth.ClientIDDataTugAuthorityCLI, const4oauth.ClientIDDataTugAuthorityCLI
 	web.ID, web.Audience = const4oauth.ClientIDDataTugAuthorityWeb, const4oauth.ClientIDDataTugAuthorityWeb
+	cli.DefaultScopes = []string{"openid", "profile", "datatug:projects:read"}
+	web.DefaultScopes = append([]string(nil), cli.DefaultScopes...)
 	config.Clients = map[string]ClientPolicy{cli.ID: cli, web.ID: web}
 	return newProductService(store, noBrowserAuthority{}, config, true)
 }

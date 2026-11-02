@@ -55,7 +55,12 @@ func ownedDeviceToken(t *testing.T, p *ProductOAuth) facade4oauth.TokenResponse 
 
 func ownedDeviceTokenScopes(t *testing.T, p *ProductOAuth, scopes string) facade4oauth.TokenResponse {
 	t.Helper()
-	w := authorityOAuthRequest(t, p, http.MethodPost, "/oauth/device/code", "application/x-www-form-urlencoded", "", strings.NewReader(url.Values{"client_id": {const4oauth.ClientIDDataTugAuthorityCLI}, "scope": {scopes}}.Encode()))
+	return ownedDeviceTokenClientScopes(t, p, const4oauth.ClientIDDataTugAuthorityCLI, scopes)
+}
+
+func ownedDeviceTokenClientScopes(t *testing.T, p *ProductOAuth, client, scopes string) facade4oauth.TokenResponse {
+	t.Helper()
+	w := authorityOAuthRequest(t, p, http.MethodPost, "/oauth/device/code", "application/x-www-form-urlencoded", "", strings.NewReader(url.Values{"client_id": {client}, "scope": {scopes}}.Encode()))
 	require.Equal(t, http.StatusOK, w.Code)
 	var start facade4oauth.DeviceStartResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &start))
@@ -63,7 +68,7 @@ func ownedDeviceTokenScopes(t *testing.T, p *ProductOAuth, scopes string) facade
 	require.NoError(t, err)
 	w = authorityOAuthRequest(t, p, http.MethodPost, "/oauth/device/decision", "application/json", "owned.fixture.token", bytes.NewReader(decision))
 	require.Equal(t, http.StatusOK, w.Code)
-	w = authorityOAuthRequest(t, p, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", "", strings.NewReader(url.Values{"grant_type": {const4oauth.DeviceGrantType}, "client_id": {const4oauth.ClientIDDataTugAuthorityCLI}, "device_code": {start.DeviceCode}}.Encode()))
+	w = authorityOAuthRequest(t, p, http.MethodPost, "/oauth/token", "application/x-www-form-urlencoded", "", strings.NewReader(url.Values{"grant_type": {const4oauth.DeviceGrantType}, "client_id": {client}, "device_code": {start.DeviceCode}}.Encode()))
 	require.Equal(t, http.StatusOK, w.Code)
 	var token facade4oauth.TokenResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &token))

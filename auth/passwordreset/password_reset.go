@@ -253,11 +253,9 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if allowed, limiterErr := s.limiter.Allow(r.Context(), emailKey(email)); limiterErr != nil || !allowed {
-		s.observe(r.Context(), limitOutcome(allowed, limiterErr))
-		writeAccepted(w)
-		return
-	}
+	// Refuse an already limited IP before spending the shared email budget.
+	// The host's trusted resolver supplies this key; the service never reads
+	// forwarding headers itself.
 	if s.trustedClientIP != nil {
 		if clientIP := s.trustedClientIP(r); clientIP != "" {
 			if allowed, limiterErr := s.limiter.Allow(r.Context(), ipKey(clientIP)); limiterErr != nil || !allowed {
@@ -266,6 +264,11 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if allowed, limiterErr := s.limiter.Allow(r.Context(), emailKey(email)); limiterErr != nil || !allowed {
+		s.observe(r.Context(), limitOutcome(allowed, limiterErr))
+		writeAccepted(w)
+		return
 	}
 	settings := &auth.ActionCodeSettings{URL: continueURL, HandleCodeInApp: false}
 	generatedURL, err := s.linkGenerator.GeneratePasswordResetLink(r.Context(), email, settings)
