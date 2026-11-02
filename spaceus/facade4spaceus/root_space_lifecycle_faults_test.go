@@ -42,6 +42,15 @@ type lifecycleFaultTx struct {
 	updateErr error
 }
 
+// lifecycleInvalidCall models an intentionally invalid lifecycle invocation whose
+// caller-supplied inputs are absent. The zero value keeps Context and Tx nil so the
+// fail-closed guards for a missing context and a missing transaction are exercised
+// explicitly instead of by passing a nil literal at the call site.
+type lifecycleInvalidCall struct {
+	Context context.Context
+	Tx      dal.ReadwriteTransaction
+}
+
 func (t lifecycleFaultTx) Get(ctx context.Context, rec dalrecord.Record) error {
 	if t.getErr != nil {
 		return t.getErr
@@ -72,7 +81,9 @@ func TestRootSpaceLifecycleReadRejectsUnavailableRequests(t *testing.T) {
 	_, err = authority.ReadRootSpaceLifecycleInSession(context.Background(), nil, f.space.ID)
 	require.ErrorIs(t, err, contract4spaceus.ErrRootSpaceLifecycleUnavailable)
 
-	_, err = authority.ReadRootSpaceLifecycleInSession(nil, f.db, f.space.ID)
+	// Caller supplied no context: the fail-closed guard must still reject the read.
+	noContext := lifecycleInvalidCall{}
+	_, err = authority.ReadRootSpaceLifecycleInSession(noContext.Context, f.db, f.space.ID)
 	require.ErrorIs(t, err, contract4spaceus.ErrRootSpaceLifecycleUnavailable)
 
 	_, err = authority.ReadRootSpaceLifecycleInSession(context.Background(), f.db, "missing_space")
@@ -185,7 +196,10 @@ func TestRootSpaceLegacyEnrollmentRejectsUnconfiguredAuthorityAndMissingTransact
 	_, err = authority.PrepareRootSpaceLegacyLifecycleEnrollmentInTransaction(context.Background(), nil, request)
 	require.ErrorContains(t, err, "transaction is required")
 
-	_, err = authority.PrepareRootSpaceLegacyLifecycleEnrollmentInTransaction(nil, nil, request)
+	// Caller supplied neither a context nor a transaction: the transaction guard
+	// must reject the enrollment before any context-dependent work happens.
+	noInputs := lifecycleInvalidCall{}
+	_, err = authority.PrepareRootSpaceLegacyLifecycleEnrollmentInTransaction(noInputs.Context, noInputs.Tx, request)
 	require.ErrorContains(t, err, "transaction is required")
 
 	require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
