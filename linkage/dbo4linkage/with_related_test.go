@@ -2,6 +2,7 @@ package dbo4linkage
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -527,6 +528,38 @@ func TestWithRelated_removeRolesFromRelatedItem(t *testing.T) {
 			}
 			if !reflect.DeepEqual(v.Related, tt.wantRelated) {
 				t.Errorf("removeRolesFromRelatedItem():\n\t got related=%+v,\n\twant related=%+v", v.Related, tt.wantRelated)
+			}
+		})
+	}
+}
+
+func TestRemoveLastRolePreservesOnlyExplicitAssociation(t *testing.T) {
+	for _, associated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("associated=%v", associated), func(t *testing.T) {
+			ref := ItemRef{ExtID: "spaceus", Collection: "spaces", ItemID: "team@team"}
+			graph := WithRelated{Related: RelatedModules{"spaceus": {"spaces": {"team@team": {
+				Associated: associated, RolesOfItem: RelationshipRoles{"viewer": &RelationshipRole{}},
+			}}}}}
+			updates := graph.removeRolesFromRelatedItem(ref, RolesCommand{RolesOfItem: []string{"viewer"}})
+			if len(updates) == 0 {
+				t.Fatal("role removal must persist updates")
+			}
+			edge := GetRelatedItemByRef(graph.Related, ref, false)
+			if !associated {
+				if edge != nil {
+					t.Fatalf("legacy last-role removal retained edge: %+v", edge)
+				}
+				return
+			}
+			if edge == nil || !edge.Associated {
+				t.Fatal("explicit association was removed")
+			}
+			if len(edge.RolesOfItem) != 0 || len(edge.RolesToItem) != 0 {
+				t.Fatal("permission roles survived removal")
+			}
+			graph.RemoveRelatedItem(ref)
+			if GetRelatedItemByRef(graph.Related, ref, false) != nil {
+				t.Fatal("explicit unlink did not remove association")
 			}
 		})
 	}

@@ -107,6 +107,10 @@ func GetRelatedItemByRef(relatedModules RelatedModules, itemRef ItemRef, createI
 }
 
 type RelatedItem struct {
+	// Associated retains a typed, policy-authorized relationship independently
+	// of permission roles. It grants no permission; explicit unlink removes it.
+	Associated bool `json:"associated,omitempty" firestore:"associated,omitempty"`
+
 	// SubPaths identifies independently related embedded entities by canonical stable selectors.
 	// Children cannot contain further SubPaths: each key is relative to the physical document.
 	SubPaths map[string]*RelatedItem `json:"subPaths,omitempty" firestore:"subPaths,omitempty"`
@@ -402,7 +406,7 @@ func (v *WithRelated) removeRolesFromRelatedItemWithOppositeRoles(itemRef ItemRe
 	if len(relatedItem.RolesOfItem) > 0 || len(relatedItem.RolesToItem) > 0 {
 		itemUpdates := removeRoles("rolesOfItem", relatedItem.RolesOfItem, remove.RolesOfItem)
 		itemUpdates = append(itemUpdates, removeRoles("rolesToItem", relatedItem.RolesToItem, remove.RolesToItem)...)
-		if len(relatedItem.RolesOfItem) == 0 && len(relatedItem.RolesToItem) == 0 {
+		if len(relatedItem.RolesOfItem) == 0 && len(relatedItem.RolesToItem) == 0 && !relatedItem.Associated {
 			updates = append(updates, v.RemoveRelatedItem(itemRef)...)
 		} else {
 			updates = append(updates, itemUpdates...)
