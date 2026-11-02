@@ -24,7 +24,7 @@ require (
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
 	github.com/russellhaering/goxmldsig v1.6.1
-	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102163458-05a588e9db01
+	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102200843-5369c566c639
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
 	github.com/sneat-co/sneat-go-core v0.74.0
 	github.com/sneat-co/sneat-translations v0.10.15

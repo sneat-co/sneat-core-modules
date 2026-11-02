@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contract4contactus"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -24,6 +25,9 @@ func TestInvitationBindingWritesFreshAuthorityEpochs(t *testing.T) {
 	tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
 	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r record.Record, _ ...dal.InsertOption) error {
 		require.Contains(t, r.Key().String(), "spaces/space1/ext/contactus/authorityEvents/")
+		event := r.Data().(*contract4contactus.ContactAuthorityEvent)
+		require.Equal(t, contract4contactus.ContactAuthorityTransitionNative, event.TransitionKind,
+			"a real binding change is a native authority transition")
 		return nil
 	})
 	tx.EXPECT().Update(gomock.Any(), member.Key(), gomock.Any()).DoAndReturn(func(_ context.Context, _ *record.Key, updates []update.Update, _ ...dal.Precondition) error {
@@ -74,6 +78,9 @@ func TestNativeInviteMissingBriefRepairAdvancesEpochs(t *testing.T) {
 	tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
 	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r record.Record, _ ...dal.InsertOption) error {
 		require.Contains(t, r.Key().String(), "/authorityEvents/")
+		event := r.Data().(*contract4contactus.ContactAuthorityEvent)
+		require.Equal(t, contract4contactus.ContactAuthorityTransitionMetadataRepair, event.TransitionKind,
+			"an index/root repair with unchanged scalar facts is metadata, not a native transition")
 		return nil
 	})
 	tx.EXPECT().Update(gomock.Any(), member.Key(), gomock.Any()).Return(nil)
