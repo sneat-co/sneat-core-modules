@@ -174,13 +174,18 @@ func ClaimPersonalInviteWithOptions(
 						grantedRole); err != nil {
 						return err
 					}
+					userSpaceBrief := user.Data.GetUserSpaceInfoByID(request.SpaceID)
+					if grantsSpaceUserID(ctx, grantedRole) && userSpaceBrief != nil && userSpaceBrief.UserContactID != member.ID() {
+						return fmt.Errorf("%w: user Space brief has another contact binding", facade.ErrForbidden)
+					}
+					membershipTransition := grantsSpaceUserID(ctx, grantedRole) && inviteRepairsMembership(session.Space().Data, user.Data, request.SpaceID, uid, member.ID())
 					if spaceMember, err = updateContactusSpaceRecord(ctx, uid, response.Invite.Data.ToSpaceContactID, grantedRole, session, member); err != nil {
 						return fmt.Errorf("failed to update space record: %w", err)
 					}
 
-					memberContext := session.NewMemberContact(member.ID())
-
-					if err = updateMemberRecord(ctx, tx, uid, memberContext, member.ContactBase(), spaceMember); err != nil {
+					// Reuse the loaded native record: a fresh default wrapper loses the
+					// prior binding/epochs and would misclassify a same-user replay.
+					if err = updateMemberRecord(ctx, tx, uid, member, member.ContactBase(), spaceMember, membershipTransition); err != nil {
 						return fmt.Errorf("failed to update space member record: %w", err)
 					}
 
@@ -319,8 +324,20 @@ func updateMemberRecord(
 	member MemberContact,
 	requestMember *briefs4contactus.ContactBase,
 	spaceMember *briefs4contactus.ContactBase,
+	membershipTransition ...bool,
 ) (err error) {
+	// Native authority epochs change only for actual binding/membership
+	// transitions. Reaccepting another invite for the same unchanged member
+	// must not bypass a generation-scoped explicit admission revocation.
+	base := member.ContactBase()
+	changed := (len(membershipTransition) > 0 && membershipTransition[0]) || base.UserID != uid || slices.Contains(base.Roles, const4contactus.SpaceMemberRoleMember) != slices.Contains(spaceMember.Roles, const4contactus.SpaceMemberRoleMember)
 	updates := []update.Update{update.ByFieldName("userID", uid)}
+	if changed {
+		base.RotateAuthorityGenerations()
+		updates = append(updates, update.ByFieldName("membershipGeneration", base.MembershipGeneration), update.ByFieldName("bindingGeneration", base.BindingGeneration))
+	}
+	base.UserID = uid
+
 	member.ContactBase().Roles = slices.Clone(spaceMember.Roles)
 	updates = append(updates, update.ByFieldName("roles", member.ContactBase().Roles))
 	updates = updatePersonDetails(member.ContactBase(), requestMember, spaceMember, updates)
@@ -739,4 +756,11 @@ func validateInviteIsClaimableAsPersonal(invite InviteEntry) error {
 		return ErrInviteSpaceDoesNotMatch
 	}
 	return nil
+}
+
+// inviteRepairsMembership checks every reciprocal proof the native claim may
+// restore. Matching ID arrays alone do not prove the user-to-contact binding.
+func inviteRepairsMembership(space *dbo4spaceus.SpaceDbo, user *dbo4userus.UserDbo, spaceID coretypes.SpaceID, uid, contactID string) bool {
+	brief := user.GetUserSpaceInfoByID(spaceID)
+	return !slices.Contains(space.UserIDs, uid) || !slices.Contains(user.SpaceIDs, string(spaceID)) || brief == nil || brief.UserContactID != contactID
 }
