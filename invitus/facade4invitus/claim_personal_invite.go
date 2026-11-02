@@ -333,6 +333,14 @@ func updateMemberRecord(
 	// transitions. Reaccepting another invite for the same unchanged member
 	// must not bypass a generation-scoped explicit admission revocation.
 	base := member.ContactBase()
+	// Capture provenance from scalar facts BEFORE any mutation. Epochs, time and
+	// inviteRepairsMembership (which also covers root/user/module index repairs)
+	// are write causes or observation metadata, never proof of a transition.
+	before := contract4contactus.ContactAuthorityState{
+		UserID: base.UserID,
+		Status: string(base.Status),
+		Member: slices.Contains(base.Roles, const4contactus.SpaceMemberRoleMember),
+	}
 	changed := (len(membershipTransition) > 0 && membershipTransition[0]) || base.UserID != uid || slices.Contains(base.Roles, const4contactus.SpaceMemberRoleMember) != slices.Contains(spaceMember.Roles, const4contactus.SpaceMemberRoleMember)
 	updates := []update.Update{update.ByFieldName("userID", uid)}
 	if changed {
@@ -348,7 +356,12 @@ func updateMemberRecord(
 		return err
 	}
 	if changed {
-		event, e := eventdal.NewAuthorityEventRecord(contract4contactus.ContactAuthorityEvent{V: 1, SpaceID: string(spaceID), ContactID: member.ID(), UserID: base.UserID, MembershipGeneration: base.MembershipGeneration, BindingGeneration: base.BindingGeneration, Status: string(base.Status), Member: slices.Contains(base.Roles, "member"), ObservedAt: time.Now().UTC()})
+		after := contract4contactus.ContactAuthorityState{
+			UserID: base.UserID,
+			Status: string(base.Status),
+			Member: slices.Contains(base.Roles, const4contactus.SpaceMemberRoleMember),
+		}
+		event, e := eventdal.NewAuthorityEventRecord(contract4contactus.ContactAuthorityEvent{V: 1, SpaceID: string(spaceID), ContactID: member.ID(), UserID: base.UserID, MembershipGeneration: base.MembershipGeneration, BindingGeneration: base.BindingGeneration, Status: string(base.Status), Member: after.Member, TransitionKind: contract4contactus.ClassifyContactAuthorityTransition(&before, after), ObservedAt: time.Now().UTC()})
 		if e != nil {
 			return e
 		}
