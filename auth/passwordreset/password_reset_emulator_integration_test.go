@@ -151,6 +151,7 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 	const sameKey = "email:integration-sha256-key"
 	var wait sync.WaitGroup
 	var admitted atomic.Int32
+	var sameKeyAdmitted atomic.Int32
 	for i := 0; i < 24; i++ {
 		wait.Add(1)
 		go func(i int) {
@@ -168,6 +169,9 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 			}
 			if allowed {
 				admitted.Add(1)
+				if key == sameKey {
+					sameKeyAdmitted.Add(1)
+				}
 			}
 		}(i)
 	}
@@ -176,9 +180,37 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 	if got := admitted.Load(); got != 8 {
 		t.Fatalf("Firestore admitted %d requests, want global cap 8", got)
 	}
+	if got := sameKeyAdmitted.Load(); got > 1 {
+		t.Fatalf("Firestore admitted %d concurrent requests for one key, want at most1", got)
+	}
 	if allowed, err := second.Allow(ctx, sameKey); err != nil || allowed {
 		t.Fatalf("shared Firestore key cooldown allowed=%v err=%v", allowed, err)
 	}
+	// A full global bucket cannot independently prove the per-key read.
+	// Keep the original 24-writer phase and its deadline/assertions above;
+	// exercise a populated native batch in a fresh controlled window below.
+	t.Run("per-key cooldown with remaining global budget", func(t *testing.T) {
+		proofCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		nextWindow := time.Now().Add(2 * config.Window)
+		first.now = func() time.Time { return nextWindow }
+		second.now = first.now
+		if allowed, err := first.Allow(proofCtx, sameKey); err != nil || !allowed {
+			t.Fatalf("new-window native admission allowed=%v err=%v", allowed, err)
+		}
+		if allowed, err := second.Allow(proofCtx, sameKey); err != nil || allowed {
+			t.Fatalf("native per-key cooldown below global cap allowed=%v err=%v", allowed, err)
+		}
+		for _, id := range []string{"global", hashLimiterKey(sameKey)} {
+			rec := newLimiterRecord(id)
+			if err := db.Get(proofCtx, rec); err != nil {
+				t.Fatal("read committed native cooldown counter")
+			}
+			if count := rec.Data().(*limiterCounter).Count; count != 1 {
+				t.Fatalf("denied native request changed %s count to%d", id, count)
+			}
+		}
+	})
 }
 
 func emulatorPost(ctx context.Context, host, endpoint string, payload any) (resultErr error) {

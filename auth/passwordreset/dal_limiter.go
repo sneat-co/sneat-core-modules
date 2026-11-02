@@ -46,7 +46,8 @@ type limiterCounter struct {
 }
 
 // NewDALLimiter constructs a distributed limiter over the application's
-// existing DAL database. Firestore TTL can remove inactive documents by the
+// existing DAL database. Its read-write transactions must support GetMulti
+// within the same snapshot and report missing records and per-record errors. Firestore TTL can remove inactive documents by the
 // expiresAt field; a reused key overwrites its existing document each window.
 func NewDALLimiter(db dal.DB, config DALLimiterConfig) (*DALLimiter, error) {
 	if db == nil {
@@ -74,30 +75,42 @@ func (l *DALLimiter) Allow(ctx context.Context, key string) (bool, error) {
 		return false, errors.New("passwordreset: unsupported limiter key")
 	}
 	keyID := hashLimiterKey(key)
-	keyRecord := newLimiterRecord(keyID)
 	emailRequest := strings.HasPrefix(key, "email:")
-	globalRecord := newLimiterRecord("global")
 	var allowed bool
 	err := l.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		// Every transaction attempt owns fresh decode targets; a missing
+		// snapshot must not retain counters from an aborted attempt.
+		keyRecord := newLimiterRecord(keyID)
+		globalRecord := newLimiterRecord("global")
 		now := l.now()
-		var global limiterCounter
+		var global, perKey limiterCounter
 		if emailRequest {
-			// Acquire the common counter before any per-key counter so email
-			// transactions never hold key locks while waiting for the global cap.
-			var err error
-			global, err = readCounter(ctx, tx, globalRecord)
-			if err != nil {
+			// Read the complete admission set in one native batch. Splitting
+			// global and key reads can retain contended locks across RPCs.
+			records := []record.Record{globalRecord, keyRecord}
+			if err := tx.GetMulti(ctx, records); err != nil {
 				return err
 			}
-			global = currentWindow(global, now, l.window)
+			for _, rec := range records {
+				if err := rec.Error(); err != nil {
+					return err
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			global = currentWindow(*globalRecord.Data().(*limiterCounter), now, l.window)
+			perKey = *keyRecord.Data().(*limiterCounter)
 			if global.Count >= l.globalLimit {
 				allowed = false
 				return nil
 			}
-		}
-		perKey, err := readCounter(ctx, tx, keyRecord)
-		if err != nil {
-			return err
+		} else {
+			var err error
+			perKey, err = readCounter(ctx, tx, keyRecord)
+			if err != nil {
+				return err
+			}
 		}
 		perKey = currentWindow(perKey, now, l.window)
 		if perKey.Count >= l.perKeyLimit {
@@ -107,14 +120,14 @@ func (l *DALLimiter) Allow(ctx context.Context, key string) (bool, error) {
 		perKey.Count++
 		perKey.ExpiresAt = now.Add(2 * l.window)
 		setCounterData(keyRecord, perKey)
-		if err = tx.Set(ctx, keyRecord); err != nil {
+		if err := tx.Set(ctx, keyRecord); err != nil {
 			return err
 		}
 		if emailRequest {
 			global.Count++
 			global.ExpiresAt = now.Add(2 * l.window)
 			setCounterData(globalRecord, global)
-			if err = tx.Set(ctx, globalRecord); err != nil {
+			if err := tx.Set(ctx, globalRecord); err != nil {
 				return err
 			}
 		}
@@ -129,7 +142,21 @@ func (l *DALLimiter) Allow(ctx context.Context, key string) (bool, error) {
 
 func newLimiterRecord(id string) record.Record {
 	key := record.NewKeyWithParentAndID(record.NewKeyWithID("ext", const4auth.ExtensionID), DALLimiterCollectionName, id)
-	return record.NewRecordWithData(key, new(limiterCounter))
+	return &limiterCounterRecord{Record: record.NewRecordWithData(key, new(limiterCounter))}
+}
+
+// An incomplete native batch may leave a terminal error on an individual
+// counter while returning no aggregate error. Policy layers must not inspect
+// such a counter as an existing row; Allow still checks its original Error
+// and refuses the complete admission before any write.
+type limiterCounterRecord struct{ record.Record }
+
+func (r *limiterCounterRecord) Exists() bool {
+	return r.Error() == nil && r.Record.Exists()
+}
+func (r *limiterCounterRecord) SetError(err error) record.Record {
+	r.Record.SetError(err)
+	return r
 }
 
 func readCounter(ctx context.Context, tx dal.ReadwriteTransaction, rec record.Record) (limiterCounter, error) {
