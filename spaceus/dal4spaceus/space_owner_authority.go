@@ -21,6 +21,11 @@ import (
 // so the answer never reveals whether a Space ID exists.
 var ErrNotSpaceOwner = fmt.Errorf("%w: only a current owner of the space may do this", facade.ErrForbidden)
 
+// ErrNotSpaceManager is returned by ReadSpaceManagerInSession. It wraps
+// facade.ErrForbidden. A missing Space returns the same error as a non-manager,
+// so the answer never reveals whether a Space ID exists.
+var ErrNotSpaceManager = fmt.Errorf("%w: only a current owner or admin of the space may do this", facade.ErrForbidden)
+
 // ReadSpaceOwnerInSession loads the Space and the actor's user record through
 // session and requires the actor to be a current owner:
 //   - the Space exists and lists the actor in UserIDs;
@@ -29,15 +34,43 @@ var ErrNotSpaceOwner = fmt.Errorf("%w: only a current owner of the space may do 
 //     owner role.
 //
 // Any unmet condition returns ErrNotSpaceOwner; a read failure is returned
-// wrapped as is.
+// wrapped as is. The Space status is deliberately not required to be active:
+// delete and restore flows must authenticate the current owner of an archived
+// Space.
 func ReadSpaceOwnerInSession(
 	ctx context.Context,
 	session dal.ReadSession,
 	spaceID coretypes.SpaceID,
 	actorID string,
 ) (space dbo4spaceus.SpaceEntry, user dbo4userus.UserEntry, err error) {
+	return readSpaceManagerInSession(ctx, session, spaceID, actorID,
+		[]string{const4contactus.SpaceMemberRoleOwner}, ErrNotSpaceOwner)
+}
+
+// ReadSpaceManagerInSession is ReadSpaceOwnerInSession's owner-or-admin
+// counterpart for native lifecycle commands. It applies the same reciprocal
+// Space/user membership and brief checks, and likewise does not require the
+// Space itself to be active, so a current admin can restore an archived root.
+func ReadSpaceManagerInSession(
+	ctx context.Context,
+	session dal.ReadSession,
+	spaceID coretypes.SpaceID,
+	actorID string,
+) (space dbo4spaceus.SpaceEntry, user dbo4userus.UserEntry, err error) {
+	return readSpaceManagerInSession(ctx, session, spaceID, actorID,
+		[]string{const4contactus.SpaceMemberRoleOwner, const4contactus.SpaceMemberRoleAdmin}, ErrNotSpaceManager)
+}
+
+func readSpaceManagerInSession(
+	ctx context.Context,
+	session dal.ReadSession,
+	spaceID coretypes.SpaceID,
+	actorID string,
+	requiredRoles []string,
+	notAuthorized error,
+) (space dbo4spaceus.SpaceEntry, user dbo4userus.UserEntry, err error) {
 	if actorID == "" {
-		return space, user, ErrNotSpaceOwner
+		return space, user, notAuthorized
 	}
 	space = dbo4spaceus.NewSpaceEntry(spaceID)
 	user = dbo4userus.NewUserEntry(actorID)
@@ -45,20 +78,35 @@ func ReadSpaceOwnerInSession(
 		return space, user, fmt.Errorf("failed to load space and user records: %w", err)
 	}
 	if !space.Record.Exists() || !user.Record.Exists() {
-		return space, user, ErrNotSpaceOwner
+		return space, user, notAuthorized
 	}
 	if user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" ||
 		!slices.Contains(space.Data.UserIDs, actorID) ||
 		!slices.Contains(user.Data.SpaceIDs, string(spaceID)) {
-		return space, user, ErrNotSpaceOwner
+		return space, user, notAuthorized
 	}
-	if brief := user.Data.GetUserSpaceInfoByID(spaceID); brief == nil || !brief.HasRole(const4contactus.SpaceMemberRoleOwner) {
-		return space, user, ErrNotSpaceOwner
+	brief := user.Data.GetUserSpaceInfoByID(spaceID)
+	if brief == nil || !hasAnyRole(brief, requiredRoles) {
+		return space, user, notAuthorized
 	}
 	return space, user, nil
+}
+
+func hasAnyRole(brief *dbo4userus.UserSpaceBrief, roles []string) bool {
+	for _, role := range roles {
+		if brief.HasRole(role) {
+			return true
+		}
+	}
+	return false
 }
 
 // IsNotSpaceOwner reports whether err is (or wraps) ErrNotSpaceOwner.
 func IsNotSpaceOwner(err error) bool {
 	return errors.Is(err, ErrNotSpaceOwner)
+}
+
+// IsNotSpaceManager reports whether err is (or wraps) ErrNotSpaceManager.
+func IsNotSpaceManager(err error) bool {
+	return errors.Is(err, ErrNotSpaceManager)
 }
