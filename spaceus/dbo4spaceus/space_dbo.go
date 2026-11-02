@@ -198,6 +198,16 @@ type SpaceDbo struct {
 	// Claiming one is optional and purely additive — see PublicSlugInfo.
 	PublicSlug *PublicSlugInfo `json:"publicSlug,omitempty" firestore:"publicSlug,omitempty"`
 
+	// LifecycleEpoch is a server-owned opaque canonical 128-bit epoch for the
+	// root Space document. It changes only on genuine native lifecycle status
+	// transitions (archive/restore), never on title or profile edits, and a
+	// recreated root always gets a fresh value. Empty is allowed only on a
+	// legacy record awaiting trusted native metadata-only enrollment; empty or
+	// corrupt epochs must never be used as authorization evidence. Enrollment
+	// of a legacy root mints fresh randomness, so re-enrollment after this
+	// metadata is lost cannot reproduce an earlier admission identity.
+	LifecycleEpoch string `json:"lifecycleEpoch,omitempty" firestore:"lifecycleEpoch,omitempty"`
+
 	// InviteGate names the product flow that alone may admit people to this
 	// Space through an invite, for example "datatug.project_join". Empty (the
 	// default) means ungated.
@@ -252,6 +262,11 @@ func (v *SpaceDbo) Validate() error {
 	}
 	if err := ValidateInviteGate(v.InviteGate); err != nil {
 		return validation.NewErrBadRecordFieldValue("inviteGate", err.Error())
+	}
+	if v.LifecycleEpoch != "" {
+		if err := ValidateSpaceLifecycleEpoch(v.LifecycleEpoch); err != nil {
+			return validation.NewErrBadRecordFieldValue("lifecycleEpoch", err.Error())
+		}
 	}
 	{ // Validate "numberOf" field
 		//validateCounter := func(counterName, briefsFieldName string, briefsCount int) error {
