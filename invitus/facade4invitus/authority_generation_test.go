@@ -22,6 +22,10 @@ func TestInvitationBindingWritesFreshAuthorityEpochs(t *testing.T) {
 	member.contactBase.BindingGeneration = "old_binding"
 	request := &briefs4contactus.ContactBase{MembershipGeneration: "forged_membership", BindingGeneration: "forged_binding"}
 	tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
+	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r record.Record, _ ...dal.InsertOption) error {
+		require.Contains(t, r.Key().String(), "spaces/space1/ext/contactus/authorityEvents/")
+		return nil
+	})
 	tx.EXPECT().Update(gomock.Any(), member.Key(), gomock.Any()).DoAndReturn(func(_ context.Context, _ *record.Key, updates []update.Update, _ ...dal.Precondition) error {
 		require.Len(t, member.contactBase.MembershipGeneration, 32)
 		require.Len(t, member.contactBase.BindingGeneration, 32)
@@ -31,7 +35,7 @@ func TestInvitationBindingWritesFreshAuthorityEpochs(t *testing.T) {
 		require.NotEqual(t, request.BindingGeneration, member.contactBase.BindingGeneration)
 		return nil
 	})
-	require.NoError(t, updateMemberRecord(context.Background(), tx, "invitee_uid", member, request, &briefs4contactus.ContactBase{}))
+	require.NoError(t, updateMemberRecord(context.Background(), tx, "space1", "invitee_uid", member, request, &briefs4contactus.ContactBase{}))
 }
 
 func TestUnchangedInvitationBindingPreservesAuthorityEpochs(t *testing.T) {
@@ -49,7 +53,7 @@ func TestUnchangedInvitationBindingPreservesAuthorityEpochs(t *testing.T) {
 		}
 		return nil
 	})
-	require.NoError(t, updateMemberRecord(context.Background(), tx, "existing_uid", member, request, &briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Roles: []string{"member", "contributor"}}}))
+	require.NoError(t, updateMemberRecord(context.Background(), tx, "space1", "existing_uid", member, request, &briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Roles: []string{"member", "contributor"}}}))
 	require.Equal(t, "current_membership", member.contactBase.MembershipGeneration)
 	require.Equal(t, "current_binding", member.contactBase.BindingGeneration)
 }
@@ -68,8 +72,12 @@ func TestNativeInviteMissingBriefRepairAdvancesEpochs(t *testing.T) {
 	repairs := inviteRepairsMembership(space, user, spaceID, "uid", "contact")
 	require.True(t, repairs, "ID arrays must not conceal a missing reciprocal user brief")
 	tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
+	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r record.Record, _ ...dal.InsertOption) error {
+		require.Contains(t, r.Key().String(), "/authorityEvents/")
+		return nil
+	})
 	tx.EXPECT().Update(gomock.Any(), member.Key(), gomock.Any()).Return(nil)
-	require.NoError(t, updateMemberRecord(context.Background(), tx, "uid", member, member.contactBase, &briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Roles: []string{"member"}}}, repairs))
+	require.NoError(t, updateMemberRecord(context.Background(), tx, "space1", "uid", member, member.contactBase, &briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Roles: []string{"member"}}}, repairs))
 	require.NotEqual(t, "old_generation", member.contactBase.MembershipGeneration)
 	require.NotEqual(t, "old_binding", member.contactBase.BindingGeneration)
 	user.Spaces = map[string]*dbo4userus.UserSpaceBrief{"space": {UserContactID: "contact"}}
