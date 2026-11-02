@@ -42,7 +42,7 @@ func newFakeMemberContact(id string) *fakeMemberContact {
 	return &fakeMemberContact{
 		id:          id,
 		key:         dalrecord.NewKeyWithID("contacts", id),
-		contactBase: &briefs4contactus.ContactBase{},
+		contactBase: &briefs4contactus.ContactBase{Status: dbmodels.StatusActive},
 	}
 }
 
@@ -360,12 +360,16 @@ func TestPersonalInviteMirrorsValidatedMemberRoles(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, brief.Roles, finalMember.Roles, "member record must receive the newly granted role too")
 			memberTx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
+			memberTx.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r dalrecord.Record, _ ...dal.InsertOption) error {
+				require.Contains(t, r.Key().String(), "/authorityEvents/")
+				return nil
+			})
 			memberTx.EXPECT().Update(gomock.Any(), member.Key(), gomock.Any()).DoAndReturn(
 				func(_ context.Context, _ *dalrecord.Key, updates []update.Update, _ ...dal.Precondition) error {
 					require.Contains(t, updates, update.ByFieldName("roles", brief.Roles), "persist the validated roles on the member document")
 					return nil
 				})
-			require.NoError(t, updateMemberRecord(ctx, memberTx, "MentorUID", member, member.contactBase, finalMember))
+			require.NoError(t, updateMemberRecord(ctx, memberTx, "space1", "MentorUID", member, member.contactBase, finalMember))
 			user := dbo4userus.NewUserEntry("MentorUID")
 			user.Data.ContactBase = *member.contactBase
 			user.Data.Status = dbmodels.StatusActive

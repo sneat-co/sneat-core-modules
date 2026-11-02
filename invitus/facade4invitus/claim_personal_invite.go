@@ -18,6 +18,8 @@ import (
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contract4contactus"
+	eventdal "github.com/sneat-co/sneat-ext-contracts/contactus/dal4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/logus"
@@ -185,7 +187,7 @@ func ClaimPersonalInviteWithOptions(
 
 					// Reuse the loaded native record: a fresh default wrapper loses the
 					// prior binding/epochs and would misclassify a same-user replay.
-					if err = updateMemberRecord(ctx, tx, uid, member, member.ContactBase(), spaceMember, membershipTransition); err != nil {
+					if err = updateMemberRecord(ctx, tx, request.SpaceID, uid, member, member.ContactBase(), spaceMember, membershipTransition); err != nil {
 						return fmt.Errorf("failed to update space member record: %w", err)
 					}
 
@@ -320,6 +322,7 @@ func validatePersonalInviteClaimTarget(invite InviteEntry, spaceID coretypes.Spa
 func updateMemberRecord(
 	ctx context.Context,
 	tx dal.ReadwriteTransaction,
+	spaceID coretypes.SpaceID,
 	uid string,
 	member MemberContact,
 	requestMember *briefs4contactus.ContactBase,
@@ -343,6 +346,15 @@ func updateMemberRecord(
 	updates = updatePersonDetails(member.ContactBase(), requestMember, spaceMember, updates)
 	if err = tx.Update(ctx, member.Key(), updates); err != nil {
 		return err
+	}
+	if changed {
+		event, e := eventdal.NewAuthorityEventRecord(contract4contactus.ContactAuthorityEvent{V: 1, SpaceID: string(spaceID), ContactID: member.ID(), UserID: base.UserID, MembershipGeneration: base.MembershipGeneration, BindingGeneration: base.BindingGeneration, Status: string(base.Status), Member: slices.Contains(base.Roles, "member"), ObservedAt: time.Now().UTC()})
+		if e != nil {
+			return e
+		}
+		if err = tx.Insert(ctx, event); err != nil {
+			return err
+		}
 	}
 	return err
 }

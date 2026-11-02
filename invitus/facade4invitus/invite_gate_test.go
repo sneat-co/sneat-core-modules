@@ -14,6 +14,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contract4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -92,8 +93,8 @@ func TestClaimPersonalInviteGate(t *testing.T) {
 		inviteID         = "gatedinvite1"
 		pin              = "1234"
 		inviterUID       = "owner-uid"
-		inviterContactID = "owner-contact"
-		inviteeContactID = "friend-contact"
+		inviterContactID = "owner_contact"
+		inviteeContactID = "friend_contact"
 		claimantUID      = "friend-uid"
 	)
 
@@ -157,7 +158,7 @@ func TestClaimPersonalInviteGate(t *testing.T) {
 
 	// succeedingTx serves the claimant's existing user record and accepts the
 	// claim's writes, counting them.
-	succeedingTx := func(t *testing.T, writes *int) dal.ReadwriteTransaction {
+	succeedingTx := func(t *testing.T, writes *int, membership bool) dal.ReadwriteTransaction {
 		t.Helper()
 		tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
 		tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -168,6 +169,16 @@ func TestClaimPersonalInviteGate(t *testing.T) {
 			}).AnyTimes()
 		tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 			func(context.Context, *dalrecord.Key, any, ...any) error { *writes++; return nil }).AnyTimes()
+		if membership {
+			tx.EXPECT().Insert(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, r dalrecord.Record, _ ...dal.InsertOption) error {
+				event := r.Data().(*contract4contactus.ContactAuthorityEvent)
+				require.NoError(t, event.Validate())
+				require.Equal(t, inviteeContactID, event.ContactID)
+				require.Equal(t, claimantUID, event.UserID)
+				*writes++
+				return nil
+			})
+		}
 		return tx
 	}
 
@@ -222,7 +233,7 @@ func TestClaimPersonalInviteGate(t *testing.T) {
 		t.Run(s.name, func(t *testing.T) {
 			session := newSession(s.inviteGate, s.spaceGate)
 			var writes int
-			register(t, succeedingTx(t, &writes), session)
+			register(t, succeedingTx(t, &writes, true), session)
 			response, err := ClaimPersonalInviteWithOptions(ctx, newRequest(InviteClaimOperationAccept), s.opts...)
 			require.NoError(t, err)
 			assert.Equal(t, dbo4invitus.InviteStatusAccepted, response.Invite.Data.Status)
@@ -233,7 +244,7 @@ func TestClaimPersonalInviteGate(t *testing.T) {
 
 	t.Run("the owning product may decline its gated invite", func(t *testing.T) {
 		var writes int
-		register(t, succeedingTx(t, &writes), newSession(testInviteGate, testInviteGate))
+		register(t, succeedingTx(t, &writes, false), newSession(testInviteGate, testInviteGate))
 		response, err := ClaimPersonalInviteWithOptions(ctx, newRequest(InviteClaimOperationDecline), AllowGate(testInviteGate))
 		require.NoError(t, err)
 		assert.Equal(t, dbo4invitus.InviteStatusDeclined, response.Invite.Data.Status)

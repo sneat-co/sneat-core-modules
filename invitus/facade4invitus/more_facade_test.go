@@ -995,7 +995,7 @@ func TestClaimPersonalInvite_UnitBranches(t *testing.T) {
 	mockTx := mock_dal.NewMockReadwriteTransaction(ctrl)
 	mockTx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("tx update err"))
 	fakeMem := newFakeMemberContact("c-1")
-	assert.Error(t, updateMemberRecord(context.Background(), mockTx, "u-1", fakeMem, &briefs4contactus.ContactBase{}, &briefs4contactus.ContactBase{}))
+	assert.Error(t, updateMemberRecord(context.Background(), mockTx, "space1", "u-1", fakeMem, &briefs4contactus.ContactBase{}, &briefs4contactus.ContactBase{}))
 
 	// 5. updateContactusSpaceRecord panics
 	assert.Panics(t, func() {
