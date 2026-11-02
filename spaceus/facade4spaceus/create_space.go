@@ -38,6 +38,11 @@ type CreateSpaceParams struct {
 
 var generateMemberContactID = person.GenerateIDFromNameOrRandom
 
+// newSpaceLifecycleEpoch is a seam for tests. Every native Space creation and
+// recreation must mint a fresh epoch; no request or caller-supplied record can
+// provide one.
+var newSpaceLifecycleEpoch = dbo4spaceus.NewSpaceLifecycleEpoch
+
 // CreateSpace creates SpaceIDs record
 func CreateSpace(
 	ctx facade.ContextWithUser,
@@ -143,11 +148,17 @@ func createSpaceTxWithCreatorRoles(
 		return
 	}
 
+	lifecycleEpoch, err := newSpaceLifecycleEpoch()
+	if err != nil {
+		return fmt.Errorf("failed to mint space lifecycle epoch: %w", err)
+	}
+
 	//if request.Type == "family" && request.Title == "" {
 	//	request.Title = "Family"
 	//}
 	params.Space.Data = &dbo4spaceus.SpaceDbo{
-		InviteGate: gate,
+		LifecycleEpoch: lifecycleEpoch,
+		InviteGate:     gate,
 		SpaceBrief: dbo4spaceus.SpaceBrief{
 			Type:      request.Type,
 			GroupKind: request.GroupKind,
