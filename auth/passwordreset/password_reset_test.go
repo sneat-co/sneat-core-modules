@@ -370,17 +370,14 @@ func TestRequestPasswordResetRejectsMalformedRequestsAndLimiterFailures(t *testi
 		calls := 0
 		limiter := limiterFunc(func(_ context.Context, key string) (bool, error) {
 			calls++
-			if calls == 1 && strings.HasPrefix(key, "email:") {
-				return true, nil
-			}
 			if !strings.HasPrefix(key, "ip:") {
-				t.Fatalf("second limiter key was not IP: %q", key)
+				t.Fatalf("limited IP reached email budget: %q", key)
 			}
 			return false, nil
 		})
 		service, generator, sender := newService(limiter, func(*http.Request) string { return "203.0.113.9" })
 		response := postReset(t, registerTestHandler(t, service), "https://datatug.app", `{"email":"person@example.com"}`)
-		if response.Code != http.StatusAccepted || calls != 2 || generator.settings != nil || len(sender.emails) != 0 {
+		if response.Code != http.StatusAccepted || calls != 1 || generator.settings != nil || len(sender.emails) != 0 {
 			t.Fatalf("status=%d calls=%d generated=%v sent=%d", response.Code, calls, generator.settings != nil, len(sender.emails))
 		}
 	})
