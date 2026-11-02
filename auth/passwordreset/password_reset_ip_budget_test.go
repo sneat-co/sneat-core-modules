@@ -2,6 +2,7 @@ package passwordreset
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -17,15 +18,17 @@ func TestTrustedIPAdmissionPrecedesEmailBudget(t *testing.T) {
 		emailError   error
 		wantEmail    bool
 		wantSent     bool
+		wantOutcome  Outcome
 	}{
-		{name: "limited IP cannot spend email budget"},
-		{name: "unavailable IP cannot spend email budget", ipAllowed: true, ipError: errors.New("IP limiter unavailable")},
-		{name: "email denial still refuses", ipAllowed: true, wantEmail: true},
-		{name: "email failure still refuses", ipAllowed: true, emailAllowed: true, emailError: errors.New("email limiter unavailable"), wantEmail: true},
-		{name: "both admissions required for delivery", ipAllowed: true, emailAllowed: true, wantEmail: true, wantSent: true},
+		{name: "limited IP cannot spend email budget", wantOutcome: OutcomeRateLimited},
+		{name: "unavailable IP cannot spend email budget", ipAllowed: true, ipError: errors.New("IP limiter unavailable"), wantOutcome: OutcomeRateLimitError},
+		{name: "email denial still refuses", ipAllowed: true, wantEmail: true, wantOutcome: OutcomeRateLimited},
+		{name: "email failure still refuses", ipAllowed: true, emailAllowed: true, emailError: errors.New("email limiter unavailable"), wantEmail: true, wantOutcome: OutcomeRateLimitError},
+		{name: "both admissions required for delivery", ipAllowed: true, emailAllowed: true, wantEmail: true, wantSent: true, wantOutcome: OutcomeAccepted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []string
+			var outcomes []Outcome
 			generator := new(testLinkGenerator)
 			sender := new(recordingSender)
 			service, err := NewService(Config{
@@ -33,6 +36,7 @@ func TestTrustedIPAdmissionPrecedesEmailBudget(t *testing.T) {
 				LinkGenerator:   generator,
 				Sender:          sender,
 				TrustedClientIP: func(*http.Request) string { return "203.0.113.9" },
+				Observer:        ObserverFunc(func(_ context.Context, outcome Outcome) { outcomes = append(outcomes, outcome) }),
 				Limiter: limiterFunc(func(_ context.Context, key string) (bool, error) {
 					calls = append(calls, key)
 					if key == ipKey("203.0.113.9") {
@@ -57,6 +61,13 @@ func TestTrustedIPAdmissionPrecedesEmailBudget(t *testing.T) {
 			}
 			if response.Code != http.StatusAccepted || response.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("status=%d cache=%q", response.Code, response.Header().Get("Cache-Control"))
+			}
+			var body map[string]bool
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || len(body) != 1 || !body["ok"] {
+				t.Fatalf("nonuniform accepted body: %s", response.Body.String())
+			}
+			if len(outcomes) != 1 || outcomes[0] != tc.wantOutcome {
+				t.Fatalf("outcomes=%v, want one %s", outcomes, tc.wantOutcome)
 			}
 			if (generator.settings != nil) != tc.wantSent || (len(sender.emails) == 1) != tc.wantSent {
 				t.Fatalf("generated=%t sent=%d, want delivery=%t", generator.settings != nil, len(sender.emails), tc.wantSent)

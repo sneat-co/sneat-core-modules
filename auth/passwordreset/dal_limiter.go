@@ -37,6 +37,7 @@ type DALLimiter struct {
 	globalLimit int
 	window      time.Duration
 	now         func() time.Time
+	emailGate   chan struct{}
 }
 
 type limiterCounter struct {
@@ -47,8 +48,10 @@ type limiterCounter struct {
 
 // NewDALLimiter constructs a distributed limiter over the application's
 // existing DAL database. Its read-write transactions must support GetMulti
-// within the same snapshot and report missing records and per-record errors. Firestore TTL can remove inactive documents by the
-// expiresAt field; a reused key overwrites its existing document each window.
+// within the same snapshot and report missing records and per-record errors.
+// Providers that omit those errors are unsupported: an undecoded counter could
+// otherwise look like an empty window. Firestore TTL can remove inactive
+// documents by expiresAt; a reused key overwrites its document each window.
 func NewDALLimiter(db dal.DB, config DALLimiterConfig) (*DALLimiter, error) {
 	if db == nil {
 		return nil, errors.New("passwordreset: DAL database is required for distributed limiter")
@@ -62,7 +65,7 @@ func NewDALLimiter(db dal.DB, config DALLimiterConfig) (*DALLimiter, error) {
 	if config.Window <= 0 {
 		config.Window = time.Hour
 	}
-	return &DALLimiter{db: db, perKeyLimit: config.MaxRequestsPerKey, globalLimit: config.MaxRequestsPerWindow, window: config.Window, now: time.Now}, nil
+	return &DALLimiter{db: db, perKeyLimit: config.MaxRequestsPerKey, globalLimit: config.MaxRequestsPerWindow, window: config.Window, now: time.Now, emailGate: make(chan struct{}, 1)}, nil
 }
 
 // Allow atomically checks a per-email/per-trusted-IP counter and, for email
@@ -74,8 +77,27 @@ func (l *DALLimiter) Allow(ctx context.Context, key string) (bool, error) {
 	if !strings.HasPrefix(key, "email:") && !strings.HasPrefix(key, "ip:") {
 		return false, errors.New("passwordreset: unsupported limiter key")
 	}
-	keyID := hashLimiterKey(key)
 	emailRequest := strings.HasPrefix(key, "email:")
+	if emailRequest {
+		gate := l.emailGate
+		if gate == nil {
+			return false, errors.New("passwordreset: distributed limiter is not configured")
+		}
+		if ctx.Err() != nil {
+			return false, errors.New("passwordreset: distributed limiter transaction failed")
+		}
+		select {
+		case gate <- struct{}{}:
+		case <-ctx.Done():
+			return false, errors.New("passwordreset: distributed limiter transaction failed")
+		}
+		// Cover the entire DB call, including retries, commit and panic unwinding.
+		defer func() { <-gate }()
+		if ctx.Err() != nil {
+			return false, errors.New("passwordreset: distributed limiter transaction failed")
+		}
+	}
+	keyID := hashLimiterKey(key)
 	var allowed bool
 	err := l.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		// Every transaction attempt owns fresh decode targets; a missing

@@ -254,7 +254,8 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Refuse an already limited IP before spending the shared email budget.
-	// Only the host's trusted resolver supplies this key, never request headers.
+	// The host's trusted resolver supplies this key; the service never reads
+	// forwarding headers itself.
 	if s.trustedClientIP != nil {
 		if clientIP := s.trustedClientIP(r); clientIP != "" {
 			if allowed, limiterErr := s.limiter.Allow(r.Context(), ipKey(clientIP)); limiterErr != nil || !allowed {

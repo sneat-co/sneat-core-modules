@@ -177,11 +177,14 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 	}
 	wait.Wait()
 	t.Logf("Firestore limiter diagnostics: %s", db.summary(ctx))
+	if got := db.transactions.Load(); got != 24 {
+		t.Fatalf("Firestore entered %d original-phase transactions, want 24", got)
+	}
 	if got := admitted.Load(); got != 8 {
 		t.Fatalf("Firestore admitted %d requests, want global cap 8", got)
 	}
 	if got := sameKeyAdmitted.Load(); got > 1 {
-		t.Fatalf("Firestore admitted %d concurrent requests for one key, want at most1", got)
+		t.Fatalf("Firestore admitted %d concurrent requests for one key, want at most 1", got)
 	}
 	if allowed, err := second.Allow(ctx, sameKey); err != nil || allowed {
 		t.Fatalf("shared Firestore key cooldown allowed=%v err=%v", allowed, err)
@@ -208,6 +211,54 @@ func TestDALLimiterFirestoreEmulatorAtomicAdmissions(t *testing.T) {
 			}
 			if count := rec.Data().(*limiterCounter).Count; count != 1 {
 				t.Fatalf("denied native request changed %s count to%d", id, count)
+			}
+		}
+	})
+	t.Run("cross-instance same-key admissions with remaining global budget", func(t *testing.T) {
+		proofCtx, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		// This separate window is beyond the cooldown subtest's fixed window.
+		nextWindow := time.Now().Add(4 * config.Window)
+		first.now = func() time.Time { return nextWindow }
+		second.now = first.now
+		for round := 1; round <= 4; round++ {
+			key := emailKey(fmt.Sprintf("cross-instance-round-%d@example.test", round))
+			start := make(chan struct{})
+			results := make(chan emailGateResult, 2)
+			callbacksBefore := db.callbacks.Load()
+			for _, limiter := range []*DALLimiter{first, second} {
+				go func() {
+					<-start
+					allowed, err := limiter.Allow(proofCtx, key)
+					results <- emailGateResult{allowed, err}
+				}()
+			}
+			close(start)
+			admissions := 0
+			for range 2 {
+				result := <-results
+				if result.err != nil {
+					t.Errorf("cross-instance native transaction failed in round %d", round)
+				}
+				if result.allowed {
+					admissions++
+				}
+			}
+			t.Logf("Firestore cross-instance round=%d callbacks=%d admissions=%d diagnostics: %s", round, db.callbacks.Load()-callbacksBefore, admissions, db.summary(proofCtx))
+			if t.Failed() || admissions != 1 {
+				t.Fatalf("native round %d admitted %d requests, want exactly 1 with no errors", round, admissions)
+			}
+			for _, counter := range []struct {
+				id    string
+				count int
+			}{{hashLimiterKey(key), 1}, {"global", round}} {
+				rec := newLimiterRecord(counter.id)
+				if err := db.Get(proofCtx, rec); err != nil {
+					t.Fatal("read committed cross-instance counter")
+				}
+				if count := rec.Data().(*limiterCounter).Count; count != counter.count || count >= config.MaxRequestsPerWindow {
+					t.Fatalf("native round %d counter count=%d, want %d below global cap", round, count, counter.count)
+				}
 			}
 		}
 	})

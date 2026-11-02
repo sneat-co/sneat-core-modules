@@ -138,6 +138,7 @@ func TestDALLimiterCounterReadFailureAndCancellation(t *testing.T) {
 				wantReads = append(wantReads, hashLimiterKey(key))
 			case "canceled-before-read":
 				cancel()
+				wantReads = nil
 			case "canceled-after-global":
 				db.afterRead = func(id string) {
 					if id == "global" {

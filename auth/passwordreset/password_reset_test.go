@@ -559,9 +559,15 @@ func TestDALLimiterRejectsMissingDatabaseAndUnsupportedKeys(t *testing.T) {
 
 func TestDALLimiterConcurrentGlobalAdmissionsAreAtomic(t *testing.T) {
 	const maxAdmitted = 7
-	limiter, err := NewDALLimiter(protectedLimiterDB(t), DALLimiterConfig{
+	db := protectedLimiterDB(t)
+	config := DALLimiterConfig{
 		MaxRequestsPerKey: 100, MaxRequestsPerWindow: maxAdmitted, Window: time.Hour,
-	})
+	}
+	first, err := NewDALLimiter(db, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := NewDALLimiter(db, config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,6 +577,10 @@ func TestDALLimiterConcurrentGlobalAdmissionsAreAtomic(t *testing.T) {
 		wait.Add(1)
 		go func(i int) {
 			defer wait.Done()
+			limiter := first
+			if i%2 == 1 {
+				limiter = second
+			}
 			allowed, err := limiter.Allow(context.Background(), emailKey(fmt.Sprintf("user-%d@example.test", i)))
 			if err != nil {
 				t.Errorf("limiter rejected the transaction: %v", err)
@@ -603,24 +613,26 @@ func TestRequestBodyRejectsTrailingMalformedJSON(t *testing.T) {
 
 func TestRequestPasswordResetTrustedIPLimiterError(t *testing.T) {
 	calls := 0
-	limiter := limiterFunc(func(context.Context, string) (bool, error) {
+	limiter := limiterFunc(func(_ context.Context, key string) (bool, error) {
 		calls++
-		if calls == 1 {
-			return true, nil
+		if key != ipKey("203.0.113.10") {
+			t.Fatal("IP limiter error spent email budget")
 		}
 		return true, io.EOF
 	})
+	generator := new(testLinkGenerator)
+	sender := new(recordingSender)
 	service, err := NewService(Config{
 		Products:      []Product{{Origin: "https://datatug.app", Brand: "DataTug"}},
-		LinkGenerator: new(testLinkGenerator), Sender: new(recordingSender), Limiter: limiter,
+		LinkGenerator: generator, Sender: sender, Limiter: limiter,
 		TrustedClientIP: func(*http.Request) string { return "203.0.113.10" },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	response := postReset(t, registerTestHandler(t, service), "https://datatug.app", `{"email":"person@example.com"}`)
-	if response.Code != http.StatusAccepted || calls != 2 {
-		t.Fatalf("status=%d limiter calls=%d", response.Code, calls)
+	if response.Code != http.StatusAccepted || calls != 1 || generator.settings != nil || len(sender.emails) != 0 {
+		t.Fatalf("status=%d limiter calls=%d generated=%v sent=%d", response.Code, calls, generator.settings != nil, len(sender.emails))
 	}
 }
 
