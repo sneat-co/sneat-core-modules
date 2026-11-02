@@ -152,14 +152,17 @@ type readContext struct{ context.Context }
 func (readContext) Value(any) any { return nil }
 
 // Read joins current credential/source/binding with domain reads on the exact
-// same readonly session. Every held-result release guard must call Read anew
-// for current namespace/membership, retaining its original request deadline.
+// same readonly session. Domain membership is as current as that session's
+// snapshot; the post-callback lookup rechecks credential/source/binding only.
+// Before releasing held or long-staged output, run a short fresh Read repeating
+// every domain check, retaining the original request deadline and ValidUntil.
 // Pure profile tokens cannot enter this data-read API.
 // The callback must stage protected results privately, without writing to an
 // external response or publishing other side effects. Read performs a fresh
 // credential/binding check after the callback and may still refuse the result.
-// Publish staged output only after Read returns nil and the original request
-// and callback-captured ValidUntil remain current; discard staging on failure.
+// Publish only after that release guard returns nil and the original request
+// and captured ValidUntil remain current; discard staging on failure. This
+// supplies a fresh domain snapshot, not atomic membership-and-network output.
 // Read cannot roll back side effects performed by an arbitrary callback.
 func (p *ProductOAuth) Read(ctx context.Context, bearer string, read func(context.Context, dal.ReadSession, ReadAuthority) error) error {
 	if !p.usable() || !p.contextCurrent(ctx) || read == nil {
