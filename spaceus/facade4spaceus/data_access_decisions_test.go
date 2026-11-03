@@ -158,3 +158,60 @@ func TestDataAccessDecisionInvalidInputsAndFailures(t *testing.T) {
 		return nil
 	}))
 }
+
+// decisionExpiryContext models cancellation between the final storage read
+// check and the mutation's own final cancellation guard.
+type decisionExpiryContext struct {
+	context.Context
+	calls int
+}
+
+func (c *decisionExpiryContext) Err() error {
+	c.calls++
+	if c.calls >= 3 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestDataAccessDecisionRawStoredStateAndCanceledRead(t *testing.T) {
+	f := newLifecycleFixture(t, dbmodels.StatusActive, const4contactus.SpaceMemberRoleOwner)
+	store := NewDataAccessDecisionStore()
+	require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		_, err := store.CompareAndSetInSession(ctx, tx, f.space.ID, 0, true, lifecycleActorID, time.Now())
+		return err
+	}))
+	require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		canceled, cancel := context.WithCancel(ctx)
+		state, err := store.ReadInSession(canceled, &decisionFailTx{ReadwriteTransaction: tx, cancel: cancel}, f.space.ID)
+		require.ErrorIs(t, err, context.Canceled)
+		require.Equal(t, contract4spaceus.DataAccessDecisionState{}, state)
+		_, err = store.CompareAndSetInSession(&decisionExpiryContext{Context: ctx}, tx, f.space.ID, 1, false, lifecycleActorID, time.Now())
+		require.ErrorIs(t, err, context.Canceled)
+		return nil
+	}))
+	for _, test := range []struct {
+		name, field string
+		value       any
+	}{
+		{"archived", "status", dbmodels.StatusArchived},
+		{"missing epoch", "lifecycleEpoch", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Update(ctx, f.space.Key, []update.Update{update.ByFieldName(test.field, test.value)})
+			}))
+			require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				state, err := store.ReadInSession(ctx, tx, f.space.ID)
+				require.NoError(t, err)
+				require.Equal(t, contract4spaceus.DataAccessDecisionState{Enabled: true, Revision: 1}, state)
+				return nil
+			}))
+		})
+	}
+	require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		state, err := store.CompareAndSetInSession(ctx, tx, f.space.ID, 1, false, lifecycleActorID, time.Now())
+		require.False(t, state.Enabled)
+		return err
+	}))
+}

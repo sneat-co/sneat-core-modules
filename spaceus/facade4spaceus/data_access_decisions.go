@@ -42,9 +42,15 @@ func (s *DataAccessDecisionStore) read(ctx context.Context, session dal.ReadSess
 			return space, contract4spaceus.DataAccessDecisionState{}, contract4spaceus.ErrDataAccessDecisionsUnavailable
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return space, contract4spaceus.DataAccessDecisionState{}, err
+	}
 	return space, state, nil
 }
 
+// ReadInSession returns persisted storage state, not effective permission. The
+// host must freshly verify active ordinary Space and native lifecycle evidence
+// in the same transaction before using Enabled for a protected decision.
 func (s *DataAccessDecisionStore) ReadInSession(ctx context.Context, session dal.ReadSession, id coretypes.SpaceID) (contract4spaceus.DataAccessDecisionState, error) {
 	_, state, err := s.read(ctx, session, id)
 	return state, err
