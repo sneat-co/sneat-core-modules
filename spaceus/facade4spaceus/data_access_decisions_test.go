@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/stretchr/testify/require"
 )
@@ -94,9 +95,9 @@ func TestDataAccessDecisionInvalidEvidence(t *testing.T) {
 		{"present zero", "dataAccessDecisions", contract4spaceus.DataAccessDecisionState{}, false},
 		{"negative", "dataAccessDecisions", contract4spaceus.DataAccessDecisionState{Revision: -1}, false},
 		{"overflow", "dataAccessDecisions", contract4spaceus.DataAccessDecisionState{Revision: math.MaxInt64}, false},
-		{"child", "parentSpaceID", "parent", true},
 		{"archived", "status", dbmodels.StatusArchived, true},
-		{"epoch", "lifecycleEpoch", "", true},
+		{"root missing epoch", "lifecycleEpoch", "", true},
+		{"malformed epoch", "lifecycleEpoch", "invalid", true},
 		{"invalid space", "status", "corrupt", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -214,4 +215,41 @@ func TestDataAccessDecisionRawStoredStateAndCanceledRead(t *testing.T) {
 		require.False(t, state.Enabled)
 		return err
 	}))
+}
+
+func TestDataAccessDecisionActivationSpaceKinds(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		kind   coretypes.SpaceType
+		parent string
+		legacy bool
+	}{
+		{"personal root", coretypes.SpaceTypePersonal, "", false},
+		// Current CreateChildSpace creates a team through CreateSpace (with epoch),
+		// then attaches ParentSpaceID. This fixture retains both those fields.
+		{"current linked team shape", coretypes.SpaceTypeTeam, "parent_space", false},
+		// Empty epoch is a valid older/raw child shape, not current creation output.
+		{"legacy linked team without root epoch", coretypes.SpaceTypeTeam, "parent_space", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newLifecycleFixture(t, dbmodels.StatusActive, const4contactus.SpaceMemberRoleOwner)
+			require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				updates := []update.Update{update.ByFieldName("type", test.kind), update.ByFieldName("parentSpaceID", test.parent)}
+				if test.legacy {
+					updates = append(updates, update.ByFieldName("lifecycleEpoch", ""))
+				}
+				return tx.Update(ctx, f.space.Key, updates)
+			}))
+			before := f.reloadSpace(t)
+			require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				state, err := NewDataAccessDecisionStore().CompareAndSetInSession(ctx, tx, f.space.ID, 0, true, lifecycleActorID, time.Now())
+				require.Equal(t, contract4spaceus.DataAccessDecisionState{Enabled: true, Revision: 1}, state)
+				return err
+			}))
+			after := f.reloadSpace(t)
+			require.Equal(t, before.Data.Type, after.Data.Type)
+			require.Equal(t, before.Data.ParentSpaceID, after.Data.ParentSpaceID)
+			require.Equal(t, before.Data.LifecycleEpoch, after.Data.LifecycleEpoch)
+		})
+	}
 }

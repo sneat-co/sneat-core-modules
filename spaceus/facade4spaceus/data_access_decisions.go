@@ -11,6 +11,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
 
 // DataAccessDecisionStore is the native transaction-only activation store.
@@ -49,7 +50,7 @@ func (s *DataAccessDecisionStore) read(ctx context.Context, session dal.ReadSess
 }
 
 // ReadInSession returns persisted storage state, not effective permission. The
-// host must freshly verify active ordinary Space and native lifecycle evidence
+// host must freshly verify the appropriate Space-kind, parent and native lifecycle authority
 // in the same transaction before using Enabled for a protected decision.
 func (s *DataAccessDecisionStore) ReadInSession(ctx context.Context, session dal.ReadSession, id coretypes.SpaceID) (contract4spaceus.DataAccessDecisionState, error) {
 	_, state, err := s.read(ctx, session, id)
@@ -70,7 +71,7 @@ func (s *DataAccessDecisionStore) CompareAndSetInSession(ctx context.Context, tx
 	if current.Revision != expected {
 		return zero, contract4spaceus.ErrDataAccessDecisionsConflict
 	}
-	if enabled && (space.Data.ParentSpaceID != "" || validateOrdinarySpace(space.Data) != nil || dbo4spaceus.ValidateSpaceLifecycleEpoch(space.Data.LifecycleEpoch) != nil) {
+	if enabled && (space.Data.Status != dbmodels.StatusActive || (space.Data.ParentSpaceID == "" && dbo4spaceus.ValidateSpaceLifecycleEpoch(space.Data.LifecycleEpoch) != nil)) {
 		return zero, contract4spaceus.ErrDataAccessDecisionsUnavailable
 	}
 	if err = ctx.Err(); err != nil {
