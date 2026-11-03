@@ -67,6 +67,17 @@ func (s *Service) CreateMassInvite(
 	request CreateMassInviteRequest,
 	getRemoteClientInfo func() dbmodels.RemoteClientInfo,
 ) (response CreateInviteResponse, err error) {
+	return s.createMassInvite(ctx, request, getRemoteClientInfo, "")
+}
+
+// createMassInvite keeps authorization identical for fresh and reserved IDs.
+// The reserved ID is supplied only by the in-process Go API, never the HTTP DTO.
+func (s *Service) createMassInvite(
+	ctx facade.ContextWithUser,
+	request CreateMassInviteRequest,
+	getRemoteClientInfo func() dbmodels.RemoteClientInfo,
+	reservedID string,
+) (response CreateInviteResponse, err error) {
 	userCtx := ctx.User()
 	if userCtx == nil || userCtx.GetUserID() == "" {
 		return response, errors.New("user context is required")
@@ -103,7 +114,7 @@ func (s *Service) CreateMassInvite(
 		}
 		err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 			var txErr error
-			response, txErr = createMassInviteTx(ctx, tx, request)
+			response, txErr = createReservedMassInviteTx(ctx, tx, request, reservedID)
 			return txErr
 		})
 		return response, err
@@ -144,7 +155,7 @@ func (s *Service) CreateMassInvite(
 			if err := validateGrantableMemberRole(callerBrief, request.Invite.MemberRole); err != nil {
 				return err
 			}
-			response, err = createMassInviteTx(ctx, tx, request)
+			response, err = createReservedMassInviteTx(ctx, tx, request, reservedID)
 			return err
 		})
 	return response, err
