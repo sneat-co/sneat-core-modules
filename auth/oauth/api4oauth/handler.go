@@ -489,12 +489,12 @@ func (h *Handler) browserUser(w http.ResponseWriter, r *http.Request) (context.C
 		writeOAuthError(w, http.StatusUnauthorized, "invalid_token", "a recent native sign-in is required")
 		return nil, "", nil, false
 	}
-	userID, err := h.service.AuthenticateBrowser(r.Context(), bearerToken(r))
+	ctx, userID, cleanup, err := h.service.AuthenticateBrowserContext(r.Context(), bearerToken(r))
 	if err != nil {
 		writeOAuthError(w, http.StatusUnauthorized, "invalid_token", "a valid Firebase ID token is required")
 		return nil, "", nil, false
 	}
-	return r.Context(), userID, func() {}, true
+	return ctx, userID, cleanup, true
 }
 
 func authorizeRequest(values url.Values) facade4oauth.AuthorizeRequest {

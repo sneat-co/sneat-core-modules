@@ -87,7 +87,7 @@ func (tx productTxFault) Set(ctx context.Context, rec record.Record) error {
 
 func productStoreFixture(t *testing.T) (*Store, *productDBFault, facade4oauth.ProductIssuance, dbo4oauth.DeviceAuthorization, dbo4oauth.AuthorizationCode) {
 	t.Helper()
-	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	db := &productDBFault{DB: protectedStoreDB(t)}
 	store, err := NewProductStore(db, func() time.Time { return now })
 	if err != nil {
@@ -118,7 +118,7 @@ func TestProductStoreAtomicIssuanceFailureAndRetry(t *testing.T) {
 			t.Run(kind+"/"+fault, func(t *testing.T) {
 				store, db, candidate, auth, code := productStoreFixture(t)
 				seedProductDevice(t, store, auth)
-				if err := store.PutAuthorizationCode(ctx, "code", code); err != nil {
+				if err := store.PutAuthorizationCode(productConsentContext(t, store), "code", code); err != nil {
 					t.Fatal(err)
 				}
 				db.getErr, db.insertErr, db.setErr, db.afterCommit, db.retry = fault == "get", fault == "insert", fault == "set", fault == "commit", fault == "retry"
@@ -249,7 +249,7 @@ func TestProductCodeBindingAndConcurrentSingleUse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			store, db, candidate, _, code := productStoreFixture(t)
 			change(&code)
-			if err := store.PutAuthorizationCode(ctx, "code", code); err != nil {
+			if err := store.PutAuthorizationCode(productConsentContext(t, store), "code", code); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := store.ExchangeProductCode(ctx, "code", "datatug-web", "https://datatug.app/auth/callback", "challenge", candidate); !errors.Is(err, facade4oauth.ErrInvalidGrant) || len(db.inserted) != 0 {
@@ -258,7 +258,7 @@ func TestProductCodeBindingAndConcurrentSingleUse(t *testing.T) {
 		})
 	}
 	store, _, candidate, _, code := productStoreFixture(t)
-	if err := store.PutAuthorizationCode(ctx, "code", code); err != nil {
+	if err := store.PutAuthorizationCode(productConsentContext(t, store), "code", code); err != nil {
 		t.Fatal(err)
 	}
 	candidate.ExpiresAt = candidate.IssuedAt.Add(2 * time.Hour)
@@ -269,7 +269,7 @@ func TestProductCodeBindingAndConcurrentSingleUse(t *testing.T) {
 		t.Run("concurrent/"+kind, func(t *testing.T) {
 			store, db, candidate, auth, code := productStoreFixture(t)
 			seedProductDevice(t, store, auth)
-			if err := store.PutAuthorizationCode(ctx, "code", code); err != nil {
+			if err := store.PutAuthorizationCode(productConsentContext(t, store), "code", code); err != nil {
 				t.Fatal(err)
 			}
 			// Use the actual contention-aware database; the fault recorder's slice
@@ -365,4 +365,24 @@ func TestProductRevokeCurrentRecordAndErrors(t *testing.T) {
 	if _, err = NewProductStore(db.DB, nil); err == nil {
 		t.Fatal("nil clock accepted")
 	}
+}
+
+type consentFactsFixture struct{ now time.Time }
+
+func (v consentFactsFixture) VerifyFirebaseIdentity(context.Context, string) (sneatauth.FirebaseIdentity, error) {
+	return sneatauth.FirebaseIdentity{UID: "uid", FirebaseProject: "sneat-eur3-1", AuthTime: v.now.Add(-time.Minute), IssuedAt: v.now.Add(-time.Second), ExpiresAt: v.now.Add(time.Hour), SignInProvider: "google.com", ConsentValidUntil: v.now.Add(time.Minute)}, nil
+}
+func productConsentContext(t *testing.T, store *Store) context.Context {
+	t.Helper()
+	now := store.now()
+	service, err := facade4oauth.NewProductService(store, consentFactsFixture{now}, facade4oauth.ProductConfig{Config: facade4oauth.Config{Pepper: []byte("0123456789abcdef0123456789abcdef"), PublicOrigin: "https://auth.sneat.co", Now: store.now}, FirebaseProject: "sneat-eur3-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, _, cancel, err := service.AuthenticateBrowserContext(context.Background(), "header.payload.signature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cancel)
+	return ctx
 }

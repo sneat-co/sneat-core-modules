@@ -34,6 +34,8 @@ func (s *productStoreStub) RevokeProductDelegation(c context.Context, d, i, p, i
 	return s.revoke(c, d, i, p, id)
 }
 
+func (s *productStoreStub) ProductConsentRequired() bool { return s != nil }
+
 type productFactsVerifier struct {
 	facts sneatauth.FirebaseIdentity
 	err   error
@@ -45,7 +47,7 @@ func (v productFactsVerifier) VerifyFirebaseIdentity(context.Context, string) (s
 
 func productServiceFixture(t *testing.T) (*Service, *productStoreStub, *time.Time) {
 	t.Helper()
-	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	store := &productStoreStub{mockStore: &mockStore{}}
 	store.device = func(_ context.Context, id, client string, c ProductIssuance) (sneatauth.ProductDelegation, DeviceExchangeOutcome, error) {
 		return stubPrincipal(c, id, client), DeviceExchangeReady, nil
@@ -57,7 +59,7 @@ func productServiceFixture(t *testing.T) (*Service, *productStoreStub, *time.Tim
 	store.get = func(context.Context, string) (sneatauth.ProductDelegation, error) {
 		return sneatauth.ProductDelegation{}, ErrNotFound
 	}
-	facts := sneatauth.FirebaseIdentity{UID: "uid", FirebaseProject: "sneat-eur3-1", AuthTime: now.Add(-time.Minute), IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Hour), SignInProvider: "google.com"}
+	facts := sneatauth.FirebaseIdentity{UID: "uid", FirebaseProject: "sneat-eur3-1", AuthTime: now.Add(-time.Minute), IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Hour), SignInProvider: "google.com", ConsentValidUntil: now.Add(time.Minute)}
 	s, err := NewProductService(store, productFactsVerifier{facts: facts}, ProductConfig{Config: Config{Pepper: []byte("0123456789abcdef0123456789abcdef"), PublicOrigin: "https://auth.sneat.co", Now: func() time.Time { return now }}, FirebaseProject: "sneat-eur3-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +82,7 @@ func TestProductConstructorSnapshotsAndRefusesInvalidDependencies(t *testing.T) 
 	}
 	cfg := ProductConfig{Config: s.config, FirebaseProject: s.product.project}
 	cfg.Clients = DefaultClients()
-	facts := productFactsVerifier{facts: sneatauth.FirebaseIdentity{UID: "uid", FirebaseProject: cfg.FirebaseProject, AuthTime: now.Add(-time.Minute), IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Hour), SignInProvider: "google.com"}}
+	facts := productFactsVerifier{facts: sneatauth.FirebaseIdentity{UID: "uid", FirebaseProject: cfg.FirebaseProject, AuthTime: now.Add(-time.Minute), IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Hour), SignInProvider: "google.com", ConsentValidUntil: now.Add(time.Minute)}}
 	for _, change := range []func(*ProductConfig){func(c *ProductConfig) { c.Lifetime = -time.Second }, func(c *ProductConfig) { c.Lifetime = 2 * time.Hour }, func(c *ProductConfig) { c.Lifetime = time.Second + 1 }, func(c *ProductConfig) { c.FirebaseProject = "" }, func(c *ProductConfig) { c.Pepper = nil }} {
 		bad := cfg
 		change(&bad)
@@ -151,6 +153,7 @@ func TestProductConsentFactsAndSourceIsolation(t *testing.T) {
 	facts.AuthTime = actual.Add(-time.Minute)
 	facts.IssuedAt = actual.Add(-time.Second)
 	facts.ExpiresAt = actual.Add(time.Hour)
+	facts.ConsentValidUntil = actual.Add(time.Minute)
 	v = productBrowserVerifier{productFactsVerifier{facts: facts}, s.product.project, nil}
 	if _, err := v.VerifyIDToken(ctx, "header.payload.signature"); err != nil {
 		t.Fatal("default consent clock failed", err)
@@ -170,6 +173,11 @@ func TestProductConsentFactsAndSourceIsolation(t *testing.T) {
 	if _, err = s.PreviewDevice(ctx, started.UserCode); err != nil {
 		t.Fatal(err)
 	}
+	ctx, _, cancel, err := s.AuthenticateBrowserContext(ctx, "header.payload.signature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
 	if err = s.DecideDevice(ctx, started.UserCode, "uid", true); err != nil {
 		t.Fatal(err)
 	}

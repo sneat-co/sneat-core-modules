@@ -65,12 +65,15 @@ type TokenIssuer interface {
 }
 
 type VerifiedIdentity struct {
-	UserID   string
-	ClientID string
-	Audience string
-	Product  string
-	Scopes   []string
-	GrantID  string
+	// ConsentValidUntil is the original product-consent proof deadline, not
+	// a native token expiry or a renewable credential lifetime.
+	ConsentValidUntil time.Time
+	UserID            string
+	ClientID          string
+	Audience          string
+	Product           string
+	Scopes            []string
+	GrantID           string
 }
 
 type IdentityVerifier interface {
@@ -287,6 +290,9 @@ func (s *Service) PreviewDevice(ctx context.Context, userCode string) (DevicePre
 }
 
 func (s *Service) DecideDevice(ctx context.Context, userCode, userID string, approve bool) error {
+	if s.validateOrdinaryConsent(ctx, userID) != nil {
+		return ErrInvalidGrant
+	}
 	if strings.TrimSpace(userID) == "" {
 		return ErrInvalidGrant
 	}
@@ -296,6 +302,9 @@ func (s *Service) DecideDevice(ctx context.Context, userCode, userID string, app
 	}
 	if !s.sourceFamilyMatches(authorization.CredentialFamily, authorization.CredentialIssuer, authorization.FirebaseProject, authorization.FirebaseTenant) {
 		return ErrInvalidGrant
+	}
+	if err := s.validateOrdinaryConsent(ctx, userID); err != nil {
+		return err
 	}
 	return s.store.DecideDeviceAuthorization(ctx, id, userID, approve, s.config.Now().UTC())
 }
@@ -372,6 +381,9 @@ func (s *Service) PreviewAuthorize(request AuthorizeRequest) (AuthorizePreview, 
 }
 
 func (s *Service) Authorize(ctx context.Context, userID string, request AuthorizeRequest) (AuthorizeResponse, error) {
+	if s.validateOrdinaryConsent(ctx, userID) != nil {
+		return AuthorizeResponse{}, ErrInvalidGrant
+	}
 	if strings.TrimSpace(userID) == "" {
 		return AuthorizeResponse{}, ErrInvalidGrant
 	}
@@ -397,6 +409,9 @@ func (s *Service) Authorize(ctx context.Context, userID string, request Authoriz
 		if s.product.authorityRealm != "" {
 			record.AuthorityBindingVersion = 1
 		}
+	}
+	if err = s.validateOrdinaryConsent(ctx, userID); err != nil {
+		return AuthorizeResponse{}, err
 	}
 	if err = s.store.PutAuthorizationCode(ctx, s.hash(code), record); err != nil {
 		return AuthorizeResponse{}, err

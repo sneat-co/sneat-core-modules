@@ -19,6 +19,7 @@ import (
 )
 
 type Store struct {
+	productConsentRequired           bool
 	db                               dal.DB
 	now                              func() time.Time
 	authority                        contract4authority.ProductAuthority
@@ -151,7 +152,7 @@ func (s *Store) ConsumeDeviceAuthorization(ctx context.Context, authorizationID,
 }
 
 func (s *Store) DecideDeviceAuthorization(ctx context.Context, authorizationID, userID string, approve bool, now time.Time) error {
-	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	return s.productConsentTransaction(ctx, userID, "", "", func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		authorization, err := get[dbo4oauth.DeviceAuthorization](ctx, tx, deviceKey(authorizationID))
 		if err != nil {
 			return err
@@ -177,6 +178,9 @@ func (s *Store) DecideDeviceAuthorization(ctx context.Context, authorizationID, 
 			authorization.Status = dbo4oauth.StatusApproved
 		} else {
 			authorization.Status = dbo4oauth.StatusDenied
+		}
+		if err := s.checkProductConsentSource(ctx, userID, authorization.CredentialIssuer, authorization.FirebaseProject); err != nil {
+			return err
 		}
 		return tx.Set(ctx, newRecord(deviceKey(authorizationID), &authorization))
 	})
@@ -239,7 +243,7 @@ func (s *Store) PutAuthorizationCode(ctx context.Context, codeID string, code db
 	if err := code.Validate(); err != nil {
 		return err
 	}
-	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	return s.productConsentTransaction(ctx, code.UserID, code.CredentialIssuer, code.FirebaseProject, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		admitted, err := s.consentBinding(ctx, tx, code.UserID)
 		if err != nil {
 			return err
@@ -249,6 +253,9 @@ func (s *Store) PutAuthorizationCode(ctx context.Context, codeID string, code db
 			return err
 		} else if exists {
 			return facade4oauth.ErrConflict
+		}
+		if err := s.checkProductConsentSource(ctx, code.UserID, code.CredentialIssuer, code.FirebaseProject); err != nil {
+			return err
 		}
 		return tx.Insert(ctx, newRecord(authorizationCodeKey(codeID), &code))
 	})
