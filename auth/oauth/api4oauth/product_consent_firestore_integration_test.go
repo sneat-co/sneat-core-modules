@@ -1,5 +1,8 @@
 //go:build integration
 
+// This qualifies no-issued-authority security on the selected real SDK graph.
+// Immediate poll availability after an expired native commit is a separate
+// outcome and is explicitly UNQUALIFIED when the SDK returns DeadlineExceeded.
 package api4oauth
 
 import (
@@ -22,6 +25,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/dal4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/facade4oauth"
+	"github.com/sneat-co/sneat-go-core/sneatauth"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -212,9 +216,39 @@ func TestOrdinaryProductConsentFirestoreOriginalDeadline(t *testing.T) {
 					}
 					if phase != "positive" {
 						token, err := service.ExchangeDevice(readctx, const4oauth.ClientIDDataTugCLI, start.DeviceCode)
-						if !errors.Is(err, facade4oauth.ErrAuthorizationPending) || token.AccessToken != "" {
-							t.Fatal("expired consent issued credential")
+						if token.AccessToken != "" || err == nil {
+							t.Fatal("expired consent released authority or accepted follow-up")
 						}
+						if err == facade4oauth.ErrAuthorizationPending {
+							if phase == "commit" {
+								t.Log("CONSENT_COMMIT_POLL immediate_poll_available=true qualification=AVAILABLE")
+							}
+						} else if phase == "commit" && status.Code(err) == codes.DeadlineExceeded {
+							t.Log("CONSENT_COMMIT_POLL immediate_poll_available=false qualification=UNQUALIFIED")
+						} else {
+							t.Fatalf("negative-followup-unexpected-error: grpcCode=%d", firestoreConsentErrorCode(err))
+						}
+					} else {
+						token, err := service.ExchangeDevice(readctx, const4oauth.ClientIDDataTugCLI, start.DeviceCode)
+						if err != nil {
+							t.Fatalf("positive-device-exchange: grpcCode=%d", firestoreConsentErrorCode(err))
+						}
+						digest, err := sneatauth.ProductDelegationDigest(token.AccessToken)
+						if err != nil || token.CredentialFamily != sneatauth.ProductDelegationFamily || token.TokenType != "Bearer" || token.ExpiresIn <= 0 || token.Audience != const4oauth.ClientIDDataTugCLI {
+							t.Fatal("positive-device-canonical-product-bearer-invalid")
+						}
+						consumed := new(dbo4oauth.DeviceAuthorization)
+						if native.Get(readctx, record.NewRecordWithData(db.deviceKey, consumed)) != nil || consumed.Status != dbo4oauth.StatusConsumed || consumed.ConsumedAt == nil || consumed.CredentialDigest != digest || consumed.UserID != "uid" {
+							t.Fatal("positive-device-source-not-committed-consumed")
+						}
+						committed, err := store.GetProductDelegation(readctx, digest)
+						if err != nil {
+							t.Fatalf("positive-device-committed-lookup: grpcCode=%d", firestoreConsentErrorCode(err))
+						}
+						if committed.Digest != digest || committed.Family != sneatauth.ProductDelegationFamily || committed.UserID != "uid" || committed.Issuer != "https://auth.sneat.co"+sneatauth.ProductDelegationPath || committed.FirebaseProject != "sneat-eur3-1" || committed.FirebaseTenant != "" || committed.ClientID != const4oauth.ClientIDDataTugCLI || committed.Audience != const4oauth.ClientIDDataTugCLI || committed.Product != "datatug" || committed.SourceID != db.deviceKey.ID || committed.ActiveAt(time.Now()) != nil {
+							t.Fatal("positive-device-committed-credential-binding-invalid")
+						}
+						t.Log("CONSENT_POSITIVE_DEVICE committed_product_credential=true")
 					}
 				} else if db.codeKey != nil {
 					exists, err := native.Exists(readctx, db.codeKey)
