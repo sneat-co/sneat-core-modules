@@ -14,6 +14,7 @@ Feature specifications for this project.
 | [Invite Product Gate](invite-product-gate/README.md) | Implementing | A Space can be gated to one product flow: every invite into it is refused by Sneat's generic claim paths, and only the owning product claims it, in-process, after its own checks. |
 | [Interaction and AI usage telemetry](interaction-ai-telemetry/README.md) | Implementing | Record authenticated interactions, detection paths, actions, and AI calls from ecosystem clients in BigQuery. |
 | [Space Delete and Invite Revoke](space-delete-and-invite-revoke/README.md) | Implementing | Owner-only revoke of a Space's pending invites, and fail-safe deletion of an emptied group Space with module cleanup participants. |
+| [Replayable mass invites](replayable-mass-invites/README.md) | Draft | Guarded in-process invitation creation using a durably reserved opaque ID; one envelope per delivery identity without new storage. |
 
 ## Open Questions
 
