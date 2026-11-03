@@ -62,6 +62,10 @@ func (*productMode) family() sneatauth.CredentialFamily { return sneatauth.Produ
 // NewProductService creates a dormant, explicit v1 service. It has no Firebase
 // token issuer. Nothing registers it globally or enables protected decisions.
 func NewProductService(store ProductStore, verifier FirebaseIdentityVerifier, config ProductConfig) (*Service, error) {
+	mode, ok := store.(interface{ ProductConsentRequired() bool })
+	if !ok || !mode.ProductConsentRequired() {
+		return nil, ErrInvalidGrant
+	}
 	if nilProductDependency(store) || nilProductDependency(verifier) {
 		return nil, errors.New("product OAuth dependencies are incomplete")
 	}
@@ -146,10 +150,10 @@ func (v productBrowserVerifier) VerifyIDToken(ctx context.Context, raw string) (
 	}
 	if err != nil || facts.UID == "" || strings.TrimSpace(facts.UID) != facts.UID ||
 		facts.FirebaseProject != v.project || facts.FirebaseTenant != "" || facts.AuthTime.IsZero() ||
-		facts.AuthTime.After(facts.IssuedAt) || facts.IssuedAt.After(now) || !now.Before(facts.ExpiresAt) || facts.SignInProvider == "" {
+		facts.AuthTime.After(facts.IssuedAt) || facts.IssuedAt.After(now) || !now.Before(facts.ExpiresAt) || facts.SignInProvider == "" || facts.ConsentValidUntil.IsZero() || !now.Before(facts.ConsentValidUntil) || facts.ConsentValidUntil.After(facts.ExpiresAt) || facts.ConsentValidUntil.After(facts.AuthTime.Add(5*time.Minute)) {
 		return VerifiedIdentity{}, ErrInvalidGrant
 	}
-	return VerifiedIdentity{UserID: facts.UID}, nil
+	return VerifiedIdentity{UserID: facts.UID, ConsentValidUntil: facts.ConsentValidUntil}, nil
 }
 
 func (s *Service) sourceFamilyMatches(family sneatauth.CredentialFamily, issuer, project, tenant string) bool {

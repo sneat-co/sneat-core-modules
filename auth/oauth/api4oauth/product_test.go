@@ -30,12 +30,12 @@ type protocolFacts struct {
 func (v protocolFacts) VerifyFirebaseIdentity(context.Context, string) (sneatauth.FirebaseIdentity, error) {
 	*v.calls++
 	now := v.now()
-	return sneatauth.FirebaseIdentity{UID: "uid", FirebaseProject: "sneat-eur3-1", AuthTime: now.Add(-time.Minute), IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Hour), SignInProvider: "google.com"}, nil
+	return sneatauth.FirebaseIdentity{UID: "uid", FirebaseProject: "sneat-eur3-1", AuthTime: now.Add(-time.Minute), IssuedAt: now.Add(-time.Second), ExpiresAt: now.Add(time.Hour), SignInProvider: "google.com", ConsentValidUntil: now.Add(time.Minute)}, nil
 }
 
 func newProductProtocol(t *testing.T) (*Handler, *facade4oauth.Service, *time.Time, *int) {
 	t.Helper()
-	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	clock := func() time.Time { return now }
 	calls := 0
 	store, err := dal4oauth.NewProductStore(sneatcoretesting.NewMemoryDB(), clock)
@@ -252,7 +252,7 @@ type realmProtocolFacts struct {
 
 func (v realmProtocolFacts) VerifyFirebaseIdentity(context.Context, string) (sneatauth.FirebaseIdentity, error) {
 	return sneatauth.FirebaseIdentity{UID: "fixture-user", FirebaseProject: v.project, FirebaseTenant: v.tenant,
-		AuthTime: v.now.Add(-time.Minute), IssuedAt: v.now.Add(-time.Second), ExpiresAt: v.now.Add(time.Hour), SignInProvider: "google.com"}, nil
+		AuthTime: v.now.Add(-time.Minute), IssuedAt: v.now.Add(-time.Second), ExpiresAt: v.now.Add(time.Hour), SignInProvider: "google.com", ConsentValidUntil: v.now.Add(time.Minute)}, nil
 }
 
 func TestProductHTTPExactDisposableRealmWithoutChangingLegacy(t *testing.T) {

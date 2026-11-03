@@ -27,6 +27,7 @@ func NewProductStore(db dal.DB, now func() time.Time) (*Store, error) {
 		return nil, errors.New("product OAuth clock is required")
 	}
 	store.now = now
+	store.productConsentRequired = true
 	return store, nil
 }
 
