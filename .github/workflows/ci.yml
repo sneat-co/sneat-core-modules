@@ -34,7 +34,7 @@ jobs:
       code_coverage: true
 
   firestore_money_roundtrip:
-    name: Firestore money admission roundtrip
+    name: Firestore money and consent roundtrips
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -59,7 +59,7 @@ jobs:
         run: |
           firebase emulators:exec --only firestore --project demo-core-money \
             --config aicloud/facade4aicloud/testdata/firestore-emulator.json \
-            "go test -v -tags=integration -count=1 -run '^(TestQuestionMoneyFirestoreEmulatorRoundtrip|TestCapabilityReservationFirestoreEmulatorRoundtrip|TestDALLimiterFirestoreEmulatorAtomicAdmissions|TestRevokeSpaceInvitesFirestoreEmulatorFindsStoredInvites)$' ./aicloud/facade4aicloud ./spaceus/facade4spaceus ./auth/passwordreset ./invitus/facade4invitus"
+            "go test -v -tags=integration -count=1 -run '^(TestQuestionMoneyFirestoreEmulatorRoundtrip|TestCapabilityReservationFirestoreEmulatorRoundtrip|TestDALLimiterFirestoreEmulatorAtomicAdmissions|TestRevokeSpaceInvitesFirestoreEmulatorFindsStoredInvites|TestOrdinaryProductConsentFirestoreOriginalDeadline)$' ./aicloud/facade4aicloud ./spaceus/facade4spaceus ./auth/passwordreset ./invitus/facade4invitus ./auth/oauth/api4oauth"
       - name: Complete password reset against owned Auth emulator
         env:
           GCLOUD_PROJECT: demo-password-reset
