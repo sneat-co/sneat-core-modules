@@ -219,7 +219,7 @@ func TestOrdinaryProductConsentFirestoreOriginalDeadline(t *testing.T) {
 						if token.AccessToken != "" || err == nil {
 							t.Fatal("expired consent released authority or accepted follow-up")
 						}
-						if errors.Is(err, facade4oauth.ErrAuthorizationPending) {
+						if err == facade4oauth.ErrAuthorizationPending {
 							if phase == "commit" {
 								t.Log("CONSENT_COMMIT_POLL immediate_poll_available=true qualification=AVAILABLE")
 							}
