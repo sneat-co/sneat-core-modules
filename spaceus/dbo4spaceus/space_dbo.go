@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sneat-co/sneat-core-modules/spaceus/const4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/strongo/slice"
@@ -175,6 +176,8 @@ const NumberOfMembersFieldName = "members"
 
 // SpaceDbo record
 type SpaceDbo struct {
+	// DataAccessDecisions is server-owned. Absence means OFF at revision zero.
+	DataAccessDecisions *contract4spaceus.DataAccessDecisionState `json:"dataAccessDecisions,omitempty" firestore:"dataAccessDecisions,omitempty"`
 	SpaceBrief
 	with.CreatedFields
 	dbmodels.WithUpdatedAndVersion
