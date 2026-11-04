@@ -69,14 +69,6 @@ func (f fixtureAuthority) Authenticate(ctx context.Context, tx dal.ReadSession, 
 	return v.Binding, nil
 }
 
-type storedFloor struct{}
-
-func (storedFloor) Current(ctx context.Context, tx dal.ReadSession, realm string) (c.Floor, error) {
-	v := &c.Floor{}
-	err := tx.Get(ctx, record.NewRecordWithData(fixtureKey("guest_test_floors", realm), v))
-	return *v, err
-}
-
 type storedOperator struct{}
 
 func (storedOperator) Authorize(ctx context.Context, tx dal.ReadSession, input any) error {
