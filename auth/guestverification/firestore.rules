@@ -1,0 +1,5 @@
+// Fragment only. The deployment owner must exclude this subtree from ALL broad
+// OR grants before installing Floor.Privacy; this deny alone cannot override one.
+match /ext/auth/guestVerificationRealms/{realm}/{document=**} {
+  allow read, write: if false;
+}
