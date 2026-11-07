@@ -7,7 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"sync"
@@ -204,7 +204,7 @@ func NewCachingProvider(cfg DecisionCacheConfig) (*CachingProvider, error) {
 	}
 	c := &CachingProvider{
 		inner: cfg.Inner, store: cfg.Store, engine: cfg.Engine, model: cfg.Model,
-		ttl: cfg.TTL, maxAge: cfg.MaxAge, gain: cfg.RefreshGain, now: cfg.Now, marshal: json.Marshal,
+		ttl: cfg.TTL, maxAge: cfg.MaxAge, gain: cfg.RefreshGain, now: cfg.Now, marshal: func(v any) ([]byte, error) { return json.Marshal(v, json.Deterministic(true)) },
 		judge:   decision.Chain{Policy: &policy},
 		async:   func(f func()) { go f() },
 		flights: map[string]*flight{}, touching: map[string]bool{},

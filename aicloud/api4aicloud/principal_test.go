@@ -5,7 +5,7 @@ package api4aicloud
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -515,7 +515,7 @@ func TestDecision_responseCarriesTheTrace(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &plain); err != nil || !plain.Decided {
 		t.Fatalf("plain decode: %v %+v", err, plain)
 	}
-	var raw map[string]json.RawMessage
+	var raw map[string]any
 	_ = json.Unmarshal(rr.Body.Bytes(), &raw)
 	for _, name := range []string{"decided", "decision", "model", "usage", "trace"} {
 		if _, ok := raw[name]; !ok {

@@ -4,7 +4,8 @@ package api4aicloud
 
 import (
 	"bytes"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -73,7 +74,7 @@ func TestChat_forwardsToolsToolChoiceReasoningUnmodified(t *testing.T) {
 	usage := newFakeUsageStore()
 	h := newTestHandler(t, llm, decision.Chain{}, usage)
 
-	tools := []ai.Tool{{Name: "search", Description: "web search", Schema: json.RawMessage(`{"type":"object"}`)}}
+	tools := []ai.Tool{{Name: "search", Description: "web search", Schema: jsonv1.RawMessage(`{"type":"object"}`)}}
 	body, _ := json.Marshal(ai.ChatRequest{
 		Product:    "sneat",
 		Tools:      tools,
@@ -145,10 +146,10 @@ func TestBillableTokens(t *testing.T) {
 func TestUsageAccumulator_estimatedUsage_withToolsAndProviderState(t *testing.T) {
 	req := ai.ChatRequest{
 		System: "be helpful",
-		Tools:  []ai.Tool{{Name: "search", Description: "web search", Schema: json.RawMessage(`{"type":"object"}`)}},
+		Tools:  []ai.Tool{{Name: "search", Description: "web search", Schema: jsonv1.RawMessage(`{"type":"object"}`)}},
 		Messages: []ai.Message{
 			{Role: ai.RoleUser, Text: "hi there"},
-			{Role: ai.RoleAssistant, Text: "ok", ProviderState: json.RawMessage(`{"thinking":"..."}`)},
+			{Role: ai.RoleAssistant, Text: "ok", ProviderState: jsonv1.RawMessage(`{"thinking":"..."}`)},
 		},
 	}
 	inputChars := estimatedInputChars(req)
@@ -170,7 +171,7 @@ func TestUsageAccumulator_estimatedUsage_withToolsAndProviderState(t *testing.T)
 // ---- m1: stripStaleProviderState ----
 
 func TestStripStaleProviderState(t *testing.T) {
-	ps := func(s string) json.RawMessage { return json.RawMessage(`{"s":"` + s + `"}`) }
+	ps := func(s string) jsonv1.RawMessage { return jsonv1.RawMessage(`{"s":"` + s + `"}`) }
 
 	t.Run("strips assistant ProviderState before the last user text message", func(t *testing.T) {
 		in := []ai.Message{
@@ -290,13 +291,13 @@ func TestValidateChatFields_r4Rules(t *testing.T) {
 	}{
 		{
 			"empty tool name",
-			ai.ChatRequest{Tools: []ai.Tool{{Name: "", Schema: json.RawMessage(`{}`)}}},
+			ai.ChatRequest{Tools: []ai.Tool{{Name: "", Schema: jsonv1.RawMessage(`{}`)}}},
 		},
 		{
 			"duplicate tool name",
 			ai.ChatRequest{Tools: []ai.Tool{
-				{Name: "search", Schema: json.RawMessage(`{}`)},
-				{Name: "search", Schema: json.RawMessage(`{}`)},
+				{Name: "search", Schema: jsonv1.RawMessage(`{}`)},
+				{Name: "search", Schema: jsonv1.RawMessage(`{}`)},
 			}},
 		},
 		{

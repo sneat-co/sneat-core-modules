@@ -4,7 +4,7 @@ package oidc4sso
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -180,7 +180,7 @@ func (v *EntraDomainVerifier) Verify(ctx context.Context, config dbo4sso.Config,
 		ID         string `json:"id"`
 		IsVerified bool   `json:"isVerified"`
 	}
-	if err = json.NewDecoder(io.LimitReader(domainResponse.Body, 1<<20)).Decode(&graphDomain); err != nil {
+	if err = json.UnmarshalRead(io.LimitReader(domainResponse.Body, 1<<20), &graphDomain); err != nil {
 		return TrustEvidence{}, fmt.Errorf("decode Microsoft Graph domain: %w", err)
 	}
 	if !graphDomain.IsVerified || !strings.EqualFold(graphDomain.ID, domain) {

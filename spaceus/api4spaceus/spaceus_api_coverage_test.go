@@ -2,7 +2,7 @@ package api4spaceus
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +51,7 @@ func mockVerifyAndDecode(t *testing.T, uid string) {
 			return nil, errors.New("unauthorized")
 		}
 		if r.Body != nil {
-			_ = json.NewDecoder(r.Body).Decode(request)
+			_ = json.UnmarshalRead(r.Body, request)
 		}
 		return facade.NewContextWithUserID(r.Context(), uid), nil
 	}

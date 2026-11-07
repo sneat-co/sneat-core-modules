@@ -7,7 +7,7 @@
 package api4aicloud
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -230,10 +230,25 @@ func (h *Handler) allowedProduct(product string) bool {
 	return product != "" && h.products[product]
 }
 
+var aiErrorMarshaler = json.MarshalFunc(func(e ai.Error) ([]byte, error) {
+	type aiErrorWire struct {
+		Code         string `json:"code"`
+		Message      string `json:"message"`
+		Retryable    bool   `json:"retryable,omitzero"`
+		RetryAfterMs int64  `json:"retryAfterMs,omitzero"`
+	}
+	return json.Marshal(aiErrorWire{
+		Code:         e.Code,
+		Message:      e.Message,
+		Retryable:    e.Retryable,
+		RetryAfterMs: e.RetryAfterMs,
+	})
+})
+
 func writeErrorResponse(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(cloudproto.ErrorResponse{Error: ai.Error{Code: code, Message: message}})
+	_ = json.MarshalWrite(w, cloudproto.ErrorResponse{Error: ai.Error{Code: code, Message: message}}, json.WithMarshalers(aiErrorMarshaler))
 }
 
 func readLimitedBody(r *http.Request, limit int64) ([]byte, error) {

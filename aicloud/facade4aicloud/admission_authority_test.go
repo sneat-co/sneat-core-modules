@@ -3,7 +3,7 @@ package facade4aicloud
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"strings"
 	"testing"
@@ -115,9 +115,10 @@ func TestAuthorizedStoreRetryRereadsAuthorityAndFreshUnroundedTime(t *testing.T)
 	for _, deny := range []string{"expiry", "revocation"} {
 		t.Run(deny, func(t *testing.T) {
 			f := newFixture(t)
-			now := qNow.Add(123456789 * time.Nanosecond)
+			paidUntil := qNow.Add(123456 * time.Microsecond)
+			now := paidUntil.Add(-500 * time.Nanosecond)
 			var seen []aicloud.AdmissionAuthorityInput
-			grant := currentAIGrant{Active: true, PaidUntil: now.Add(time.Nanosecond), UserID: "u1", AccountID: "a1"}
+			grant := currentAIGrant{Active: true, PaidUntil: paidUntil, UserID: "u1", AccountID: "a1"}
 			f.seed(currentGrantKey(), &grant)
 			useAuthorizedStore(t, f, grantAuthority(t, &seen), func() time.Time { return now })
 			retry := errors.New("injected transaction rollback")
@@ -131,7 +132,7 @@ func TestAuthorizedStoreRetryRereadsAuthorityAndFreshUnroundedTime(t *testing.T)
 				if !errors.Is(err, retry) {
 					t.Fatalf("first attempt=%v", err)
 				}
-				now = now.Add(time.Nanosecond)
+				now = paidUntil.Add(500 * time.Nanosecond)
 				if deny == "revocation" {
 					grant.Active = false
 					grant.PaidUntil = now.Add(time.Hour)

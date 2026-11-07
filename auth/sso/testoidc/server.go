@@ -11,7 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"html/template"
@@ -182,7 +182,7 @@ func (s *Server) seed(w http.ResponseWriter, r *http.Request) {
 		Email   string `json:"email"`
 		SpaceID string `json:"spaceID"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err != nil || input.UserID == "" || input.Email == "" || input.SpaceID == "" {
+	if err := json.UnmarshalRead(io.LimitReader(r.Body, 1<<20), &input); err != nil || input.UserID == "" || input.Email == "" || input.SpaceID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid seed"})
 		return
 	}
@@ -314,7 +314,7 @@ func (a emulatorAuthenticator) Authenticate(r *http.Request) (string, error) {
 			LocalID string `json:"localId"`
 		} `json:"users"`
 	}
-	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result) != nil || len(result.Users) != 1 {
+	if response.StatusCode != http.StatusOK || json.UnmarshalRead(io.LimitReader(response.Body, 1<<20), &result) != nil || len(result.Users) != 1 {
 		return "", errors.New("firebase emulator rejected bearer token")
 	}
 	return result.Users[0].LocalID, nil
@@ -343,7 +343,7 @@ func externalIdentityKey(protocol, issuer, subject string) string {
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = json.MarshalWrite(w, value)
 }
 
 func (p *provider) register(mux *http.ServeMux) {

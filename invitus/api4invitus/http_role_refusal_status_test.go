@@ -2,7 +2,7 @@ package api4invitus
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +42,7 @@ func stubInviteFacade(t *testing.T, err error) {
 func postCreateInviteForMember(t *testing.T) *httptest.ResponseRecorder {
 	t.Helper()
 	body := new(bytes.Buffer)
-	require.NoError(t, json.NewEncoder(body).Encode(facade4invitus.InviteContactRequest{
+	require.NoError(t, json.MarshalWrite(body, facade4invitus.InviteContactRequest{
 		ContactRequest: facade4invitus.ContactRequest{
 			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "space1"},
 			ContactID:    "invitee1",

@@ -6,7 +6,8 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -37,7 +38,7 @@ func TestContractFixturesMatchChecksums(t *testing.T) {
 		if hex.EncodeToString(sum[:]) != fields[0] {
 			t.Errorf("fixture %s differs from the adopted contract", fields[1])
 		}
-		if !json.Valid(content) {
+		if !jsontext.Value(content).IsValid() {
 			t.Errorf("fixture %s is not JSON", fields[1])
 		}
 	}
@@ -63,7 +64,7 @@ func TestContractRefusalsCarryMonthlyFigures(t *testing.T) {
 				t.Fatal(err)
 			}
 			var body struct {
-				Limit map[string]json.RawMessage `json:"limit"`
+				Limit map[string]jsontext.Value `json:"limit"`
 			}
 			if err := json.Unmarshal(content, &body); err != nil {
 				t.Fatal(err)

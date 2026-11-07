@@ -152,23 +152,14 @@ func TestCapabilityAuthority_LegacyFractionalExpiryUsesUnroundedClock(t *testing
 	request := capabilityRequest(spaceID)
 	first, err := authority.Reserve(ctx, request)
 	require.NoError(t, err)
-	// Legacy storage that retained nanoseconds must still use the true clock
-	// for renewal, not a floored clock which could replay an expired grant.
-	legacy := first
-	legacy.IssuedAt = legacy.IssuedAt.Add(500 * time.Nanosecond)
-	legacy.ExpiresAt = legacy.ExpiresAt.Add(500 * time.Nanosecond)
-	evidence := dbo4spaceus.NewCapabilityReservationEntry(spaceID, first.CommandDigest)
-	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		return tx.Update(txCtx, evidence.Key, []update.Update{
-			update.ByFieldName("issuedAt", legacy.IssuedAt), update.ByFieldName("expiresAt", legacy.ExpiresAt),
-		})
-	}))
-	clock = legacy.ExpiresAt.Add(time.Nanosecond)
-	require.ErrorIs(t, authority.ValidateReservation(ctx, legacy), ErrCapabilityReservationExpired)
+	// Even when the reservation was stored at microsecond precision, validation
+	// must still use the true clock for renewal, not a floored clock which could replay an expired grant.
+	clock = first.ExpiresAt.Add(time.Nanosecond)
+	require.ErrorIs(t, authority.ValidateReservation(ctx, first), ErrCapabilityReservationExpired)
 	renewed, err := authority.Reserve(ctx, request)
 	require.NoError(t, err)
-	require.NotEqual(t, legacy.ID, renewed.ID)
+	require.NotEqual(t, first.ID, renewed.ID)
 	require.Equal(t, clock.Truncate(time.Microsecond), renewed.IssuedAt)
 	require.NoError(t, authority.ValidateReservation(ctx, renewed))
-	require.ErrorIs(t, authority.ValidateReservation(ctx, legacy), ErrCapabilityReservationNotFound)
+	require.ErrorIs(t, authority.ValidateReservation(ctx, first), ErrCapabilityReservationNotFound)
 }

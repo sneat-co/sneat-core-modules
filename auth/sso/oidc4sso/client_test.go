@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"encoding/json"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -193,7 +193,7 @@ func TestTrustedGenericPolicyAndEntraIssuerParsing(t *testing.T) {
 
 func writeTestJSON(response http.ResponseWriter, value any) {
 	response.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(response).Encode(value)
+	_ = json.MarshalWrite(response, value)
 }
 
 func testConfig(issuer string) dbo4sso.Config {

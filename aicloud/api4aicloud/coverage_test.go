@@ -14,7 +14,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"iter"
 	"net/http"
@@ -367,7 +368,7 @@ func TestEstimatedInputChars_context_toolCalls_toolResults(t *testing.T) {
 	req := ai.ChatRequest{
 		Context: []ai.ContextBlock{{Text: "background info"}},
 		Messages: []ai.Message{
-			{Role: ai.RoleAssistant, ToolCalls: []ai.ToolCall{{ID: "1", Name: "search", Arguments: json.RawMessage(`{"q":"x"}`)}}},
+			{Role: ai.RoleAssistant, ToolCalls: []ai.ToolCall{{ID: "1", Name: "search", Arguments: jsonv1.RawMessage(`{"q":"x"}`)}}},
 			{Role: ai.RoleTool, ToolResults: []ai.ToolResult{{CallID: "1", Content: "result text"}}},
 		},
 	}

@@ -6,7 +6,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -124,8 +125,8 @@ func simpleLLM(text, model string) *fakeLLM {
 // exercised that path end to end before this).
 func TestChat_toolCallRoundTrip(t *testing.T) {
 	withAuth(t, "u1")
-	toolCall := &ai.ToolCall{ID: "call_1", Name: "search", Arguments: json.RawMessage(`{"q":"weather"}`)}
-	providerState := json.RawMessage(`{"thinking":"redacted","signature":"sig"}`)
+	toolCall := &ai.ToolCall{ID: "call_1", Name: "search", Arguments: jsonv1.RawMessage(`{"q":"weather"}`)}
+	providerState := jsonv1.RawMessage(`{"thinking":"redacted","signature":"sig"}`)
 	llm := &fakeLLM{events: []ai.Event{
 		{Type: ai.EventStarted, Provider: "fake", Model: "m1"},
 		{Type: ai.EventToolCall, ToolCall: toolCall},
@@ -136,7 +137,7 @@ func TestChat_toolCallRoundTrip(t *testing.T) {
 
 	body, _ := json.Marshal(ai.ChatRequest{
 		Product: "sneat",
-		Tools:   []ai.Tool{{Name: "search", Description: "web search", Schema: json.RawMessage(`{"type":"object"}`)}},
+		Tools:   []ai.Tool{{Name: "search", Description: "web search", Schema: jsonv1.RawMessage(`{"type":"object"}`)}},
 		Messages: []ai.Message{
 			{Role: ai.RoleUser, Text: "what's the weather"},
 		},

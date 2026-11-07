@@ -3,7 +3,7 @@
 package telemetry
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"testing"
 
 	"github.com/strongo/aichat/ai/cloudproto"

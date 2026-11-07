@@ -4,7 +4,8 @@ package api4aicloud
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -36,7 +37,7 @@ func TestMeter_aQuestionWhoseOnlyCallFailsBeforeOutputIsGivenBack(t *testing.T) 
 	down := errors.New("upstream down")
 	started := ai.Event{Type: ai.EventStarted, Provider: "fake", Model: "m-fast"}
 	delta := ai.Event{Type: ai.EventTextDelta, Text: "partial"}
-	structured := ai.Event{Type: ai.EventStructured, Structured: json.RawMessage(`{"answer":1}`)}
+	structured := ai.Event{Type: ai.EventStructured, Structured: jsonv1.RawMessage(`{"answer":1}`)}
 	toolCall := ai.Event{Type: ai.EventToolCall, ToolCall: &ai.ToolCall{ID: "c1", Name: "run_query"}}
 	for name, tc := range map[string]struct {
 		llm      *fakeLLM
@@ -82,7 +83,7 @@ func TestDeliversOutput(t *testing.T) {
 		"an empty delta":   {ai.Event{Type: ai.EventTextDelta}, false},
 		"a tool call":      {ai.Event{Type: ai.EventToolCall, ToolCall: &ai.ToolCall{Name: "f"}}, true},
 		"no tool call":     {ai.Event{Type: ai.EventToolCall}, false},
-		"a structured one": {ai.Event{Type: ai.EventStructured, Structured: json.RawMessage(`{}`)}, true},
+		"a structured one": {ai.Event{Type: ai.EventStructured, Structured: jsonv1.RawMessage(`{}`)}, true},
 		"an empty one":     {ai.Event{Type: ai.EventStructured}, false},
 		"the start":        {ai.Event{Type: ai.EventStarted, Provider: "fake"}, false},
 		"the end":          {ai.Event{Type: ai.EventCompleted}, false},

@@ -2,7 +2,7 @@ package facade4spaceus
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"testing"
@@ -170,7 +170,7 @@ func TestCapabilityAuthority_FailsClosedForCorruptEvidence(t *testing.T) {
 			return update.ByFieldName("ttlNanoseconds", int64(0))
 		}},
 		{name: "expiry", update: func(reservation contract4spaceus.Reservation) update.Update {
-			return update.ByFieldName("expiresAt", reservation.ExpiresAt.Add(time.Nanosecond))
+			return update.ByFieldName("expiresAt", reservation.ExpiresAt.Add(time.Microsecond))
 		}},
 	}
 	for _, tt := range tests {

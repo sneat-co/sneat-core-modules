@@ -7,7 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"iter"
@@ -436,14 +436,14 @@ func (r *meterRig) everythingStored(accounts ...string) string {
 			r.t.Fatalf("read %s: %v", collection, err)
 		}
 		for _, rec := range records {
-			raw, _ := json.Marshal(rec.Data())
+			raw, _ := json.Marshal(rec.Data(), json.Deterministic(true))
 			parts = append(parts, fmt.Sprintf("%v=%s", rec.Key().ID, raw))
 		}
 	}
 	for _, account := range accounts {
 		for _, period := range []string{"2026-10", "2026-11"} {
 			if d, ok := r.readCount(account, period); ok {
-				raw, _ := json.Marshal(d)
+				raw, _ := json.Marshal(d, json.Deterministic(true))
 				parts = append(parts, string(raw))
 			}
 		}

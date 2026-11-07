@@ -2,7 +2,7 @@ package facade4windowus
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
@@ -168,7 +168,7 @@ func snapshotHostSpace(t *testing.T, db dal.DB, hostSpaceID coretypes.SpaceID) s
 		}
 		rows := make([]string, 0, len(records))
 		for _, rec := range records {
-			encoded, marshalErr := json.Marshal(rec.Data())
+			encoded, marshalErr := json.Marshal(rec.Data(), json.Deterministic(true))
 			if marshalErr != nil {
 				t.Fatalf("marshal %v: %v", rec.Key(), marshalErr)
 			}
@@ -186,7 +186,7 @@ func snapshotHostSpace(t *testing.T, db dal.DB, hostSpaceID coretypes.SpaceID) s
 	case err != nil:
 		t.Fatalf("snapshot module doc: %v", err)
 	default:
-		encoded, _ := json.Marshal(moduleDoc.Data())
+		encoded, _ := json.Marshal(moduleDoc.Data(), json.Deterministic(true))
 		parts = append(parts, "module="+string(encoded))
 	}
 
@@ -200,7 +200,7 @@ func snapshotHostSpace(t *testing.T, db dal.DB, hostSpaceID coretypes.SpaceID) s
 	case err != nil:
 		t.Fatalf("snapshot linkage doc: %v", err)
 	default:
-		encoded, _ := json.Marshal(linkageDoc.Data())
+		encoded, _ := json.Marshal(linkageDoc.Data(), json.Deterministic(true))
 		parts = append(parts, "linkage="+string(encoded))
 	}
 

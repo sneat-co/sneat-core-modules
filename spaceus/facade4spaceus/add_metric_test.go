@@ -1,15 +1,14 @@
 package facade4spaceus
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"strings"
 	"testing"
 )
 
 func TestAddSpaceMetricRequest_Decoding(t *testing.T) {
-	decoder := json.NewDecoder(strings.NewReader(`{"metric":{"title": "Test metric"}}`))
 	var request AddSpaceMetricRequest
-	if err := decoder.Decode(&request); err != nil {
+	if err := json.UnmarshalRead(strings.NewReader(`{"metric":{"title": "Test metric"}}`), &request); err != nil {
 		t.Fatal(err)
 	}
 	if request.Metric.Title != "Test metric" {

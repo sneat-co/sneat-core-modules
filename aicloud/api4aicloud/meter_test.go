@@ -4,7 +4,8 @@ package api4aicloud
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -757,9 +758,9 @@ func TestMeter_aCappedAccountIsRefusedWhateverIsLeft(t *testing.T) {
 		t.Error("a capped account reaches no model")
 	}
 	// A reader of the usage endpoint sees nothing left.
-	var resp struct{ Allowance ai.Allowance }
+	var resp cloudproto.UsageResponse
 	_ = json.Unmarshal(r.usage(call{}).Body.Bytes(), &resp)
-	if resp.Allowance.Used != 7 || resp.Allowance.Limit != 7 || resp.Allowance.Unit != "questions" {
+	if resp.Allowance == nil || resp.Allowance.Used != 7 || resp.Allowance.Limit != 7 || resp.Allowance.Unit != "questions" {
 		t.Errorf("usage allowance = %+v", resp.Allowance)
 	}
 }
@@ -1058,7 +1059,7 @@ func TestMeter_aHintThatIsNotAnIdentifierIsIgnored(t *testing.T) {
 func TestRequestChars(t *testing.T) {
 	type inner struct {
 		S string
-		B json.RawMessage
+		B jsonv1.RawMessage
 	}
 	type sample struct {
 		Str    string
@@ -1076,8 +1077,8 @@ func TestRequestChars(t *testing.T) {
 	}
 	v := sample{
 		Str: "abc", Bytes: []byte("de"), Arr: [2]byte{1, 2}, Strs: []string{"f", "gh"},
-		Map: map[string]string{"ij": "klm"}, Ptr: &inner{S: "n", B: json.RawMessage("op")}, Any: "qrs",
-		Num: 99999, Flag: true, Nested: []inner{{S: "t"}, {B: json.RawMessage("uv")}},
+		Map: map[string]string{"ij": "klm"}, Ptr: &inner{S: "n", B: jsonv1.RawMessage("op")}, Any: "qrs",
+		Num: 99999, Flag: true, Nested: []inner{{S: "t"}, {B: jsonv1.RawMessage("uv")}},
 	}
 	// 3 + 2 + 2 + 3 + 5 + 3 + 3 + 3: strings, bytes, array bytes, slices, a map's keys and
 	// values, a pointer, an interface and a slice of structs; numbers and flags carry nothing.
@@ -1090,7 +1091,7 @@ func TestRequestChars(t *testing.T) {
 }
 
 func TestMeterInputTokens(t *testing.T) {
-	req := ai.ChatRequest{Product: "p", System: strings.Repeat("s", 40), Messages: []ai.Message{{Role: ai.RoleUser, Text: strings.Repeat("m", 35)}}, ResponseSchema: json.RawMessage(strings.Repeat("x", 100))}
+	req := ai.ChatRequest{Product: "p", System: strings.Repeat("s", 40), Messages: []ai.Message{{Role: ai.RoleUser, Text: strings.Repeat("m", 35)}}, ResponseSchema: jsonv1.RawMessage(strings.Repeat("x", 100))}
 	// 1 + 40 + 4 + 35 + 100 = 180 characters, 4 to a token.
 	if got := meterInputTokens(req); got != 45 {
 		t.Errorf("meterInputTokens = %d, want 45", got)
@@ -1320,7 +1321,7 @@ func TestMeter_theInputCeilingCountsEveryFieldTheModelIsSent(t *testing.T) {
 	big := strings.Repeat("x", 2600) // about 650 estimated tokens against a ceiling of 600
 	short := ai.Message{Role: ai.RoleUser, Text: "short"}
 	for name, edit := range map[string]func(*ai.ChatRequest){
-		"a response schema":      func(req *ai.ChatRequest) { req.ResponseSchema = json.RawMessage(`"` + big + `"`) },
+		"a response schema":      func(req *ai.ChatRequest) { req.ResponseSchema = jsonv1.RawMessage(`"` + big + `"`) },
 		"the name of a context":  func(req *ai.ChatRequest) { req.Context = []ai.ContextBlock{{Name: big}} },
 		"the scope of a context": func(req *ai.ChatRequest) { req.Context = []ai.ContextBlock{{Scope: big}} },
 		"the id of a tool call": func(req *ai.ChatRequest) {

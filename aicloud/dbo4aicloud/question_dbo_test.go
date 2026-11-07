@@ -3,7 +3,7 @@
 package dbo4aicloud
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"strings"
 	"testing"
 	"time"
@@ -229,7 +229,7 @@ func TestQuestionCountDbo_wireNames(t *testing.T) {
 	v.Capped = true
 	v.ResetsAt = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	v.UpdatedAt = time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
-	raw, err := json.Marshal(v)
+	raw, err := json.Marshal(v, json.Deterministic(true))
 	if err != nil {
 		t.Fatal(err)
 	}

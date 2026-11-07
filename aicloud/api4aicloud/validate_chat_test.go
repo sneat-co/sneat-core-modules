@@ -4,7 +4,8 @@ package api4aicloud
 
 import (
 	"bytes"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,7 +25,7 @@ func TestValidateChatFields_tooManyTools(t *testing.T) {
 	h := NewHandler(Config{})
 	req := baseChatRequest()
 	for i := 0; i < maxTools+1; i++ {
-		req.Tools = append(req.Tools, ai.Tool{Name: "t", Schema: json.RawMessage(`{}`)})
+		req.Tools = append(req.Tools, ai.Tool{Name: "t", Schema: jsonv1.RawMessage(`{}`)})
 	}
 	if _, ok := h.validateChatFields(req, "sneat"); ok {
 		t.Fatal("expected rejection for too many tools")
@@ -35,7 +36,7 @@ func TestValidateChatFields_toolSchemaTooLarge(t *testing.T) {
 	h := NewHandler(Config{})
 	req := baseChatRequest()
 	big := `{"x":"` + strings.Repeat("a", maxToolSchemaBytes) + `"}`
-	req.Tools = []ai.Tool{{Name: "big", Schema: json.RawMessage(big)}}
+	req.Tools = []ai.Tool{{Name: "big", Schema: jsonv1.RawMessage(big)}}
 	if _, ok := h.validateChatFields(req, "sneat"); ok {
 		t.Fatal("expected rejection for an oversized tool schema")
 	}
@@ -43,7 +44,7 @@ func TestValidateChatFields_toolSchemaTooLarge(t *testing.T) {
 
 func TestValidateChatFields_toolChoice(t *testing.T) {
 	h := NewHandler(Config{})
-	tools := []ai.Tool{{Name: "search", Schema: json.RawMessage(`{}`)}}
+	tools := []ai.Tool{{Name: "search", Schema: jsonv1.RawMessage(`{}`)}}
 
 	tests := []struct {
 		name       string
@@ -115,7 +116,7 @@ func TestValidateChatFields_providerState(t *testing.T) {
 
 	t.Run("assistant message allowed", func(t *testing.T) {
 		req := baseChatRequest()
-		req.Messages = append(req.Messages, ai.Message{Role: ai.RoleAssistant, Text: "ok", ProviderState: json.RawMessage(`{"k":"v"}`)})
+		req.Messages = append(req.Messages, ai.Message{Role: ai.RoleAssistant, Text: "ok", ProviderState: jsonv1.RawMessage(`{"k":"v"}`)})
 		if _, ok := h.validateChatFields(req, "sneat"); !ok {
 			t.Error("expected acceptance for providerState on an assistant message")
 		}
@@ -123,7 +124,7 @@ func TestValidateChatFields_providerState(t *testing.T) {
 
 	t.Run("user message rejected", func(t *testing.T) {
 		req := baseChatRequest()
-		req.Messages = append(req.Messages, ai.Message{Role: ai.RoleUser, Text: "ok", ProviderState: json.RawMessage(`{"k":"v"}`)})
+		req.Messages = append(req.Messages, ai.Message{Role: ai.RoleUser, Text: "ok", ProviderState: jsonv1.RawMessage(`{"k":"v"}`)})
 		if _, ok := h.validateChatFields(req, "sneat"); ok {
 			t.Error("expected rejection for providerState on a non-assistant message")
 		}
@@ -131,7 +132,7 @@ func TestValidateChatFields_providerState(t *testing.T) {
 
 	t.Run("tool message rejected", func(t *testing.T) {
 		req := baseChatRequest()
-		req.Messages = append(req.Messages, ai.Message{Role: ai.RoleTool, Text: "ok", ProviderState: json.RawMessage(`{"k":"v"}`)})
+		req.Messages = append(req.Messages, ai.Message{Role: ai.RoleTool, Text: "ok", ProviderState: jsonv1.RawMessage(`{"k":"v"}`)})
 		if _, ok := h.validateChatFields(req, "sneat"); ok {
 			t.Error("expected rejection for providerState on a tool message")
 		}
@@ -139,7 +140,7 @@ func TestValidateChatFields_providerState(t *testing.T) {
 
 	t.Run("total too large", func(t *testing.T) {
 		req := baseChatRequest()
-		big := json.RawMessage(`"` + strings.Repeat("a", maxProviderStateBytesTotal+1) + `"`)
+		big := jsonv1.RawMessage(`"` + strings.Repeat("a", maxProviderStateBytesTotal+1) + `"`)
 		req.Messages = append(req.Messages, ai.Message{Role: ai.RoleAssistant, Text: "ok", ProviderState: big})
 		if _, ok := h.validateChatFields(req, "sneat"); ok {
 			t.Error("expected rejection once total providerState exceeds the cap")

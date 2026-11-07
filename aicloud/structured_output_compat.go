@@ -4,7 +4,6 @@ package aicloud
 
 import (
 	"context"
-	"encoding/json"
 	"iter"
 	"strings"
 
@@ -54,7 +53,7 @@ func (p *StructuredOutputCompatProvider) Stream(ctx context.Context, req ai.Chat
 
 // appendSchemaInstruction renders schema as a plain-text instruction appended
 // to system (blank-line separated when system is non-empty).
-func appendSchemaInstruction(system string, schema json.RawMessage) string {
+func appendSchemaInstruction(system string, schema []byte) string {
 	var b strings.Builder
 	b.WriteString(system)
 	if b.Len() > 0 {

@@ -4,7 +4,7 @@ package guestverification
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"reflect"
 	"time"
 

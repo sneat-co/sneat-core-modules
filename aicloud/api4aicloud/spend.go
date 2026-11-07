@@ -7,7 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"sync"
@@ -324,7 +324,7 @@ func freeProviders(c decision.Chain) func(string) bool {
 // product, the normalised text and the taxonomy. The same question gives the same
 // digest for every caller and every interaction ID.
 func questionDigest(req decision.Request) string {
-	taxonomy, _ := json.Marshal(req.Taxonomy)
+	taxonomy, _ := json.Marshal(req.Taxonomy, json.Deterministic(true))
 	h := sha256.New()
 	for _, part := range []string{req.Product, rules.Normalize(req.Text), string(taxonomy)} {
 		var n [8]byte

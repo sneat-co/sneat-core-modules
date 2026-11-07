@@ -2,7 +2,7 @@ package api4invitus
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -55,8 +55,7 @@ func TestCreateMassInvite(t *testing.T) {
 	invite.Pin = "123456"
 
 	buffer := new(bytes.Buffer)
-	encoder := json.NewEncoder(buffer)
-	if err := encoder.Encode(facade4invitus.CreateMassInviteRequest{Invite: invite}); err != nil {
+	if err := json.MarshalWrite(buffer, facade4invitus.CreateMassInviteRequest{Invite: invite}); err != nil {
 		t.Fatal(err)
 	}
 	//t.Log(buffer.String())
@@ -95,7 +94,7 @@ func TestCreateMassInvite(t *testing.T) {
 	}
 
 	var response facade4invitus.CreateInviteResponse
-	if err = json.NewDecoder(rr.Body).Decode(&response); err != nil {
+	if err = json.UnmarshalRead(rr.Body, &response); err != nil {
 		t.Fatal(err, responseBody)
 	}
 	if response.Invite.ID == "" {

@@ -4,7 +4,6 @@ package aicloud
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 
 	"github.com/strongo/aichat/ai"
@@ -20,7 +19,7 @@ func TestStructuredOutputCompatProvider_Name(t *testing.T) {
 func TestStructuredOutputCompatProvider_Stream_movesSchemaIntoSystem(t *testing.T) {
 	upstream := &stubUpstream{events: []ai.Event{{Type: ai.EventCompleted}}}
 	p := &StructuredOutputCompatProvider{Upstream: upstream}
-	schema := json.RawMessage(`{"type":"object"}`)
+	schema := []byte(`{"type":"object"}`)
 	req := ai.ChatRequest{
 		System:         "You are a router.",
 		ResponseSchema: schema,
@@ -61,7 +60,7 @@ func TestStructuredOutputCompatProvider_Stream_noSchemaLeavesRequestUnchanged(t 
 func TestStructuredOutputCompatProvider_Stream_emptySystemNoLeadingBlankLine(t *testing.T) {
 	upstream := &stubUpstream{events: []ai.Event{{Type: ai.EventCompleted}}}
 	p := &StructuredOutputCompatProvider{Upstream: upstream}
-	schema := json.RawMessage(`{"type":"object"}`)
+	schema := []byte(`{"type":"object"}`)
 	req := ai.ChatRequest{ResponseSchema: schema}
 
 	drain2(p.Stream(context.Background(), req))

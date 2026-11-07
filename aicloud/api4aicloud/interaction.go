@@ -4,7 +4,7 @@ package api4aicloud
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -160,9 +160,7 @@ func (h *Handler) Interaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var report InteractionReport
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&report); err != nil || !validReport(report) {
+	if err := json.Unmarshal(body, &report, json.RejectUnknownMembers(true)); err != nil || !validReport(report) {
 		writeErrorResponse(w, http.StatusBadRequest, ai.ErrCodeInvalid, "the request is invalid")
 		return
 	}

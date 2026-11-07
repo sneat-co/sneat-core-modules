@@ -6,7 +6,7 @@ package api4oauth
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"mime"
@@ -524,14 +524,8 @@ func readJSON(w http.ResponseWriter, r *http.Request, value any) bool {
 		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(value); err != nil {
+	if err := json.UnmarshalRead(r.Body, value, json.RejectUnknownMembers(true)); err != nil {
 		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
-		return false
-	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) {
-		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "JSON body must contain one value")
 		return false
 	}
 	return true
@@ -581,5 +575,5 @@ func writeOAuthError(w http.ResponseWriter, status int, code, description string
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = json.MarshalWrite(w, value)
 }

@@ -4,7 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"math/big"
 )
@@ -156,7 +156,7 @@ func buildRequestCeiling(archive []tariffRecord, req Request, s TariffSnapshot) 
 		Version int
 		Request Request
 		Tariff  TariffSnapshot
-	}{1, req, s})
+	}{1, req, s}, json.Deterministic(true))
 	digest := sha256.Sum256(raw)
 	rate := max(s.InputMicroUSDPerMTok, s.CacheReadMicroUSDPerMTok, s.CacheWrite5mMicroUSDPerMTok, s.CacheWrite1hMicroUSDPerMTok)
 	peak, e := priceParts(tokenRate{s.ContextInputUpperTokens, rate}, tokenRate{int64(req.MaxTokens), s.OutputMicroUSDPerMTok})

@@ -6,7 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"math"
 	"regexp"
@@ -204,7 +204,7 @@ func auditID(operationID string) string {
 
 func settingsDigest(input freeSettingsDigestInput) string {
 	// Fixed primitive fields are always JSON-marshalable, with stable struct order.
-	encoded, _ := json.Marshal(input)
+	encoded, _ := json.Marshal(input, json.Deterministic(true))
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
 }

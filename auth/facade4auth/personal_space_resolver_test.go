@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -491,7 +491,7 @@ func TestResolvePersonalSpaceConcurrentSignupWinner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			beforeJSON, err := json.Marshal(before.Data)
+			beforeJSON, err := json.Marshal(before.Data, json.Deterministic(true))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -508,7 +508,7 @@ func TestResolvePersonalSpaceConcurrentSignupWinner(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			afterJSON, err := json.Marshal(after.Data)
+			afterJSON, err := json.Marshal(after.Data, json.Deterministic(true))
 			if err != nil {
 				t.Fatal(err)
 			}

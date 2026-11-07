@@ -1,7 +1,7 @@
 package api4invitus
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -63,7 +63,7 @@ func TestGetOrCreateInviteLink(t *testing.T) {
 			Pin string `json:"pin"`
 		} `json:"invite"`
 	}
-	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+	if err := json.UnmarshalRead(rr.Body, &body); err != nil {
 		t.Fatal(err)
 	}
 	if body.Invite.ID != "inv1" || body.Invite.Pin != "246810" {

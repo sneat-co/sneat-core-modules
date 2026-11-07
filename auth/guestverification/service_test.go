@@ -6,7 +6,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -263,11 +264,11 @@ func TestOwningEmailPhoneIdentityRecoveryAndCrossChannel(t *testing.T) {
 	}
 	// These are emitted from executed production methods, never manufactured DTOs.
 	if path := os.Getenv("GUEST_VERIFICATION_FIXTURES_PATH"); path != "" {
-		raw, _ := json.MarshalIndent(struct {
+		raw, _ := json.Marshal(struct {
 			PhoneProof    c.Proof
 			EmailRecovery c.Proof
 			Confirmation  c.Confirmation
-		}{p, email, confirmation}, "", "  ")
+		}{p, email, confirmation}, jsontext.WithIndent("  "))
 		if err = os.WriteFile(path, raw, 0600); err != nil {
 			t.Fatal(err)
 		}

@@ -32,7 +32,7 @@ type CapabilityReservationDbo struct {
 	// RequiresExistingCapability distinguishes reservations which must never
 	// enable a missing Space module. It is omitted for legacy evidence, whose
 	// original enable-on-reserve behavior and binding digest remain unchanged.
-	RequiresExistingCapability bool      `json:"requiresExistingCapability,omitempty" firestore:"requiresExistingCapability,omitempty"`
+	RequiresExistingCapability bool      `json:"requiresExistingCapability,omitzero,omitempty" firestore:"requiresExistingCapability,omitempty"`
 	IssuedAt                   time.Time `json:"issuedAt" firestore:"issuedAt"`
 	ExpiresAt                  time.Time `json:"expiresAt" firestore:"expiresAt"`
 	TTLNanoseconds             int64     `json:"ttlNanoseconds" firestore:"ttlNanoseconds"`

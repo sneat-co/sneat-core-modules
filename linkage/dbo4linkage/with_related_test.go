@@ -1,7 +1,7 @@
 package dbo4linkage
 
 import (
-	"encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"reflect"
 	"slices"
