@@ -102,6 +102,10 @@ func (s *Service) createMassInvite(
 	if err = request.Validate(); err != nil {
 		return response, fmt.Errorf("invalid request: %w", err)
 	}
+	if reservedID == "" && dbo4invitus.IsProductOwnedTargetType(request.Invite.TargetType) {
+		return response, fmt.Errorf("invalid request: %w", validation.NewErrBadRequestFieldValue("invite.targetType",
+			"is owned by its product and can not be created through this endpoint"))
+	}
 
 	if request.Invite.SpaceID == "" {
 		// Spaceless mass invite: Validate() above already refused this unless

@@ -3,8 +3,8 @@ package facade4invitus
 import (
 	"context"
 	"errors"
-	"fmt"
-	"mime"
+	"net/mail"
+	"strings"
 
 	"github.com/sneat-co/sneat-go-core/capturer"
 	"github.com/sneat-co/sneat-go-core/emails"
@@ -31,14 +31,30 @@ func sendInviteEmail(ctx context.Context, invite InviteEntry) (messageID string,
 // — production (sneat-go) overrides SendInviteEmail to queue via the converged
 // notificator EmailSender (queue + retry). Kept, not deleted, per the never-lose-
 // functionality rule.
+// InviteEmailFrom is the envelope From of an invite email: the inviter's
+// display name on the inviter@sneat.app address. net/mail quotes and escapes
+// the name (an ASCII `"` or a CR/LF in it can not add a second address or a
+// header) and RFC 2047-encodes non-ASCII names.
+func InviteEmailFrom(fromTitle string) string {
+	return (&mail.Address{Name: headerSafe(fromTitle), Address: "inviter@sneat.app"}).String()
+}
+
+// headerSafe replaces CR and LF (header injection) with spaces.
+func headerSafe(s string) string {
+	return strings.NewReplacer("\r", " ", "\n", " ").Replace(s)
+}
+
 func defaultSendInviteEmail(ctx context.Context, invite InviteToSend) (messageID string, err error) {
 	if invite.ToAddress == "" {
 		return "", errors.New("missing required field: invite.To.Address")
 	}
-	htmlBody, _ := RenderInviteEmail(ctx, invite)
+	htmlBody, err := RenderInviteEmail(ctx, invite)
+	if err != nil {
+		return "", err
+	}
 
 	msg := emails.Email{
-		From:    fmt.Sprintf(`"%s" <inviter@sneat.app>`, mime.QEncoding.Encode("utf-8", invite.FromTitle)),
+		From:    InviteEmailFrom(invite.FromTitle),
 		To:      []string{invite.ToAddress},
 		Subject: InviteEmailSubject(ctx, invite),
 		HTML:    htmlBody,

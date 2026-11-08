@@ -2,6 +2,7 @@ package facade4invitus
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -66,6 +67,9 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 	if err = validateInviteGate(invite.Data.Gate, claimOptions{}); err != nil {
 		return err
 	}
+	if err = validateClaimable(*invite.Data, userID, now, r.Operation); err != nil {
+		return err
+	}
 	if invite.Data.Type == dbo4invitus.InviteTypeMass {
 		if invite.Data.Status == dbo4invitus.InviteStatusSending {
 			invite.Data.Status = dbo4invitus.InviteStatusSent
@@ -90,8 +94,13 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 				invite.Record.MarkAsChanged()
 			}
 			if slices.Contains(invite.Data.AcceptedByUserIDs, userID) {
+				// A limited (e.g. single-use) invite keeps its claimant: freeing
+				// the slot would let a second user claim what the first holds.
+				if invite.Data.Limit > 0 {
+					return ErrInviteAlreadyAccepted
+				}
 				invite.Data.AcceptedByUserIDs = slice.RemoveInPlaceByValue(invite.Data.AcceptedByUserIDs, userID)
-				invite.Data.DeclinedCount -= 1
+				invite.Data.AcceptedCount -= 1
 				invite.Record.MarkAsChanged()
 			}
 		default:
@@ -109,6 +118,7 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 			err = validation.NewErrBadRequestFieldValue("operation", "invalid value: "+string(r.Operation))
 		}
 		invite.Data.Claimed = now
+		invite.Data.ToUserID = userID
 	}
 	if err != nil {
 		return err
@@ -119,6 +129,37 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 		}
 	}
 	return
+}
+
+// ErrInviteLimitReached is returned when a mass invite with a Limit has been
+// accepted by Limit other users already (e.g. a single-use Limit=1 invite).
+var ErrInviteLimitReached = fmt.Errorf("%w: invite has reached its claim limit", facade.ErrForbidden)
+
+// validateClaimable refuses a claim of a revoked or expired invite and makes
+// single use explicit: a personal/private invite is claimed by one user only
+// (recorded in ToUserID; a repeat by that user is allowed), and a mass invite
+// with Limit > 0 accepts at most Limit users.
+func validateClaimable(invite dbo4invitus.InviteDbo, userID string, now time.Time, op InviteClaimOperation) error {
+	switch invite.Status {
+	case dbo4invitus.InviteStatusRevoked:
+		return ErrInviteIsRevoked
+	case dbo4invitus.InviteStatusExpired:
+		return ErrInviteExpired
+	}
+	if !invite.Expires.IsZero() && !now.Before(invite.Expires) {
+		return fmt.Errorf("%w: expired at: %s", ErrInviteExpired, invite.Expires)
+	}
+	if invite.Type == dbo4invitus.InviteTypeMass {
+		if op == InviteClaimOperationAccept && invite.Limit > 0 && invite.AcceptedCount >= invite.Limit &&
+			!slices.Contains(invite.AcceptedByUserIDs, userID) {
+			return ErrInviteLimitReached
+		}
+		return nil
+	}
+	if invite.IsClaimed() && invite.ToUserID != userID {
+		return ErrInviteClaimedByAnother
+	}
+	return nil
 }
 
 func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite InviteEntry, err error) {

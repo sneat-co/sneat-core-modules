@@ -54,6 +54,15 @@ type InviteToSend struct {
 	// email address (often not yet a platform user), so a stored recipient locale
 	// is frequently unavailable — the host sets this when it can resolve one.
 	Locale string
+	// Template selects the email copy: InviteEmailTemplateSpaceJoin (empty, the
+	// default space-join invite) or a product variant such as
+	// InviteEmailTemplateCMVoucher / InviteEmailTemplateCMReferral.
+	Template string
+	// ClaimURL is the product link the recipient follows (required by product
+	// templates; the space-join template builds its own /join link). CommittedMe
+	// uses {appOrigin}/committedme/vouchers/claim?invite={id}&pin={pin} and
+	// {appOrigin}/committedme/join?invite={id}&pin={pin}.
+	ClaimURL string
 }
 
 // SendInviteEmailFunc delivers a rendered invite email to InviteToSend.ToAddress
@@ -118,9 +127,12 @@ func inviteTranslator(ctx context.Context, localeCode string) i18n.SingleLocaleT
 // It is the single source of the invite subject copy, shared by the legacy default
 // sender and the converged sneat-go adopter so content never diverges between them.
 func InviteEmailSubject(ctx context.Context, invite InviteToSend) string {
+	if c, ok := productInviteCopyFor(invite.Template, invite.Locale); ok {
+		return headerSafe(fmt.Sprintf(c.subject, invite.FromTitle))
+	}
 	// Fable refactoring: was `fmt.Sprintf("You are invited by %s to join %s", invite.FromTitle, invite.SpaceTitle)`.
 	translator := inviteTranslator(ctx, invite.Locale)
-	return translator.Translate(trans.InvitusSpaceInviteEmailSubject, invite.FromTitle, invite.SpaceTitle)
+	return headerSafe(translator.Translate(trans.InvitusSpaceInviteEmailSubject, invite.FromTitle, invite.SpaceTitle))
 }
 
 // RenderInviteEmail renders the invite email HTML body in the recipient's locale.
@@ -129,6 +141,9 @@ func InviteEmailSubject(ctx context.Context, invite InviteToSend) string {
 // {{.Field}} template via html/template when given a single map arg, so interpolated
 // values are HTML-escaped exactly as the legacy inline template did.
 func RenderInviteEmail(ctx context.Context, invite InviteToSend) (htmlBody string, err error) {
+	if invite.Template != InviteEmailTemplateSpaceJoin {
+		return renderProductInviteEmail(invite)
+	}
 	fromHTML := invite.FromTitle
 	if invite.FromAddress != "" {
 		fromHTML = fmt.Sprintf(`<a href="mailto:%s">%s</a>`, invite.FromAddress, invite.FromTitle)
