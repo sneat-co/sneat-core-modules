@@ -128,11 +128,11 @@ func inviteTranslator(ctx context.Context, localeCode string) i18n.SingleLocaleT
 // sender and the converged sneat-go adopter so content never diverges between them.
 func InviteEmailSubject(ctx context.Context, invite InviteToSend) string {
 	if c, ok := productInviteCopyFor(invite.Template, invite.Locale); ok {
-		return fmt.Sprintf(c.subject, invite.FromTitle)
+		return headerSafe(fmt.Sprintf(c.subject, invite.FromTitle))
 	}
 	// Fable refactoring: was `fmt.Sprintf("You are invited by %s to join %s", invite.FromTitle, invite.SpaceTitle)`.
 	translator := inviteTranslator(ctx, invite.Locale)
-	return translator.Translate(trans.InvitusSpaceInviteEmailSubject, invite.FromTitle, invite.SpaceTitle)
+	return headerSafe(translator.Translate(trans.InvitusSpaceInviteEmailSubject, invite.FromTitle, invite.SpaceTitle))
 }
 
 // RenderInviteEmail renders the invite email HTML body in the recipient's locale.

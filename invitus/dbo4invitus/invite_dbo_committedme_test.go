@@ -40,3 +40,16 @@ func TestInviteDbo_Validate_CommittedMeTargetTypes(t *testing.T) {
 		t.Error("unknown cm_ target type must be refused")
 	}
 }
+
+func TestIsProductOwnedTargetType(t *testing.T) {
+	for _, tt := range []string{TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher} {
+		if !IsProductOwnedTargetType(tt) {
+			t.Error(tt)
+		}
+	}
+	for _, tt := range []string{"", "commitment", "tracker", "cm_other"} {
+		if IsProductOwnedTargetType(tt) {
+			t.Error(tt)
+		}
+	}
+}

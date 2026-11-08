@@ -44,7 +44,9 @@ func validReservedMassInviteID(id string) bool {
 
 // CreateMassInviteWithID is an in-process API; the public HTTP request remains
 // unchanged. Only pass an ID from NewMassInviteID, persisted before the first
-// attempt. Never derive a bearer ID from public owner, goal or referee fields.
+// attempt. Never derive a bearer ID from public owner, goal or referee fields
+// alone: an ID must be unpredictable to anyone without a server secret (a
+// keyed MAC over such fields, as the CommittedMe host adapter uses, is fine).
 // An equal replay returns the original envelope even if it is now terminal;
 // callers must inspect status and expiry, not treat this as renewed authority.
 func CreateMassInviteWithID(ctx facade.ContextWithUser, id string, request CreateMassInviteRequest, remote func() dbmodels.RemoteClientInfo) (CreateInviteResponse, error) {

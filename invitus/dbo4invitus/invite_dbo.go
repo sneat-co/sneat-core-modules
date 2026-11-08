@@ -24,6 +24,19 @@ const (
 	TargetTypeCMVoucher  = "cm_voucher"  // TargetIDs = [voucherID, codeGeneration]
 )
 
+// IsProductOwnedTargetType reports whether only the owning product may mint
+// invites of this target type: they are written exclusively through the
+// in-process facade4invitus.CreateMassInviteWithID with a reserved ID, never
+// through the public create_mass_invite route (whose caller picks the
+// target IDs and the PIN).
+func IsProductOwnedTargetType(targetType string) bool {
+	switch targetType {
+	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher:
+		return true
+	}
+	return false
+}
+
 // InviteDbo record - used in PersonalInviteDbo and MassInviteDbo
 type InviteDbo struct {
 	InviteBase

@@ -94,8 +94,13 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 				invite.Record.MarkAsChanged()
 			}
 			if slices.Contains(invite.Data.AcceptedByUserIDs, userID) {
+				// A limited (e.g. single-use) invite keeps its claimant: freeing
+				// the slot would let a second user claim what the first holds.
+				if invite.Data.Limit > 0 {
+					return ErrInviteAlreadyAccepted
+				}
 				invite.Data.AcceptedByUserIDs = slice.RemoveInPlaceByValue(invite.Data.AcceptedByUserIDs, userID)
-				invite.Data.DeclinedCount -= 1
+				invite.Data.AcceptedCount -= 1
 				invite.Record.MarkAsChanged()
 			}
 		default:
