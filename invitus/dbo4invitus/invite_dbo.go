@@ -16,6 +16,14 @@ import (
 
 var _ core.Validatable = (*InviteDbo)(nil)
 
+// CommittedMe (sneat-co/commitius) invite target types. Invitus carries the
+// claimable token; CommittedMe owns every rule about what a claim grants.
+const (
+	TargetTypeCMReferral = "cm_referral" // TargetIDs = [referrerUserID]
+	TargetTypeCMGroup    = "cm_group"    // TargetIDs = [groupID, inviterUserID]
+	TargetTypeCMVoucher  = "cm_voucher"  // TargetIDs = [voucherID, codeGeneration]
+)
+
 // InviteDbo record - used in PersonalInviteDbo and MassInviteDbo
 type InviteDbo struct {
 	InviteBase
@@ -122,7 +130,8 @@ func (v InviteDbo) Validate() error {
 		return validation.NewErrRecordIsMissingRequiredField("targetIDs")
 	}
 	switch v.TargetType {
-	case "", "tracker", "user", "commitment": // known values
+	case "", "tracker", "user", "commitment", // known values
+		TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher: // CommittedMe (commitius) invites
 	default:
 		return validation.NewErrBadRecordFieldValue("targetType", "unknown value: "+v.TargetType)
 	}
