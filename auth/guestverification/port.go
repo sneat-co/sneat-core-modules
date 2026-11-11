@@ -82,3 +82,22 @@ func (a contractAttempt) CurrentSignedOwnContactProofExpiry(ctx context.Context,
 	p, err := a.owned.readContactProof(ctx, evidence, handle, id, true)
 	return p.ExpiresAt, err
 }
+
+var _ c.SignedContactStatusAttempt = contractAttempt{}
+
+func (a contractAttempt) PrepareSignedContactStatus(ctx context.Context, evidence any, preparedConsume c.PreparedPlan, effective time.Time) error {
+	p, ok := preparedConsume.(*Plan)
+	if !ok {
+		return c.ErrOrder
+	}
+	return a.owned.prepareSignedContactStatus(ctx, evidence, p, effective)
+}
+
+func (a contractAttempt) ReadSignedContactTerminalStatus(ctx context.Context, evidence any, link c.SignedContactProofLink, effective time.Time) (c.SignedContactTerminalStatus, error) {
+	return a.owned.readSignedContactTerminalStatus(ctx, evidence, link, effective)
+}
+
+func (a contractAttempt) PrepareTrimSignedContactStatus(ctx context.Context, operator any, trim c.SignedContactStatusTrim) (c.PreparedPlan, error) {
+	p, err := a.owned.prepareTrimSignedContactStatus(ctx, operator, trim)
+	return p, err
+}

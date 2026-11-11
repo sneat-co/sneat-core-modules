@@ -192,6 +192,52 @@ type SignedOwnContactAttempt interface {
 	CurrentSignedOwnContactProofExpiry(ctx context.Context, evidence any, handle, proofID string) (time.Time, error)
 }
 
+// SignedContactProofLink is the exact private linkage held by the product.
+// It is never decoded from a browser request.
+type SignedContactProofLink struct {
+	Channel                                 Channel
+	ContactHandle, ProofID                  string
+	ContactValueGeneration, ProofGeneration int64
+}
+
+type SignedContactTerminalStatus string
+
+const (
+	SignedContactStatusUnknown SignedContactTerminalStatus = "unknown"
+	SignedContactStatusExpired SignedContactTerminalStatus = "expired"
+	SignedContactStatusRevoked SignedContactTerminalStatus = "revoked"
+)
+
+// SignedContactStatusTrim is a trusted maintenance input. The operator must
+// read the current AppRef, policy/retirement generation and exact product
+// linkage in the same transaction. Retire requires a closed auth scope and a
+// zero deadline. Shortening requires an open scope and the exact nonzero
+// effective deadline. Neither branch extends retention. This operation
+// trims only the terminal marker. The owner separately coordinates redaction
+// of the collected value and fences effective retention before enabling it.
+type SignedContactStatusTrim struct {
+	Scope, Custody        string
+	Link                  SignedContactProofLink
+	EffectiveContactUntil time.Time
+	Retire                bool
+}
+
+// SignedContactStatusAttempt is an optional, same-transaction signed-only
+// contract. The product supplies the current effective contact deadline from
+// its authoritative policy and current contact row. Attach is valid only on a
+// newly prepared signed VerifyContact confirmation, before Apply. Ordinary
+// Confirm and replay do not create terminal status evidence.
+//
+// Status is a private terminal projection. It cannot return current or
+// authorize any protected action. Unknown conveys no proof fact. Mount only
+// after compatible writers, exact replacement/retirement/shortening cleanup
+// and the owning read/write floor have been independently established.
+type SignedContactStatusAttempt interface {
+	PrepareSignedContactStatus(ctx context.Context, evidence any, preparedConsume PreparedPlan, effectiveContactUntil time.Time) error
+	ReadSignedContactTerminalStatus(ctx context.Context, evidence any, link SignedContactProofLink, effectiveContactUntil time.Time) (SignedContactTerminalStatus, error)
+	PrepareTrimSignedContactStatus(ctx context.Context, operator any, trim SignedContactStatusTrim) (PreparedPlan, error)
+}
+
 type Work func(context.Context, Attempt) error
 
 // Producer is the contract-only consumer seam. The application composes its real

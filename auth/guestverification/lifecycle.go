@@ -62,11 +62,14 @@ func (s *Service) Revoke(ctx context.Context, operator any, r Revoke) error {
 			if err != nil {
 				return err
 			}
-			if !ok || v.Value.Scope != r.Scope || v.Value.Generation != r.ExpectedGeneration {
+			if !ok || !s.exactProofIdentity(v.Value, r.ID) || v.Value.Scope != r.Scope || v.Value.Generation != r.ExpectedGeneration {
 				return c.ErrConflict
 			}
 			if v.Value.Generation == int64(^uint64(0)>>1) {
 				return c.ErrConflict
+			}
+			if err = a.prepareRevokeContactStatus(ctx, p, v.Value); err != nil {
+				return err
 			}
 			v.Revoked = true
 			v.Value.Generation++

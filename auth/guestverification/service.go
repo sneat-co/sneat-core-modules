@@ -206,11 +206,12 @@ type write struct {
 	value any
 }
 type Plan struct {
-	attempt    *Attempt
-	writes     []write
-	deliveries []delivery
-	applied    bool
-	proof      *c.Proof
+	attempt       *Attempt
+	writes        []write
+	deliveries    []delivery
+	applied       bool
+	proof         *c.Proof
+	signedContact *c.Binding
 }
 
 // PreparedProof supplies owning authority for a consumer's same-transaction
@@ -256,34 +257,39 @@ type envelope struct {
 }
 
 func (a *Attempt) load(ctx context.Context, collection, id string, out any) (bool, error) {
+	found, _, err := a.loadWithExpiry(ctx, collection, id, out)
+	return found, err
+}
+
+func (a *Attempt) loadWithExpiry(ctx context.Context, collection, id string, out any) (bool, time.Time, error) {
 	if !identifier.MatchString(id) {
-		return false, c.ErrInvalid
+		return false, time.Time{}, c.ErrInvalid
 	}
 	d := &envelope{}
 	rec := record.NewRecordWithData(a.service.key(collection, id), d)
 	err := a.tx.Get(ctx, rec)
 	if record.IsNotFound(err) {
-		return false, nil
+		return false, time.Time{}, nil
 	}
 	if err != nil {
-		return false, err
+		return false, time.Time{}, err
 	}
 	if rec.Error() != nil {
-		return false, rec.Error()
+		return false, time.Time{}, rec.Error()
 	}
 	if d.Version != 1 || d.ID != id || d.ExpiresAt.IsZero() || len(d.JSON) > 64000 {
-		return false, c.ErrUnavailable
+		return false, time.Time{}, c.ErrUnavailable
 	}
 	dec := json.NewDecoder(strings.NewReader(d.JSON))
 	dec.DisallowUnknownFields()
 	if dec.Decode(out) != nil {
-		return false, c.ErrUnavailable
+		return false, time.Time{}, c.ErrUnavailable
 	}
 	var tail any
 	if dec.Decode(&tail) != io.EOF {
-		return false, c.ErrUnavailable
+		return false, time.Time{}, c.ErrUnavailable
 	}
-	return true, nil
+	return true, d.ExpiresAt, nil
 }
 func (p *Plan) save(collection, id string, value any, until time.Time) {
 	raw, _ := json.Marshal(value)
@@ -316,16 +322,22 @@ func (a *Attempt) authenticate(ctx context.Context, evidence any, write bool) (c
 	return a.authenticateContact(ctx, evidence, write, false)
 }
 
-func (a *Attempt) authenticateContact(ctx context.Context, evidence any, write, signedOwn bool) (c.Binding, c.Floor, error) {
+func (a *Attempt) contactFloor(ctx context.Context, write bool) (c.Floor, error) {
 	s := a.service
 	f, err := s.ports.Floor.Current(ctx, a.tx, s.config.Realm)
 	if err != nil {
-		return c.Binding{}, f, err
+		return f, err
 	}
 	if f.Version != 1 || f.Generation < 1 || !f.Readers || !f.Privacy || !f.Lifecycle || !f.Cleanup || !f.CompatibleReplicas || write && !f.Writers || f.ActiveKey != s.config.ActiveKey {
-		return c.Binding{}, f, c.ErrUnavailable
+		return f, c.ErrUnavailable
 	}
-	if err = a.checkLineage(ctx); err != nil {
+	return f, a.checkLineage(ctx)
+}
+
+func (a *Attempt) authenticateContact(ctx context.Context, evidence any, write, signedOwn bool) (c.Binding, c.Floor, error) {
+	s := a.service
+	f, err := a.contactFloor(ctx, write)
+	if err != nil {
 		return c.Binding{}, f, err
 	}
 	b, err := s.ports.Authenticator.Authenticate(ctx, a.tx, evidence)

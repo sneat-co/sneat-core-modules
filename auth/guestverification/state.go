@@ -101,13 +101,17 @@ func (a *Attempt) readSession(ctx context.Context, b c.Binding, signedOwn bool) 
 	}
 	return v, nil
 }
+func (s *Service) exactProofIdentity(p c.Proof, id string) bool {
+	return p.ID == id && p.Version == 1 && p.Issuer == s.config.Issuer && p.Realm == s.config.Realm
+}
+
 func (a *Attempt) currentProof(ctx context.Context, b c.Binding, id string) (proof, error) {
 	var p proof
 	ok, err := a.load(ctx, "proofs", id, &p)
 	if err != nil {
 		return p, err
 	}
-	if !ok || p.Revoked || p.Value.Version != 1 || p.Value.Issuer != a.service.config.Issuer || p.Value.Realm != a.service.config.Realm || p.Value.ID != id || p.Value.Generation < 1 || p.Value.Scope != b.Scope || p.Value.Custody != b.Custody || p.Value.Session != b.Session || p.Value.SessionGeneration != b.SessionGeneration || !a.now.Before(p.Value.ExpiresAt) || !a.now.Before(p.Value.SessionUntil) {
+	if !ok || p.Revoked || !a.service.exactProofIdentity(p.Value, id) || p.Value.Generation < 1 || p.Value.Scope != b.Scope || p.Value.Custody != b.Custody || p.Value.Session != b.Session || p.Value.SessionGeneration != b.SessionGeneration || !a.now.Before(p.Value.ExpiresAt) || !a.now.Before(p.Value.SessionUntil) {
 		return p, c.ErrDenied
 	}
 	if p.Value.Subject != "" {
@@ -284,6 +288,11 @@ func (a *Attempt) PrepareCollect(ctx context.Context, evidence any, r c.Collect)
 	v := contact{Scope: b.Scope, Custody: b.Custody, Value: c.ContactValue{Handle: id, Channel: r.Channel, Generation: current.Generation + 1, ExpiresAt: r.ExpiresAt}, Secret: encrypted}
 	result := c.ContactValueResult{OperationGeneration: v.Value.Generation, Current: v.Value}
 	p := a.plan()
+	if current.Handle != "" && b.UID != "" {
+		if err = a.prepareRedactReplacedContactStatus(ctx, p, b, r.Channel, current); err != nil {
+			return nil, c.ContactValueResult{}, err
+		}
+	}
 	if current.Handle != "" && prior.Value.Handle != "" {
 		prior.Revoked = true
 		prior.Secret = sealed{}

@@ -258,6 +258,9 @@ func (a *Attempt) PrepareConsume(ctx context.Context, evidence any, r c.Confirm)
 		}
 		value := c.Proof{Version: 1, Issuer: s.config.Issuer, Realm: s.config.Realm, Scope: b.Scope, Subject: canonical, Custody: b.Custody, Session: b.Session, IdentityGeneration: identityGeneration, SessionGeneration: b.SessionGeneration, Channel: v.Channel, ContactHandle: v.ContactHandle, ContactValueGeneration: v.ValueGeneration, ID: proofID, Generation: 1, VerifiedAt: a.now, ExpiresAt: until, SessionUntil: b.Until}
 		p.proof = &value
+		if b.UID != "" && v.Purpose == c.VerifyContact {
+			p.signedContact = &b
+		}
 		p.save("proofs", proofID, proof{Value: value}, until.Add(72*time.Hour))
 		if v.Purpose != c.VerifyContact {
 			session.Subject = canonical
