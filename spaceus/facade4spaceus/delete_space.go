@@ -152,6 +152,18 @@ func prepareSpaceDeletion(ctx context.Context, tx dal.ReadwriteTransaction, spac
 		return plan, err
 	}
 	space := plan.space.Data
+	if space != nil && space.InviteGate != "" {
+		if err = contract4spaceus.CheckGatedWrite(ctx, tx, contract4spaceus.GatedWriteParams{
+			SpaceID:      spaceID,
+			Gate:         space.InviteGate,
+			Action:       contract4spaceus.WriteActionDeleteSpace,
+			ActorUserID:  actorID,
+			TargetUserID: actorID,
+			Payload:      dto4spaceus.SpaceRequest{SpaceID: spaceID},
+		}); err != nil {
+			return plan, err
+		}
+	}
 	if spaceType := coretypes.CanonicalSpaceType(space.Type); spaceType != coretypes.SpaceTypeGroup {
 		return plan, refuseDeleteSpace(ErrDeleteSpaceNotGroup, "space type %q can not be deleted, only %q", space.Type, coretypes.SpaceTypeGroup)
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -142,7 +143,17 @@ func (s *Service) createMassInvite(
 			// A gated Space admits people only through its product's own flow.
 			// A mass invite would be claimable through the generic ClaimInvite
 			// by anyone holding it, so none is minted there.
-			if spaceInviteGate(session.Space()) != "" {
+			if gate := spaceInviteGate(session.Space()); gate != "" {
+				if err := contract4spaceus.CheckGatedWrite(ctx, tx, contract4spaceus.GatedWriteParams{
+					SpaceID:      request.Invite.SpaceID,
+					Gate:         gate,
+					Action:       contract4spaceus.WriteActionCreateMassInvite,
+					ActorUserID:  uid,
+					TargetUserID: uid,
+					Payload:      request,
+				}); err != nil {
+					return err
+				}
 				return ErrInviteGated
 			}
 			// Deterministic, least-authority-first: same authority cap as the

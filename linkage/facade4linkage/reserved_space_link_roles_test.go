@@ -5,12 +5,17 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/linkage/const4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 // grantEverythingAccessAuthority is the WORST case for this guard: a caller who
@@ -74,9 +79,37 @@ func TestOwnerAuthorizerRefusesAReservedRoleEvenForADualOwner(t *testing.T) {
 func TestOwnerAuthorizerStillGrantsUnreservedRoles(t *testing.T) {
 	authorizer := NewSpaceLinkOwnerAuthorizer(grantEverythingAccessAuthority{})
 	request := reservedRoleRequest("family-origin", "circle-origin")
-	if err := authorizer.AuthorizeSpaceLink(context.Background(), nil, request); err != nil {
-		t.Fatalf("an ordinary role pair was refused: %v", err)
+
+	memDB := sneatcoretesting.NewMemoryDB()
+	seedSpace := func(id coretypes.SpaceID) dbo4spaceus.SpaceEntry {
+		now := time.Now()
+		dbo := &dbo4spaceus.SpaceDbo{}
+		dbo.Type = coretypes.SpaceTypeTeam
+		dbo.Title = string(id)
+		dbo.Status = dbmodels.StatusActive
+		dbo.UserIDs = []string{request.ActorID}
+		dbo.CreatedBy = request.ActorID
+		dbo.CreatedAt = now
+		dbo.UpdatedBy = request.ActorID
+		dbo.UpdatedAt = now
+		dbo.Version = 1
+		return dbo4spaceus.NewSpaceEntryWithDbo(id, dbo)
 	}
+	ctx := context.Background()
+	if err := memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Set(c, seedSpace("space_a").Record); err != nil {
+			return err
+		}
+		return tx.Set(c, seedSpace("space_b").Record)
+	}); err != nil {
+		t.Fatalf("failed to seed test spaces: %v", err)
+	}
+	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		if err := authorizer.AuthorizeSpaceLink(c, tx, request); err != nil {
+			t.Fatalf("an ordinary role pair was refused: %v", err)
+		}
+		return nil
+	})
 }
 
 // TestReservedRolesAreCheckedBeforeOwnership pins the ORDER. If the ownership

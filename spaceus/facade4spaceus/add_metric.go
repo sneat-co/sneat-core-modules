@@ -40,6 +40,11 @@ func AddMetric(ctx facade.ContextWithUser, request AddSpaceMetricRequest) (err e
 			if err = params.GetRecords(ctx, tx); err != nil {
 				return err
 			}
+			if params.Space.Data.InviteGate != "" {
+				if err = CheckSpaceGatedWrite(ctx, tx, request.SpaceID, params.Space.Data.InviteGate, WriteActionAddMetric, ctx.User().GetUserID(), request.Metric); err != nil {
+					return err
+				}
+			}
 			request.Metric.ID = strings.ReplaceAll(slug.Make(request.Metric.Title), "-", "_")
 			for _, m := range params.Space.Data.Metrics {
 				if m.ID == request.Metric.ID {

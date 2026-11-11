@@ -1089,6 +1089,11 @@ func TestVerifySystemPrincipalInTransaction(t *testing.T) {
 	}
 	setRecord(t, db, dalrecord.NewRecordWithData(controlKey, validControlRecord))
 
+	var persistedControl testOwnerControlRecord
+	require.NoError(t, db.Get(ctx, dalrecord.NewRecordWithData(controlKey, &persistedControl)))
+	require.False(t, persistedControl.SignedAt.IsZero())
+	validReceipt.SignedAt = persistedControl.SignedAt
+
 	// Contact generations rotated on role removal
 	contactData.Roles = []string{"ordinary_member"}
 	contactData.MembershipGeneration = "gen_m_rotated_pause"

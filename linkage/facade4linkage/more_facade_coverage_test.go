@@ -13,6 +13,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
@@ -27,6 +28,24 @@ import (
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/mock/gomock"
 )
+
+func seedLinkageSpace(t *testing.T, db dal.DB, id, title string, userIDs []string) {
+	t.Helper()
+	dbo := &dbo4spaceus.SpaceDbo{}
+	dbo.Type = coretypes.SpaceTypeTeam
+	dbo.Title = title
+	dbo.UserIDs = userIDs
+	dbo.Status = dbmodels.StatusActive
+	dbo.CreatedAt = time.Date(2026, 8, 24, 0, 0, 0, 0, time.UTC)
+	dbo.CreatedBy = "seed"
+	dbo.IncreaseVersion(dbo.CreatedAt, "seed")
+	entry := dbo4spaceus.NewSpaceEntryWithDbo(coretypes.SpaceID(id), dbo)
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, entry.Record)
+	}); err != nil {
+		t.Fatalf("seed space %s: %v", id, err)
+	}
+}
 
 func TestMoreRelatedSubPathResolver(t *testing.T) {
 	assert.Panics(t, func() {
@@ -775,6 +794,7 @@ func TestMoreUpdateRelatedItems(t *testing.T) {
 		},
 	}
 	memDB := sneatcoretesting.NewMemoryDB()
+	seedLinkageSpace(t, memDB, string(spaceID), "S1", []string{"u1"})
 	ctxMem := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), memDB), facade.NewUserContext("u1"))
 	// Without resolver:
 	err = updateItemWithLatestRelationshipsFromRelatedItem(ctxMem, spaceID, subpathTargetRef, sourceRef, itemDataSubPath)
@@ -874,13 +894,9 @@ func TestMoreUpdateItemRelationships(t *testing.T) {
 		SpaceIDs: []string{string(spaceID)},
 	})
 	user.Data.Title = "U1"
-	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
-		SpaceBrief:  dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Status: dbmodels.StatusActive},
-		WithUserIDs: dbmodels.WithUserIDs{UserIDs: []string{"u1"}},
-	})
+	seedLinkageSpace(t, memDB, string(spaceID), "Space S_UIR", []string{"u1"})
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-		_ = tx.Insert(c, user.Record)
-		return tx.Insert(c, space.Record)
+		return tx.Insert(c, user.Record)
 	})
 
 	ctxMem := facade.NewContextWithUser(facade.WithSneatDB(ctx, memDB), userCtx)
@@ -1295,6 +1311,13 @@ func TestMoreUpdateRelatedItems_Remaining(t *testing.T) {
 	mockCtrl := gomock.NewController(t)
 	defer mockCtrl.Finish()
 	mockTx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
+	mockTx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec dalrecord.Record) error {
+		if s, ok := rec.Data().(*dbo4spaceus.SpaceDbo); ok {
+			s.Type = coretypes.SpaceTypeTeam
+			s.Title = "Space S1"
+		}
+		return nil
+	}).AnyTimes()
 	mockTx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("tx update fail"))
 	mockBackend := mock_dal.NewMockBackend(mockCtrl)
 	mockBackend.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
@@ -1395,33 +1418,33 @@ func TestMoreUpdateItemRelationships_Errors(t *testing.T) {
 	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockTx3 := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 	mockTx3.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
+		if rec.Key().Parent() == nil {
+			if s, ok := rec.Data().(*dbo4spaceus.SpaceDbo); ok {
+				s.Type = coretypes.SpaceTypeTeam
+				s.Title = "Space S1"
+			}
+			return nil
+		}
 		rec.SetError(nil)
-		d := rec.Data().(*dbo4linkage.WithRelatedAndIDsAndUserID)
-		d.WithRelatedAndIDs = &dbo4linkage.WithRelatedAndIDs{
-			WithRelatedIDs: dbo4linkage.WithRelatedIDs{RelatedIDs: []string{dbo4linkage.NoRelatedID}},
-			Related: dbo4linkage.RelatedModules{
-				"m1": {
-					"c1": {
-						"i2": &dbo4linkage.RelatedItem{
-							RolesToItem: dbo4linkage.RelationshipRoles{
-								"spouse": &dbo4linkage.RelationshipRole{},
+		if d, ok := rec.Data().(*dbo4linkage.WithRelatedAndIDsAndUserID); ok {
+			d.WithRelatedAndIDs = &dbo4linkage.WithRelatedAndIDs{
+				WithRelatedIDs: dbo4linkage.WithRelatedIDs{RelatedIDs: []string{dbo4linkage.NoRelatedID}},
+				Related: dbo4linkage.RelatedModules{
+					"m1": {
+						"c1": {
+							"i2": &dbo4linkage.RelatedItem{
+								RolesToItem: dbo4linkage.RelationshipRoles{
+									"spouse": &dbo4linkage.RelationshipRole{},
+								},
 							},
 						},
 					},
 				},
-			},
+			}
 		}
 		return nil
-	}).Times(1)
-	mockTx3.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
-		rec.SetError(nil)
-		d := rec.Data().(*dbo4linkage.WithRelatedAndIDsAndUserID)
-		d.WithRelatedAndIDs = &dbo4linkage.WithRelatedAndIDs{
-			WithRelatedIDs: dbo4linkage.WithRelatedIDs{RelatedIDs: []string{dbo4linkage.NoRelatedID}},
-		}
-		return nil
-	}).Times(1)
-	mockTx3.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	}).AnyTimes()
+	mockTx3.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 
 	mockDB.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {
 		return f(ctx, mockTx3)
@@ -1566,4 +1589,31 @@ func TestMoreUpdateRelated_TxWorkerAndWorker(t *testing.T) {
 	// Success with memDB
 	reqWorkerSuccess := reqWorker
 	assert.NoError(t, UpdateRelatedAndIDsOfSpaceItem(ctxWorkerMem, reqWorkerSuccess))
+
+	// Test gated write policy on UpdateRelatedAndIDsOfSpaceItem (M4)
+	gate := "test.gated.linkage"
+	spaceDbo.InviteGate = gate
+	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, dalrecord.NewRecordWithData(spaceKey, spaceDbo))
+	})
+
+	// Without authorizer on opted-in gate: denied
+	ctxGatedWorker := facade.NewContextWithUser(
+		facade.WithSneatDB(contract4spaceus.WithOptedInGate(ctx, gate, nil), memDB),
+		userCtx,
+	)
+	assert.ErrorIs(t, UpdateRelatedAndIDsOfSpaceItem(ctxGatedWorker, reqWorkerSuccess), contract4spaceus.ErrGatedWriteDenied)
+
+	// With authorizer allowing update_related on opted-in gate: succeeds
+	authorizer := contract4spaceus.GatedWriteAuthorizerFunc(func(ctx context.Context, tx dal.ReadSession, params contract4spaceus.GatedWriteParams) error {
+		if params.Action == contract4spaceus.WriteActionUpdateRelated {
+			return nil
+		}
+		return contract4spaceus.ErrGatedWriteDenied
+	})
+	ctxGatedAllowed := facade.NewContextWithUser(
+		facade.WithSneatDB(contract4spaceus.WithOptedInGate(ctx, gate, authorizer), memDB),
+		userCtx,
+	)
+	assert.NoError(t, UpdateRelatedAndIDsOfSpaceItem(ctxGatedAllowed, reqWorkerSuccess))
 }

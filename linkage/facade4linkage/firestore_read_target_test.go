@@ -14,7 +14,9 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/require"
@@ -54,11 +56,20 @@ type relationshipDecodeTx struct {
 }
 
 func (tx *relationshipDecodeTx) Get(_ context.Context, rec record.Record) error {
+	if rec.Key().Parent() == nil {
+		if spaceData, ok := rec.Data().(*dbo4spaceus.SpaceDbo); ok {
+			spaceData.Type = coretypes.SpaceTypeTeam
+			spaceData.Title = "Test Space"
+		}
+		return nil
+	}
 	tx.gets++
 	if err := tx.snapshot.DataTo(rec.Data()); err != nil {
 		return err
 	}
-	tx.loaded = rec.Data().(*dbo4linkage.WithRelatedAndIDsAndUserID)
+	if loaded, ok := rec.Data().(*dbo4linkage.WithRelatedAndIDsAndUserID); ok {
+		tx.loaded = loaded
+	}
 	return tx.stop // Stop before any mutation; a real decoder panic cannot hide here.
 }
 

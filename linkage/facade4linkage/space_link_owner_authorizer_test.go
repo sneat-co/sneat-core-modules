@@ -9,9 +9,12 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
 
 // accessAuthorityStub records every authorization question asked of it and
@@ -45,8 +48,8 @@ func (s *accessAuthorityStub) AuthorizeCurrentRoles(_ context.Context, spaceID c
 }
 
 const (
-	sourceSpace = coretypes.SpaceID("source-space")
-	targetSpace = coretypes.SpaceID("target-space")
+	sourceSpace = coretypes.SpaceID("source_space")
+	targetSpace = coretypes.SpaceID("target_space")
 	actor       = "actor-user"
 )
 
@@ -62,7 +65,36 @@ func ownerRequest() SpaceLinkAuthorizationRequest {
 
 func authorize(t *testing.T, stub *accessAuthorityStub, request SpaceLinkAuthorizationRequest) error {
 	t.Helper()
-	return NewSpaceLinkOwnerAuthorizer(stub).AuthorizeSpaceLink(context.Background(), dal.ReadwriteTransaction(nil), request)
+	memDB := sneatcoretesting.NewMemoryDB()
+	seedSpace := func(id coretypes.SpaceID) dbo4spaceus.SpaceEntry {
+		now := time.Now()
+		dbo := &dbo4spaceus.SpaceDbo{}
+		dbo.Type = coretypes.SpaceTypeTeam
+		dbo.Title = string(id)
+		dbo.Status = dbmodels.StatusActive
+		dbo.UserIDs = []string{actor}
+		dbo.CreatedBy = actor
+		dbo.CreatedAt = now
+		dbo.UpdatedBy = actor
+		dbo.UpdatedAt = now
+		dbo.Version = 1
+		return dbo4spaceus.NewSpaceEntryWithDbo(id, dbo)
+	}
+	ctx := context.Background()
+	if err := memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Set(c, seedSpace(sourceSpace).Record); err != nil {
+			return err
+		}
+		return tx.Set(c, seedSpace(targetSpace).Record)
+	}); err != nil {
+		t.Fatalf("failed to seed test spaces: %v", err)
+	}
+	var authErr error
+	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		authErr = NewSpaceLinkOwnerAuthorizer(stub).AuthorizeSpaceLink(c, tx, request)
+		return nil
+	})
+	return authErr
 }
 
 func TestSpaceLinkOwnerAuthorizerRequiresOwnerOnBothEndpoints(t *testing.T) {
@@ -216,6 +248,66 @@ func TestNewSpaceLinkOwnerAuthorizerRejectsANilAuthority(t *testing.T) {
 		}
 	}()
 	NewSpaceLinkOwnerAuthorizer(nil)
+}
+
+func TestSpaceLinkOwnerAuthorizerRefusesUnknownAction(t *testing.T) {
+	stub := &accessAuthorityStub{allow: map[coretypes.SpaceID]bool{sourceSpace: true, targetSpace: true}}
+	req := ownerRequest()
+	req.Action = "invalid_action"
+	err := authorize(t, stub, req)
+	if err == nil || !strings.Contains(err.Error(), "unknown space link action") {
+		t.Fatalf("expected unknown action error, got: %v", err)
+	}
+}
+
+func TestSpaceLinkOwnerAuthorizerRefusesNilTransaction(t *testing.T) {
+	stub := &accessAuthorityStub{allow: map[coretypes.SpaceID]bool{sourceSpace: true, targetSpace: true}}
+	err := NewSpaceLinkOwnerAuthorizer(stub).AuthorizeSpaceLink(context.Background(), nil, ownerRequest())
+	if err == nil || !strings.Contains(err.Error(), "transaction is nil") {
+		t.Fatalf("expected nil transaction error, got: %v", err)
+	}
+}
+
+func TestSpaceLinkOwnerAuthorizerPropagatesSpaceReadError(t *testing.T) {
+	stub := &accessAuthorityStub{allow: map[coretypes.SpaceID]bool{sourceSpace: true, targetSpace: true}}
+	authorizer := NewSpaceLinkOwnerAuthorizer(stub)
+	memDB := sneatcoretesting.NewMemoryDB()
+	seedSpace := func(id coretypes.SpaceID) dbo4spaceus.SpaceEntry {
+		now := time.Now()
+		dbo := &dbo4spaceus.SpaceDbo{}
+		dbo.Type = coretypes.SpaceTypeTeam
+		dbo.Title = string(id)
+		dbo.Status = dbmodels.StatusActive
+		dbo.UserIDs = []string{actor}
+		dbo.CreatedBy = actor
+		dbo.CreatedAt = now
+		dbo.UpdatedBy = actor
+		dbo.UpdatedAt = now
+		dbo.Version = 1
+		return dbo4spaceus.NewSpaceEntryWithDbo(id, dbo)
+	}
+
+	// 1. Source space missing in tx
+	ctx := context.Background()
+	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		err := authorizer.AuthorizeSpaceLink(c, tx, ownerRequest())
+		if err == nil || !strings.Contains(err.Error(), "failed to read source space") {
+			t.Fatalf("expected source space read failure, got: %v", err)
+		}
+		return nil
+	})
+
+	// 2. Seed source, target space missing in tx
+	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, seedSpace(sourceSpace).Record)
+	})
+	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		err := authorizer.AuthorizeSpaceLink(c, tx, ownerRequest())
+		if err == nil || !strings.Contains(err.Error(), "failed to read target space") {
+			t.Fatalf("expected target space read failure, got: %v", err)
+		}
+		return nil
+	})
 }
 
 // The struct is exported with an unexported field, so any package can build

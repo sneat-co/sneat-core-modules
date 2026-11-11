@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -75,6 +76,25 @@ func updateItemWithLatestRelationshipsFromRelatedItem(
 	}
 
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
+		if spaceID != "" {
+			spaceEntry := dbo4spaceus.NewSpaceEntry(spaceID)
+			if err = tx.Get(ctx, spaceEntry.Record); err != nil {
+				return fmt.Errorf("failed to read space %s for reciprocal relationship update: %w", spaceID, err)
+			}
+			if spaceEntry.Data != nil && spaceEntry.Data.InviteGate != "" {
+				if err = contract4spaceus.CheckGatedWrite(ctx, tx, contract4spaceus.GatedWriteParams{
+					SpaceID:      spaceID,
+					Gate:         spaceEntry.Data.InviteGate,
+					Action:       contract4spaceus.WriteActionUpdateRelated,
+					ActorUserID:  userID,
+					TargetUserID: userID,
+					Payload:      itemRef,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+
 		if itemRef.SubPath != "" {
 			resolver, resolveErr := relatedSubPathResolverFromContext(ctx)
 			if resolveErr != nil {

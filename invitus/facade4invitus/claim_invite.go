@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/strongo/slice"
@@ -60,11 +61,20 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 	if !invitePinMatches(invite.Data.Pin, r.Pin) {
 		return ErrInvitePinDoesNotMatch
 	}
-	// The generic claim never consumes a product-gated invite: no caller of it
-	// owns a gate, so it allows none. It does not load the Space, so it relies
-	// on the gate stamped on the invite when it was minted (mass invites are
-	// refused in a gated Space, so they never carry one).
-	if err = validateInviteGate(invite.Data.Gate, claimOptions{}); err != nil {
+	var spaceGate string
+	if invite.Data.SpaceID != "" {
+		spaceEntry := dbo4spaceus.NewSpaceEntry(invite.Data.SpaceID)
+		if sErr := tx.Get(ctx, spaceEntry.Record); sErr != nil {
+			return sErr
+		}
+		spaceGate = spaceInviteGate(spaceEntry)
+		inviteGate := invite.Data.Gate
+		if inviteGate != "" && spaceGate != "" && inviteGate != spaceGate {
+			return fmt.Errorf("%w: invite gate %q does not match space gate %q", facade.ErrForbidden, inviteGate, spaceGate)
+		}
+	}
+	gate := effectiveInviteGate(invite.Data.Gate, spaceGate)
+	if err = validateInviteGate(gate, claimOptions{}); err != nil {
 		return err
 	}
 	if err = validateClaimable(*invite.Data, userID, now, r.Operation); err != nil {

@@ -8,7 +8,9 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/linkage/const4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
+	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -54,19 +56,12 @@ func NewSpaceLinkOwnerAuthorizer(access contract4spaceus.AccessAuthority) SpaceL
 	return SpaceLinkOwnerAuthorizer{access: access}
 }
 
-// AuthorizeSpaceLink implements SpaceLinkAuthorizer. It deliberately reads
-// current Space/role state through contract4spaceus.AccessAuthority using ctx
-// rather than the supplied tx: this mirrors every other Space role-authority
-// adapter in the codebase (competios/backend/integration4spaces.
-// TournamentSeriesAuthority and CompetitionAuthority), which likewise call
-// AccessAuthority.AuthorizeCurrentRoles from outside the caller's write
-// transaction. The tx parameter exists on the interface for an owner module
-// that must atomically consume an external one-use claim in the same
-// transaction as the Linkage write; this authorizer has no such claim state
-// to protect, so it does not use tx.
+// AuthorizeSpaceLink implements SpaceLinkAuthorizer. It checks dual owner roles
+// via AccessAuthority, and in the active link-write transaction tx, enforces
+// gated write policy on both current endpoint Spaces before either graph mutation.
 func (a SpaceLinkOwnerAuthorizer) AuthorizeSpaceLink(
 	ctx context.Context,
-	_ dal.ReadwriteTransaction,
+	tx dal.ReadwriteTransaction,
 	request SpaceLinkAuthorizationRequest,
 ) error {
 	if a.access == nil {
@@ -102,5 +97,63 @@ func (a SpaceLinkOwnerAuthorizer) AuthorizeSpaceLink(
 	if err := a.access.AuthorizeCurrentRoles(ctx, request.TargetSpaceID, request.ActorID, spaceLinkOwnerRoles); err != nil {
 		return fmt.Errorf("target Space owner authority required: %w", err)
 	}
+	if tx == nil {
+		return fmt.Errorf("space link transaction is nil")
+	}
+
+	var writeAction string
+	switch request.Action {
+	case dto4linkage.SpaceLinkActionAdd:
+		writeAction = contract4spaceus.WriteActionLinkSpace
+	case dto4linkage.SpaceLinkActionRemove:
+		writeAction = contract4spaceus.WriteActionUnlinkSpace
+	default:
+		return fmt.Errorf("unknown space link action: %s", request.Action)
+	}
+
+	payload := contract4spaceus.SpaceLinkPayload{
+		Action:      string(request.Action),
+		SourceSpace: request.SourceSpaceID,
+		TargetSpace: request.TargetSpaceID,
+		SourceRole:  string(request.Roles.Source),
+		TargetRole:  string(request.Roles.Target),
+	}
+
+	sourceSpace := dbo4spaceus.NewSpaceEntry(request.SourceSpaceID)
+	if err := tx.Get(ctx, sourceSpace.Record); err != nil {
+		return fmt.Errorf("failed to read source space in link transaction: %w", err)
+	}
+	var sourceGate string
+	if sourceSpace.Data != nil {
+		sourceGate = sourceSpace.Data.InviteGate
+	}
+	if err := contract4spaceus.CheckGatedWrite(ctx, tx, contract4spaceus.GatedWriteParams{
+		SpaceID:      request.SourceSpaceID,
+		Gate:         sourceGate,
+		Action:       writeAction,
+		ActorUserID:  request.ActorID,
+		Payload:      payload,
+	}); err != nil {
+		return fmt.Errorf("source space gate policy denied %s: %w", writeAction, err)
+	}
+
+	targetSpace := dbo4spaceus.NewSpaceEntry(request.TargetSpaceID)
+	if err := tx.Get(ctx, targetSpace.Record); err != nil {
+		return fmt.Errorf("failed to read target space in link transaction: %w", err)
+	}
+	var targetGate string
+	if targetSpace.Data != nil {
+		targetGate = targetSpace.Data.InviteGate
+	}
+	if err := contract4spaceus.CheckGatedWrite(ctx, tx, contract4spaceus.GatedWriteParams{
+		SpaceID:      request.TargetSpaceID,
+		Gate:         targetGate,
+		Action:       writeAction,
+		ActorUserID:  request.ActorID,
+		Payload:      payload,
+	}); err != nil {
+		return fmt.Errorf("target space gate policy denied %s: %w", writeAction, err)
+	}
+
 	return nil
 }

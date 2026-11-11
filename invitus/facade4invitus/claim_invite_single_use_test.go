@@ -8,10 +8,13 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	sneatcoretesting "github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/strongo/strongoapp/with"
 )
 
 func TestValidateClaimable(t *testing.T) {
@@ -83,7 +86,20 @@ func TestClaimInvite_SingleUse(t *testing.T) {
 		ToSpaceContactID: "space1:c-to", Address: "a@b.com",
 		CreatedAt: time.Now(), Created: dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "test", RemoteAddr: "127.0.0.1"}},
 	}
+	spaceDbo := &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Title: "Space 1", Status: dbmodels.StatusActive},
+		UserIDs:    []string{"u-from"},
+		CreatedFields: with.CreatedFields{
+			CreatedAtField: with.CreatedAtField{CreatedAt: time.Now()},
+			CreatedByField: with.CreatedByField{CreatedBy: "u-from"},
+		},
+	}
+	spaceDbo.IncreaseVersion(time.Now(), "u-from")
+	spaceEntry := dbo4spaceus.NewSpaceEntryWithDbo("space1", spaceDbo)
 	require.NoError(t, memDB.RunReadwriteTransaction(context.Background(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Set(c, spaceEntry.Record); err != nil {
+			return err
+		}
 		if err := tx.Set(c, dalrecord.NewRecordWithData(NewInviteKey("i-voucher"), voucher)); err != nil {
 			return err
 		}

@@ -26,6 +26,7 @@ import (
 	"github.com/strongo/random"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
+	"github.com/strongo/validation"
 )
 
 // CreateSpaceParams is a result of CreateSpace
@@ -117,15 +118,83 @@ func createSpaceTxWithCreatorRoles(
 			return fmt.Errorf("%w: unauthorized reserved creator role %q", facade.ErrForbidden, role)
 		}
 	}
-	if request.Title == "" && (request.Type == coretypes.SpaceTypeFamily || request.Type == coretypes.SpaceTypePersonal) {
-		params.Space.ID, _ = params.User.Data.GetFirstSpaceBriefBySpaceType(request.Type)
-		if params.Space.ID != "" {
-			params.Space = dbo4spaceus.NewSpaceEntry(params.Space.ID)
-			err = tx.Get(ctx, params.Space.Record)
-			if err == nil && params.Space.Data.InviteGate != gate {
-				return facade.ErrUnauthorized
+
+	gateOwner, hasGateOwner := contract4spaceus.GateOwnerFromContext(ctx)
+	if hasGateOwner {
+		if gateOwner.OperationID() == "" {
+			return contract4spaceus.ErrMismatchedOperation
+		}
+		if request.RequestID == "" {
+			return fmt.Errorf("%w: requestId is required for gate owner creation", facade.ErrBadRequest)
+		}
+	}
+
+	intendedParent, err := contract4spaceus.ResolveIntendedParentSpaceID(ctx, "")
+	if err != nil {
+		return err
+	}
+	if intendedParent != "" {
+		parentEntry := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(intendedParent))
+		if pErr := tx.Get(ctx, parentEntry.Record); pErr != nil {
+			return fmt.Errorf("failed to load intended parent space %s: %w", intendedParent, pErr)
+		}
+		if !parentEntry.Record.Exists() {
+			return dal.NewErrNotFoundByKey(parentEntry.Record.Key(), errors.New("intended parent space not found"))
+		}
+		if parentEntry.Data.ParentSpaceID != "" {
+			return validation.NewErrBadRequestFieldValue("intendedParent",
+				"cannot create a child space under a space that is itself a child")
+		}
+		if !parentEntry.Data.HasUserID(params.User.ID) {
+			return fmt.Errorf("%w: creator does not belong to intended parent space", facade.ErrUnauthorized)
+		}
+		parentGate := parentEntry.Data.InviteGate
+		if parentGate == "" && gate != "" {
+			parentGate = gate
+		}
+		if parentGate != "" {
+			if gErr := CheckGatedWrite(ctx, tx, GatedWriteParams{
+				SpaceID:      coretypes.SpaceID(intendedParent),
+				Gate:         parentGate,
+				Action:       WriteActionCreateChildSpace,
+				ActorUserID:  params.User.ID,
+				TargetUserID: params.User.ID,
+				Payload:      request,
+			}); gErr != nil {
+				return gErr
 			}
-			return
+		}
+	}
+
+	if request.Title == "" && (request.Type == coretypes.SpaceTypeFamily || request.Type == coretypes.SpaceTypePersonal) {
+		firstSpaceID, _ := params.User.Data.GetFirstSpaceBriefBySpaceType(request.Type)
+		if firstSpaceID != "" {
+			if !hasGateOwner {
+				params.Space.ID = firstSpaceID
+				params.Space = dbo4spaceus.NewSpaceEntry(params.Space.ID)
+				err = tx.Get(ctx, params.Space.Record)
+				if err == nil && params.Space.Data.InviteGate != gate {
+					return facade.ErrUnauthorized
+				}
+				return
+			}
+			// When GateOwner is supplied, owner path must NOT take legacy shortcut:
+			// route through complete receipt and contact verification
+			existingSpace := dbo4spaceus.NewSpaceEntry(firstSpaceID)
+			if err = tx.Get(ctx, existingSpace.Record); err != nil {
+				return err
+			}
+			if existingSpace.Data.InviteGate != gate {
+				return contract4spaceus.ErrMismatchedGate
+			}
+			module := gateOwner.Module()
+			op := gateOwner.OperationID()
+			_, err = ValidateSystemChildReceiptReplay(ctx, tx, existingSpace, gate, module, params.User.ID, op, request.RequestID)
+			if err != nil {
+				return err
+			}
+			params.Space = existingSpace
+			return nil
 		}
 	}
 
@@ -138,7 +207,31 @@ func createSpaceTxWithCreatorRoles(
 		existingSpace := dbo4spaceus.NewSpaceEntry(spaceID)
 		if err = tx.Get(ctx, existingSpace.Record); err == nil {
 			if existingSpace.Data.InviteGate != gate {
-				return facade.ErrUnauthorized
+				return contract4spaceus.ErrMismatchedGate
+			}
+			if hasGateOwner {
+				module := gateOwner.Module()
+				op := gateOwner.OperationID()
+				_, err = ValidateSystemChildReceiptReplay(ctx, tx, existingSpace, gate, module, params.User.ID, op, request.RequestID)
+				if err != nil {
+					return err
+				}
+				if existingSpace.Data.Type != request.Type ||
+					existingSpace.Data.GroupKind != request.GroupKind ||
+					existingSpace.Data.Title != request.Title {
+					return fmt.Errorf(
+						"%w: requestID %q was already used for a different space creation request",
+						facade.ErrBadRequest,
+						request.RequestID,
+					)
+				}
+				if !gateOwner.IsSystemCreator() {
+					if err = validateIdempotentSpaceReplay(request, params.User, existingSpace); err != nil {
+						return err
+					}
+				}
+				params.Space = existingSpace
+				return nil
 			}
 			if err = validateIdempotentSpaceReplay(request, params.User, existingSpace); err != nil {
 				return err
@@ -260,13 +353,38 @@ func createSpaceTxWithCreatorRoles(
 	if params.User.Data.Defaults != nil && len(params.User.Data.Defaults.ShortNames) > 0 {
 		spaceContactBrief.ShortTitle = params.User.Data.Defaults.ShortNames[0].Name
 	}
-	params.UserUpdates = append(params.UserUpdates, updateUserWithSpaceBrief(params.User, spaceID, userSpaceContactID, params.Space.Data.SpaceBrief, roles)...)
-
-	if err = params.User.Data.Validate(); err != nil {
-		err = fmt.Errorf("user record is not valid after adding new space info: %v", err)
-		return
+	if hasGateOwner {
+		module := gateOwner.Module()
+		op := gateOwner.OperationID()
+		receipt := &SystemChildReceipt{
+			Version:          1,
+			SpaceID:          string(spaceID),
+			Module:           module,
+			Gate:             gate,
+			CreatorUserID:    params.User.ID,
+			CreatorContactID: userSpaceContactID,
+			OperationID:      op,
+			RequestID:        request.RequestID,
+			ParentSpaceID:    intendedParent,
+			CreatedAt:        createdAt,
+		}
+		if err = receipt.Validate(); err != nil {
+			return fmt.Errorf("invalid system child receipt: %w", err)
+		}
+		receiptRec := dalrecord.NewRecordWithData(SystemChildReceiptKey(spaceID), receipt)
+		params.QueueForInsert(receiptRec)
 	}
-	params.User.Record.MarkAsChanged()
+
+	isSystem := hasGateOwner && gateOwner.IsSystemCreator()
+	if !isSystem {
+		params.UserUpdates = append(params.UserUpdates, updateUserWithSpaceBrief(params.User, spaceID, userSpaceContactID, params.Space.Data.SpaceBrief, roles)...)
+
+		if err = params.User.Data.Validate(); err != nil {
+			err = fmt.Errorf("user record is not valid after adding new space info: %v", err)
+			return
+		}
+		params.User.Record.MarkAsChanged()
+	}
 
 	if contactusSpaceContributor == nil {
 		return errors.New("contactus space contributor is not registered")

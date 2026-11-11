@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -27,6 +28,29 @@ func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.Upd
 	}
 	if err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, request.SpaceID,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) (err error) {
+			if request.SpaceID != "" {
+				spaceEntry := dbo4spaceus.NewSpaceEntry(request.SpaceID)
+				if err = tx.Get(ctx, spaceEntry.Record); err != nil {
+					return fmt.Errorf("failed to load owning space %s: %w", request.SpaceID, err)
+				}
+				params.Space = spaceEntry
+				if spaceEntry.Data != nil && spaceEntry.Data.InviteGate != "" {
+					userID := ""
+					if ctx.User() != nil {
+						userID = ctx.User().GetUserID()
+					}
+					if err = contract4spaceus.CheckGatedWrite(ctx, tx, contract4spaceus.GatedWriteParams{
+						SpaceID:      request.SpaceID,
+						Gate:         spaceEntry.Data.InviteGate,
+						Action:       contract4spaceus.WriteActionUpdateRelated,
+						ActorUserID:  userID,
+						TargetUserID: userID,
+						Payload:      request,
+					}); err != nil {
+						return err
+					}
+				}
+			}
 			item, err = txUpdateItemRelationships(ctx, tx, params, request)
 			return err
 		},

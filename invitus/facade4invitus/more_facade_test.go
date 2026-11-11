@@ -241,6 +241,21 @@ func TestSetInviteStatus(t *testing.T) {
 	_, err = SetInviteStatus(ctx, "nonexistent", "", dbo4invitus.InviteStatusSent)
 	assert.Error(t, err)
 
+	// Seed space
+	spaceDbo := &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Title: "Space 1", Status: dbmodels.StatusActive},
+		UserIDs:    []string{"u-from"},
+		CreatedFields: with.CreatedFields{
+			CreatedAtField: with.CreatedAtField{CreatedAt: time.Now()},
+			CreatedByField: with.CreatedByField{CreatedBy: "u-from"},
+		},
+	}
+	spaceDbo.IncreaseVersion(time.Now(), "u-from")
+	spaceEntry := dbo4spaceus.NewSpaceEntryWithDbo("space1", spaceDbo)
+	require.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, spaceEntry.Record)
+	}))
+
 	// Seed invite
 	inv := dbo4invitus.InviteDbo{
 		Pin:     "1234",
@@ -501,6 +516,21 @@ func TestJoinInfo_Comprehensive(t *testing.T) {
 	_, err = svc.GetSpaceJoinInfo(ctx, req)
 	assert.Error(t, err)
 
+	// Seed space
+	spaceDbo := &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Title: "Space 1", Status: dbmodels.StatusActive},
+		UserIDs:    []string{"u-from"},
+		CreatedFields: with.CreatedFields{
+			CreatedAtField: with.CreatedAtField{CreatedAt: time.Now()},
+			CreatedByField: with.CreatedByField{CreatedBy: "u-from"},
+		},
+	}
+	spaceDbo.IncreaseVersion(time.Now(), "u-from")
+	spaceEntry := dbo4spaceus.NewSpaceEntryWithDbo("space1", spaceDbo)
+	require.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, spaceEntry.Record)
+	}))
+
 	// Seed invite
 	invDbo := &dbo4invitus.InviteDbo{
 		Pin:       "1234",
@@ -574,6 +604,21 @@ func TestGetInvite_Comprehensive(t *testing.T) {
 	_, err = GetInviteByInlineQueryID(ctx, memDB, "query-1")
 	assert.ErrorIs(t, err, dalrecord.ErrRecordNotFound)
 
+	// Seed space
+	spaceDbo := &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Title: "Space 1", Status: dbmodels.StatusActive},
+		UserIDs:    []string{"u-from"},
+		CreatedFields: with.CreatedFields{
+			CreatedAtField: with.CreatedAtField{CreatedAt: time.Now()},
+			CreatedByField: with.CreatedByField{CreatedBy: "u-from"},
+		},
+	}
+	spaceDbo.IncreaseVersion(time.Now(), "u-from")
+	spaceEntry := dbo4spaceus.NewSpaceEntryWithDbo("space1", spaceDbo)
+	require.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, spaceEntry.Record)
+	}))
+
 	// Seed invite with inlineQueryID
 	invDbo := &dbo4invitus.InviteDbo{
 		Pin:           "1234",
@@ -613,6 +658,21 @@ func TestGetPendingInviteForTarget_Comprehensive(t *testing.T) {
 	entry, err := GetPendingInviteForTarget(ctx, "u-1", "space1", "user", "t-1")
 	assert.NoError(t, err)
 	assert.Empty(t, entry.ID)
+
+	// Seed space
+	spaceDbo := &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Title: "Space 1", Status: dbmodels.StatusActive},
+		UserIDs:    []string{"u-from"},
+		CreatedFields: with.CreatedFields{
+			CreatedAtField: with.CreatedAtField{CreatedAt: time.Now()},
+			CreatedByField: with.CreatedByField{CreatedBy: "u-from"},
+		},
+	}
+	spaceDbo.IncreaseVersion(time.Now(), "u-from")
+	spaceEntry := dbo4spaceus.NewSpaceEntryWithDbo("space1", spaceDbo)
+	require.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, spaceEntry.Record)
+	}))
 
 	// Seed invite
 	invDbo := &dbo4invitus.InviteDbo{
@@ -685,6 +745,21 @@ func TestGetPersonalInvite_Comprehensive(t *testing.T) {
 	// !invite.Record.Exists()
 	_, _, err = getPersonalInviteRecords(ctx, memDB, sess, "i-1")
 	assert.Error(t, err)
+
+	// Seed space
+	spaceDbo := &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Title: "Space 1", Status: dbmodels.StatusActive},
+		UserIDs:    []string{"u-from"},
+		CreatedFields: with.CreatedFields{
+			CreatedAtField: with.CreatedAtField{CreatedAt: time.Now()},
+			CreatedByField: with.CreatedByField{CreatedBy: "u-from"},
+		},
+	}
+	spaceDbo.IncreaseVersion(time.Now(), "u-from")
+	spaceEntry := dbo4spaceus.NewSpaceEntryWithDbo("space1", spaceDbo)
+	require.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, spaceEntry.Record)
+	}))
 
 	// Seed invite with mass type -> validateInviteIsClaimableAsPersonal fails
 	massInv := &dbo4invitus.InviteDbo{
@@ -844,7 +919,20 @@ func TestClaimInvite_Comprehensive(t *testing.T) {
 		DeclinedByUserIDs: []string{"u-claimer"},
 		DeclinedCount:     1,
 	}
+	spaceDbo := &dbo4spaceus.SpaceDbo{
+		SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Title: "Space 1", Status: dbmodels.StatusActive},
+		UserIDs:    []string{"u-from"},
+		CreatedFields: with.CreatedFields{
+			CreatedAtField: with.CreatedAtField{CreatedAt: time.Now()},
+			CreatedByField: with.CreatedByField{CreatedBy: "u-from"},
+		},
+	}
+	spaceDbo.IncreaseVersion(time.Now(), "u-from")
+	spaceEntry := dbo4spaceus.NewSpaceEntryWithDbo("space1", spaceDbo)
 	require.NoError(t, memDB.RunReadwriteTransaction(context.Background(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Set(c, spaceEntry.Record); err != nil {
+			return err
+		}
 		return tx.Set(c, dalrecord.NewRecordWithData(NewInviteKey("i-mass"), massInv))
 	}))
 

@@ -584,4 +584,19 @@ func TestHttpPostUpdateRelated(t *testing.T) {
 			t.Fatalf("expected 204, got %d", w.Code)
 		}
 	})
+
+	t.Run("update_error", func(t *testing.T) {
+		mockVerifyAndDecode(t, "u1")
+		origUpdate := updateRelatedAndIDsOfSpaceItem
+		defer func() { updateRelatedAndIDsOfSpaceItem = origUpdate }()
+		updateRelatedAndIDsOfSpaceItem = func(ctx facade.ContextWithUser, request dto4linkage.UpdateRelatedRequest) error {
+			return errors.New("update related failed in transaction")
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/v0/space/update_related", strings.NewReader(`{"spaceID":"s1"}`))
+		httpPostUpdateRelated(w, r)
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500, got %d", w.Code)
+		}
+	})
 }

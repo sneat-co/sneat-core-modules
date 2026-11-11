@@ -24,16 +24,22 @@ func (f *fakeTrustedPrincipal) Marker() string                                  
 func (f *fakeTrustedPrincipal) VerifyCurrent(context.Context, dal.ReadSession) error { return f.err }
 
 func TestTrustedPrincipalContextTransport(t *testing.T) {
-	pNilCtx, okNilCtx := TrustedPrincipalFromContext(nil)
-	assert.False(t, okNilCtx)
-	assert.Nil(t, pNilCtx)
+	tests := []struct {
+		name string
+		ctx  context.Context
+	}{
+		{name: "nil context", ctx: nil},
+		{name: "empty background context", ctx: context.Background()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, ok := TrustedPrincipalFromContext(tt.ctx)
+			assert.False(t, ok)
+			assert.Nil(t, p)
+		})
+	}
 
 	ctx := context.Background()
-
-	p, ok := TrustedPrincipalFromContext(ctx)
-	assert.False(t, ok)
-	assert.Nil(t, p)
-
 	fake := &fakeTrustedPrincipal{id: "system-1", gate: "cm.system", marker: "committed"}
 	withP := WithTrustedPrincipal(ctx, fake)
 

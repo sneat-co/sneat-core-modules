@@ -61,6 +61,18 @@ func RenamePublicSlug(
 			if user := ctx.User(); user != nil {
 				claimedBy = user.GetUserID()
 			}
+			if space.Data.InviteGate != "" {
+				if err = CheckGatedWrite(ctx, tx, GatedWriteParams{
+					SpaceID:      request.SpaceID,
+					Gate:         space.Data.InviteGate,
+					Action:       WriteActionRenamePublicSlug,
+					ActorUserID:  claimedBy,
+					TargetUserID: claimedBy,
+					Payload:      request,
+				}); err != nil {
+					return err
+				}
+			}
 			claimed, renameErr := slugs.Rename(
 				ctx, tx, request.Namespace, string(current.Slug), request.NewSlug,
 				string(request.SpaceID), dbo4spaceus.PublicSlugTargetKind,

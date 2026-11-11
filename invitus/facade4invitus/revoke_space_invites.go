@@ -82,8 +82,21 @@ func (s *Service) RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeS
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		response = RevokeSpaceInvitesResponse{} // reset on transaction retry
 		// All reads come before the first write (Firestore transaction rule).
-		if _, _, err := dal4spaceus.ReadSpaceOwnerInSession(ctx, tx, request.SpaceID, actorID); err != nil {
-			return err
+		space, _, readErr := dal4spaceus.ReadSpaceOwnerInSession(ctx, tx, request.SpaceID, actorID)
+		if readErr != nil {
+			return readErr
+		}
+		if space.Data.InviteGate != "" {
+			if err = contract4spaceus.CheckGatedWrite(ctx, tx, contract4spaceus.GatedWriteParams{
+				SpaceID:      request.SpaceID,
+				Gate:         space.Data.InviteGate,
+				Action:       contract4spaceus.WriteActionRevokeInvites,
+				ActorUserID:  actorID,
+				TargetUserID: actorID,
+				Payload:      request.InviteID,
+			}); err != nil {
+				return err
+			}
 		}
 		var invites []InviteEntry
 		var err error

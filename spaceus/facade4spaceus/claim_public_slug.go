@@ -65,6 +65,18 @@ func ClaimPublicSlug(
 			if user := ctx.User(); user != nil {
 				claimedBy = user.GetUserID()
 			}
+			if space.Data.InviteGate != "" {
+				if err = CheckGatedWrite(ctx, tx, GatedWriteParams{
+					SpaceID:      request.SpaceID,
+					Gate:         space.Data.InviteGate,
+					Action:       WriteActionClaimPublicSlug,
+					ActorUserID:  claimedBy,
+					TargetUserID: claimedBy,
+					Payload:      request,
+				}); err != nil {
+					return err
+				}
+			}
 			claimed, claimErr := slugs.Claim(
 				ctx, tx, request.Namespace, request.Slug,
 				string(request.SpaceID), dbo4spaceus.PublicSlugTargetKind,

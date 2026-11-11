@@ -43,6 +43,9 @@ func TestUpdateItemWithLatestRelationshipsFromRelatedItem_FirstTimeSync_NilRelat
 	ctx0, db := sneatcoretesting.SetupMemoryDB(t)
 	ctx := facade.NewContextWithUserID(ctx0, userID)
 
+	// Seed space authority
+	seedLinkageSpace(t, db, string(spaceID), "First Sync Space", []string{userID})
+
 	// Seed recordItemRef's record with a nil Related map so the code under
 	// test exercises the first-time-sync path.
 	key := dbo4spaceus.NewSpaceModuleItemKeyFromItemRef(spaceID, recordItemRef)

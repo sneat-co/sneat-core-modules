@@ -36,6 +36,18 @@ func SetSpaceTimezone(
 				return fmt.Errorf("failed to get space record: %w", err)
 			}
 			space = params.Space
+			if space.Data.InviteGate != "" {
+				if gErr := CheckGatedWrite(ctx, tx, GatedWriteParams{
+					SpaceID:      spaceID,
+					Gate:         space.Data.InviteGate,
+					Action:       WriteActionSetSpaceTimezone,
+					ActorUserID:  ctx.User().GetUserID(),
+					TargetUserID: ctx.User().GetUserID(),
+					Payload:      loc.String(),
+				}); gErr != nil {
+					return gErr
+				}
+			}
 			withTZ := &dbmodels.WithTimezone{Timezone: space.Data.Timezone}
 			updates, _ := withTZ.SetTimezone(loc)
 			if len(updates) == 0 {

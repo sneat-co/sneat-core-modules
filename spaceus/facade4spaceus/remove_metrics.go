@@ -19,6 +19,11 @@ func RemoveMetrics(ctx facade.ContextWithUser, request dto4spaceus.SpaceMetricsR
 			if err = params.GetRecords(ctx, tx); err != nil {
 				return err
 			}
+			if params.Space.Data.InviteGate != "" {
+				if err = CheckSpaceGatedWrite(ctx, tx, request.SpaceID, params.Space.Data.InviteGate, WriteActionRemoveMetrics, ctx.User().GetUserID(), request.Metrics); err != nil {
+					return err
+				}
+			}
 			changed := false
 			space := params.Space
 

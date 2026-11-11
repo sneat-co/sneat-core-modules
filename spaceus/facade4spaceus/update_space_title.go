@@ -62,7 +62,29 @@ func UpdateSpaceTitle(
 				if user.ID == actorUserID {
 					actorCanManage = canManageSpace(brief)
 				}
-				if brief.Title == request.Title {
+			}
+			if !actorCanManage {
+				return fmt.Errorf("%w: owner, admin, or contributor role is required to rename a space", facade.ErrForbidden)
+			}
+			if space.Data.InviteGate != "" {
+				if err = CheckGatedWrite(ctx, tx, GatedWriteParams{
+					SpaceID:      request.SpaceID,
+					Gate:         space.Data.InviteGate,
+					Action:       WriteActionUpdateSpaceTitle,
+					ActorUserID:  actorUserID,
+					TargetUserID: actorUserID,
+					Payload:      request,
+				}); err != nil {
+					return err
+				}
+			}
+			for i := range users {
+				user := users[i]
+				if !user.Record.Exists() {
+					continue
+				}
+				brief := user.Data.GetUserSpaceInfoByID(request.SpaceID)
+				if brief == nil || brief.Title == request.Title {
 					continue
 				}
 				brief.Title = request.Title
@@ -73,9 +95,6 @@ func UpdateSpaceTitle(
 						update.ByFieldName("timestamp", params.Started),
 					},
 				})
-			}
-			if !actorCanManage {
-				return fmt.Errorf("%w: owner, admin, or contributor role is required to rename a space", facade.ErrForbidden)
 			}
 			if space.Data.Title != request.Title {
 				space.Data.Title = request.Title

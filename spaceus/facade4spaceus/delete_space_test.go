@@ -240,6 +240,53 @@ func TestDeleteSpace_HappyPath(t *testing.T) {
 		"a module found in spaces/{id}/ext is asked although it is not in Space.Modules")
 }
 
+func TestDeleteSpace_GatedWritePolicy(t *testing.T) {
+	gate := "test.gated.delete"
+
+	t.Run("gated space without authorizer refuses delete", func(t *testing.T) {
+		f := newDeleteSpaceFixture(t)
+		space := dbo4spaceus.NewSpaceEntry(delSpaceID)
+		require.NoError(t, f.db.Get(context.Background(), space.Record))
+		space.Data.InviteGate = gate
+		require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Set(ctx, space.Record)
+		}))
+
+		ctx := facade.NewContextWithUserID(
+			facade.WithSneatDB(contract4spaceus.WithOptedInGate(context.Background(), gate, nil), f.db),
+			delOwnerID,
+		)
+		err := DeleteSpace(ctx, deleteRequest())
+		require.Error(t, err)
+		assert.ErrorIs(t, err, contract4spaceus.ErrGatedWriteDenied)
+		f.requireUntouched(t)
+	})
+
+	t.Run("gated space with authorizer allowing delete succeeds", func(t *testing.T) {
+		f := newDeleteSpaceFixture(t)
+		space := dbo4spaceus.NewSpaceEntry(delSpaceID)
+		require.NoError(t, f.db.Get(context.Background(), space.Record))
+		space.Data.InviteGate = gate
+		require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Set(ctx, space.Record)
+		}))
+
+		authorizer := contract4spaceus.GatedWriteAuthorizerFunc(func(ctx context.Context, tx dal.ReadSession, params contract4spaceus.GatedWriteParams) error {
+			if params.Action == contract4spaceus.WriteActionDeleteSpace {
+				return nil
+			}
+			return contract4spaceus.ErrGatedWriteDenied
+		})
+
+		ctx := facade.NewContextWithUserID(
+			facade.WithSneatDB(contract4spaceus.WithOptedInGate(context.Background(), gate, authorizer), f.db),
+			delOwnerID,
+		)
+		require.NoError(t, DeleteSpace(ctx, deleteRequest()))
+		f.requireDeleted(t)
+	})
+}
+
 // readsBeforeWritesDB enforces Firestore's rule the memory DAL does not:
 // once a transaction has written, any further read fails.
 type readsBeforeWritesDB struct {

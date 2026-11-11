@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -151,6 +152,18 @@ func (s *Service) createOrReuseInviteToContact(
 			}
 			if coretypes.CanonicalSpaceType(session.Space().Data.Type) == coretypes.SpaceTypePersonal {
 				return errors.New("personal space does not support invites")
+			}
+			if session.Space().Data.InviteGate != "" {
+				if err = contract4spaceus.CheckGatedWrite(ctx, tx, contract4spaceus.GatedWriteParams{
+					SpaceID:      session.Space().ID,
+					Gate:         session.Space().Data.InviteGate,
+					Action:       contract4spaceus.WriteActionCreateInvite,
+					ActorUserID:  userID,
+					TargetUserID: userID,
+					Payload:      request,
+				}); err != nil {
+					return err
+				}
 			}
 			// Deterministic, least-authority-first: the cap below is an
 			// authority check, and a caller with a stale elevated duplicate

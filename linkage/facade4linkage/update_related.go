@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -55,6 +56,18 @@ func UpdateRelatedAndIDsOfSpaceItem(ctx facade.ContextWithUser, request dto4link
 		) (err error) {
 			if err = params.GetRecords(ctx, tx); err != nil {
 				return err
+			}
+			if params.Space.Data != nil && params.Space.Data.InviteGate != "" {
+				if err = contract4spaceus.CheckGatedWrite(ctx, tx, contract4spaceus.GatedWriteParams{
+					SpaceID:      request.SpaceID,
+					Gate:         params.Space.Data.InviteGate,
+					Action:       contract4spaceus.WriteActionUpdateRelated,
+					ActorUserID:  ctx.User().GetUserID(),
+					TargetUserID: ctx.User().GetUserID(),
+					Payload:      request,
+				}); err != nil {
+					return err
+				}
 			}
 			spaceItemUpdates, recordsUpdates, err := updateRelatedTxWorker(ctx, tx, params.Started, request, params.SpaceModuleEntry.Data, params.SpaceItem.Data)
 			if err != nil {

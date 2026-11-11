@@ -9,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/auth/contract4authority"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
@@ -43,18 +44,20 @@ func creationAuthorityGate(ctx context.Context, reader dal.ReadSession, userID s
 
 	admission, hasAdmission := contract4authority.FromContext(ctx)
 	tp, hasTP := contract4authority.TrustedPrincipalFromContext(ctx)
+	gateOwner, hasGateOwner := contract4spaceus.GateOwnerFromContext(ctx)
 
-	// Genuine absence: neither claim exists
+	var fenceGate string
+
 	if !hasReservedClaim && !hasPrincipalClaim {
+		// Genuine absence: neither claim exists
 		if !hasAdmission && !hasTP {
-			return "", nil // Genuine ordinary principal
+			fenceGate = "" // Genuine ordinary principal
+		} else {
+			// Context carrying admission or trusted principal without any registered claim is unauthorized
+			return "", facade.ErrUnauthorized
 		}
-		// Context carrying admission or trusted principal without any registered claim is unauthorized
-		return "", facade.ErrUnauthorized
-	}
-
-	// Reserved principal route: reserved claim exists or principal claim carries marker
-	if hasReservedClaim || (hasPrincipalClaim && pClaim.Marker != "") {
+	} else if hasReservedClaim || (hasPrincipalClaim && pClaim.Marker != "") {
+		// Reserved principal route: reserved claim exists or principal claim carries marker
 		// Incomplete or corrupt reservation fails closed
 		if !hasReservedClaim || !hasPrincipalClaim {
 			return "", facade.ErrUnauthorized
@@ -75,25 +78,54 @@ func creationAuthorityGate(ctx context.Context, reader dal.ReadSession, userID s
 		if err := tp.VerifyCurrent(ctx, reader); err != nil {
 			return "", facade.ErrUnauthorized
 		}
-		return tp.Gate(), nil
+		fenceGate = tp.Gate()
+	} else {
+		// Legacy delegated admission path (principal claim exists, no reservation)
+		if pClaim.Version != 1 {
+			return "", facade.ErrUnauthorized
+		}
+		if !hasAdmission || admission.AuthorityID() != userID {
+			return "", facade.ErrUnauthorized
+		}
+		gate := admission.InviteGate()
+		if pClaim.Gate != "" && gate != pClaim.Gate {
+			return "", facade.ErrUnauthorized
+		}
+		if len(gate) != 56 || !strings.HasPrefix(gate, "da1.") || dbo4spaceus.ValidateInviteGate(gate) != nil {
+			return "", facade.ErrUnauthorized
+		}
+		if err := admission.VerifyCurrent(ctx, reader); err != nil {
+			return "", facade.ErrUnauthorized
+		}
+		fenceGate = gate
 	}
 
-	// Legacy delegated admission path (principal claim exists, no reservation)
-	if pClaim.Version != 1 {
-		return "", facade.ErrUnauthorized
+	// Trusted in-process gate-owner composition path (supplies authorized creation binding, NEVER bypasses the T04 fence)
+	if hasGateOwner {
+		if gateOwner.Gate() == "" {
+			return "", contract4spaceus.ErrMismatchedGate
+		}
+		if gateOwner.CreatorUserID() == "" || gateOwner.CreatorUserID() != userID {
+			return "", contract4spaceus.ErrMismatchedCreator
+		}
+		if gateOwner.Module() == "" {
+			return "", contract4spaceus.ErrMismatchedModule
+		}
+		ownerGate := gateOwner.Gate()
+		if err := contract4spaceus.ValidateModuleGateOwnership(ownerGate, gateOwner.Module()); err != nil {
+			return "", err
+		}
+		if err := dbo4spaceus.ValidateInviteGate(ownerGate); err != nil {
+			return "", facade.ErrUnauthorized
+		}
+		if err := gateOwner.ValidateGateOwnership(ctx, reader); err != nil {
+			return "", facade.ErrUnauthorized
+		}
+		if fenceGate != "" && ownerGate != fenceGate {
+			return "", contract4spaceus.ErrMismatchedGate
+		}
+		return ownerGate, nil
 	}
-	if !hasAdmission || admission.AuthorityID() != userID {
-		return "", facade.ErrUnauthorized
-	}
-	gate := admission.InviteGate()
-	if pClaim.Gate != "" && gate != pClaim.Gate {
-		return "", facade.ErrUnauthorized
-	}
-	if len(gate) != 56 || !strings.HasPrefix(gate, "da1.") || dbo4spaceus.ValidateInviteGate(gate) != nil {
-		return "", facade.ErrUnauthorized
-	}
-	if err := admission.VerifyCurrent(ctx, reader); err != nil {
-		return "", facade.ErrUnauthorized
-	}
-	return gate, nil
+
+	return fenceGate, nil
 }

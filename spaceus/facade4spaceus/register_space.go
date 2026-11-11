@@ -103,6 +103,18 @@ func configureRegisteredSpace(
 			if err != nil || space.Data.InviteGate != gate {
 				return facade.ErrUnauthorized
 			}
+			if space.Data.InviteGate != "" {
+				if err := CheckGatedWrite(txCtx, tx, GatedWriteParams{
+					SpaceID:      response.SpaceID,
+					Gate:         space.Data.InviteGate,
+					Action:       WriteActionRegisterSpace,
+					ActorUserID:  ctx.User().GetUserID(),
+					TargetUserID: ctx.User().GetUserID(),
+					Payload:      request,
+				}); err != nil {
+					return err
+				}
+			}
 
 			if !slices.Contains(space.Data.Modules, moduleID) {
 				space.Data.Modules = append(space.Data.Modules, moduleID)
