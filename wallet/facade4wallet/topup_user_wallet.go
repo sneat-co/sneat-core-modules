@@ -3,6 +3,7 @@ package facade4wallet
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -52,6 +53,12 @@ func (v TopupUserWalletRequest) Validate() error {
 		// be credited via a payment provider (this is the only path that raises
 		// CashIn, which would in turn make it withdrawable).
 		return validation.NewErrBadRequestFieldValue("currency", dbo4wallet.ErrGameCurrencyNotAllowed.Error())
+	}
+	if dbo4wallet.IsScopedCurrency(v.Currency) {
+		spec, err := dbo4wallet.ValidateScopeMove(v.Currency, dbo4wallet.TopupOperation)
+		if err != nil || !spec.TopUpAllowed {
+			return fmt.Errorf("%w: %s", dbo4wallet.ErrScopedCurrencyNotAllowed, v.Currency)
+		}
 	}
 	if v.Amount == 0 {
 		return validation.NewErrRequestIsMissingRequiredField("amount")
@@ -180,10 +187,43 @@ func topupUserWalletTxWorker(
 		}
 	}
 
+	var nextSeq int
+	if nextSeq, err = checkNextSeq(walletItem.Seq); err != nil {
+		return
+	}
+
+	if walletItem.Balance > math.MaxInt-request.Amount {
+		err = errors.New("balance overflow on topup")
+		return
+	}
+	if walletItem.CashIn > math.MaxInt-request.Amount {
+		err = errors.New("cashIn overflow on topup")
+		return
+	}
+
+	bBefore := walletItem.Balance
 	walletItem.Balance = walletItem.Balance + request.Amount
 	// CashIn accumulates gross paid-in cash (the withdrawal ceiling). Only real
 	// top-ups touch it; internal credits (CreditUserWallet) deliberately do not.
 	walletItem.CashIn = walletItem.CashIn + request.Amount
+	recovered := 0
+	if bBefore < 0 {
+		rec := -bBefore
+		if request.Amount < rec {
+			rec = request.Amount
+		}
+		recovered = rec
+	}
+
+	maxOverdraft := 0
+	isScoped := dbo4wallet.IsScopedCurrency(request.Currency)
+	var spec dbo4wallet.ScopeSpec
+	if isScoped {
+		spec, _ = dbo4wallet.GetScopeSpec(dbo4wallet.ScopeProduct(request.Currency))
+		maxOverdraft = spec.MaxOverdraft
+	}
+	applyWalletItemBounds(&walletItem, request.Currency, maxOverdraft, nextSeq)
+
 	walletItem.LastTransaction.MessengerChargeID = request.MessengerChargeID
 	walletItem.LastTransaction.ProviderPaymentChargeID = request.PaymentProviderChargeID
 	userWorkerParams.User.Data.Wallet[request.Currency] = walletItem
@@ -203,6 +243,11 @@ func topupUserWalletTxWorker(
 		MessengerChargeID:       request.MessengerChargeID,
 		ProviderPaymentChargeID: request.PaymentProviderChargeID,
 		PaymentMode:             request.PaymentMode,
+		Seq:                     walletItem.Seq,
+		Recovered:               recovered,
+	}
+	if isScoped {
+		walletTransactionDbo.Scope = spec.Product
 	}
 	now := time.Now()
 	transactionID = dal4wallet.NewTransactionID(now)

@@ -32,6 +32,9 @@ func TestWalletTransactionDbo_Validate(t *testing.T) {
 		{"empty-currency", func(d *WalletTransactionDbo) { d.Currency = "" }},
 		{"bad-currency-len", func(d *WalletTransactionDbo) { d.Currency = "EU" }},
 		{"unsupported-currency", func(d *WalletTransactionDbo) { d.Currency = "GBP" }},
+		{"negative-seq", func(d *WalletTransactionDbo) { d.Seq = -1 }},
+		{"negative-overdrawn", func(d *WalletTransactionDbo) { d.Overdrawn = -1 }},
+		{"negative-recovered", func(d *WalletTransactionDbo) { d.Recovered = -1 }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -41,5 +44,23 @@ func TestWalletTransactionDbo_Validate(t *testing.T) {
 				t.Fatalf("%s: want error", tc.name)
 			}
 		})
+	}
+
+	// Scoped currency transaction validates successfully
+	scopedDbo := &WalletTransactionDbo{
+		Type:      TransactionTypeCredit,
+		Currency:  "committedme:EUR",
+		Amount:    500,
+		Balance:   1500,
+		Scope:     "committedme",
+		Seq:       12,
+		Overdrawn: 0,
+		Recovered: 100,
+		HoldKey:   "alloc:1",
+		Reverses:  "tx_orig",
+	}
+	scopedDbo.CreatedAt = time.Now()
+	if err := scopedDbo.Validate(); err != nil {
+		t.Fatalf("scoped transaction must validate: %v", err)
 	}
 }

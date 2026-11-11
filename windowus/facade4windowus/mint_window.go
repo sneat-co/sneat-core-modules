@@ -411,7 +411,7 @@ func (v MintWindowRequest) newWindowDbo(grantedBy string, now time.Time) (*dbo4w
 		HomeSpaceID:      v.HomeSpaceID,
 		Scope:            append(make([]dbo4windowus.WindowScope, 0, len(v.Scope)), v.Scope...),
 		Status:           status,
-		GrantedAt:        now,
+		GrantedAt:        dal.NormalizeTime(now),
 		GrantedBy:        grantedBy,
 		ExpiresAt:        v.ExpiresAt,
 	}

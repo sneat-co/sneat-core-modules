@@ -76,10 +76,32 @@ type WalletItem struct {
 	// Kept separate from Balance, which also reflects internal spend/credit.
 	CashIn int `json:"cashIn,omitempty" firestore:"cashIn,omitempty"`
 	// CashOut is the monotonic gross total withdrawn to an external destination for
-	// this currency. Incremented ONLY by WithdrawFromUserWallet, never decremented.
-	// The withdrawal invariant is CashOut ≤ CashIn (enforced fail-closed at withdraw).
-	CashOut         int             `json:"cashOut,omitempty" firestore:"cashOut,omitempty"`
+	// this currency. Incremented ONLY by WithdrawFromUserWallet and RecordProviderOutflow,
+	// never decremented. The withdrawal invariant is CashOut ≤ CashIn (enforced fail-closed
+	// at requested withdraw; mandatory provider outflows are an exception and deduct in full,
+	// raising CashOut beyond CashIn when receivables occur).
+	CashOut int `json:"cashOut,omitempty" firestore:"cashOut,omitempty"`
+	// Held is the sum of open holds against this item (scoped currencies only).
+	Held int `json:"held,omitempty" firestore:"held,omitempty"`
+	// OverdraftLimit is the validation bound: max(MaxOverdraft, -Balance) for registered
+	// scopes; max(0, -Balance) on a plain key after a provider outflow takes it below zero.
+	OverdraftLimit int `json:"overdraftLimit,omitempty" firestore:"overdraftLimit,omitempty"`
+	// Seq is the monotonic number of moves applied to this item.
+	Seq             int             `json:"seq,omitempty" firestore:"seq,omitempty"`
 	LastTransaction LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
+}
+
+// Available is the spendable amount for this currency/scope: Balance − Held.
+// Prevents integer underflow if Balance is negative and Held is large.
+func (v WalletItem) Available() int {
+	if v.Held <= 0 {
+		return v.Balance
+	}
+	const minInt = -1 << (64 - 1)
+	if v.Balance < minInt+v.Held {
+		return minInt
+	}
+	return v.Balance - v.Held
 }
 
 // WithdrawableCents is the amount still withdrawable for this currency: paid-in
@@ -93,14 +115,26 @@ func (v WalletItem) WithdrawableCents() int {
 }
 
 func (v *WalletItem) Validate() error {
-	if v.Balance < 0 {
-		return validation.NewErrBadRequestFieldValue("balance", "must be positive or zero")
+	if v.Held < 0 {
+		return validation.NewErrBadRequestFieldValue("held", "must be positive or zero")
+	}
+	if v.OverdraftLimit < 0 {
+		return validation.NewErrBadRequestFieldValue("overdraftLimit", "must be positive or zero")
+	}
+	if v.Balance < -v.OverdraftLimit {
+		if v.OverdraftLimit == 0 {
+			return validation.NewErrBadRequestFieldValue("balance", "must be positive or zero")
+		}
+		return validation.NewErrBadRequestFieldValue("balance", fmt.Sprintf("exceeds overdraft limit %d", v.OverdraftLimit))
 	}
 	if v.CashIn < 0 {
 		return validation.NewErrBadRequestFieldValue("cashIn", "must be positive or zero")
 	}
 	if v.CashOut < 0 {
 		return validation.NewErrBadRequestFieldValue("cashOut", "must be positive or zero")
+	}
+	if v.Seq < 0 {
+		return validation.NewErrBadRequestFieldValue("seq", "must be positive or zero")
 	}
 	return v.LastTransaction.Validate()
 }
@@ -114,6 +148,17 @@ func (w WithWallet) Validate() error {
 		if err := validateCurrencyCode(currency); err != nil {
 			return validation.NewErrBadRecordFieldValue("wallet", err.Error())
 		}
+		if IsGameCurrency(currency) {
+			if value.Balance < 0 {
+				return validation.NewErrBadRecordFieldValue("wallet."+currency, "balance must be positive or zero for game currency")
+			}
+			if value.OverdraftLimit != 0 {
+				return validation.NewErrBadRecordFieldValue("wallet."+currency, "overdraft limit not allowed for game currency")
+			}
+			if value.Held != 0 {
+				return validation.NewErrBadRecordFieldValue("wallet."+currency, "held not allowed for game currency")
+			}
+		}
 		if err := value.Validate(); err != nil {
 			return validation.NewErrBadRecordFieldValue("wallet."+currency, err.Error())
 		}
@@ -124,6 +169,9 @@ func (w WithWallet) Validate() error {
 func validateCurrencyCode(currency string) error {
 	if IsGameCurrency(currency) {
 		return nil // game currencies are intentionally non-ISO (see IsGameCurrency)
+	}
+	if IsScopedCurrency(currency) {
+		return nil // syntactic scoped currencies are accepted (see IsScopedCurrency)
 	}
 	switch len(currency) {
 	case 3:

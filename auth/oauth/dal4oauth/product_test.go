@@ -87,7 +87,7 @@ func (tx productTxFault) Set(ctx context.Context, rec record.Record) error {
 
 func productStoreFixture(t *testing.T) (*Store, *productDBFault, facade4oauth.ProductIssuance, dbo4oauth.DeviceAuthorization, dbo4oauth.AuthorizationCode) {
 	t.Helper()
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(dal.TimePrecision)
 	db := &productDBFault{DB: protectedStoreDB(t)}
 	store, err := NewProductStore(db, func() time.Time { return now })
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,7 +171,10 @@ func TestCapabilityAuthority_FailsClosedForCorruptEvidence(t *testing.T) {
 			return update.ByFieldName("ttlNanoseconds", int64(0))
 		}},
 		{name: "expiry", update: func(reservation contract4spaceus.Reservation) update.Update {
-			return update.ByFieldName("expiresAt", reservation.ExpiresAt.Add(time.Nanosecond))
+			return update.ByFieldName("expiresAt", reservation.ExpiresAt.Add(time.Nanosecond).Format(time.RFC3339Nano))
+		}},
+		{name: "expiry_storage_quantum", update: func(reservation contract4spaceus.Reservation) update.Update {
+			return update.ByFieldName("expiresAt", reservation.ExpiresAt.Add(time.Microsecond))
 		}},
 	}
 	for _, tt := range tests {
@@ -185,6 +189,13 @@ func TestCapabilityAuthority_FailsClosedForCorruptEvidence(t *testing.T) {
 			require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 				return tx.Update(ctx, evidence.Key, []update.Update{tt.update(reservation)})
 			}))
+			if strings.HasPrefix(tt.name, "expiry") {
+				// Assert actual typed read-back retains corrupted evidence value before asserting refusal
+				readBack := dbo4spaceus.NewCapabilityReservationEntry(spaceID, reservation.CommandDigest)
+				require.NoError(t, db.Get(context.Background(), readBack.Record))
+				require.False(t, readBack.Data.ExpiresAt.Equal(reservation.ExpiresAt))
+			}
+
 			require.ErrorIs(t, authority.ValidateReservation(facade.WithSneatDB(context.Background(), db), reservation), ErrCapabilityReservationNotFound)
 		})
 	}
