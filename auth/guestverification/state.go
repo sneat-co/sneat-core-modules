@@ -68,7 +68,18 @@ type counter struct {
 	Count  int64
 }
 
+// Legacy signed sessions start at generation one. The old sweeper set
+// Revoked at bearer expiry without advancing it; explicit revoke advances it.
+func (v session) legacySignedBearerExpiry(now time.Time) bool {
+	return v.Revoked && v.Generation == 1 && v.Binding.UID != "" && v.Binding.Visitor == "" &&
+		v.Subject == "" && v.Proof == "" && !v.Binding.Until.IsZero() && !now.Before(v.Binding.Until)
+}
+
 func (a *Attempt) session(ctx context.Context, b c.Binding) (session, error) {
+	return a.readSession(ctx, b, false)
+}
+
+func (a *Attempt) readSession(ctx context.Context, b c.Binding, signedOwn bool) (session, error) {
 	var v session
 	ok, err := a.load(ctx, "sessions", a.service.digest("session", b.Scope, b.Session), &v)
 	if err != nil {
@@ -77,7 +88,15 @@ func (a *Attempt) session(ctx context.Context, b c.Binding) (session, error) {
 	if !ok {
 		return session{Binding: b, Generation: 1}, nil
 	}
-	if !sameBinding(v.Binding, b) || v.Revoked || v.Generation < 1 || !a.now.Before(v.Binding.Until) {
+	if !sameSessionAuthority(v.Binding, b) || v.Generation < 1 {
+		return v, c.ErrDenied
+	}
+	if signedOwn {
+		// A fresh signed request supplies the current bearer deadline.
+		if v.Generation != 1 || v.Binding.Target == "" || v.Binding.Until.IsZero() || v.Revoked && !v.legacySignedBearerExpiry(a.now) {
+			return v, c.ErrDenied
+		}
+	} else if v.Revoked || v.Binding.Target != b.Target || !a.now.Before(v.Binding.Until) {
 		return v, c.ErrDenied
 	}
 	return v, nil
@@ -131,7 +150,11 @@ func (a *Attempt) CurrentIdentity(ctx context.Context, evidence any) (c.Proof, e
 // CurrentContactProof returns no raw contact and never upgrades a signed user or
 // an unverified Visitor to another identity kind.
 func (a *Attempt) CurrentContactProof(ctx context.Context, evidence any, handle, id string) (c.Proof, error) {
-	b, f, err := a.authenticate(ctx, evidence, false)
+	return a.readContactProof(ctx, evidence, handle, id, false)
+}
+
+func (a *Attempt) readContactProof(ctx context.Context, evidence any, handle, id string, signedOwn bool) (c.Proof, error) {
+	b, f, err := a.authenticateContact(ctx, evidence, false, signedOwn)
 	if err != nil {
 		return c.Proof{}, err
 	}
@@ -143,7 +166,7 @@ func (a *Attempt) CurrentContactProof(ctx context.Context, evidence any, handle,
 	if err != nil {
 		return c.Proof{}, err
 	}
-	if p.Value.ContactHandle != handle || p.Value.Channel != value.Value.Channel || p.Value.ContactValueGeneration != value.Value.Generation || !a.channelReady(b, f, p.Value.Channel) {
+	if p.Value.ContactHandle != handle || p.Value.Channel != value.Value.Channel || p.Value.ContactValueGeneration != value.Value.Generation || !a.channelReady(b, f, p.Value.Channel) || signedOwn && p.Value.Subject != "" {
 		return c.Proof{}, c.ErrDenied
 	}
 	return p.Value, nil
@@ -170,7 +193,11 @@ func (a *Attempt) contact(ctx context.Context, b c.Binding, handle string, curre
 	return v, nil
 }
 func (a *Attempt) CurrentContact(ctx context.Context, evidence any, handle string) (c.ContactValue, error) {
-	b, _, err := a.authenticate(ctx, evidence, false)
+	return a.readContact(ctx, evidence, handle, false)
+}
+
+func (a *Attempt) readContact(ctx context.Context, evidence any, handle string, signedOwn bool) (c.ContactValue, error) {
+	b, _, err := a.authenticateContact(ctx, evidence, false, signedOwn)
 	if err != nil {
 		return c.ContactValue{}, err
 	}
