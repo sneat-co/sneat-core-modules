@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/auth/accountguard"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/const4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dbo4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/facade4sso"
@@ -254,12 +255,21 @@ func (s *Store) LinkExternalIdentity(ctx context.Context, identity dbo4sso.Exter
 	if err := identity.Validate(); err != nil {
 		return err
 	}
+	if err := accountguard.CheckRequiredUID(identity.UserID); err != nil {
+		return err
+	}
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := accountguard.CheckRequiredUID(identity.UserID); err != nil {
+			return err
+		}
 		current, found, err := getOptional[dbo4sso.ExternalIdentity](ctx, tx, identityKey(identity.Key))
 		if err != nil {
 			return err
 		}
 		if found {
+			if err := accountguard.CheckRequiredUID(current.UserID); err != nil {
+				return err
+			}
 			if current.UserID != identity.UserID {
 				return facade4sso.ErrIdentityClaimed
 			}
@@ -286,6 +296,9 @@ func (s *Store) ConsumeExchange(ctx context.Context, codeHash string) (dbo4sso.E
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		loaded, err := get[dbo4sso.Exchange](ctx, tx, exchangeKey(codeHash))
 		if err != nil {
+			return err
+		}
+		if err := accountguard.CheckRequiredUID(loaded.UserID); err != nil {
 			return err
 		}
 		value = loaded

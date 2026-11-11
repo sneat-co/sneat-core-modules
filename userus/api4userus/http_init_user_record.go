@@ -1,14 +1,17 @@
 package api4userus
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/sneat-co/sneat-core-modules/auth/accountguard"
 	"github.com/sneat-co/sneat-core-modules/auth/facade4auth"
 	"github.com/sneat-co/sneat-core-modules/userus/dto4userus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/dto4auth"
+	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/strongoapp/appuser"
 )
 
@@ -38,6 +41,15 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.DefaultJsonWithAuthRequired)
 		if err != nil {
+			return
+		}
+		if ctx == nil || ctx.User() == nil {
+			apicore.ReturnError(ctx, w, r, facade.ErrUnauthorized)
+			return
+		}
+		actorUID := ctx.User().GetUserID()
+		if err := accountguard.CheckRequiredUID(actorUID); err != nil {
+			apicore.ReturnError(ctx, w, r, fmt.Errorf("%w: %w", facade.ErrUnauthorized, err))
 			return
 		}
 		var request dto4userus.InitUserRecordRequest

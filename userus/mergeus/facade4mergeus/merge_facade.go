@@ -9,6 +9,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/auth/accountguard"
 	"github.com/sneat-co/sneat-core-modules/auth/contract4authority"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/mergeus/dbo4mergeus"
@@ -51,6 +52,12 @@ func ProposeMerge(
 	if strings.TrimSpace(userID2) == "" {
 		return "", validation.NewErrRecordIsMissingRequiredField("userID2")
 	}
+	if err = accountguard.CheckUID(userID1); err != nil {
+		return "", err
+	}
+	if err = accountguard.CheckUID(userID2); err != nil {
+		return "", err
+	}
 	if userID1 == userID2 {
 		return "", validation.NewErrBadRequestFieldValue("userID2", "cannot propose a merge of a user with themselves")
 	}
@@ -66,6 +73,13 @@ func ProposeMerge(
 		record := dalrecord.NewRecordWithData(key, existing)
 		if getErr := tx.Get(ctx, record); getErr == nil {
 			// Already exists — idempotent, no-op.
+			// Recheck stored proposal identity fields in the owning transaction before returning
+			if err = accountguard.CheckUID(existing.UserA); err != nil {
+				return err
+			}
+			if err = accountguard.CheckUID(existing.UserB); err != nil {
+				return err
+			}
 			return nil
 		} else if !dalrecord.IsNotFound(getErr) {
 			return fmt.Errorf("failed to check for existing merge proposal: %w", getErr)
@@ -102,12 +116,30 @@ func ConfirmMerge(
 	db dal.DB,
 	userID1, userID2 string,
 ) error {
+	if strings.TrimSpace(userID1) == "" {
+		return validation.NewErrRecordIsMissingRequiredField("userID1")
+	}
+	if strings.TrimSpace(userID2) == "" {
+		return validation.NewErrRecordIsMissingRequiredField("userID2")
+	}
+	if err := accountguard.CheckUID(userID1); err != nil {
+		return err
+	}
+	if err := accountguard.CheckUID(userID2); err != nil {
+		return err
+	}
 	key := mergeProposalKey(userID1, userID2)
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		proposal := new(dbo4mergeus.MergeProposalDbo)
 		record := dalrecord.NewRecordWithData(key, proposal)
 		if err := tx.Get(ctx, record); err != nil {
 			return fmt.Errorf("ConfirmMerge: failed to load proposal: %w", err)
+		}
+		if err := accountguard.CheckUID(proposal.UserA); err != nil {
+			return err
+		}
+		if err := accountguard.CheckUID(proposal.UserB); err != nil {
+			return err
 		}
 		if proposal.Status != dbo4mergeus.MergeStatusProposed {
 			return validation.NewErrBadRequestFieldValue("status",
@@ -127,12 +159,30 @@ func AbortMerge(
 	db dal.DB,
 	userID1, userID2 string,
 ) error {
+	if strings.TrimSpace(userID1) == "" {
+		return validation.NewErrRecordIsMissingRequiredField("userID1")
+	}
+	if strings.TrimSpace(userID2) == "" {
+		return validation.NewErrRecordIsMissingRequiredField("userID2")
+	}
+	if err := accountguard.CheckUID(userID1); err != nil {
+		return err
+	}
+	if err := accountguard.CheckUID(userID2); err != nil {
+		return err
+	}
 	key := mergeProposalKey(userID1, userID2)
 	return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		proposal := new(dbo4mergeus.MergeProposalDbo)
 		record := dalrecord.NewRecordWithData(key, proposal)
 		if err := tx.Get(ctx, record); err != nil {
 			return fmt.Errorf("AbortMerge: failed to load proposal: %w", err)
+		}
+		if err := accountguard.CheckUID(proposal.UserA); err != nil {
+			return err
+		}
+		if err := accountguard.CheckUID(proposal.UserB); err != nil {
+			return err
 		}
 		switch proposal.Status {
 		case dbo4mergeus.MergeStatusProposed, dbo4mergeus.MergeStatusConfirmed:
@@ -177,6 +227,18 @@ func ExecuteMerge(
 	survivorID, mergedID string,
 	mergeRekeyers []dbo4mergeus.MergeRekeyer,
 ) error {
+	if strings.TrimSpace(survivorID) == "" {
+		return validation.NewErrRecordIsMissingRequiredField("survivorID")
+	}
+	if strings.TrimSpace(mergedID) == "" {
+		return validation.NewErrRecordIsMissingRequiredField("mergedID")
+	}
+	if err := accountguard.CheckUID(survivorID); err != nil {
+		return err
+	}
+	if err := accountguard.CheckUID(mergedID); err != nil {
+		return err
+	}
 	if survivorID == mergedID {
 		return validation.NewErrBadRequestFieldValue("mergedID", "survivor and merged user must be different")
 	}
@@ -189,6 +251,12 @@ func ExecuteMerge(
 		proposalRecord := dalrecord.NewRecordWithData(proposalKey, proposal)
 		if err := tx.Get(ctx, proposalRecord); err != nil {
 			return fmt.Errorf("ExecuteMerge: failed to load proposal: %w", err)
+		}
+		if err := accountguard.CheckUID(proposal.UserA); err != nil {
+			return err
+		}
+		if err := accountguard.CheckUID(proposal.UserB); err != nil {
+			return err
 		}
 		if proposal.Status != dbo4mergeus.MergeStatusConfirmed {
 			return validation.NewErrBadRequestFieldValue("status",
@@ -259,6 +327,12 @@ func WriteMergeAudit(
 	survivorID, mergedID string,
 	rekeyMap map[string]map[string]string,
 ) error {
+	if err := accountguard.CheckUID(survivorID); err != nil {
+		return err
+	}
+	if err := accountguard.CheckUID(mergedID); err != nil {
+		return err
+	}
 	auditKey := dalrecord.NewKeyWithID(dbo4mergeus.MergeAuditsCollection,
 		fmt.Sprintf("%s-into-%s-%d", mergedID, survivorID, time.Now().UnixNano()))
 	audit := &dbo4mergeus.MergeAuditDbo{

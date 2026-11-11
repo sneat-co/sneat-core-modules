@@ -457,6 +457,7 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 	txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 	dummyUserInfo := &sneatauth.AuthUserInfo{
 		AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{
+			UID:   "user1",
 			Email: "test@example.com",
 		},
 		EmailVerified: true,
@@ -615,6 +616,7 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 	// 10. CreateUserRecordsTxWorker: createDefaultUserSpacesTx fails
 	err = CreateUserRecordsTxWorker(ctx, txMock, dummyUserInfo, uToUpdate, failSpacesParams, true)
 	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to create default user spaces")
 
 	// 11. CreateUserRecords: dal.ApplyChanges fails
 	sneatauth.GetUserInfo = func(ctx context.Context, uid string) (*sneatauth.AuthUserInfo, error) {
@@ -643,11 +645,14 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 	}
 	_, err = CreateUserRecords(ctxApplyFail, validToCreate, false)
 	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "apply changes insert fail")
 
 	// 12. CreateUserRecords: worker returns error when the prepared user record is invalid
 	sneatauth.GetUserInfo = func(ctx context.Context, uid string) (*sneatauth.AuthUserInfo, error) {
 		return &sneatauth.AuthUserInfo{
-			AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{},
+			AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{
+				UID: uid,
+			},
 		}, nil
 	}
 	mockBackendWorkerErr := mock_dal.NewMockBackend(mockCtrl)
@@ -668,4 +673,5 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 	}
 	_, err = CreateUserRecords(ctxWorkerErr, invalidTitleCreate, false)
 	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to init user record")
 }

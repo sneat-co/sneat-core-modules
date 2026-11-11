@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/auth/accountguard"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
@@ -51,15 +52,27 @@ func CreateUserRecordsFromClient(ctx facade.ContextWithUser, userToCreate dto4au
 }
 
 func createUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string, fromClient bool) (params CreateUserWorkerParams, err error) {
+	if ctx == nil || ctx.User() == nil {
+		return params, facade.ErrUnauthorized
+	}
+	userID := ctx.User().GetUserID()
+	if err = accountguard.CheckRequiredUID(userID); err != nil {
+		return params, fmt.Errorf("%w: %w", facade.ErrUnauthorized, err)
+	}
 	if err = validateUserToCreate(userToCreate); err != nil {
 		err = fmt.Errorf("%w: %v", facade.ErrBadRequest, err)
 		return
 	}
-	userID := ctx.User().GetUserID()
 	var userInfo *sneatauth.AuthUserInfo
 	if userInfo, err = sneatauth.GetUserInfo(ctx, userID); err != nil {
 		err = fmt.Errorf("failed to get user info: %w", err)
 		return
+	}
+	if userInfo == nil || userInfo.AuthProviderUserInfo == nil || strings.TrimSpace(userInfo.UID) == "" {
+		return params, fmt.Errorf("%w: %w", facade.ErrUnauthorized, sneatauth.ErrInvalidExternalUID)
+	}
+	if err = accountguard.CheckRequiredUID(userInfo.UID); err != nil {
+		return params, fmt.Errorf("%w: %w", facade.ErrUnauthorized, err)
 	}
 	if fromClient {
 		userToCreate = trustedClientClaims(userInfo, userToCreate)
@@ -67,6 +80,11 @@ func createUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToC
 
 	err = dal4userus.RunUserWorker(ctx, false,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, userWorkerParams *dal4userus.UserWorkerParams) (err error) {
+			if userWorkerParams != nil {
+				if err = accountguard.CheckRequiredUID(userWorkerParams.User.ID); err != nil {
+					return fmt.Errorf("%w: %w", facade.ErrUnauthorized, err)
+				}
+			}
 			params = CreateUserWorkerParams{
 				UserWorkerParams: userWorkerParams,
 			}
@@ -111,6 +129,15 @@ func CreateUserRecordsTxWorkerForApp(
 	}
 	if userInfo == nil {
 		panic("userInfo is nil")
+	}
+	if err = accountguard.CheckRequiredUID(params.User.ID); err != nil {
+		return fmt.Errorf("%w: %w", facade.ErrUnauthorized, err)
+	}
+	if userInfo.AuthProviderUserInfo == nil || strings.TrimSpace(userInfo.UID) == "" {
+		return fmt.Errorf("%w: %w", facade.ErrUnauthorized, sneatauth.ErrInvalidExternalUID)
+	}
+	if err = accountguard.CheckRequiredUID(userInfo.UID); err != nil {
+		return fmt.Errorf("%w: %w", facade.ErrUnauthorized, err)
 	}
 
 	isNewUser := !params.User.Record.Exists()
