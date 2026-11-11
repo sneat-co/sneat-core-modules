@@ -195,6 +195,7 @@ func holdInUserWalletTx(
 		HoldKey:   req.HoldKey,
 		Seq:       walletItem.Seq,
 	}
+	txnDbo.Result = dbo4wallet.NewWalletMoveResult(walletItem, txnDbo.Overdrawn, txnDbo.Recovered)
 	txnDbo.CreatedAt = params.Started
 	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
 	if err = tx.Insert(ctx, txnEntry.Record); err != nil {
@@ -320,6 +321,7 @@ func releaseUserWalletHoldTx(
 		HoldKey:   req.HoldKey,
 		Seq:       walletItem.Seq,
 	}
+	txnDbo.Result = dbo4wallet.NewWalletMoveResult(walletItem, txnDbo.Overdrawn, txnDbo.Recovered)
 	txnDbo.CreatedAt = params.Started
 	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
 	if err = tx.Insert(ctx, txnEntry.Record); err != nil {
@@ -465,6 +467,7 @@ func consumeUserWalletHoldTx(
 		Overdrawn: overdrawn,
 		Seq:       walletItem.Seq,
 	}
+	txnDbo.Result = dbo4wallet.NewWalletMoveResult(walletItem, txnDbo.Overdrawn, txnDbo.Recovered)
 	txnDbo.CreatedAt = params.Started
 	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
 	if err = tx.Insert(ctx, txnEntry.Record); err != nil {

@@ -244,6 +244,7 @@ func reverseUserWalletMoveTx(
 		Recovered: recovered,
 		Seq:       walletItem.Seq,
 	}
+	txnDbo.Result = dbo4wallet.NewWalletMoveResult(walletItem, txnDbo.Overdrawn, txnDbo.Recovered)
 	txnDbo.CreatedAt = params.Started
 	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
 	if err = tx.Insert(ctx, txnEntry.Record); err != nil {
