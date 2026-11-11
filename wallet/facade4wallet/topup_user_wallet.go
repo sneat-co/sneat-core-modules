@@ -137,9 +137,22 @@ func topupUserWalletTxWorker(
 	userWorkerParams *dal4userus.UserWorkerParams,
 	request TopupUserWalletRequest,
 ) (transactionID string, balance int, err error) {
-	if userWorkerParams.User.Data.Wallet == nil {
-		userWorkerParams.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
+	staged, err := stageTopupUserWallet(ctx, tx, userWorkerParams, request)
+	if err != nil {
+		return "", 0, err
 	}
+	if err = staged.apply(ctx, tx, userWorkerParams); err != nil {
+		return staged.entry.ID, 0, err
+	}
+	return staged.entry.ID, staged.item.Balance, nil
+}
+
+func stageTopupUserWallet(
+	ctx facade.ContextWithUser,
+	tx dal.ReadwriteTransaction,
+	userWorkerParams *dal4userus.UserWorkerParams,
+	request TopupUserWalletRequest,
+) (staged *walletTopupStage, err error) {
 	walletItem := userWorkerParams.User.Data.Wallet[request.Currency]
 	userID := userWorkerParams.User.ID
 
@@ -226,9 +239,6 @@ func topupUserWalletTxWorker(
 
 	walletItem.LastTransaction.MessengerChargeID = request.MessengerChargeID
 	walletItem.LastTransaction.ProviderPaymentChargeID = request.PaymentProviderChargeID
-	userWorkerParams.User.Data.Wallet[request.Currency] = walletItem
-	userWorkerParams.UserUpdates = append(userWorkerParams.UserUpdates,
-		update.ByFieldPath([]string{"wallet", request.Currency}, walletItem))
 
 	walletTransactionDbo := dbo4wallet.WalletTransactionDbo{
 		Type:                    dbo4wallet.TransactionTypeCredit,
@@ -250,43 +260,43 @@ func topupUserWalletTxWorker(
 		walletTransactionDbo.Scope = spec.Product
 	}
 	now := time.Now()
-	transactionID = dal4wallet.NewTransactionID(now)
+	transactionID := dal4wallet.NewTransactionID(now)
 	walletTransactionDbo.Result = dbo4wallet.NewWalletMoveResult(walletItem, walletTransactionDbo.Overdrawn, walletTransactionDbo.Recovered)
 	walletTransactionDbo.CreatedAt = now
 	transactionEntry := dal4wallet.NewTransactionEntry(userID, transactionID, &walletTransactionDbo)
 
-	if err = tx.Insert(ctx, transactionEntry.Record); err != nil {
-		return
-	}
-	if topupChargeKey != nil {
-		chargeDbo := &topupChargeDbo{
-			Currency:      request.Currency,
-			Amount:        request.Amount,
-			TransactionID: transactionID,
-			PaymentMode:   request.PaymentMode,
-		}
-		chargeDbo.CreatedAt = now
-		if err = tx.Insert(ctx, record.NewRecordWithData(topupChargeKey, chargeDbo)); err != nil {
-			err = fmt.Errorf("failed to record wallet topup charge key: %w", err)
-			return
-		}
-	}
+	return &walletTopupStage{entry: transactionEntry, item: walletItem, request: request, chargeKey: topupChargeKey}, nil
+}
 
-	if request.BotCode != "" {
-		if err = botcharges.SaveCharge(ctx, tx, request.BotPlatform, request.BotCode, &botcharges.ChargeDbo{
-			Currency:            request.Currency,
-			TotalAmount:         request.Amount,
-			InvoicePayload:      request.InvoicePayload,
-			MessengerUserID:     request.MessengerUserID,
-			MessengerChargeID:   request.MessengerChargeID,
-			ProviderChargeID:    request.PaymentProviderChargeID,
-			UserID:              userWorkerParams.User.ID,
-			WalletTransactionID: transactionID,
-		}); err != nil {
-			return
+type walletTopupStage struct {
+	entry     dal4wallet.TransactionEntry
+	item      dbo4wallet.WalletItem
+	request   TopupUserWalletRequest
+	chargeKey *record.Key
+}
+
+func (s *walletTopupStage) apply(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) (err error) {
+	request := s.request
+	if err = tx.Insert(ctx, s.entry.Record); err != nil {
+		return err
+	}
+	if s.chargeKey != nil {
+		marker := &topupChargeDbo{Currency: request.Currency, Amount: request.Amount, TransactionID: s.entry.ID, PaymentMode: request.PaymentMode}
+		marker.CreatedAt = s.entry.Data.CreatedAt
+		if err = tx.Insert(ctx, record.NewRecordWithData(s.chargeKey, marker)); err != nil {
+			return fmt.Errorf("failed to record wallet topup charge key: %w", err)
 		}
 	}
-	balance = walletItem.Balance
-	userWorkerParams.User.Record.MarkAsChanged()
-	return
+	if request.BotCode != "" {
+		if err = botcharges.SaveCharge(ctx, tx, request.BotPlatform, request.BotCode, &botcharges.ChargeDbo{Currency: request.Currency, TotalAmount: request.Amount, InvoicePayload: request.InvoicePayload, MessengerUserID: request.MessengerUserID, MessengerChargeID: request.MessengerChargeID, ProviderChargeID: request.PaymentProviderChargeID, UserID: params.User.ID, WalletTransactionID: s.entry.ID}); err != nil {
+			return err
+		}
+	}
+	if params.User.Data.Wallet == nil {
+		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
+	}
+	params.User.Data.Wallet[request.Currency] = s.item
+	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", request.Currency}, s.item))
+	params.User.Record.MarkAsChanged()
+	return nil
 }
