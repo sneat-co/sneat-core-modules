@@ -299,16 +299,34 @@ func (a *Attempt) sweepOne(ctx context.Context, collection, id string, changed *
 		}
 	case "contactValues":
 		var v contact
-		ok, err := a.load(ctx, collection, id, &v)
+		ok, storedUntil, err := a.loadWithExpiry(ctx, collection, id, &v)
 		if err != nil || !ok {
 			return err
 		}
+		effective := earlierDeadline(v.Value.ExpiresAt, storedUntil)
 		until = v.Value.ExpiresAt.Add(72 * time.Hour)
-		if !a.now.Before(v.Value.ExpiresAt) && (v.Secret.Data != "" || !v.Revoked) {
+		if !a.now.Before(effective) && (v.Secret != (sealed{}) || !v.Revoked) {
 			v.Revoked = true
 			v.Secret = sealed{}
-			p.save(collection, id, v, until)
+			storeExpiry := until
+			if effective.Before(v.Value.ExpiresAt) {
+				// Only authorized shortening writes an earlier envelope
+				// while raw ciphertext survives. Respect that cutoff even
+				// if the slot later becomes unreadable.
+				storeExpiry = effective
+			}
+			p.save(collection, id, v, storeExpiry)
 			dirty = true
+		} else if earlyDelete := effective.Add(72 * time.Hour); effective.Before(v.Value.ExpiresAt) && !a.now.Before(earlyDelete) {
+			// Legacy replacements may have an earlier envelope after
+			// redaction. Preserve their old metadata cleanup horizon.
+			signed, e := a.hasSignedContactSlot(ctx, v.Scope, v.Custody, v.Value.Channel, id, v.Value.Generation)
+			if e != nil {
+				return e
+			}
+			if signed && v.Value.Handle == id {
+				until = earlyDelete
+			}
 		}
 	default:
 		d := &envelope{}

@@ -238,6 +238,52 @@ type SignedContactStatusAttempt interface {
 	PrepareTrimSignedContactStatus(ctx context.Context, operator any, trim SignedContactStatusTrim) (PreparedPlan, error)
 }
 
+// SignedContactValueTrim applies to the exact current signed contact slot,
+// whether or not it has a linked proof. The owning operator must read the
+// current AppRef, exact linkage, and effective policy or retirement in the
+// same transaction before preparing this plan. Retire requires a closed
+// scope and a zero deadline. Shortening requires an open scope and a nonzero
+// effective deadline. This is an internal maintenance contract.
+type SignedContactValueTrim struct {
+	Scope, Custody         string
+	Channel                Channel
+	ContactHandle          string
+	ContactValueGeneration int64
+	EffectiveContactUntil  time.Time
+	Retire                 bool
+}
+
+// SignedContactValueRetentionAttempt atomically trims the collected value
+// and its current terminal status marker. A future cutoff retains ciphertext
+// until due. A due cutoff or retirement redacts it while retaining the slot
+// generation and immutable ContactValue.ExpiresAt used by operation replay.
+// Mount only after all readers, writers, and sweepers enforce the effective
+// cutoff and the product has fenced later policy changes. Older challenge
+// ciphertext follows the separate bounded challenge sweep.
+type SignedContactValueRetentionAttempt interface {
+	PrepareTrimSignedContactValue(ctx context.Context, operator any, trim SignedContactValueTrim) (PreparedPlan, error)
+}
+
+// SignedContactResendWitness is private producer authority for the exact
+// channel and contact in a fresh, prepared signed Resend. The product must
+// compare both generations and the exact handle against its same-attempt row
+// before supplying the effective retention deadline.
+type SignedContactResendWitness struct {
+	Channel                                   Channel
+	ContactHandle                             string
+	ContactValueGeneration, ContactGeneration int64
+}
+
+// SignedContactResendAttempt lets the owner enforce its retention deadline
+// before the shared value envelope has been shortened. Both methods require
+// the exact live unapplied signed Resend plan. An exact historical replay
+// returns a zero witness and has no delivery. Inspecting a fresh witness
+// requires a successful limit before Apply. Repeated limits only shorten.
+type SignedContactResendAttempt interface {
+	PreparedSignedContactResend(prepared PreparedPlan) (SignedContactResendWitness, error)
+	LimitPreparedSignedContactResend(prepared PreparedPlan, effectiveContactUntil time.Time) error
+}
+
 type Work func(context.Context, Attempt) error
 
 // Producer is the contract-only consumer seam. The application composes its real

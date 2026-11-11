@@ -54,7 +54,11 @@ func (a *Attempt) PrepareResend(ctx context.Context, evidence any, r c.Resend) (
 		if previous.Digest != digest {
 			return nil, c.ChallengeResult{}, c.ErrConflict
 		}
-		return a.plan(), previous.Challenge, nil
+		p := a.plan()
+		if b.UID != "" && v.Purpose == c.VerifyContact {
+			p.signedResend = &preparedSignedResend{}
+		}
+		return p, previous.Challenge, nil
 	}
 	if v.Consumed || v.Terminal || !a.now.Before(v.ExpiresAt) || v.Sends >= 3 || a.now.Before(v.LastSent.Add(60*time.Second)) {
 		return nil, c.ChallengeResult{}, c.ErrRate
@@ -69,6 +73,9 @@ func (a *Attempt) PrepareResend(ctx context.Context, evidence any, r c.Resend) (
 		}
 		if current.Value.Generation != v.ValueGeneration {
 			return nil, c.ChallengeResult{}, c.ErrConflict
+		}
+		if b.UID != "" {
+			v.ExpiresAt = earlierDeadline(v.ExpiresAt, current.effectiveUntil)
 		}
 	}
 	if _, err = a.session(ctx, b); err != nil {
@@ -93,7 +100,13 @@ func (a *Attempt) PrepareResend(ctx context.Context, evidence any, r c.Resend) (
 	result := a.challengeResult(r.Challenge, v)
 	p.save("challenges", r.Challenge, v, b.Until.Add(72*time.Hour))
 	p.save("receipts", key, receipt{Digest: digest, Challenge: result}, b.Until.Add(72*time.Hour))
-	p.deliveries = []delivery{{v.Channel, c.Delivery{Destination: value, Code: code, Challenge: r.Challenge, ExpiresAt: v.ExpiresAt}}}
+	p.deliveries = []delivery{challengeDelivery(b, v, r.Challenge, value, code)}
+	if p.deliveries[0].signed != nil {
+		p.signedResend = &preparedSignedResend{witness: c.SignedContactResendWitness{
+			Channel: v.Channel, ContactHandle: v.ContactHandle,
+			ContactValueGeneration: v.ValueGeneration, ContactGeneration: b.ContactGeneration,
+		}}
+	}
 	return p, result, nil
 }
 
@@ -166,6 +179,7 @@ func (a *Attempt) PrepareConsume(ctx context.Context, evidence any, r c.Confirm)
 		}
 		return p, result, nil
 	}
+	var contactUntil time.Time
 	if v.Purpose == c.VerifyContact {
 		if b.ContactGeneration != v.Binding.ContactGeneration {
 			return nil, c.Confirmation{}, c.ErrConflict
@@ -177,6 +191,7 @@ func (a *Attempt) PrepareConsume(ctx context.Context, evidence any, r c.Confirm)
 		if current.Value.Generation != v.ValueGeneration {
 			return nil, c.Confirmation{}, c.ErrConflict
 		}
+		contactUntil = current.effectiveUntil
 	}
 	p := a.plan()
 	if err = a.rate(ctx, p, b, ""); err != nil {
@@ -255,6 +270,9 @@ func (a *Attempt) PrepareConsume(ctx context.Context, evidence any, r c.Confirm)
 		until := a.now.Add(24 * time.Hour)
 		if b.Until.Before(until) {
 			until = b.Until
+		}
+		if b.UID != "" && v.Purpose == c.VerifyContact {
+			until = earlierDeadline(until, contactUntil)
 		}
 		value := c.Proof{Version: 1, Issuer: s.config.Issuer, Realm: s.config.Realm, Scope: b.Scope, Subject: canonical, Custody: b.Custody, Session: b.Session, IdentityGeneration: identityGeneration, SessionGeneration: b.SessionGeneration, Channel: v.Channel, ContactHandle: v.ContactHandle, ContactValueGeneration: v.ValueGeneration, ID: proofID, Generation: 1, VerifiedAt: a.now, ExpiresAt: until, SessionUntil: b.Until}
 		p.proof = &value

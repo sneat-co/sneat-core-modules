@@ -101,3 +101,20 @@ func (a contractAttempt) PrepareTrimSignedContactStatus(ctx context.Context, ope
 	p, err := a.owned.prepareTrimSignedContactStatus(ctx, operator, trim)
 	return p, err
 }
+
+var _ c.SignedContactValueRetentionAttempt = contractAttempt{}
+
+func (a contractAttempt) PrepareTrimSignedContactValue(ctx context.Context, operator any, trim c.SignedContactValueTrim) (c.PreparedPlan, error) {
+	p, err := a.owned.prepareTrimSignedContactValue(ctx, operator, trim)
+	return p, err
+}
+
+var _ c.SignedContactResendAttempt = contractAttempt{}
+
+func (a contractAttempt) PreparedSignedContactResend(prepared c.PreparedPlan) (c.SignedContactResendWitness, error) {
+	return a.owned.preparedSignedContactResend(prepared)
+}
+
+func (a contractAttempt) LimitPreparedSignedContactResend(prepared c.PreparedPlan, effective time.Time) error {
+	return a.owned.limitPreparedSignedContactResend(prepared, effective)
+}

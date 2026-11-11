@@ -73,6 +73,7 @@ func (a *Attempt) prepareSignedContactStatus(ctx context.Context, evidence any, 
 	if !a.now.Before(effective) || effective.After(v.Value.ExpiresAt) {
 		return c.ErrDenied
 	}
+	effective = earlierDeadline(effective, v.effectiveUntil)
 	id := a.service.signedContactStatusKey(b.Scope, b.Custody, proof.Channel, proof.ContactHandle, proof.ContactValueGeneration)
 	prior, ok, err := a.loadSignedContactStatus(ctx, id)
 	if err != nil {
@@ -165,19 +166,8 @@ func (a *Attempt) prepareTrimSignedContactStatus(ctx context.Context, operator a
 	if err := a.reserve(); err != nil {
 		return nil, err
 	}
-	if err := a.service.ports.Operator.Authorize(ctx, a.tx, operator); err != nil {
+	if err := a.authorizeSignedContactTrim(ctx, operator, r.Scope, r.Retire); err != nil {
 		return nil, err
-	}
-	if _, err := a.contactFloor(ctx, true); err != nil {
-		return nil, err
-	}
-	var retired retirement
-	closed, err := a.load(ctx, "scopeRetirements", a.service.digest("scope-retirement", r.Scope), &retired)
-	if err != nil {
-		return nil, err
-	}
-	if r.Retire != closed || closed && (retired.Scope != r.Scope || retired.Generation < 1) {
-		return nil, c.ErrDenied
 	}
 	id := a.service.signedContactStatusKey(r.Scope, r.Custody, r.Link.Channel, r.Link.ContactHandle, r.Link.ContactValueGeneration)
 	v, ok, err := a.loadSignedContactStatus(ctx, id)
@@ -191,11 +181,34 @@ func (a *Attempt) prepareTrimSignedContactStatus(ctx context.Context, operator a
 	if v.ProofDigest != a.service.signedContactProofDigest(r.Link.ProofID, r.Link.ProofGeneration) {
 		return nil, c.ErrConflict
 	}
-	if r.Retire || !a.now.Before(r.EffectiveContactUntil) || !a.now.Before(v.retainUntil) {
-		p.save(signedContactStatusCollection, id, redactedSignedContactStatus, a.now)
-	} else if r.EffectiveContactUntil.Before(v.retainUntil) {
-		v.retainUntil = r.EffectiveContactUntil
-		p.save(signedContactStatusCollection, id, v.signedContactStatus, v.retainUntil)
-	}
+	a.trimSignedContactStatus(p, id, v, r.EffectiveContactUntil)
 	return p, nil
+}
+
+func (a *Attempt) authorizeSignedContactTrim(ctx context.Context, operator any, scope string, retire bool) error {
+	if err := a.service.ports.Operator.Authorize(ctx, a.tx, operator); err != nil {
+		return err
+	}
+	if _, err := a.contactFloor(ctx, true); err != nil {
+		return err
+	}
+	var retired retirement
+	closed, err := a.load(ctx, "scopeRetirements", a.service.digest("scope-retirement", scope), &retired)
+	if err != nil {
+		return err
+	}
+	if retire != closed || closed && (retired.Scope != scope || retired.Generation < 1) {
+		return c.ErrDenied
+	}
+	return nil
+}
+
+// The caller checks the marker exists and is not already redacted.
+func (a *Attempt) trimSignedContactStatus(p *Plan, id string, v signedContactStatusEnvelope, effective time.Time) {
+	cutoff := earlierDeadline(v.retainUntil, effective)
+	if !a.now.Before(cutoff) {
+		p.save(signedContactStatusCollection, id, redactedSignedContactStatus, a.now)
+	} else if cutoff.Before(v.retainUntil) {
+		p.save(signedContactStatusCollection, id, v.signedContactStatus, cutoff)
+	}
 }

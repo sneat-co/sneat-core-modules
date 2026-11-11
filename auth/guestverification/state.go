@@ -39,6 +39,7 @@ type contact struct {
 	Value          c.ContactValue
 	Secret         sealed
 	Revoked        bool
+	effectiveUntil time.Time
 }
 type slot struct {
 	Handle     string
@@ -177,11 +178,15 @@ func (a *Attempt) readContactProof(ctx context.Context, evidence any, handle, id
 }
 func (a *Attempt) contact(ctx context.Context, b c.Binding, handle string, current bool) (contact, error) {
 	var v contact
-	ok, err := a.load(ctx, "contactValues", handle, &v)
+	ok, storedUntil, err := a.loadWithExpiry(ctx, "contactValues", handle, &v)
 	if err != nil {
 		return v, err
 	}
-	if !ok || v.Scope != b.Scope || v.Custody != b.Custody || v.Revoked || v.Value.Handle != handle || v.Value.Generation < 1 || !a.now.Before(v.Value.ExpiresAt) {
+	v.effectiveUntil = v.Value.ExpiresAt
+	if b.UID != "" {
+		v.effectiveUntil = earlierDeadline(v.effectiveUntil, storedUntil)
+	}
+	if !ok || v.Scope != b.Scope || v.Custody != b.Custody || v.Revoked || v.Value.Handle != handle || v.Value.Generation < 1 || !a.now.Before(v.effectiveUntil) {
 		return v, c.ErrDenied
 	}
 	if current {
@@ -268,8 +273,10 @@ func (a *Attempt) PrepareCollect(ctx context.Context, evidence any, r c.Collect)
 		return nil, c.ContactValueResult{}, c.ErrConflict
 	}
 	var prior contact
+	var priorUntil time.Time
 	if current.Handle != "" {
-		ok, e := a.load(ctx, "contactValues", current.Handle, &prior)
+		ok, until, e := a.loadWithExpiry(ctx, "contactValues", current.Handle, &prior)
+		priorUntil = until
 		if e != nil {
 			return nil, c.ContactValueResult{}, e
 		}
@@ -296,7 +303,11 @@ func (a *Attempt) PrepareCollect(ctx context.Context, evidence any, r c.Collect)
 	if current.Handle != "" && prior.Value.Handle != "" {
 		prior.Revoked = true
 		prior.Secret = sealed{}
-		p.save("contactValues", current.Handle, prior, r.ExpiresAt)
+		redactedUntil := r.ExpiresAt
+		if b.UID != "" {
+			redactedUntil = earlierDeadline(earlierDeadline(prior.Value.ExpiresAt, priorUntil), redactedUntil)
+		}
+		p.save("contactValues", current.Handle, prior, redactedUntil)
 	}
 	lifetime := b.Until.Add(72 * time.Hour)
 	if b.UID != "" {
@@ -377,6 +388,7 @@ func (a *Attempt) PrepareBegin(ctx context.Context, evidence any, r c.Begin) (*P
 	}
 	var value, handle string
 	var valueGeneration int64
+	var contactUntil time.Time
 	var linkSubject string
 	var linkIdentityGeneration int64
 	if r.Purpose == c.VerifyContact {
@@ -392,6 +404,7 @@ func (a *Attempt) PrepareBegin(ctx context.Context, evidence any, r c.Begin) (*P
 		}
 		handle = r.ContactHandle
 		valueGeneration = v.Value.Generation
+		contactUntil = v.effectiveUntil
 		value, err = s.open(v.Secret, handle)
 	} else {
 		if b.UID != "" || !b.IdentityAllowed || r.ContactHandle != "" || r.ExpectedContactGeneration != 0 {
@@ -445,6 +458,9 @@ func (a *Attempt) PrepareBegin(ctx context.Context, evidence any, r c.Begin) (*P
 	if b.Until.Before(until) {
 		until = b.Until
 	}
+	if b.UID != "" {
+		until = earlierDeadline(until, contactUntil)
+	}
 	v := challenge{Binding: b, Channel: r.Channel, Purpose: r.Purpose, ContactHandle: handle, Alias: s.digest("alias", b.Scope, r.Channel, value), CodeHash: s.codeHash(id, 1, code), Secret: encrypted, Generation: 1, Sends: 1, ValueGeneration: valueGeneration, CreatedAt: a.now, ExpiresAt: until, LastSent: a.now, LinkSubject: linkSubject, LinkIdentityGeneration: linkIdentityGeneration}
 	p := a.plan()
 	if err = a.rate(ctx, p, b, v.Alias); err != nil {
@@ -454,6 +470,6 @@ func (a *Attempt) PrepareBegin(ctx context.Context, evidence any, r c.Begin) (*P
 	p.save("sessions", s.digest("session", b.Scope, b.Session), session, b.Until.Add(72*time.Hour))
 	p.save("challenges", id, v, b.Until.Add(72*time.Hour))
 	p.save("receipts", key, receipt{Digest: digest, Challenge: result}, b.Until.Add(72*time.Hour))
-	p.deliveries = []delivery{{r.Channel, c.Delivery{Destination: value, Code: code, Challenge: id, ExpiresAt: until}}}
+	p.deliveries = []delivery{challengeDelivery(b, v, id, value, code)}
 	return p, result, nil
 }

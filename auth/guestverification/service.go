@@ -178,6 +178,17 @@ func (a *Attempt) Transaction() dal.ReadwriteTransaction { return a.tx }
 // attempt's Transaction, then applies its own writes and the opaque auth plans.
 // Delivery executes only after known commit success, never inside a retry.
 func (s *Service) Transact(ctx context.Context, work func(context.Context, *Attempt) error) error {
+	committed, err := s.runAttempt(ctx, work)
+	if err != nil {
+		return err
+	}
+	for _, d := range committed {
+		s.deliver(ctx, d)
+	}
+	return nil
+}
+
+func (s *Service) runAttempt(ctx context.Context, work func(context.Context, *Attempt) error) ([]delivery, error) {
 	var committed []delivery
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		a := &Attempt{service: s, live: true, now: s.ports.Now().UTC()}
@@ -192,13 +203,7 @@ func (s *Service) Transact(ctx context.Context, work func(context.Context, *Atte
 		committed = append([]delivery(nil), a.deliveries...)
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	for _, d := range committed {
-		s.deliver(ctx, d)
-	}
-	return nil
+	return committed, err
 }
 
 type write struct {
@@ -212,6 +217,7 @@ type Plan struct {
 	applied       bool
 	proof         *c.Proof
 	signedContact *c.Binding
+	signedResend  *preparedSignedResend
 }
 
 // PreparedProof supplies owning authority for a consumer's same-transaction
@@ -226,6 +232,14 @@ func (a *Attempt) PreparedProof(p *Plan) (c.Proof, error) {
 func (a *Attempt) Apply(ctx context.Context, p *Plan) error {
 	if p == nil || p.attempt != a || !a.live || p.applied {
 		return c.ErrOrder
+	}
+	if r := p.signedResend; r != nil && r.requiresLimit {
+		if r.cutoff.IsZero() {
+			return c.ErrOrder
+		}
+		if !a.service.ports.Now().Before(r.cutoff) {
+			return c.ErrDenied
+		}
 	}
 	p.applied = true
 	for _, w := range p.writes {
@@ -402,14 +416,34 @@ func (s *Service) open(value sealed, aad string) (string, error) {
 type delivery struct {
 	Channel c.Channel
 	Value   c.Delivery
+	signed  *signedContactDelivery
+}
+
+type signedContactDelivery struct {
+	binding    c.Binding
+	handle     string
+	generation int64
+}
+
+func challengeDelivery(b c.Binding, v challenge, id, destination, code string) delivery {
+	d := delivery{Channel: v.Channel, Value: c.Delivery{Destination: destination, Code: code, Challenge: id, ExpiresAt: v.ExpiresAt}}
+	if b.UID != "" && v.Purpose == c.VerifyContact {
+		d.signed = &signedContactDelivery{b, v.ContactHandle, v.ValueGeneration}
+	}
+	return d
 }
 
 func (s *Service) deliver(ctx context.Context, d delivery) {
 	var err error
-	if d.Channel == c.Email {
-		_, err = s.ports.Email.Send(ctx, emails.Email{From: s.config.From, To: []string{d.Value.Destination}, Subject: "Your verification code", Text: d.Value.Code})
-	} else {
-		err = s.ports.Phone.Send(ctx, d.Value)
+	if d.signed != nil {
+		d.Value.ExpiresAt, err = s.currentSignedDeliveryDeadline(ctx, d)
+	}
+	if err == nil {
+		if d.Channel == c.Email {
+			_, err = s.ports.Email.Send(ctx, emails.Email{From: s.config.From, To: []string{d.Value.Destination}, Subject: "Your verification code", Text: d.Value.Code})
+		} else {
+			err = s.ports.Phone.Send(ctx, d.Value)
+		}
 	}
 	if s.ports.Observer != nil {
 		outcome := c.Sent
@@ -418,4 +452,48 @@ func (s *Service) deliver(ctx context.Context, d delivery) {
 		}
 		s.ports.Observer.Observe(ctx, outcome)
 	}
+}
+
+// Provider calls run after commit. Recheck the exact signed contact and scope
+// immediately before dispatch in case maintenance changed them after commit.
+func (s *Service) currentSignedDeliveryDeadline(ctx context.Context, d delivery) (time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	b := d.signed.binding
+	until := d.Value.ExpiresAt
+	_, err := s.runAttempt(ctx, func(ctx context.Context, a *Attempt) error {
+		f, err := a.contactFloor(ctx, true)
+		if err != nil {
+			return err
+		}
+		if !a.now.Before(b.Until) || !a.now.Before(d.Value.ExpiresAt) || !a.channelReady(b, f, d.Channel) {
+			return c.ErrDenied
+		}
+		var retired retirement
+		closed, err := a.load(ctx, "scopeRetirements", s.digest("scope-retirement", b.Scope), &retired)
+		if err != nil {
+			return err
+		}
+		if closed {
+			return c.ErrDenied
+		}
+		session, err := a.session(ctx, b)
+		if err != nil {
+			return err
+		}
+		v, err := a.contact(ctx, b, d.signed.handle, true)
+		if err != nil {
+			return err
+		}
+		if v.Value.Generation != d.signed.generation || v.Value.Channel != d.Channel {
+			return c.ErrDenied
+		}
+		until = earlierDeadline(d.Value.ExpiresAt, v.effectiveUntil)
+		until = earlierDeadline(until, earlierDeadline(b.Until, session.Binding.Until))
+		return nil
+	})
+	if err == nil && !s.ports.Now().Before(until) {
+		err = c.ErrDenied
+	}
+	return until, err
 }

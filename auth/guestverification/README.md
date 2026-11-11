@@ -113,6 +113,26 @@ does not authorize production deletion. Contact consent records and their longer
 semantic receipts remain consumer-owned and must follow R3's mutable-parent
 lifetime; this producer's signed contact slot/receipt tombstones are retained.
 
+Signed contact retention maintenance uses the current exact signed slot and an
+operator-authorized transaction. The product reads its current AppRef, linkage
+and monotonic effective deadline or retirement in the same attempt. The contact
+value envelope can carry an earlier deadline while the original contact expiry
+and generation stay immutable for replay. A future shortening preserves the
+ciphertext through the effective deadline and caps its terminal status marker.
+A due trim or proved scope retirement redacts the collected ciphertext and the
+marker together. The existing scoped value sweep redacts at the stored cutoff
+on its next pass. The signed slot continues to fence replacement and reuse.
+
+Signed proof reads and OTP preparation check the effective deadline. New signed
+challenges and proofs cap their expiry there. Provider delivery rechecks the
+exact contact, scope and session after commit. Existing challenge destinations
+are independently encrypted and become due for redaction at their original
+challenge deadline, at most ten minutes after creation. The scoped challenge
+sweep performs that redaction. Shortening the collected value does not rewrite
+older challenge rows. Enable maintenance only after the product has fenced
+policy shortening and every deployed reader, writer and sweeper honors the
+earlier envelope deadline.
+
 Tests use actual protected DALgo transactions and fake delivery providers. They
 must not be described as publication, actual channel delivery, deployed privacy,
 held transport approval, genuine signed/guest acceptance or full feature proof.
