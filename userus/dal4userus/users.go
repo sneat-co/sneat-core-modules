@@ -33,6 +33,12 @@ var TxUpdateUser = func(
 	if userKey == nil {
 		panic("userKey == nil")
 	}
+	for _, change := range data {
+		path := change.FieldPath()
+		if change.FieldName() == "accountContinuityId" || (len(path) > 0 && path[0] == "accountContinuityId") {
+			return errors.New("native account continuity cannot be updated")
+		}
+	}
 	data = append(data,
 		update.ByFieldName("timestamp", timestamp),
 	)

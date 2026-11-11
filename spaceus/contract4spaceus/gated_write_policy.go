@@ -15,8 +15,10 @@ import (
 
 // Declared mutation actions for generic Core routes and facades.
 const (
-	WriteActionCreateChildSpace  = "create_child_space"
-	WriteActionAddMetric         = "add_metric"
+	WriteActionCreateChildSpace           = "create_child_space"
+	WriteActionTransitionChildSpaceStatus = "transition_child_space_status"
+	WriteActionEnrollSpaceLegacyLineage   = "enroll_space_legacy_lineage"
+	WriteActionAddMetric                  = "add_metric"
 	WriteActionRemoveMetrics     = "remove_metrics"
 	WriteActionUpdateRelated     = "update_related"
 	WriteActionRefuseToJoinSpace = "refuse_to_join_space"
@@ -54,6 +56,18 @@ type SpaceLinkPayload struct {
 	TargetSpace coretypes.SpaceID `json:"target_space"`
 	SourceRole  string            `json:"source_role,omitempty"`
 	TargetRole  string            `json:"target_role,omitempty"`
+}
+
+// ChildSpaceLifecycleWritePayload carries parameters for gated child lifecycle
+// and legacy lineage enrollment write policy checks.
+type ChildSpaceLifecycleWritePayload struct {
+	Action        string            `json:"action"`
+	SpaceID       coretypes.SpaceID `json:"space_id"`
+	ParentSpaceID coretypes.SpaceID `json:"parent_space_id,omitempty"`
+	LineageID     string            `json:"lineage_id,omitempty"`
+	CurrentStatus string            `json:"current_status,omitempty"`
+	TargetStatus  string            `json:"target_status,omitempty"`
+	ViaSystem     bool              `json:"via_system,omitempty"`
 }
 
 // GatedWriteParams describes the write operation being checked against gate policy.

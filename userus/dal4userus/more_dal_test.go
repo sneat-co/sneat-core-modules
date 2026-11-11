@@ -399,6 +399,7 @@ func TestRunUserWorker(t *testing.T) {
 		errTxUpdate := mockTx{ReadwriteTransaction: tx, updateErr: errors.New("update user failed")}
 		err = RunUserWorkerTx(ctxWithUser, errTxUpdate, uCtx, false, func(c facade.ContextWithUser, tx dal.ReadwriteTransaction, p *UserWorkerParams) error {
 			valid := createValidUserEntry("u1")
+			valid.Data.AccountContinuityID = p.User.Data.AccountContinuityID
 			*p.User.Data = *valid.Data
 			p.User.Record.SetError(nil)
 			p.User.Record.MarkAsChanged()
@@ -411,6 +412,7 @@ func TestRunUserWorker(t *testing.T) {
 		errTxSet := mockTx{ReadwriteTransaction: tx, setErr: errors.New("set user failed")}
 		err = RunUserWorkerTx(ctxWithUser, errTxSet, uCtx, false, func(c facade.ContextWithUser, tx dal.ReadwriteTransaction, p *UserWorkerParams) error {
 			valid := createValidUserEntry("u1")
+			valid.Data.AccountContinuityID = p.User.Data.AccountContinuityID
 			*p.User.Data = *valid.Data
 			p.User.Record.SetError(nil)
 			p.User.Record.MarkAsChanged()
@@ -422,6 +424,7 @@ func TestRunUserWorker(t *testing.T) {
 		errTxInsert := mockTx{ReadwriteTransaction: tx, insertErr: errors.New("insert user failed")}
 		err = RunUserWorkerTx(ctxWithUser, errTxInsert, uCtx, false, func(c facade.ContextWithUser, tx dal.ReadwriteTransaction, p *UserWorkerParams) error {
 			valid := createValidUserEntry("u1")
+			valid.Data.AccountContinuityID = p.User.Data.AccountContinuityID
 			*p.User.Data = *valid.Data
 			p.User.Record.SetError(record.ErrRecordNotFound)
 			p.User.Record.MarkAsChanged()
