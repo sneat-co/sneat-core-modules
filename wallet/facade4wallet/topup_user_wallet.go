@@ -251,6 +251,7 @@ func topupUserWalletTxWorker(
 	}
 	now := time.Now()
 	transactionID = dal4wallet.NewTransactionID(now)
+	walletTransactionDbo.Result = dbo4wallet.NewWalletMoveResult(walletItem, walletTransactionDbo.Overdrawn, walletTransactionDbo.Recovered)
 	walletTransactionDbo.CreatedAt = now
 	transactionEntry := dal4wallet.NewTransactionEntry(userID, transactionID, &walletTransactionDbo)
 

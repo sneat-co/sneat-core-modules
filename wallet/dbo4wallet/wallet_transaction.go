@@ -24,7 +24,28 @@ const (
 
 const TopupOperation = "topup"
 
+// WalletMoveResult is the complete historical result of one committed wallet move.
+// A nil transaction Result denotes a legacy row without provable counters.
+// Zero fields in a non-nil result are valid recorded values.
+type WalletMoveResult struct {
+	Balance   int `json:"balance" firestore:"balance"`
+	Held      int `json:"held" firestore:"held"`
+	Available int `json:"available" firestore:"available"`
+	CashIn    int `json:"cashIn" firestore:"cashIn"`
+	CashOut   int `json:"cashOut" firestore:"cashOut"`
+	Seq       int `json:"seq" firestore:"seq"`
+	Overdrawn int `json:"overdrawn" firestore:"overdrawn"`
+	Recovered int `json:"recovered" firestore:"recovered"`
+}
+
+// NewWalletMoveResult captures values, without retaining mutable wallet state.
+func NewWalletMoveResult(item WalletItem, overdrawn, recovered int) *WalletMoveResult {
+	return &WalletMoveResult{Balance: item.Balance, Held: item.Held, Available: item.Available(), CashIn: item.CashIn, CashOut: item.CashOut, Seq: item.Seq, Overdrawn: overdrawn, Recovered: recovered}
+}
+
 type WalletTransactionDbo struct {
+	// Result is written in the same transaction as the wallet and dedup marker.
+	Result *WalletMoveResult `json:"result,omitempty" firestore:"result,omitempty"`
 	with.CreatedAtField
 	RelatedTransactionID string          `json:"relatedTransactionID,omitempty" firestore:"relatedTransactionID,omitempty"`
 	Type                 TransactionType `json:"type" firestore:"type"`

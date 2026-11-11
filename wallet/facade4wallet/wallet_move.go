@@ -369,6 +369,7 @@ func walletMoveTxWorker(
 	if isScoped {
 		txnDbo.Scope = spec.Product
 	}
+	txnDbo.Result = dbo4wallet.NewWalletMoveResult(walletItem, txnDbo.Overdrawn, txnDbo.Recovered)
 	txnDbo.CreatedAt = params.Started // explicit clock, not derived from the key ID
 	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
 	if err = tx.Insert(ctx, txnEntry.Record); err != nil {
