@@ -24,6 +24,8 @@ import (
 //     remain (they are mirrored on the other Space);
 //   - sso refuses while spaces/{id}/ext/sso exists (global domain/host routes
 //     point at the Space);
+//   - spaceus refuses while history lineage or system child receipt records
+//     exist under spaces/{id}/ext/spaceus;
 //   - windows refuses while window, grant or subject records exist;
 //   - the rest store nothing under spaces/{id}: invites are root records kept
 //     as audit history, user briefs and Core's own records are cleaned by
@@ -36,7 +38,7 @@ func coreSpaceDataCleanupParticipants() map[coretypes.ExtID]contract4spaceus.Spa
 		const4generic.ExtensionID:  contract4spaceus.NoSpaceData(),
 		const4invitus.ExtensionID:  contract4spaceus.NoSpaceData(),
 		const4linkage.ExtensionID:  facade4linkage.SpaceDataCleanupParticipant(),
-		const4spaceus.ExtensionID:  contract4spaceus.NoSpaceData(),
+		const4spaceus.ExtensionID:  facade4spaceus.SpaceDataCleanupParticipant(),
 		const4userus.ExtensionID:   contract4spaceus.NoSpaceData(),
 		const4windowus.ExtensionID: dal4windowus.SpaceDataCleanupParticipant(),
 	}

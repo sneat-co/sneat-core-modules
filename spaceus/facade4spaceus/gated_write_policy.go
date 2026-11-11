@@ -12,31 +12,34 @@ import (
 
 // Re-export GatedWrite types and functions for facade callers.
 type (
-	GatedWriteParams        = contract4spaceus.GatedWriteParams
-	GatedWriteAuthorizer    = contract4spaceus.GatedWriteAuthorizer
-	GatedWriteAuthorizerFunc = contract4spaceus.GatedWriteAuthorizerFunc
-	SpaceLinkPayload        = contract4spaceus.SpaceLinkPayload
+	GatedWriteParams                = contract4spaceus.GatedWriteParams
+	GatedWriteAuthorizer            = contract4spaceus.GatedWriteAuthorizer
+	GatedWriteAuthorizerFunc        = contract4spaceus.GatedWriteAuthorizerFunc
+	SpaceLinkPayload                = contract4spaceus.SpaceLinkPayload
+	ChildSpaceLifecycleWritePayload = contract4spaceus.ChildSpaceLifecycleWritePayload
 )
 
 const (
-	WriteActionCreateChildSpace  = contract4spaceus.WriteActionCreateChildSpace
-	WriteActionAddMetric         = contract4spaceus.WriteActionAddMetric
-	WriteActionRemoveMetrics     = contract4spaceus.WriteActionRemoveMetrics
-	WriteActionUpdateRelated     = contract4spaceus.WriteActionUpdateRelated
-	WriteActionRefuseToJoinSpace = contract4spaceus.WriteActionRefuseToJoinSpace
-	WriteActionLeaveSpace        = contract4spaceus.WriteActionLeaveSpace
-	WriteActionDeleteSpace       = contract4spaceus.WriteActionDeleteSpace
-	WriteActionCreateInvite      = contract4spaceus.WriteActionCreateInvite
-	WriteActionCreateInviteLink  = contract4spaceus.WriteActionCreateInviteLink
-	WriteActionCreateMassInvite  = contract4spaceus.WriteActionCreateMassInvite
-	WriteActionRevokeInvites     = contract4spaceus.WriteActionRevokeInvites
-	WriteActionUpdateSpaceTitle  = contract4spaceus.WriteActionUpdateSpaceTitle
-	WriteActionClaimPublicSlug   = contract4spaceus.WriteActionClaimPublicSlug
-	WriteActionRenamePublicSlug  = contract4spaceus.WriteActionRenamePublicSlug
-	WriteActionRegisterSpace     = contract4spaceus.WriteActionRegisterSpace
-	WriteActionSetSpaceTimezone  = contract4spaceus.WriteActionSetSpaceTimezone
-	WriteActionLinkSpace         = contract4spaceus.WriteActionLinkSpace
-	WriteActionUnlinkSpace       = contract4spaceus.WriteActionUnlinkSpace
+	WriteActionCreateChildSpace           = contract4spaceus.WriteActionCreateChildSpace
+	WriteActionTransitionChildSpaceStatus = contract4spaceus.WriteActionTransitionChildSpaceStatus
+	WriteActionEnrollSpaceLegacyLineage   = contract4spaceus.WriteActionEnrollSpaceLegacyLineage
+	WriteActionAddMetric                  = contract4spaceus.WriteActionAddMetric
+	WriteActionRemoveMetrics              = contract4spaceus.WriteActionRemoveMetrics
+	WriteActionUpdateRelated              = contract4spaceus.WriteActionUpdateRelated
+	WriteActionRefuseToJoinSpace          = contract4spaceus.WriteActionRefuseToJoinSpace
+	WriteActionLeaveSpace                 = contract4spaceus.WriteActionLeaveSpace
+	WriteActionDeleteSpace                = contract4spaceus.WriteActionDeleteSpace
+	WriteActionCreateInvite               = contract4spaceus.WriteActionCreateInvite
+	WriteActionCreateInviteLink           = contract4spaceus.WriteActionCreateInviteLink
+	WriteActionCreateMassInvite           = contract4spaceus.WriteActionCreateMassInvite
+	WriteActionRevokeInvites              = contract4spaceus.WriteActionRevokeInvites
+	WriteActionUpdateSpaceTitle           = contract4spaceus.WriteActionUpdateSpaceTitle
+	WriteActionClaimPublicSlug            = contract4spaceus.WriteActionClaimPublicSlug
+	WriteActionRenamePublicSlug           = contract4spaceus.WriteActionRenamePublicSlug
+	WriteActionRegisterSpace              = contract4spaceus.WriteActionRegisterSpace
+	WriteActionSetSpaceTimezone           = contract4spaceus.WriteActionSetSpaceTimezone
+	WriteActionLinkSpace                  = contract4spaceus.WriteActionLinkSpace
+	WriteActionUnlinkSpace                = contract4spaceus.WriteActionUnlinkSpace
 )
 
 func OptInGateWritePolicy(gate string, authorizer GatedWriteAuthorizer) error {

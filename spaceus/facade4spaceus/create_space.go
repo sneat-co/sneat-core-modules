@@ -44,6 +44,7 @@ var generateMemberContactID = person.GenerateIDFromNameOrRandom
 // recreation must mint a fresh epoch; no request or caller-supplied record can
 // provide one.
 var newSpaceLifecycleEpoch = dbo4spaceus.NewSpaceLifecycleEpoch
+var newSpaceLineageID = dbo4spaceus.NewSpaceLineageID
 
 // CreateSpace creates SpaceIDs record
 func CreateSpace(
@@ -109,6 +110,18 @@ func createSpaceTxWithCreatorRoles(
 ) (
 	err error,
 ) {
+	return createSpaceTxWithCreatorRolesAndLineageFactory(ctx, tx, createdAt, request, params, creatorRoles, newSpaceLineageID)
+}
+
+func createSpaceTxWithCreatorRolesAndLineageFactory(
+	ctx context.Context,
+	tx dal.ReadwriteTransaction,
+	createdAt time.Time,
+	request dto4spaceus.CreateSpaceRequest,
+	params *CreateSpaceParams,
+	creatorRoles []string,
+	lineageFactory func() (string, error),
+) (err error) {
 	gate, err := creationAuthorityGate(ctx, tx, params.User.ID)
 	if err != nil {
 		return err
@@ -254,13 +267,23 @@ func createSpaceTxWithCreatorRoles(
 	if err != nil {
 		return fmt.Errorf("failed to mint space lifecycle epoch: %w", err)
 	}
+	lineageID, err := lineageFactory()
+	if err != nil {
+		return fmt.Errorf("failed to mint space lineage ID: %w", err)
+	}
 
 	//if request.Type == "family" && request.Title == "" {
 	//	request.Title = "Family"
 	//}
+	var createdByContinuity string
+	if params.User.Data != nil {
+		createdByContinuity = params.User.Data.AccountContinuityID
+	}
 	params.Space.Data = &dbo4spaceus.SpaceDbo{
-		LifecycleEpoch: lifecycleEpoch,
-		InviteGate:     gate,
+		LifecycleEpoch:               lifecycleEpoch,
+		LineageID:                    lineageID,
+		CreatedByAccountContinuityID: createdByContinuity,
+		InviteGate:                   gate,
 		SpaceBrief: dbo4spaceus.SpaceBrief{
 			Type:      request.Type,
 			GroupKind: request.GroupKind,

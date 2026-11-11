@@ -211,6 +211,13 @@ type SpaceDbo struct {
 	// metadata is lost cannot reproduce an earlier admission identity.
 	LifecycleEpoch string `json:"lifecycleEpoch,omitempty" firestore:"lifecycleEpoch,omitempty"`
 
+	// LineageID is a server-owned immutable 128-bit original lineage identifier
+	// for one Space incarnation. Unlike LifecycleEpoch, it is preserved across
+	// active<->archived transitions and is always minted fresh when a Space is
+	// created or recreated (even at a reused SpaceID). Empty is permitted only
+	// on legacy records awaiting trusted native lineage enrollment.
+	LineageID string `json:"lineageId,omitempty" firestore:"lineageId,omitempty"`
+
 	// InviteGate names the product flow that alone may admit people to this
 	// Space through an invite, for example "datatug.project_join". Empty (the
 	// default) means ungated.
@@ -227,6 +234,11 @@ type SpaceDbo struct {
 	// BootstrapMarker is the dedicated server-owned provenance marker set only
 	// during trusted in-process bootstrap.
 	BootstrapMarker string `json:"bootstrapMarker,omitempty" firestore:"bootstrapMarker,omitempty"`
+
+	// CreatedByAccountContinuityID binds original Space creator ownership to the
+	// creator's immutable account incarnation so a recreated account at a reused
+	// UID cannot inherit original personal or legacy Space ownership.
+	CreatedByAccountContinuityID string `json:"createdByAccountContinuityId,omitempty" firestore:"createdByAccountContinuityId,omitempty"`
 }
 
 //func (v *SpaceDbo) SetNumberOf(name string, value int) (update update.Update) {
@@ -273,6 +285,16 @@ func (v *SpaceDbo) Validate() error {
 	if v.LifecycleEpoch != "" {
 		if err := ValidateSpaceLifecycleEpoch(v.LifecycleEpoch); err != nil {
 			return validation.NewErrBadRecordFieldValue("lifecycleEpoch", err.Error())
+		}
+	}
+	if v.LineageID != "" {
+		if err := ValidateSpaceLineageID(v.LineageID); err != nil {
+			return validation.NewErrBadRecordFieldValue("lineageId", err.Error())
+		}
+	}
+	if v.CreatedByAccountContinuityID != "" {
+		if !contract4spaceus.IsCanonicalAccountContinuityID(v.CreatedByAccountContinuityID) {
+			return validation.NewErrBadRecordFieldValue("createdByAccountContinuityId", "must be 32 lowercase hexadecimal characters")
 		}
 	}
 	{ // Validate "numberOf" field

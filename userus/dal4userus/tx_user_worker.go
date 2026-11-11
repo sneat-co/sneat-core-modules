@@ -34,6 +34,10 @@ var RunUserWorker = func(ctx facade.ContextWithUser, userRecordMustExists bool, 
 }
 
 var RunUserWorkerTx = func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, userCtx facade.UserContext, userRecordMustExists bool, worker userWorker) (err error) {
+	return runUserWorkerTxWithAccountFactory(ctx, tx, userCtx, userRecordMustExists, worker, dbo4userus.NewAccountContinuityID)
+}
+
+func runUserWorkerTxWithAccountFactory(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, userCtx facade.UserContext, userRecordMustExists bool, worker userWorker, accountFactory func() (string, error)) (err error) {
 	if userCtx == nil {
 		panic("userCtx == nil")
 	}
@@ -51,8 +55,26 @@ var RunUserWorkerTx = func(ctx facade.ContextWithUser, tx dal.ReadwriteTransacti
 		err = fmt.Errorf("user record loaded from DB is not valid: %v: userID=%s data=%+v", err, params.User.ID, params.User.Data)
 		return
 	}
+	// Mint before the worker so records created in the same transaction (for
+	// example an original Space) can bind to the new native incarnation.
+	originalContinuity := params.User.Data.AccountContinuityID
+	newAccount := !params.User.Record.Exists()
+	if newAccount {
+		var mintErr error
+		originalContinuity, mintErr = accountFactory()
+		if mintErr != nil {
+			return fmt.Errorf("failed to mint user account continuity ID: %w", mintErr)
+		}
+		params.User.Data.AccountContinuityID = originalContinuity
+	}
 	if err = worker(ctx, tx, &params); err != nil {
 		return fmt.Errorf("failed to execute spaceWorker: %w", err)
+	}
+	if newAccount && params.User.Data.AccountContinuityID == "" {
+		params.User.Data.AccountContinuityID = originalContinuity
+	}
+	if params.User.Data.AccountContinuityID != originalContinuity {
+		return fmt.Errorf("user worker cannot replace native account continuity")
 	}
 	if err = params.User.Data.Validate(); err != nil {
 		return fmt.Errorf("user record is not valid after userWorker completion: %w", err)
@@ -69,6 +91,7 @@ var RunUserWorkerTx = func(ctx facade.ContextWithUser, tx dal.ReadwriteTransacti
 				}
 			}
 		} else {
+
 			if err = tx.Insert(ctx, params.User.Record); err != nil {
 				return fmt.Errorf("failed to insert user record: %w", err)
 			}
