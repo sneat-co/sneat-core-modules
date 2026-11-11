@@ -99,6 +99,7 @@ func Test_InitUserRecord(t *testing.T) {
 			sneatauth.GetUserInfo = func(ctx context.Context, uid string) (authUser *sneatauth.AuthUserInfo, err error) {
 				authUser = &sneatauth.AuthUserInfo{
 					AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{
+						UID:        uid,
 						ProviderID: "firebase",
 					},
 				}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/auth/accountguard"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
@@ -46,6 +47,9 @@ func ResolvePersonalSpace(ctx facade.ContextWithUser, bootstrap *VerifiedPersona
 		return "", personalAccountUnavailable()
 	}
 	userID := ctx.User().GetUserID()
+	if err := accountguard.CheckRequiredUID(userID); err != nil {
+		return "", fmt.Errorf("%w: %w", facade.ErrUnauthorized, err)
+	}
 	spaceID, err := resolvePersonalSpaceTx(ctx, nil, nil)
 	if errors.Is(err, errPersonalBootstrapNeeded) {
 		userInfo, userToCreate, prepErr := preparePersonalBootstrap(ctx, userID, bootstrap)
@@ -73,6 +77,9 @@ func ResolvePersonalSpace(ctx facade.ContextWithUser, bootstrap *VerifiedPersona
 
 func preparePersonalBootstrap(ctx context.Context, userID string, bootstrap *VerifiedPersonalBootstrap) (*sneatauth.AuthUserInfo, dto4auth.DataToCreateUser, error) {
 	var dto dto4auth.DataToCreateUser
+	if err := accountguard.CheckRequiredUID(userID); err != nil {
+		return nil, dto, fmt.Errorf("%w: %w", facade.ErrUnauthorized, err)
+	}
 	if bootstrap == nil || bootstrap.AuthAccount.App != "" || strongoauth.ValidateAuthProviderID(bootstrap.AuthAccount.Provider) != nil {
 		return nil, dto, personalAccountUnavailable()
 	}
@@ -82,6 +89,9 @@ func preparePersonalBootstrap(ctx context.Context, userID string, bootstrap *Ver
 	}
 	if info == nil || info.AuthProviderUserInfo == nil || info.UID != userID || info.Disabled {
 		return nil, dto, personalAccountUnavailable()
+	}
+	if err = accountguard.CheckRequiredUID(info.UID); err != nil {
+		return nil, dto, fmt.Errorf("%w: %w", facade.ErrUnauthorized, err)
 	}
 	matches := 0
 	if personalBootstrapMatches(bootstrap.AuthAccount, info.AuthProviderUserInfo) {
@@ -119,6 +129,11 @@ func personalBootstrapMatches(account appuser.AccountKey, info *sneatauth.AuthPr
 func resolvePersonalSpaceTx(ctx facade.ContextWithUser, userInfo *sneatauth.AuthUserInfo, userToCreate *dto4auth.DataToCreateUser) (coretypes.SpaceID, error) {
 	var spaceID coretypes.SpaceID
 	err := dal4userus.RunUserWorker(ctx, false, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
+		if params != nil {
+			if err := accountguard.CheckRequiredUID(params.User.ID); err != nil {
+				return fmt.Errorf("%w: %w", facade.ErrUnauthorized, err)
+			}
+		}
 		if !params.User.Record.Exists() {
 			if userInfo == nil || userToCreate == nil {
 				return errPersonalBootstrapNeeded

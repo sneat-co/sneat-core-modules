@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sneat-co/sneat-core-modules/auth/accountguard"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/const4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dbo4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/dto4sso"
@@ -26,6 +27,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/sso/saml4sso"
 	"github.com/sneat-co/sneat-core-modules/auth/sso/secret4sso"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/sneatauth"
 )
 
 const (
@@ -680,29 +682,54 @@ func (s *Service) completeLogin(ctx context.Context, config dbo4sso.Config, iden
 		// without duplicating users; successful login writes the new key below.
 		linked, err = s.options.Store.GetExternalIdentity(ctx, legacyExternalIdentityKey(identity.Issuer, identity.Subject))
 	}
-	userID := linked.UserID
+	var userID string
 	if errors.Is(err, ErrNotFound) {
 		userID, _, err = s.options.Users.FindByEmail(ctx, strings.ToLower(identity.Email))
-		if err == nil && userID == "" {
-			userID, err = s.options.Users.Create(ctx, strings.ToLower(identity.Email), identity.Name)
-		}
 		if err != nil {
 			return CallbackResult{}, err
+		}
+		if userID != "" {
+			if err = accountguard.CheckRequiredUID(userID); err != nil {
+				return CallbackResult{}, fmt.Errorf("%w: %w", ErrInvalidFlow, err)
+			}
+		} else {
+			userID, err = s.options.Users.Create(ctx, strings.ToLower(identity.Email), identity.Name)
+			if err != nil {
+				return CallbackResult{}, err
+			}
+			if err = accountguard.CheckRequiredUID(userID); err != nil {
+				return CallbackResult{}, fmt.Errorf("%w: %w", ErrInvalidFlow, err)
+			}
 		}
 		linked = dbo4sso.ExternalIdentity{
 			Key: identityKey, Provider: identity.Protocol, Issuer: identity.Issuer, Subject: identity.Subject,
 			UserID: userID, SpaceIDs: []string{config.SpaceID}, EmailAtLinkTime: strings.ToLower(identity.Email), LinkedAt: s.options.Now().UTC(),
 		}
 		if err = s.options.Store.LinkExternalIdentity(ctx, linked); err != nil {
+			if errors.Is(err, sneatauth.ErrReservedExternalUID) || errors.Is(err, sneatauth.ErrInvalidExternalUID) {
+				return CallbackResult{}, fmt.Errorf("%w: %w", ErrInvalidFlow, err)
+			}
 			return CallbackResult{}, err
 		}
 	} else if err != nil {
 		return CallbackResult{}, err
-	} else if err = s.options.Store.LinkExternalIdentity(ctx, dbo4sso.ExternalIdentity{
-		Key: identityKey, Provider: identity.Protocol, Issuer: identity.Issuer, Subject: identity.Subject, UserID: linked.UserID,
-		SpaceIDs: []string{config.SpaceID}, EmailAtLinkTime: linked.EmailAtLinkTime, LinkedAt: linked.LinkedAt,
-	}); err != nil {
-		return CallbackResult{}, err
+	} else {
+		if err = accountguard.CheckRequiredUID(linked.UserID); err != nil {
+			return CallbackResult{}, fmt.Errorf("%w: %w", ErrInvalidFlow, err)
+		}
+		userID = linked.UserID
+		if err = s.options.Store.LinkExternalIdentity(ctx, dbo4sso.ExternalIdentity{
+			Key: identityKey, Provider: identity.Protocol, Issuer: identity.Issuer, Subject: identity.Subject, UserID: linked.UserID,
+			SpaceIDs: []string{config.SpaceID}, EmailAtLinkTime: linked.EmailAtLinkTime, LinkedAt: linked.LinkedAt,
+		}); err != nil {
+			if errors.Is(err, sneatauth.ErrReservedExternalUID) || errors.Is(err, sneatauth.ErrInvalidExternalUID) {
+				return CallbackResult{}, fmt.Errorf("%w: %w", ErrInvalidFlow, err)
+			}
+			return CallbackResult{}, err
+		}
+	}
+	if err = accountguard.CheckRequiredUID(userID); err != nil {
+		return CallbackResult{}, fmt.Errorf("%w: %w", ErrInvalidFlow, err)
 	}
 	if err = s.options.SneatUsers.Ensure(ctx, userID, identity); err != nil {
 		return CallbackResult{}, err
@@ -743,8 +770,17 @@ func (s *Service) Exchange(ctx context.Context, code, browserBinding string) (dt
 		return dto4sso.ExchangeResponse{}, ErrInvalidFlow
 	}
 	exchange, err := s.options.Store.ConsumeExchange(ctx, hash(code))
-	if err != nil || !exchange.ExpiresAt.After(s.options.Now()) {
+	if err != nil {
+		if errors.Is(err, sneatauth.ErrReservedExternalUID) || errors.Is(err, sneatauth.ErrInvalidExternalUID) {
+			return dto4sso.ExchangeResponse{}, fmt.Errorf("%w: %w", ErrInvalidFlow, err)
+		}
 		return dto4sso.ExchangeResponse{}, ErrInvalidFlow
+	}
+	if !exchange.ExpiresAt.After(s.options.Now()) {
+		return dto4sso.ExchangeResponse{}, ErrInvalidFlow
+	}
+	if err = accountguard.CheckRequiredUID(exchange.UserID); err != nil {
+		return dto4sso.ExchangeResponse{}, fmt.Errorf("%w: %w", ErrInvalidFlow, err)
 	}
 	if subtle.ConstantTimeCompare([]byte(exchange.BrowserBindingHash), []byte(hash(browserBinding))) != 1 {
 		return dto4sso.ExchangeResponse{}, ErrInvalidFlow

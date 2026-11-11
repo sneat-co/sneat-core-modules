@@ -592,7 +592,8 @@ func TestWriteMergeAudit_Execution(t *testing.T) {
 
 	t.Run("validation_fails", func(t *testing.T) {
 		db := sneatcoretesting.NewMemoryDB()
-		err := WriteMergeAudit(ctx, db, "", "", nil)
+		// Ordinary identities reach audit validation with or without the UID policy.
+		err := WriteMergeAudit(ctx, db, "u1", "u1", nil)
 		if err == nil || !strings.Contains(err.Error(), "invalid audit record") {
 			t.Fatalf("expected invalid audit record error, got %v", err)
 		}

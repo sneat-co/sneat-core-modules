@@ -20,6 +20,10 @@ We build with our own tooling:
 
 ## Core modules for Sneat apps:
 
+- [auth](./auth) - authentication, SSO, and account identity guard policy
 - [contactus](./contactus) - contacts management
 - [spaceus](./spaceus) - spaces management
 - [userus](./userus) - users management
+
+## Specifications & Architecture
+- [Native Account Identity Guard Spec](./docs/specs/native_account_identity_guard.md) — T07 bounded slice documentation for external UID reservation enforcement.
