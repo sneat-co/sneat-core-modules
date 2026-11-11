@@ -119,6 +119,18 @@ func bootstrapReservedSpaceTxWorkerWithEpochFactory(
 	contributor contract4spaceus.ContactusBootstrapContributor,
 	epochFactory func() (string, error),
 ) (contract4spaceus.BootstrapReservedSpaceResult, error) {
+	return bootstrapReservedSpaceTxWorkerWithFactories(ctx, tx, now, request, contributor,
+		epochFactory, dbo4spaceus.NewSpaceLineageID, dbo4userus.NewAccountContinuityID)
+}
+
+func bootstrapReservedSpaceTxWorkerWithFactories(
+	ctx context.Context,
+	tx dal.ReadwriteTransaction,
+	now time.Time,
+	request contract4spaceus.BootstrapReservedSpaceRequest,
+	contributor contract4spaceus.ContactusBootstrapContributor,
+	epochFactory, lineageFactory, accountFactory func() (string, error),
+) (contract4spaceus.BootstrapReservedSpaceResult, error) {
 	if tx == nil {
 		return contract4spaceus.BootstrapReservedSpaceResult{}, errors.New("tx is nil")
 	}
@@ -333,11 +345,30 @@ func bootstrapReservedSpaceTxWorkerWithEpochFactory(
 	if err != nil {
 		return contract4spaceus.BootstrapReservedSpaceResult{}, fmt.Errorf("failed to mint space epoch: %w", err)
 	}
+	lineageID, err := lineageFactory()
+	if err != nil {
+		return contract4spaceus.BootstrapReservedSpaceResult{}, fmt.Errorf("failed to mint space lineage ID: %w", err)
+	}
+
+	// Bind modern native Space creation to the creator's persisted account
+	// incarnation when one exists. Legacy/missing owner accounts stay unproven
+	// for history enrollment instead of being guessed later from the UID.
+	owner := dbo4userus.NewUserEntry(request.OwnerUserID)
+	ownerErr := tx.Get(ctx, owner.Record)
+	if ownerErr != nil && !dalrecord.IsNotFound(ownerErr) {
+		return contract4spaceus.BootstrapReservedSpaceResult{}, ownerErr
+	}
+	var ownerContinuity string
+	if ownerErr == nil && owner.Record.Exists() && owner.Data != nil && dbo4userus.IsValidAccountContinuityID(owner.Data.AccountContinuityID) {
+		ownerContinuity = owner.Data.AccountContinuityID
+	}
 
 	spaceDbo := &dbo4spaceus.SpaceDbo{
-		LifecycleEpoch:  epoch,
-		InviteGate:      request.Gate,
-		BootstrapMarker: request.Marker,
+		CreatedByAccountContinuityID: ownerContinuity,
+		LifecycleEpoch:               epoch,
+		LineageID:                    lineageID,
+		InviteGate:                   request.Gate,
+		BootstrapMarker:              request.Marker,
 		SpaceBrief: dbo4spaceus.SpaceBrief{
 			Type:    request.SpaceType,
 			Title:   request.Title,
@@ -358,7 +389,12 @@ func bootstrapReservedSpaceTxWorkerWithEpochFactory(
 	}
 	space = dbo4spaceus.NewSpaceEntryWithDbo(request.SpaceID, spaceDbo)
 
+	userAccountContinuityID, err := accountFactory()
+	if err != nil {
+		return contract4spaceus.BootstrapReservedSpaceResult{}, fmt.Errorf("failed to mint system user account continuity ID: %w", err)
+	}
 	userDbo := new(dbo4userus.UserDbo)
+	userDbo.AccountContinuityID = userAccountContinuityID
 	userDbo.CreatedAt = now
 	userDbo.CreatedBy = request.OwnerUserID
 	userDbo.Type = briefs4contactus.ContactTypePerson

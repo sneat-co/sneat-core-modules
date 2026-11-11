@@ -84,6 +84,12 @@ type UserDbo struct {
 	// during trusted in-process bootstrap.
 	BootstrapMarker string `json:"bootstrapMarker,omitempty" firestore:"bootstrapMarker,omitempty"`
 
+	// AccountContinuityID is a server-owned immutable 128-bit lowercase hex
+	// identifier minted once for a user account incarnation. Recreated accounts
+	// at a reused UID receive a distinct value and never inherit prior history
+	// or membership continuity.
+	AccountContinuityID string `json:"accountContinuityId,omitempty" firestore:"accountContinuityId,omitempty"`
+
 	//models4debtus.WithGroups
 
 	// TODO: Should this be moved to company members?
@@ -216,6 +222,11 @@ func (v *UserDbo) Validate() error {
 	}
 	if err := v.WithWallet.Validate(); err != nil {
 		return err
+	}
+	if v.AccountContinuityID != "" {
+		if err := ValidateAccountContinuityID(v.AccountContinuityID); err != nil {
+			return validation.NewErrBadRecordFieldValue("accountContinuityId", err.Error())
+		}
 	}
 	return nil
 }
