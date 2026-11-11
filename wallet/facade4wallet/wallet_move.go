@@ -61,6 +61,9 @@ type WalletMoveRequest struct {
 }
 
 func (r WalletMoveRequest) validate() error {
+	if r.Operation == dbo4wallet.ProviderReturnOperation || r.Operation == dbo4wallet.ProviderReturnCorrectionOperation || strings.HasPrefix(r.Ref, "wallet_withdrawal_absorbed:") || strings.HasPrefix(r.IdempotencyKey, "cm:wallet_withdrawal_absorbed:") {
+		return ErrProviderWalletExecutionRequired
+	}
 	if r.Currency == "" {
 		return validation.NewErrRequestIsMissingRequiredField("currency")
 	}
@@ -148,6 +151,35 @@ func RecordProviderOutflow(ctx facade.ContextWithUser, req WalletMoveRequest) (b
 }
 
 func applyWalletMove(ctx facade.ContextWithUser, req WalletMoveRequest, kind moveKind) (balance int, err error) {
+	// The owning executor prohibits new ordinary absorption credits, but cannot
+	// revoke an already committed credit's durable public replay contract.
+	if kind == moveCredit && req.Operation == dbo4wallet.OpCmCredit && strings.HasPrefix(req.IdempotencyKey, "cm:wallet_withdrawal_absorbed:") {
+		err = dal4userus.RunUserWorker(ctx, true, func(c facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams) error {
+			idx := record.NewRecordWithData(newWalletIdempotencyKey(p.User.ID, req.IdempotencyKey), new(walletMoveIdempotencyDbo))
+			exists, readErr := providerGet(c, tx, idx)
+			if readErr != nil {
+				return readErr
+			}
+			if !exists {
+				return ErrProviderWalletExecutionRequired
+			}
+			marker := idx.Data().(*walletMoveIdempotencyDbo)
+			if marker.TransactionID == "" || marker.Kind != "credit" || marker.Currency != req.Currency || marker.Operation != req.Operation || marker.Amount != req.Amount {
+				return ErrProviderWalletEvidence
+			}
+			entry := dal4wallet.NewTransactionEntry(p.User.ID, marker.TransactionID, new(dbo4wallet.WalletTransactionDbo))
+			if readErr = tx.Get(c, entry.Record); readErr != nil {
+				return readErr
+			}
+			m := providerMove(req.IdempotencyKey, entry.ID, entry.Data)
+			source := dbo4wallet.ProviderWalletSource{Currency: req.Currency, Amount: req.Amount, OutflowRef: strings.TrimPrefix(req.Ref, "wallet_withdrawal_absorbed:")}
+			if req.WriteOff || req.Amount <= 0 || !dbo4wallet.IsScopedCurrency(req.Currency) || (m.Data.Result != nil && !validProviderWalletResult(&m.Data)) || m.Data.Validate() != nil || !validProviderAbsorption(source, m) || m.Data.Ref != req.Ref {
+				return ErrProviderWalletEvidence
+			}
+			return fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, req.IdempotencyKey)
+		})
+		return 0, err
+	}
 	if err = req.validate(); err != nil {
 		return 0, err
 	}
@@ -278,6 +310,38 @@ func walletMoveTxWorker(
 		}
 	}
 
+	walletItem, txnDbo, idemKind, err := calculateWalletMove(req, kind, spec, isScoped, walletItem, nextSeq)
+	if err != nil {
+		return 0, err
+	}
+
+	params.User.Data.Wallet[req.Currency] = walletItem
+	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", req.Currency}, walletItem))
+	params.User.Record.MarkAsChanged()
+
+	txnDbo.CreatedAt = params.Started // explicit clock, not derived from the key ID
+	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
+	if err = tx.Insert(ctx, txnEntry.Record); err != nil {
+		return 0, fmt.Errorf("failed to insert wallet transaction: %w", err)
+	}
+
+	idemDbo := &walletMoveIdempotencyDbo{
+		Kind:          idemKind,
+		Operation:     req.Operation,
+		Currency:      req.Currency,
+		Amount:        req.Amount,
+		TransactionID: txnEntry.ID,
+	}
+	idemDbo.CreatedAt = params.Started
+	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idemDbo)); err != nil {
+		return 0, fmt.Errorf("failed to record wallet idempotency key: %w", err)
+	}
+	return walletItem.Balance, nil
+}
+
+// calculateWalletMove stages the existing native arithmetic without database I/O.
+// Callers validate scope, idempotency and sequence before applying its values.
+func calculateWalletMove(req WalletMoveRequest, kind moveKind, spec dbo4wallet.ScopeSpec, isScoped bool, walletItem dbo4wallet.WalletItem, nextSeq int) (dbo4wallet.WalletItem, *dbo4wallet.WalletTransactionDbo, string, error) {
 	bBefore := walletItem.Balance
 	recovered := 0
 	overdrawn := 0
@@ -288,7 +352,7 @@ func walletMoveTxWorker(
 	switch kind {
 	case moveCredit:
 		if walletItem.Balance > math.MaxInt-req.Amount {
-			return 0, errors.New("balance overflow on credit")
+			return dbo4wallet.WalletItem{}, nil, "", errors.New("balance overflow on credit")
 		}
 		walletItem.Balance += req.Amount
 		if bBefore < 0 {
@@ -300,7 +364,7 @@ func walletMoveTxWorker(
 		}
 	case moveSpend:
 		if walletItem.Balance < req.Amount {
-			return 0, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
+			return dbo4wallet.WalletItem{}, nil, "", fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
 		}
 		// Invariant: req.Amount > 0 and Balance >= req.Amount > 0, so Balance - req.Amount >= 0 (no underflow possible).
 		walletItem.Balance -= req.Amount
@@ -310,11 +374,11 @@ func walletMoveTxWorker(
 	case moveWithdraw:
 		// M2: Check Available (cannot spend an open hold) and Withdrawable
 		if walletItem.Available() < req.Amount {
-			return 0, fmt.Errorf("%w: have available %d, need %d %s", ErrInsufficientFunds, walletItem.Available(), req.Amount, req.Currency)
+			return dbo4wallet.WalletItem{}, nil, "", fmt.Errorf("%w: have available %d, need %d %s", ErrInsufficientFunds, walletItem.Available(), req.Amount, req.Currency)
 		}
 		withdrawable := walletItem.WithdrawableCents()
 		if req.Amount > withdrawable {
-			return 0, fmt.Errorf("%w: cashIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.CashOut, req.Amount, req.Currency)
+			return dbo4wallet.WalletItem{}, nil, "", fmt.Errorf("%w: cashIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.CashOut, req.Amount, req.Currency)
 		}
 		// Invariant: Balance >= Available() >= req.Amount > 0, so Balance - req.Amount >= 0 (no underflow possible).
 		// Invariant: req.Amount <= withdrawable <= CashIn - CashOut <= math.MaxInt - CashOut, so CashOut + req.Amount <= math.MaxInt (no overflow possible).
@@ -325,10 +389,10 @@ func walletMoveTxWorker(
 		idemKind = "withdraw"
 	case moveProviderOutflow:
 		if walletItem.Balance < math.MinInt+req.Amount {
-			return 0, errors.New("balance underflow on provider outflow")
+			return dbo4wallet.WalletItem{}, nil, "", errors.New("balance underflow on provider outflow")
 		}
 		if walletItem.CashOut > math.MaxInt-req.Amount {
-			return 0, errors.New("cashOut overflow on provider outflow")
+			return dbo4wallet.WalletItem{}, nil, "", errors.New("cashOut overflow on provider outflow")
 		}
 		walletItem.Balance -= req.Amount
 		walletItem.CashOut += req.Amount
@@ -351,10 +415,6 @@ func walletMoveTxWorker(
 	}
 	applyWalletItemBounds(&walletItem, req.Currency, maxOverdraft, nextSeq)
 
-	params.User.Data.Wallet[req.Currency] = walletItem
-	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", req.Currency}, walletItem))
-	params.User.Record.MarkAsChanged()
-
 	txnDbo := &dbo4wallet.WalletTransactionDbo{
 		Type:      txnType,
 		Operation: req.Operation,
@@ -370,22 +430,5 @@ func walletMoveTxWorker(
 		txnDbo.Scope = spec.Product
 	}
 	txnDbo.Result = dbo4wallet.NewWalletMoveResult(walletItem, txnDbo.Overdrawn, txnDbo.Recovered)
-	txnDbo.CreatedAt = params.Started // explicit clock, not derived from the key ID
-	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
-	if err = tx.Insert(ctx, txnEntry.Record); err != nil {
-		return 0, fmt.Errorf("failed to insert wallet transaction: %w", err)
-	}
-
-	idemDbo := &walletMoveIdempotencyDbo{
-		Kind:          idemKind,
-		Operation:     req.Operation,
-		Currency:      req.Currency,
-		Amount:        req.Amount,
-		TransactionID: txnEntry.ID,
-	}
-	idemDbo.CreatedAt = params.Started
-	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idemDbo)); err != nil {
-		return 0, fmt.Errorf("failed to record wallet idempotency key: %w", err)
-	}
-	return walletItem.Balance, nil
+	return walletItem, txnDbo, idemKind, nil
 }
