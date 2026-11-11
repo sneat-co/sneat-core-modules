@@ -165,7 +165,7 @@ func (s *Service) createOrReuseInviteToContact(
 			// Belonging to the space is NOT enough to decide what an invite may
 			// grant: request.MemberRole arrives verbatim from the caller's JSON
 			// body. Cap it by the caller's own role before anything is written.
-			if err = validateGrantableMemberRole(fromContactBrief, request.MemberRole); err != nil {
+			if err = validateGrantableMemberRoleForGate(spaceInviteGate(session.Space()), fromContactBrief, request.MemberRole); err != nil {
 				return err
 			}
 
@@ -195,7 +195,7 @@ func (s *Service) createOrReuseInviteToContact(
 				// this request asked for. A gated invite must also carry a long
 				// PIN. Otherwise it is REVOKED and replaced.
 				if isReusablePersonalInviteStatus(invite.Data.Status) &&
-					isReusableForRequestedRole(fromContactBrief, invite.Data.MemberRole, request.MemberRole) &&
+					isReusableForRequestedRoleForGate(spaceInviteGate(session.Space()), fromContactBrief, invite.Data.MemberRole, request.MemberRole) &&
 					isInvitePinStrongEnough(invite.Data.Pin, effectiveInviteGate(invite.Data.Gate, spaceInviteGate(session.Space()))) {
 					response.Invite = invite
 					return

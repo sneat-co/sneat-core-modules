@@ -156,7 +156,7 @@ func (s *Service) createMassInvite(
 			// Same cap as the personal-invite route: a mass invite grants its
 			// MemberRole to every claimant, so it must not be a cheaper way to
 			// hand out an elevated role.
-			if err := validateGrantableMemberRole(callerBrief, request.Invite.MemberRole); err != nil {
+			if err := validateGrantableMemberRoleForGate(spaceInviteGate(session.Space()), callerBrief, request.Invite.MemberRole); err != nil {
 				return err
 			}
 			response, err = createReservedMassInviteTx(ctx, tx, request, reservedID)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
@@ -373,4 +374,35 @@ func TestCreateMassInviteRefusesSpacelessInviteWithMemberRole(t *testing.T) {
 	require.Error(t, err, "a MemberRole-granting invite must still require a space")
 	assert.Contains(t, err.Error(), "invite.spaceID")
 	assert.False(t, access.ran, "the request must be refused before it reaches any transaction")
+}
+
+func TestCreateMassInviteRefusesReservedRole(t *testing.T) {
+	const gate = "cm.mass_gate_unique"
+	const spaceID = coretypes.SpaceID("cm_mass_space")
+	require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+		Gate:              gate,
+		ReservedSpaceIDs:  []coretypes.SpaceID{spaceID},
+		RequiredSpaceType: coretypes.SpaceTypeCompany,
+		RequiredMarker:    "cm",
+		ReservedRoles:     []string{"cm-system", "mentor"},
+	}))
+
+	access := &massInviteAccess{
+		db:              sneatcoretesting.NewMemoryDB(),
+		spaceID:         spaceID,
+		callerUID:       "inviter-uid",
+		callerRoles:     []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRoleOwner},
+		spaceInviteGate: gate,
+	}
+	service := newMassInviteService(access)
+	ctx := facade.NewContextWithUserID(context.Background(), "inviter-uid")
+
+	invite := spacelessInvite()
+	invite.SpaceID = spaceID
+	invite.Roles = []string{"contributor"}
+	invite.MemberRole = "cm-system"
+
+	_, err := service.CreateMassInvite(ctx, CreateMassInviteRequest{Invite: invite}, remoteClientInfo)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, facade.ErrForbidden)
 }

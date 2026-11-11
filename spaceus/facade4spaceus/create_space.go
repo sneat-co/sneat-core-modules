@@ -14,6 +14,7 @@ import (
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/gosimple/slug"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
@@ -111,6 +112,11 @@ func createSpaceTxWithCreatorRoles(
 	if err != nil {
 		return err
 	}
+	for _, role := range creatorRoles {
+		if contract4spaceus.IsReservedRoleForGate(gate, role) || contract4spaceus.IsRoleOnlyInviteRoleForGate(gate, role) {
+			return fmt.Errorf("%w: unauthorized reserved creator role %q", facade.ErrForbidden, role)
+		}
+	}
 	if request.Title == "" && (request.Type == coretypes.SpaceTypeFamily || request.Type == coretypes.SpaceTypePersonal) {
 		params.Space.ID, _ = params.User.Data.GetFirstSpaceBriefBySpaceType(request.Type)
 		if params.Space.ID != "" {
@@ -126,6 +132,9 @@ func createSpaceTxWithCreatorRoles(
 	var spaceID coretypes.SpaceID
 	if request.RequestID != "" {
 		spaceID = idempotentSpaceID(params.User.ID, request.RequestID)
+		if contract4spaceus.IsReservedSpaceID(spaceID) {
+			return fmt.Errorf("%w: space ID is reserved", facade.ErrForbidden)
+		}
 		existingSpace := dbo4spaceus.NewSpaceEntry(spaceID)
 		if err = tx.Get(ctx, existingSpace.Record); err == nil {
 			if existingSpace.Data.InviteGate != gate {
@@ -216,6 +225,9 @@ func createSpaceTxWithCreatorRoles(
 			err = fmt.Errorf("failed to get an unique spaceID for a new spaceDbo: %w", err)
 			return
 		}
+	}
+	if contract4spaceus.IsReservedSpaceID(spaceID) {
+		return fmt.Errorf("%w: space ID is reserved", facade.ErrForbidden)
 	}
 
 	params.Space = dbo4spaceus.NewSpaceEntryWithDbo(spaceID, params.Space.Data)
@@ -326,6 +338,15 @@ func updateUserWithSpaceBrief(user dbo4userus.UserEntry, spaceID coretypes.Space
 }
 
 func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string) (spaceID coretypes.SpaceID, err error) {
+	return getUniqueSpaceIDWithSuffixGenerator(ctx, getter, title, spaceIDWithRandomSuffix)
+}
+
+func getUniqueSpaceIDWithSuffixGenerator(
+	ctx context.Context,
+	getter dal.ReadSession,
+	title string,
+	suffixGen func(prefix, suffix string) (coretypes.SpaceID, error),
+) (spaceID coretypes.SpaceID, err error) {
 	if title == "" || const4contactus.IsKnownSpaceMemberRole(title, []string{}) {
 		spaceID, err = randomSpaceID()
 		if err != nil {
@@ -350,6 +371,17 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 		if err := coretypes.ValidateSpaceID(spaceID); err != nil {
 			return "", fmt.Errorf("generated invalid space ID candidate: %w", err)
 		}
+		if contract4spaceus.IsReservedSpaceID(spaceID) {
+			if i == 0 && title != "" {
+				collisionSuffix = "_"
+			}
+			collisionSuffix += strings.ToLower(random.ID(1))
+			spaceID, err = suffixGen(string(baseSpaceID), collisionSuffix)
+			if err != nil {
+				return "", err
+			}
+			continue
+		}
 		spaceKey := dalrecord.NewKeyWithID(dbo4spaceus.SpacesCollection, spaceID)
 		spaceRecord := dalrecord.NewRecordWithData(spaceKey, nil)
 		if err = getter.Get(ctx, spaceRecord); dalrecord.IsNotFound(err) {
@@ -361,7 +393,7 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 			collisionSuffix = "_"
 		}
 		collisionSuffix += strings.ToLower(random.ID(1))
-		spaceID, err = spaceIDWithRandomSuffix(string(baseSpaceID), collisionSuffix)
+		spaceID, err = suffixGen(string(baseSpaceID), collisionSuffix)
 		if err != nil {
 			return "", err
 		}

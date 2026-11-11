@@ -6,6 +6,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
@@ -565,5 +566,56 @@ func TestContributorIsAuthorityConferringForDirectWrites(t *testing.T) {
 	t.Run("the INVITE cap is unchanged: contributor stays refused outright", func(t *testing.T) {
 		require.Error(t, ValidateGrantableSpaceMemberRole(owner, const4contactus.SpaceMemberRoleContributor),
 			"an invite may not grant contributor even for an owner -- stricter than the write surface")
+	})
+
+	t.Run("reserved roles refused on invite grant and direct write", func(t *testing.T) {
+		const gate = "cm.grantable_system_gate"
+		require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+			Gate:                gate,
+			ReservedSpaceIDs:    []coretypes.SpaceID{"cm_grantable_space"},
+			RequiredSpaceType:   coretypes.SpaceTypeCompany,
+			RequiredMarker:      "cm",
+			ReservedRoles:       []string{"mentor", "cm-system"},
+			RoleOnlyInviteRoles: []string{"mentor"},
+		}))
+
+		// 1. Ungated invite cap: neither mentor nor cm-system is recognized
+		for _, reservedRole := range []string{"mentor", "cm-system"} {
+			err := ValidateGrantableSpaceMemberRole(owner, const4contactus.SpaceMemberRole(reservedRole))
+			require.Error(t, err)
+			assert.ErrorIs(t, err, facade.ErrForbidden)
+		}
+
+		// 2. Gate-aware invite cap:
+		// Owner can grant role-only invite role "mentor"
+		require.NoError(t, ValidateGrantableSpaceMemberRoleForGate(gate, owner, "mentor"))
+		// Ordinary member cannot grant role-only invite role "mentor"
+		errMemberMentor := ValidateGrantableSpaceMemberRoleForGate(gate, member, "mentor")
+		require.Error(t, errMemberMentor)
+		assert.ErrorIs(t, errMemberMentor, facade.ErrForbidden)
+
+		// System role "cm-system" cannot be granted by anyone via invites
+		errOwnerSystem := ValidateGrantableSpaceMemberRoleForGate(gate, owner, "cm-system")
+		require.Error(t, errOwnerSystem)
+		assert.ErrorIs(t, errOwnerSystem, facade.ErrForbidden)
+		errMemberSystem := ValidateGrantableSpaceMemberRoleForGate(gate, member, "cm-system")
+		require.Error(t, errMemberSystem)
+		assert.ErrorIs(t, errMemberSystem, facade.ErrForbidden)
+
+		// Non-matching gate rejects "mentor"
+		errOtherGate := ValidateGrantableSpaceMemberRoleForGate("other_gate", owner, "mentor")
+		require.Error(t, errOtherGate)
+		assert.ErrorIs(t, errOtherGate, facade.ErrForbidden)
+
+		// 3. Direct write cap: cannot directly add or remove reserved roles on generic or gated routes
+		for _, reservedRole := range []string{"mentor", "cm-system"} {
+			errAdd := ValidateSpaceMemberRoleWriteForGate(gate, owner, false, []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRole(reservedRole)}, nil)
+			require.Error(t, errAdd)
+			assert.ErrorIs(t, errAdd, facade.ErrForbidden)
+
+			errRemove := ValidateSpaceMemberRoleWriteForGate(gate, owner, false, nil, []const4contactus.SpaceMemberRole{const4contactus.SpaceMemberRole(reservedRole)})
+			require.Error(t, errRemove)
+			assert.ErrorIs(t, errRemove, facade.ErrForbidden)
+		}
 	})
 }

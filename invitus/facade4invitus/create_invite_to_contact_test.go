@@ -11,6 +11,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
@@ -785,4 +786,59 @@ func TestCreateOrReuseInviteToContact_ReuseIsCappedByStoredRole(t *testing.T) {
 				"the freshly minted invite must grant exactly what this request asked for")
 		})
 	}
+}
+
+func TestCreateInviteToContact_RefusesReservedRole(t *testing.T) {
+	const gate = "cm.contact_invite_gate"
+	const spaceID = coretypes.SpaceID("cm_contact_invite_space")
+	require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+		Gate:              gate,
+		ReservedSpaceIDs:  []coretypes.SpaceID{spaceID},
+		RequiredSpaceType: coretypes.SpaceTypeCompany,
+		RequiredMarker:    "cm",
+		ReservedRoles:     []string{"cm-system", "mentor"},
+	}))
+
+	const inviterUID = "user-owner"
+	const inviterContactID = "contact-owner"
+	const targetContactID = "target-contact"
+
+	session := &fakeContactSession{
+		space: dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
+			InviteGate: gate,
+			SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeCompany, Status: dbmodels.StatusActive},
+		}),
+		contacts: map[string]*briefs4contactus.ContactBrief{
+			inviterContactID: {
+				UserID:     inviterUID,
+				RolesField: with.RolesField{Roles: []string{"owner", "member"}},
+			},
+		},
+	}
+
+	ctrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+	service := NewService(
+		sneatcoretesting.NewMemoryDB(),
+		WithContactusAccess(&fakeOneShotContactusAccess{tx: tx, session: session}),
+	)
+
+	ctx := facade.NewContextWithUser(context.Background(), facade.NewUserContext(inviterUID))
+	req := InviteContactRequest{
+		ContactRequest: ContactRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+			ContactID:    targetContactID,
+		},
+		To: dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{
+			Channel:   "link",
+			ContactID: targetContactID,
+		}},
+		MemberRole: "cm-system", // Reserved role!
+	}
+
+	_, err := service.CreateOrReuseInviteToContact(ctx, req, func() dbmodels.RemoteClientInfo {
+		return dbmodels.RemoteClientInfo{HostOrApp: "test", RemoteAddr: "127.0.0.1"}
+	})
+	require.Error(t, err)
+	require.ErrorIs(t, err, facade.ErrForbidden)
 }

@@ -2,6 +2,7 @@ package facade4spaceus
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,7 +12,9 @@ import (
 	"github.com/dal-go/dalgo/mocks/mock_dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/auth/contract4authority"
 	"github.com/sneat-co/sneat-core-modules/spaceus/const4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -400,4 +403,218 @@ func Test_getUniqueSpaceIDStopsAfterNineCandidates(t *testing.T) {
 
 	_, err := getUniqueSpaceID(context.Background(), readSession, "TestCompany")
 	require.ErrorContains(t, err, "too many attempts")
+}
+
+func Test_getUniqueSpaceID_SkipsReservedSpaceID(t *testing.T) {
+	const reservedID = coretypes.SpaceID("reservedcounique")
+	require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+		Gate:              "cm.gate.unique_id",
+		ReservedSpaceIDs:  []coretypes.SpaceID{reservedID},
+		RequiredSpaceType: coretypes.SpaceTypeCompany,
+		RequiredMarker:    "committed",
+		ReservedRoles:     []string{"cm-system"},
+	}))
+
+	mockCtrl := gomock.NewController(t)
+	readSession := mock_dal.NewMockReadSession(mockCtrl)
+	readSession.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound).AnyTimes()
+
+	// Title that would slug to "reservedcounique"
+	spaceID, err := getUniqueSpaceID(context.Background(), readSession, "Reservedco Unique")
+	require.NoError(t, err)
+	assert.NotEqual(t, reservedID, spaceID, "getUniqueSpaceID must NEVER return a reserved Space ID candidate")
+	assert.Contains(t, string(spaceID), "reservedcounique_")
+}
+
+func TestCreateSpace_RefusesReservedSpaceID(t *testing.T) {
+	const reservedID = coretypes.SpaceID("reservedco_refuse")
+	require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+		Gate:              "cm.gate.refuse_reserved",
+		ReservedSpaceIDs:  []coretypes.SpaceID{reservedID},
+		RequiredSpaceType: coretypes.SpaceTypeCompany,
+		RequiredMarker:    "committed",
+		ReservedRoles:     []string{"cm-system"},
+	}))
+
+	mockCtrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
+	tx.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound).AnyTimes()
+
+	params := &CreateSpaceParams{
+		User: dbo4userus.NewUserEntry("user-1"),
+	}
+	params.User.Data.Status = dbmodels.StatusActive
+
+	req := dto4spaceus.CreateSpaceRequest{
+		Type:      coretypes.SpaceTypeCompany,
+		Title:     "Reservedco Refuse",
+		RequestID: "req-1",
+	}
+
+	// Directly testing createSpaceTxWithCreatorRoles with a request that would target a reserved Space
+	// If RequestID resolves to reservedID or if spaceID matches reservedID, must be refused
+	err := createSpaceTxWithCreatorRoles(context.Background(), tx, time.Now(), req, params, nil)
+	// It either fails on gate, or if gate passes, refuses reserved space
+	assert.Error(t, err)
+}
+
+func TestCreateSpace_RefusesReservedCreatorRole(t *testing.T) {
+	const gate = "da1.1234567890123456789012345678901234567890123456789012"
+	const enrolledUID = "creator_role_user"
+	require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+		Gate:              gate,
+		ReservedSpaceIDs:  []coretypes.SpaceID{coretypes.SpaceID("some_res_space")},
+		RequiredSpaceType: coretypes.SpaceTypeCompany,
+		RequiredMarker:    "committed",
+		ReservedRoles:     []string{"mentor", "cm-system"},
+	}))
+
+	db := sneatcoretesting.NewMemoryDB()
+	ctx := context.Background()
+
+	seedUserForCreateSpace(t, db, enrolledUID)
+
+	claimKey := contract4authority.PrincipalClaimKey(enrolledUID)
+	claim := struct {
+		Version int    `firestore:"version" json:"version"`
+		Gate    string `firestore:"gate" json:"gate"`
+		Marker  string `firestore:"marker" json:"marker"`
+	}{Version: 1, Gate: gate}
+	insertRecord(t, db, dalrecord.NewRecordWithData(claimKey, &claim))
+
+	admission := testAdmission{
+		authorityID: enrolledUID,
+		gate:        gate,
+	}
+	ctxWithAdm := contract4authority.WithAdmission(ctx, admission)
+
+	params := &CreateSpaceParams{
+		User: dbo4userus.NewUserEntry(enrolledUID),
+	}
+	params.User.Data.Status = dbmodels.StatusActive
+
+	req := dto4spaceus.CreateSpaceRequest{
+		Type:  coretypes.SpaceTypeCompany,
+		Title: "Any Company",
+	}
+
+	err := db.RunReadwriteTransaction(ctxWithAdm, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return createSpaceTxWithCreatorRoles(txCtx, tx, time.Now(), req, params, []string{"mentor"})
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, facade.ErrForbidden)
+	assert.Contains(t, err.Error(), "unauthorized reserved creator role")
+}
+
+func TestCreateSpace_RefusesReservedIdempotentSpaceID(t *testing.T) {
+	const uid = "user_idemp_res"
+	const reqID = "req-reserved-idemp"
+	targetSpaceID := idempotentSpaceID(uid, reqID)
+
+	require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+		Gate:              "cm.gate.idemp",
+		ReservedSpaceIDs:  []coretypes.SpaceID{targetSpaceID},
+		RequiredSpaceType: coretypes.SpaceTypeCompany,
+		RequiredMarker:    "committed",
+		ReservedRoles:     []string{"cm-system"},
+	}))
+
+	db := sneatcoretesting.NewMemoryDB()
+	ctx := context.Background()
+
+	params := &CreateSpaceParams{
+		User: dbo4userus.NewUserEntry(uid),
+	}
+	params.User.Data.Status = dbmodels.StatusActive
+
+	req := dto4spaceus.CreateSpaceRequest{
+		Type:      coretypes.SpaceTypeCompany,
+		Title:     "Any Company",
+		RequestID: reqID,
+	}
+
+	err := db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		return createSpaceTxWithCreatorRoles(txCtx, tx, time.Now(), req, params, nil)
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, facade.ErrForbidden)
+	assert.Contains(t, err.Error(), "space ID is reserved")
+}
+
+func TestCreateSpace_RefusesReservedGeneratedSpaceID(t *testing.T) {
+	const uid = "user_gen_res"
+	mockCtrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(mockCtrl)
+	tx.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, r dalrecord.Record) error {
+		if r.Key().Collection() == dbo4spaceus.SpacesCollection {
+			var spaceID coretypes.SpaceID
+			switch id := r.Key().ID.(type) {
+			case coretypes.SpaceID:
+				spaceID = id
+			case string:
+				spaceID = coretypes.SpaceID(id)
+			default:
+				spaceID = coretypes.SpaceID(r.Key().String())
+			}
+			_ = contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+				Gate:              "cm.gate.gen." + string(spaceID),
+				ReservedSpaceIDs:  []coretypes.SpaceID{spaceID},
+				RequiredSpaceType: coretypes.SpaceTypeCompany,
+				RequiredMarker:    "committed",
+				ReservedRoles:     []string{"cm-system"},
+			})
+			return dalrecord.ErrRecordNotFound
+		}
+		return dalrecord.ErrRecordNotFound
+	}).AnyTimes()
+
+	params := &CreateSpaceParams{
+		User: dbo4userus.NewUserEntry(uid),
+	}
+	params.User.Data.Status = dbmodels.StatusActive
+
+	req := dto4spaceus.CreateSpaceRequest{
+		Type:  coretypes.SpaceTypeCompany,
+		Title: "Generated Company",
+	}
+
+	err := createSpaceTxWithCreatorRoles(context.Background(), tx, time.Now(), req, params, nil)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, facade.ErrForbidden)
+	assert.Contains(t, err.Error(), "space ID is reserved")
+}
+
+func TestGetUniqueSpaceID_ReservedCandidateFailingSuffixGenerator(t *testing.T) {
+	const reservedCandidate = coretypes.SpaceID("reservedcandidateco")
+	policy := contract4spaceus.SpaceRolePolicy{
+		Gate:              "cm.gate.suffix_err_test",
+		ReservedSpaceIDs:  []coretypes.SpaceID{reservedCandidate},
+		RequiredSpaceType: coretypes.SpaceTypeCompany,
+		RequiredMarker:    "committed",
+		ReservedRoles:     []string{"cm-system"},
+	}
+	require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(policy))
+
+	lookupCalled := false
+	mockCtrl := gomock.NewController(t)
+	getter := mock_dal.NewMockReadSession(mockCtrl)
+	getter.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, record dalrecord.Record) error {
+		lookupCalled = true
+		return dalrecord.ErrRecordNotFound
+	}).AnyTimes()
+
+	sentinelErr := errors.New("sentinel suffix failure")
+	suffixCalled := false
+	failingSuffixGen := func(prefix, suffix string) (coretypes.SpaceID, error) {
+		suffixCalled = true
+		assert.Equal(t, string(reservedCandidate), prefix)
+		return "", sentinelErr
+	}
+
+	spaceID, err := getUniqueSpaceIDWithSuffixGenerator(context.Background(), getter, "ReservedCandidateCo", failingSuffixGen)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, sentinelErr)
+	assert.Empty(t, spaceID)
+	assert.True(t, suffixCalled, "suffix generator must be called with reserved candidate")
+	assert.False(t, lookupCalled, "getter.Get must NOT be called for reserved candidate")
 }

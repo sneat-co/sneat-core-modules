@@ -13,6 +13,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/const4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -959,6 +960,14 @@ func TestCustomerClaimLeavesNoTraceOnTheUserRecord(t *testing.T) {
 type fakeClaimSession struct {
 	fakeSpaceContactsSession
 	storedInvite *dbo4invitus.InviteDbo
+	loadedMember MemberContact
+}
+
+func (s *fakeClaimSession) LoadMemberContact(ctx context.Context, getter dal.ReadSession, contactID string) (MemberContact, error) {
+	if s.loadedMember != nil {
+		return s.loadedMember, nil
+	}
+	return s.fakeSpaceContactsSession.LoadMemberContact(ctx, getter, contactID)
 }
 
 func (s *fakeClaimSession) GetRecords(_ context.Context, _ dal.ReadSession, extraRecords ...dalrecord.Record) error {
@@ -1256,5 +1265,385 @@ func TestCustomerClaimClosesTheSecondReadGate(t *testing.T) {
 				slices.Contains(user.Data.SpaceIDs, string(spaceID)),
 				"role %q: gate 2 must follow the same rule as gate 1", role)
 		}
+	})
+}
+
+func TestRoleOnlyInviteClaimWithoutUserIDsAcrossAffectedCopies(t *testing.T) {
+	const gate = "cm.role_only_invite_gate"
+	const spaceID = coretypes.SpaceID("cm_role_only_space")
+	const claimantUID = "claimant-uid-1"
+	const contactID = "contact-mentor-1"
+
+	require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+		Gate:                gate,
+		ReservedSpaceIDs:    []coretypes.SpaceID{spaceID},
+		RequiredSpaceType:   coretypes.SpaceTypeCompany,
+		RequiredMarker:      "cm",
+		ReservedRoles:       []string{"mentor", "cm-system"},
+		RoleOnlyInviteRoles: []string{"mentor"},
+	}))
+
+	ctx := context.Background()
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
+		InviteGate: gate,
+		SpaceBrief: dbo4spaceus.SpaceBrief{
+			Type:   coretypes.SpaceTypeCompany,
+			Title:  "Test Company",
+			Status: dbmodels.StatusActive,
+		},
+		WithUserIDs: dbmodels.WithUserIDs{
+			UserIDs: []string{"owner-uid"},
+		},
+	})
+
+	session := &fakeSpaceContactsSession{
+		space: space,
+	}
+	brief := &briefs4contactus.ContactBrief{
+		Type:       briefs4contactus.ContactTypePerson,
+		RolesField: with.RolesField{Roles: []string{}},
+	}
+	session.seedContact(contactID, brief)
+
+	member := newFakeMemberContact(contactID)
+	member.contactBase.ContactBrief = *brief
+
+	// 1. grantsSpaceUserID must be false for role-only invite role "mentor"
+	assert.False(t, grantsSpaceUserID(ctx, "mentor", gate), "role-only invite role mentor must not grant space user ID")
+
+	// 2. updateContactusSpaceRecord with role-only role
+	spaceMember, err := updateContactusSpaceRecord(ctx, claimantUID, contactID, "mentor", session, member, gate)
+	require.NoError(t, err)
+	assert.Contains(t, spaceMember.Roles, "mentor")
+
+	// Check Copy 1: space.UserIDs
+	assert.False(t, session.Space().Data.HasUserID(claimantUID), "Copy 1: space.UserIDs must NOT contain claimant UID")
+
+	// Check Copy 2: space module UserIDs
+	assert.NotContains(t, session.SpaceModuleUserIDs(), claimantUID, "Copy 2: space module UserIDs must NOT contain claimant UID")
+
+	// Check Copy 3: user record spaces and spaceIDs
+	ctrl := gomock.NewController(t)
+	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+	tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+
+	user := dbo4userus.NewUserEntry(claimantUID)
+	user.Data.Type = briefs4contactus.ContactTypePerson
+	user.Data.Names = &person.NameFields{FirstName: "Claimant"}
+	user.Data.Gender = "unknown"
+	user.Data.AgeGroup = "unknown"
+	user.Data.Status = dbmodels.StatusActive
+	user.Data.CountryID = with.UnknownCountryID
+	user.Data.Created = dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "test", RemoteAddr: "127.0.0.1"}}
+
+	invite := NewInviteEntryWithDbo("inv1", &dbo4invitus.InviteDbo{
+		Gate:       gate,
+		MemberRole: "mentor",
+	})
+	req := ClaimPersonalInviteRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID}}
+
+	err = createOrUpdateUserRecord(ctx, tx, time.Now(), user, req, member, session, spaceMember, invite, "mentor")
+	require.NoError(t, err)
+
+	assert.NotContains(t, user.Data.SpaceIDs, string(spaceID), "Copy 3: user.Data.SpaceIDs must NOT contain spaceID")
+	assert.Nil(t, user.Data.GetUserSpaceInfoByID(spaceID), "Copy 3: user.Data.Spaces must NOT contain space brief")
+}
+
+func TestReservedRoleClaimAndRebindingGuards(t *testing.T) {
+	const gate = "cm.claim_guard_gate"
+	const spaceID = coretypes.SpaceID("cm_claim_guard_space")
+
+	require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+		Gate:                gate,
+		ReservedSpaceIDs:    []coretypes.SpaceID{spaceID},
+		RequiredSpaceType:   coretypes.SpaceTypeCompany,
+		RequiredMarker:      "cm",
+		ReservedRoles:       []string{"cm-system", "mentor"},
+		RoleOnlyInviteRoles: []string{"mentor"},
+	}))
+
+	ctx := facade.NewContextWithUser(context.Background(), facade.NewUserContext("attacker-uid"))
+
+	t.Run("unauthorized claim of reserved role on generic route refused", func(t *testing.T) {
+		session := newTakeoverSession(false)
+		session.storedInvite = takeoverInvite()
+		session.storedInvite.Gate = gate
+		session.storedInvite.MemberRole = "cm-system" // reserved role!
+		session.space.Data.InviteGate = gate
+
+		prev := contactusAccess
+		t.Cleanup(func() { RegisterContactusAccess(prev) })
+		ctrl := gomock.NewController(t)
+		tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		tx.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound).AnyTimes()
+		RegisterContactusAccess(&fakeClaimContactusAccess{tx: tx, session: session})
+
+		// Generic claim without AllowGate or required authority
+		_, err := ClaimPersonalInviteWithOptions(ctx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:     InviteClaimOperationAccept,
+				InviteRequest: InviteRequest{InviteID: takeoverInviteID, Pin: takeoverPin},
+			},
+		})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+
+		// Even with AllowGate, native authority is required for reserved role
+		_, err = ClaimPersonalInviteWithOptions(ctx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:     InviteClaimOperationAccept,
+				InviteRequest: InviteRequest{InviteID: takeoverInviteID, Pin: takeoverPin},
+			},
+		}, AllowGate(gate))
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+	})
+
+	t.Run("unauthorized claim targeting contact with reserved role refused", func(t *testing.T) {
+		session := newTakeoverSession(false)
+		session.storedInvite = takeoverInvite()
+		session.storedInvite.Gate = gate
+		session.storedInvite.MemberRole = "" // ordinary role
+		session.space.Data.InviteGate = gate
+
+		// Target contact already holds reserved role
+		session.contacts[takeoverOwnerContact].Roles = []string{"cm-system"}
+
+		prev := contactusAccess
+		t.Cleanup(func() { RegisterContactusAccess(prev) })
+		ctrl := gomock.NewController(t)
+		tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		tx.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound).AnyTimes()
+		RegisterContactusAccess(&fakeClaimContactusAccess{tx: tx, session: session})
+
+		_, err := ClaimPersonalInviteWithOptions(ctx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:     InviteClaimOperationAccept,
+				InviteRequest: InviteRequest{InviteID: takeoverInviteID, Pin: takeoverPin},
+			},
+		})
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+
+		// Even with AllowGate, native authority is required to take over reserved contact
+		_, err = ClaimPersonalInviteWithOptions(ctx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:     InviteClaimOperationAccept,
+				InviteRequest: InviteRequest{InviteID: takeoverInviteID, Pin: takeoverPin},
+			},
+		}, AllowGate(gate))
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+	})
+
+	t.Run("cannot rebind contact with reserved role without native authority", func(t *testing.T) {
+		session := newTakeoverSession(false)
+		session.storedInvite = takeoverInvite()
+		session.storedInvite.Gate = gate
+		session.storedInvite.MemberRole = "member" // ordinary role
+		session.space.Data.InviteGate = gate
+
+		// Ensure target contact brief in session.Contacts has no reserved roles
+		delete(session.contacts, takeoverOwnerContact)
+
+		// Member contact loaded from LoadMemberContact has another user's ID and a reserved role
+		rebindMember := newFakeMemberContact(takeoverOwnerContact)
+		rebindMember.contactBase.UserID = "victim-uid"
+		rebindMember.contactBase.Roles = []string{"cm-system"}
+		session.loadedMember = rebindMember
+
+		prev := contactusAccess
+		t.Cleanup(func() { RegisterContactusAccess(prev) })
+		ctrl := gomock.NewController(t)
+		tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		tx.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound).AnyTimes()
+		RegisterContactusAccess(&fakeClaimContactusAccess{tx: tx, session: session})
+
+		_, err := ClaimPersonalInviteWithOptions(ctx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:     InviteClaimOperationAccept,
+				InviteRequest: InviteRequest{InviteID: takeoverInviteID, Pin: takeoverPin},
+			},
+		}, AllowGate(gate))
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+		assert.Contains(t, err.Error(), "cannot rebind contact with reserved role")
+	})
+
+	t.Run("mentor role-only claim requires authority and checks inviter", func(t *testing.T) {
+		const mentorGate = "cm.mentor_claim_gate"
+		require.NoError(t, contract4spaceus.RegisterSpaceRolePolicy(contract4spaceus.SpaceRolePolicy{
+			Gate:                mentorGate,
+			ReservedSpaceIDs:    []coretypes.SpaceID{takeoverSpaceID},
+			RequiredSpaceType:   coretypes.SpaceTypeCompany,
+			RequiredMarker:      "committed",
+			ReservedRoles:       []string{"mentor", "cm-system"},
+			RoleOnlyInviteRoles: []string{"mentor"},
+		}))
+
+		session := newTakeoverSession(true)
+		session.storedInvite = takeoverInvite()
+		session.storedInvite.FromUserID = takeoverOwnerUID
+		session.storedInvite.From.UserID = takeoverOwnerUID
+		session.storedInvite.From.ContactID = takeoverOwnerContact
+		session.storedInvite.Gate = mentorGate
+		session.storedInvite.MemberRole = "mentor"
+		session.space.Data.InviteGate = mentorGate
+
+		prev := contactusAccess
+		t.Cleanup(func() { RegisterContactusAccess(prev) })
+		ctrl := gomock.NewController(t)
+		tx := mock_dal.NewMockReadwriteTransaction(ctrl)
+		tx.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound).AnyTimes()
+		tx.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+		tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+		RegisterContactusAccess(&fakeClaimContactusAccess{tx: tx, session: session})
+
+		// 1. Missing authority callback is rejected
+		_, err := ClaimPersonalInviteWithOptions(ctx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:     InviteClaimOperationAccept,
+				InviteRequest: InviteRequest{InviteID: takeoverInviteID, Pin: takeoverPin},
+			},
+		}, AllowGate(mentorGate))
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+		assert.Empty(t, session.spaceModuleUpdates)
+		assert.Empty(t, session.spaceUpdates)
+
+		// 2. Demoted inviter is rejected
+		session.contacts[takeoverOwnerContact].Roles = []string{"ordinary_member"} // Demoted!
+		called := false
+		authOpt := RequireCurrentClaimAuthority(func(ctx context.Context, tx dal.ReadSession, facts ClaimAuthorityFacts) error {
+			called = true
+			return nil
+		})
+		_, err = ClaimPersonalInviteWithOptions(ctx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:     InviteClaimOperationAccept,
+				InviteRequest: InviteRequest{InviteID: takeoverInviteID, Pin: takeoverPin},
+			},
+		}, AllowGate(mentorGate), authOpt)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+		assert.Empty(t, session.spaceModuleUpdates)
+		assert.Empty(t, session.spaceUpdates)
+
+		// 3. Mismatched gate is rejected
+		session.contacts[takeoverOwnerContact].Roles = []string{const4contactus.SpaceMemberRoleMember, const4contactus.SpaceMemberRoleOwner} // Restored elevated
+		session.storedInvite.Gate = "other.mismatched_gate"
+		_, err = ClaimPersonalInviteWithOptions(ctx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:     InviteClaimOperationAccept,
+				InviteRequest: InviteRequest{InviteID: takeoverInviteID, Pin: takeoverPin},
+			},
+		}, AllowGate(mentorGate), authOpt)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, facade.ErrForbidden)
+		assert.Empty(t, session.spaceModuleUpdates)
+		assert.Empty(t, session.spaceUpdates)
+
+		// 4. Authorized positive: valid inviter, matching gate, valid callback -> succeeds
+		session.seedContact("mentorcontact", &briefs4contactus.ContactBrief{Title: "Mentor Invitee", Names: &person.NameFields{FirstName: "Mentor"}})
+		session.storedInvite.ToSpaceContactID = briefs4contactus.GetFullContactID(takeoverSpaceID, "mentorcontact")
+		session.storedInvite.To.ContactID = "mentorcontact"
+		session.storedInvite.Gate = mentorGate
+		session.storedInvite.FromUserID = takeoverOwnerUID
+		session.storedInvite.From.UserID = takeoverOwnerUID
+		session.storedInvite.From.ContactID = takeoverOwnerContact
+		called = false
+
+		claimantUser := dbo4userus.NewUserEntry(takeoverSecondAcctUID)
+		claimantUser.Data.Type = briefs4contactus.ContactTypePerson
+		claimantUser.Data.Status = dbmodels.StatusActive
+		claimantUser.Data.Names = &person.NameFields{FirstName: "Claimant", LastName: "User"}
+		claimantUser.Data.Gender = "unknown"
+		claimantUser.Data.AgeGroup = "unknown"
+		claimantUser.Data.CountryID = with.UnknownCountryID
+		claimantUser.Data.Created = dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}}
+
+		var observedUserDbo *dbo4userus.UserDbo
+		var inviteUpdateApplied bool
+		var userUpdates []update.Update
+
+		txPositive := mock_dal.NewMockReadwriteTransaction(ctrl)
+		txPositive.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, record dalrecord.Record) error {
+			if strings.Contains(record.Key().String(), takeoverSecondAcctUID) {
+				if u, ok := record.Data().(*dbo4userus.UserDbo); ok {
+					*u = *claimantUser.Data
+					observedUserDbo = u
+					return nil
+				}
+			}
+			return dalrecord.ErrRecordNotFound
+		}).AnyTimes()
+		txPositive.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, key *dalrecord.Key, updates []update.Update, _ ...dal.Precondition) error {
+				if key != nil && (key.ID == string(takeoverInviteID) || strings.Contains(key.String(), string(takeoverInviteID))) {
+					for _, u := range updates {
+						if u.FieldName() == "status" {
+							if statusVal, ok := u.Value().(dbo4invitus.InviteStatus); ok {
+								session.storedInvite.Status = statusVal
+								inviteUpdateApplied = true
+							} else if statusStr, ok := u.Value().(string); ok {
+								session.storedInvite.Status = dbo4invitus.InviteStatus(statusStr)
+								inviteUpdateApplied = true
+							}
+						}
+					}
+					return nil
+				}
+				if key != nil && strings.Contains(key.String(), takeoverSecondAcctUID) {
+					userUpdates = append(userUpdates, updates...)
+					return nil
+				}
+				return nil
+			}).AnyTimes()
+		txPositive.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
+		RegisterContactusAccess(&fakeClaimContactusAccess{tx: txPositive, session: session})
+
+		claimCtx := facade.NewContextWithUserID(context.Background(), takeoverSecondAcctUID)
+		res, err := ClaimPersonalInviteWithOptions(claimCtx, ClaimPersonalInviteRequest{
+			SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: takeoverSpaceID},
+			ClaimInviteRequest: ClaimInviteRequest{
+				Operation:     InviteClaimOperationAccept,
+				InviteRequest: InviteRequest{InviteID: takeoverInviteID, Pin: takeoverPin},
+			},
+		}, AllowGate(mentorGate), authOpt)
+		require.NoError(t, err)
+		assert.NotNil(t, res)
+		assert.True(t, called)
+		// Role-only: claimant should not be added to space.UserIDs
+		assert.NotContains(t, session.space.Data.UserIDs, takeoverSecondAcctUID)
+		assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID)
+		assert.Equal(t, takeoverSecondAcctUID, session.contacts["mentorcontact"].UserID)
+		assert.Contains(t, session.contacts["mentorcontact"].Roles, "mentor")
+
+		// Invite status update must be captured and applied from exact update
+		assert.True(t, inviteUpdateApplied, "exact invite status update must be applied")
+		assert.Equal(t, dbo4invitus.InviteStatusAccepted, session.storedInvite.Status)
+
+		// Assert zero user record updates written
+		assert.Empty(t, userUpdates, "no updates should be written to claimant user record for role-only claim")
+
+		// Assert real loaded claimant user state: active with valid person details, zero space registration
+		require.NotNil(t, observedUserDbo, "claimant user record must be loaded by production")
+		assert.Equal(t, dbmodels.StatusActive, observedUserDbo.Status)
+		require.NotNil(t, observedUserDbo.Names)
+		assert.Equal(t, "Claimant", observedUserDbo.Names.FirstName)
+		assert.Equal(t, "User", observedUserDbo.Names.LastName)
+		assert.Nil(t, observedUserDbo.GetUserSpaceInfoByID(takeoverSpaceID))
+		assert.False(t, slices.Contains(observedUserDbo.SpaceIDs, string(takeoverSpaceID)))
+		assert.Empty(t, observedUserDbo.Spaces)
+		assert.Empty(t, observedUserDbo.SpaceIDs)
 	})
 }

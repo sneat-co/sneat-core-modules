@@ -890,7 +890,8 @@ func TestMoreCreateSpaceBranches(t *testing.T) {
 	mockBackend.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(c context.Context, f dal.RWTxWorker, opts ...dal.TransactionOption) error {
 		txMock := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 		txMock.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
-			if rec.Key().String() == contract4authority.PrincipalClaimKey(userWithFamily.ID).String() {
+			if rec.Key().String() == contract4authority.PrincipalClaimKey(userWithFamily.ID).String() ||
+				rec.Key().String() == contract4authority.ReservedPrincipalClaimKey(userWithFamily.ID).String() {
 				return dalrecord.ErrRecordNotFound
 			}
 			if rec.Key().Collection() == dbo4userus.UsersCollection {
@@ -945,9 +946,10 @@ func TestMoreCreateSpaceBranches(t *testing.T) {
 	createParams := CreateSpaceParams{User: userWithFamily}
 	txDummy := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 	txDummy.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec dalrecord.Record) error {
-		require.Equal(t, contract4authority.PrincipalClaimKey(userWithFamily.ID).String(), rec.Key().String())
+		k := rec.Key().String()
+		require.True(t, k == contract4authority.PrincipalClaimKey(userWithFamily.ID).String() || k == contract4authority.ReservedPrincipalClaimKey(userWithFamily.ID).String())
 		return dalrecord.ErrRecordNotFound
-	}).Times(1)
+	}).Times(2)
 	err = CreateSpaceTxWorker(ctx, txDummy, time.Now(), dto4spaceus.CreateSpaceRequest{
 		Type:  coretypes.SpaceTypeClub,
 		Title: "Club Test",
@@ -1539,7 +1541,8 @@ func TestMoreCreateSpaceExtraBranches(t *testing.T) {
 
 	mockTxGetErr := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 	mockTxGetErr.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, rec dalrecord.Record) error {
-		if rec.Key().String() == contract4authority.PrincipalClaimKey(user.ID).String() {
+		if rec.Key().String() == contract4authority.PrincipalClaimKey(user.ID).String() ||
+			rec.Key().String() == contract4authority.ReservedPrincipalClaimKey(user.ID).String() {
 			return dalrecord.ErrRecordNotFound
 		}
 		return errors.New("db read fail")

@@ -80,6 +80,10 @@ type UserDbo struct {
 
 	Created dbmodels.CreatedInfo `json:"created" firestore:"created"`
 
+	// BootstrapMarker is the dedicated server-owned provenance marker set only
+	// during trusted in-process bootstrap.
+	BootstrapMarker string `json:"bootstrapMarker,omitempty" firestore:"bootstrapMarker,omitempty"`
+
 	//models4debtus.WithGroups
 
 	// TODO: Should this be moved to company members?
@@ -286,4 +290,27 @@ func (v *UserDbo) SetBotUserID(platform const4userus.AuthProviderCode, botID, bo
 		App:      botID,
 		ID:       botUserID,
 	})
+}
+
+// IsReservedUser reports whether this user record is marked as a reserved system principal for marker.
+// Ordinary Created.Client.HostOrApp metadata or client DTOs are never accepted as authority.
+func (v *UserDbo) IsReservedUser(marker string) bool {
+	if v == nil || marker == "" {
+		return false
+	}
+	return v.BootstrapMarker == marker
+}
+
+// MarkAsReserved marks the user record as a reserved system principal.
+func (v *UserDbo) MarkAsReserved(marker string) {
+	if v == nil {
+		return
+	}
+	if v.Title == "" {
+		v.Title = marker + " system"
+	}
+	v.BootstrapMarker = marker
+	if v.Created.Client.HostOrApp == "" {
+		v.Created.Client.HostOrApp = marker + "@bootstrap"
+	}
 }

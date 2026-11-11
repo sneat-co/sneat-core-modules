@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
@@ -113,7 +114,16 @@ func ClaimPersonalInviteWithOptions(
 			// and decline. "Wrong pin" and "gated" do differ, but a gated PIN
 			// is too long to find that way (see gatedInvitePinDigits), while
 			// checking the gate first would tell every caller it is gated.
-			gate := effectiveInviteGate(response.Invite.Data.Gate, spaceInviteGate(response.Space))
+			spaceGate := spaceInviteGate(response.Space)
+			inviteGate := response.Invite.Data.Gate
+			if inviteGate != "" && spaceGate != "" && inviteGate != spaceGate {
+				return fmt.Errorf("%w: invite gate %q does not match space gate %q", facade.ErrForbidden, inviteGate, spaceGate)
+			}
+			gate := effectiveInviteGate(inviteGate, spaceGate)
+			owningGate := spaceGate
+			if owningGate == "" {
+				owningGate = gate
+			}
 			if err = validateInviteGate(gate, options); err != nil {
 				return err
 			}
@@ -153,6 +163,27 @@ func ClaimPersonalInviteWithOptions(
 						// granting exactly what it always granted.
 						grantedRole = const4contactus.SpaceMemberRoleMember
 					}
+					if contract4spaceus.IsReservedRoleForGate(owningGate, string(grantedRole)) {
+						if !options.authorityRequired || options.currentAuthority == nil {
+							return fmt.Errorf("%w: cannot claim reserved role %q: requires native authority", facade.ErrForbidden, grantedRole)
+						}
+					}
+					for _, targetRole := range claimTargetContactRoles(session, response.Invite.Data.ToSpaceContactID) {
+						if contract4spaceus.IsReservedRoleForGate(owningGate, string(targetRole)) {
+							if !options.authorityRequired || options.currentAuthority == nil {
+								return fmt.Errorf("%w: cannot claim onto contact with reserved role %q: requires native authority", facade.ErrForbidden, targetRole)
+							}
+						}
+					}
+					if member.ContactBase() != nil && member.ContactBase().UserID != "" && member.ContactBase().UserID != uid {
+						for _, r := range member.ContactBase().Roles {
+							if contract4spaceus.IsReservedRoleForGate(owningGate, r) {
+								if !options.authorityRequired || options.currentAuthority == nil {
+									return fmt.Errorf("%w: cannot rebind contact with reserved role %q: requires native authority", facade.ErrForbidden, r)
+								}
+							}
+						}
+					}
 					// An invite may only be claimed onto a contact that is free to
 					// receive it. Without this the claim silently TAKES OVER an
 					// existing contact -- see validateClaimTargetIsClaimable.
@@ -170,18 +201,18 @@ func ClaimPersonalInviteWithOptions(
 					// granted one -- not merely what the invite says it grants. An
 					// invite granting nothing still confers `owner` when it points
 					// at a contact that already carries `owner`.
-					if err = validateClaimedRoleSetStillGrantable(
+					if err = validateClaimedRoleSetStillGrantableForGate(
 						session, response.Invite.Data.FromUserID,
 						claimTargetContactRoles(session, response.Invite.Data.ToSpaceContactID),
-						grantedRole); err != nil {
+						grantedRole, owningGate); err != nil {
 						return err
 					}
 					userSpaceBrief := user.Data.GetUserSpaceInfoByID(request.SpaceID)
-					if grantsSpaceUserID(ctx, grantedRole) && userSpaceBrief != nil && userSpaceBrief.UserContactID != member.ID() {
+					if grantsSpaceUserID(ctx, grantedRole, gate) && userSpaceBrief != nil && userSpaceBrief.UserContactID != member.ID() {
 						return fmt.Errorf("%w: user Space brief has another contact binding", facade.ErrForbidden)
 					}
-					membershipTransition := grantsSpaceUserID(ctx, grantedRole) && inviteRepairsMembership(session.Space().Data, user.Data, request.SpaceID, uid, member.ID())
-					if spaceMember, err = updateContactusSpaceRecord(ctx, uid, response.Invite.Data.ToSpaceContactID, grantedRole, session, member); err != nil {
+					membershipTransition := grantsSpaceUserID(ctx, grantedRole, gate) && inviteRepairsMembership(session.Space().Data, user.Data, request.SpaceID, uid, member.ID())
+					if spaceMember, err = updateContactusSpaceRecord(ctx, uid, response.Invite.Data.ToSpaceContactID, grantedRole, session, member, gate); err != nil {
 						return fmt.Errorf("failed to update space record: %w", err)
 					}
 
@@ -414,9 +445,14 @@ var nonSpaceMemberRoles = []const4contactus.SpaceMemberRole{
 // is ambiguous by definition, so it too keeps the old behaviour -- but it is
 // logged, because silently widening OR silently narrowing access on a value
 // nobody has reasoned about is how this defect happened in the first place.
-func grantsSpaceUserID(ctx context.Context, role const4contactus.SpaceMemberRole) bool {
+func grantsSpaceUserID(ctx context.Context, role const4contactus.SpaceMemberRole, gate ...string) bool {
 	if slices.Contains(nonSpaceMemberRoles, role) {
 		return false
+	}
+	if len(gate) > 0 && gate[0] != "" {
+		if contract4spaceus.IsRoleOnlyInviteRoleForGate(gate[0], string(role)) {
+			return false
+		}
 	}
 	if !slices.Contains(const4contactus.SpaceMemberWellKnownRoles, role) {
 		logus.Warningf(ctx,
@@ -506,8 +542,13 @@ func appendSpaceModuleUserID(
 	session SpaceContactsSession,
 	uid string,
 	role const4contactus.SpaceMemberRole,
+	gate ...string,
 ) {
-	if !grantsSpaceUserID(ctx, role) {
+	var g string
+	if len(gate) > 0 {
+		g = gate[0]
+	}
+	if !grantsSpaceUserID(ctx, role, g) {
 		return
 	}
 	session.AddSpaceModuleUserID(uid)
@@ -531,12 +572,20 @@ func updateContactusSpaceRecord(
 	uid, memberID, role string,
 	session SpaceContactsSession,
 	requestMember MemberContact,
+	gate ...string,
 ) (spaceMember *briefs4contactus.ContactBase, err error) {
 	if uid == "" {
 		panic("required parameter `uid` is empty string")
 	}
 	if role == "" {
 		panic("required parameter `role` is empty string")
+	}
+
+	var g string
+	if len(gate) > 0 && gate[0] != "" {
+		g = gate[0]
+	} else if session != nil && session.Space().Data != nil {
+		g = spaceInviteGate(session.Space())
 	}
 
 	inviteToMemberID := memberID[strings.Index(memberID, ":")+1:]
@@ -552,7 +601,7 @@ func updateContactusSpaceRecord(
 			}
 			//space.Members[i] = m
 			updatePersonDetails(spaceMember, requestMember.ContactBase(), spaceMember, nil)
-			appendSpaceModuleUserID(ctx, session, uid, role)
+			appendSpaceModuleUserID(ctx, session, uid, role, g)
 			// The brief in the module document is what clients watch: without
 			// this field update the invitee stayed "not joined yet" in every
 			// members list even though the claim succeeded (the contact DOC
@@ -572,7 +621,7 @@ func updateContactusSpaceRecord(
 		return spaceMember, fmt.Errorf("space member is not found by inviteToMemberID=%s", inviteToMemberID)
 	}
 
-	if grantsSpaceUserID(ctx, role) && !session.Space().Data.HasUserID(uid) {
+	if grantsSpaceUserID(ctx, role, g) && !session.Space().Data.HasUserID(uid) {
 		session.AppendSpaceUpdates(session.Space().Data.AddUserID(uid)...)
 	}
 	return spaceMember, err
@@ -622,7 +671,8 @@ func createOrUpdateUserRecord(
 	// users/{uid}.spaces.{S}, so they do not appear in a member-space switcher
 	// -- correct, they are not a member -- and the home-Space mirror becomes the
 	// authoritative record that the grant exists.
-	registersSpaceOnUser := grantsSpaceUserID(ctx, grantedRole)
+	g := effectiveInviteGate(invite.Data.Gate, spaceInviteGate(session.Space()))
+	registersSpaceOnUser := grantsSpaceUserID(ctx, grantedRole, g)
 
 	existingUser := user.Record.Exists()
 	if existingUser && registersSpaceOnUser {

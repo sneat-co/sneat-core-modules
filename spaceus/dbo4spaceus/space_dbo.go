@@ -223,6 +223,10 @@ type SpaceDbo struct {
 	// invite_gated; only the owning product claims it, in-process, with
 	// facade4invitus.AllowGate. See spec/features/invite-product-gate.
 	InviteGate string `json:"inviteGate,omitempty" firestore:"inviteGate,omitempty"`
+
+	// BootstrapMarker is the dedicated server-owned provenance marker set only
+	// during trusted in-process bootstrap.
+	BootstrapMarker string `json:"bootstrapMarker,omitempty" firestore:"bootstrapMarker,omitempty"`
 }
 
 //func (v *SpaceDbo) SetNumberOf(name string, value int) (update update.Update) {

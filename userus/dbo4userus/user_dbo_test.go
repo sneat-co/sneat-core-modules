@@ -314,3 +314,46 @@ func TestUserDbo_ValidateNilSpaceBriefReturnsError(t *testing.T) {
 		t.Fatalf("Validate() error = %v, want nil-brief validation error", err)
 	}
 }
+
+func TestUserDbo_ReservedUserMarking(t *testing.T) {
+	var nilUser *UserDbo
+	if nilUser.IsReservedUser("committed") {
+		t.Error("nil user must not be reported as reserved")
+	}
+	nilUser.MarkAsReserved("committed") // must not panic
+
+	u := createTestUserDbo()
+	if u.IsReservedUser("") {
+		t.Error("empty marker must not match")
+	}
+	if u.IsReservedUser("committed") {
+		t.Error("ordinary user must not be reported as reserved")
+	}
+
+	// Spoofed Created.Client metadata must NOT satisfy IsReservedUser
+	u.Created.Client.HostOrApp = "committed@bootstrap"
+	if u.IsReservedUser("committed") {
+		t.Error("spoofed client metadata must not satisfy IsReservedUser")
+	}
+
+	u.MarkAsReserved("committed")
+	if !u.IsReservedUser("committed") {
+		t.Error("marked user must be reported as reserved for matching marker")
+	}
+	if u.IsReservedUser("other_module") {
+		t.Error("user marked for committed must not match other_module")
+	}
+	if u.BootstrapMarker != "committed" {
+		t.Errorf("unexpected bootstrap marker: %s", u.BootstrapMarker)
+	}
+	if u.Title != "committed system" {
+		t.Errorf("unexpected title: %s", u.Title)
+	}
+
+	// When Created.Client.HostOrApp is empty, MarkAsReserved fills it
+	fresh := &UserDbo{}
+	fresh.MarkAsReserved("committed")
+	if fresh.Created.Client.HostOrApp != "committed@bootstrap" {
+		t.Errorf("unexpected client HostOrApp: %s", fresh.Created.Client.HostOrApp)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -124,14 +125,29 @@ func HasElevatedSpaceMemberRole(callerRoles []const4contactus.SpaceMemberRole) b
 // (httpserver.IsForbiddenError, since v0.67.4). ErrUnauthorized would map to
 // 401 and sign SPAs out on what is really a policy refusal, not an expired
 // token.
-func ValidateGrantableSpaceMemberRole(
+// ValidateGrantableSpaceMemberRoleForGate caps the space member role a caller may
+// grant by the roles that caller already holds in the SAME space, evaluated against
+// the space's invite gate policy.
+func ValidateGrantableSpaceMemberRoleForGate(
+	gate string,
 	callerRoles []const4contactus.SpaceMemberRole,
 	role const4contactus.SpaceMemberRole,
 ) error {
 	if role == "" {
-		// Decided before the caller is consulted: the unspecified-role path is
-		// unchanged for everyone.
 		return nil
+	}
+	if contract4spaceus.IsReservedRoleForGate(gate, string(role)) {
+		if contract4spaceus.IsRoleOnlyInviteRoleForGate(gate, string(role)) {
+			if HasElevatedSpaceMemberRole(callerRoles) {
+				return nil
+			}
+			return fmt.Errorf(
+				"%w: cannot grant role-only invite role %q: only a space owner, admin or creator may grant it",
+				facade.ErrForbidden, role)
+		}
+		return fmt.Errorf(
+			"%w: cannot grant reserved space member role %q",
+			facade.ErrForbidden, role)
 	}
 	if slices.Contains(OrdinaryGrantableRoles, role) {
 		return nil
@@ -147,6 +163,13 @@ func ValidateGrantableSpaceMemberRole(
 	return fmt.Errorf(
 		"%w: cannot grant space member role %q: it is not a role that may be granted",
 		facade.ErrForbidden, role)
+}
+
+func ValidateGrantableSpaceMemberRole(
+	callerRoles []const4contactus.SpaceMemberRole,
+	role const4contactus.SpaceMemberRole,
+) error {
+	return ValidateGrantableSpaceMemberRoleForGate("", callerRoles, role)
 }
 
 // ErrCannotElevateOwnContact is the refusal for a caller trying to write an
@@ -187,11 +210,19 @@ var ErrCannotElevateOwnContact = fmt.Errorf(
 // caller sets an invite's memberRole at all, so refusing costs nothing -- this
 // surface is in active use across the fleet, and failing closed here would
 // break live features rather than costing nothing.
-func ValidateSpaceMemberRoleWrite(
+func ValidateSpaceMemberRoleWriteForGate(
+	gate string,
 	callerRoles []const4contactus.SpaceMemberRole,
 	targetIsCaller bool,
 	rolesToAdd, rolesToRemove []const4contactus.SpaceMemberRole,
 ) error {
+	for _, r := range append(rolesToAdd, rolesToRemove...) {
+		if contract4spaceus.IsReservedRoleForGate(gate, string(r)) {
+			return fmt.Errorf(
+				"%w: cannot directly modify reserved space member role %q",
+				facade.ErrForbidden, r)
+		}
+	}
 	addsElevated := containsAuthorityConferringRole(rolesToAdd)
 	if !addsElevated && !containsAuthorityConferringRole(rolesToRemove) {
 		// The ordinary vocabulary is decided before the caller is consulted.
@@ -206,6 +237,14 @@ func ValidateSpaceMemberRoleWrite(
 			facade.ErrForbidden)
 	}
 	return nil
+}
+
+func ValidateSpaceMemberRoleWrite(
+	callerRoles []const4contactus.SpaceMemberRole,
+	targetIsCaller bool,
+	rolesToAdd, rolesToRemove []const4contactus.SpaceMemberRole,
+) error {
+	return ValidateSpaceMemberRoleWriteForGate("", callerRoles, targetIsCaller, rolesToAdd, rolesToRemove)
 }
 
 // containsAuthorityConferringRole reports whether any of roles confers
@@ -229,7 +268,8 @@ func containsAuthorityConferringRole(roles []const4contactus.SpaceMemberRole) bo
 // is merely "the caller is SOME contact in the space, any role". Without this
 // cap an ordinary member could mint an invite granting owner or admin and claim
 // it from a second account.
-func validateGrantableMemberRole(
+func validateGrantableMemberRoleForGate(
+	gate string,
 	callerBrief *briefs4contactus.ContactBrief,
 	memberRole const4contactus.SpaceMemberRole,
 ) error {
@@ -241,27 +281,32 @@ func validateGrantableMemberRole(
 			"%w: cannot grant space member role %q: the caller has no contact record in this space",
 			facade.ErrForbidden, memberRole)
 	}
-	return ValidateGrantableSpaceMemberRole(callerBrief.Roles, memberRole)
+	return ValidateGrantableSpaceMemberRoleForGate(gate, callerBrief.Roles, memberRole)
 }
 
-// isReusableForRequestedRole reports whether an existing invite may be handed
-// back for this request instead of minting a fresh one.
-//
-// Capping the REQUESTED role is not sufficient on its own: the reuse branch
-// returns the STORED invite, whose MemberRole was capped against whatever the
-// inviter held when it was minted and which the current request never sees. An
-// invite is therefore only reusable when its stored grant BOTH still passes the
-// cap for the caller as they are NOW -- closing the demote-then-reuse gap -- and
-// matches the role this request actually asked for, so a "customer" request can
-// never be silently satisfied by a stored "member" invite.
-func isReusableForRequestedRole(
+func validateGrantableMemberRole(
+	callerBrief *briefs4contactus.ContactBrief,
+	memberRole const4contactus.SpaceMemberRole,
+) error {
+	return validateGrantableMemberRoleForGate("", callerBrief, memberRole)
+}
+
+func isReusableForRequestedRoleForGate(
+	gate string,
 	callerBrief *briefs4contactus.ContactBrief,
 	storedRole, requestedRole const4contactus.SpaceMemberRole,
 ) bool {
 	if storedRole != requestedRole {
 		return false
 	}
-	return validateGrantableMemberRole(callerBrief, storedRole) == nil
+	return validateGrantableMemberRoleForGate(gate, callerBrief, storedRole) == nil
+}
+
+func isReusableForRequestedRole(
+	callerBrief *briefs4contactus.ContactBrief,
+	storedRole, requestedRole const4contactus.SpaceMemberRole,
+) bool {
+	return isReusableForRequestedRoleForGate("", callerBrief, storedRole, requestedRole)
 }
 
 // validateClaimedMemberRoleStillGrantable is the CLAIM-side half of the cap.
@@ -289,12 +334,23 @@ func validateClaimedMemberRoleStillGrantable(
 	inviterUserID string,
 	grantedRole const4contactus.SpaceMemberRole,
 ) error {
-	if !IsAuthorityConferringSpaceMemberRole(grantedRole) {
+	return validateClaimedMemberRoleStillGrantableForGate(session, inviterUserID, grantedRole, "")
+}
+
+func validateClaimedMemberRoleStillGrantableForGate(
+	session SpaceContactsSession,
+	inviterUserID string,
+	grantedRole const4contactus.SpaceMemberRole,
+	gate string,
+) error {
+	isAuthorityConferring := IsAuthorityConferringSpaceMemberRole(grantedRole)
+	isReserved := contract4spaceus.IsReservedRoleForGate(gate, string(grantedRole))
+	if !isAuthorityConferring && !isReserved {
 		return nil
 	}
 	if inviterUserID == "" {
 		return fmt.Errorf(
-			"%w: invite grants authority-conferring space member role %q but records no inviter",
+			"%w: invite grants role %q but records no inviter",
 			facade.ErrForbidden, grantedRole)
 	}
 	// contactBriefByUserID, NOT session.GetContactBriefByUserID: the interface
@@ -305,18 +361,18 @@ func validateClaimedMemberRoleStillGrantable(
 	_, inviterBrief := contactBriefByUserID(session, inviterUserID)
 	if inviterBrief == nil {
 		return fmt.Errorf(
-			"%w: invite grants authority-conferring space member role %q but its inviter is no longer a contact of this space",
+			"%w: invite grants role %q but its inviter is no longer a contact of this space",
 			facade.ErrForbidden, grantedRole)
 	}
 	if !HasElevatedSpaceMemberRole(inviterBrief.Roles) {
 		return fmt.Errorf(
-			"%w: invite grants authority-conferring space member role %q but its inviter is not a space owner, admin or creator",
+			"%w: invite grants role %q but its inviter is not a space owner, admin or creator",
 			facade.ErrForbidden, grantedRole)
 	}
 	return nil
 }
 
-// validateClaimedRoleSetStillGrantable is the second half of the claim-side cap
+// validateClaimedRoleSetStillGrantableForGate is the second half of the claim-side cap
 // and the fix for the contact-takeover bypass.
 //
 // validateClaimedMemberRoleStillGrantable checks only what the INVITE grants.
@@ -330,11 +386,12 @@ func validateClaimedMemberRoleStillGrantable(
 // roles ∪ granted role), not the granted role alone. Each elevated member of
 // that union is re-checked against the inviter's CURRENT authority, reusing the
 // same rule and the same error shapes as the single-role check.
-func validateClaimedRoleSetStillGrantable(
+func validateClaimedRoleSetStillGrantableForGate(
 	session SpaceContactsSession,
 	inviterUserID string,
 	targetContactRoles []const4contactus.SpaceMemberRole,
 	grantedRole const4contactus.SpaceMemberRole,
+	gate string,
 ) error {
 	resulting := make([]const4contactus.SpaceMemberRole, 0, len(targetContactRoles)+1)
 	resulting = append(resulting, targetContactRoles...)
@@ -342,7 +399,7 @@ func validateClaimedRoleSetStillGrantable(
 		resulting = append(resulting, grantedRole)
 	}
 	for _, role := range resulting {
-		if err := validateClaimedMemberRoleStillGrantable(session, inviterUserID, role); err != nil {
+		if err := validateClaimedMemberRoleStillGrantableForGate(session, inviterUserID, role, gate); err != nil {
 			return err
 		}
 	}
