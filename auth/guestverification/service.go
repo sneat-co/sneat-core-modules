@@ -313,6 +313,10 @@ func normalize(channel c.Channel, value string) (string, error) {
 	return "", c.ErrInvalid
 }
 func (a *Attempt) authenticate(ctx context.Context, evidence any, write bool) (c.Binding, c.Floor, error) {
+	return a.authenticateContact(ctx, evidence, write, false)
+}
+
+func (a *Attempt) authenticateContact(ctx context.Context, evidence any, write, signedOwn bool) (c.Binding, c.Floor, error) {
 	s := a.service
 	f, err := s.ports.Floor.Current(ctx, a.tx, s.config.Realm)
 	if err != nil {
@@ -328,7 +332,7 @@ func (a *Attempt) authenticate(ctx context.Context, evidence any, write bool) (c
 	if err != nil {
 		return b, f, err
 	}
-	if b.Scope == "" || b.Target == "" || b.Network == "" || !identifier.MatchString(b.Custody) || !identifier.MatchString(b.Session) || b.SessionGeneration < 1 || b.CustodyGeneration < 1 || !a.now.Before(b.Until) || b.Until.After(a.now.Add(24*time.Hour)) || (b.Visitor == "") == (b.UID == "") {
+	if b.Scope == "" || b.Target == "" || b.Network == "" || !identifier.MatchString(b.Custody) || !identifier.MatchString(b.Session) || b.SessionGeneration < 1 || b.CustodyGeneration < 1 || !a.now.Before(b.Until) || b.Until.After(a.now.Add(24*time.Hour)) || (b.Visitor == "") == (b.UID == "") || signedOwn && b.UID == "" {
 		return b, f, c.ErrDenied
 	}
 	var retired retirement
@@ -344,13 +348,17 @@ func (a *Attempt) authenticate(ctx context.Context, evidence any, write bool) (c
 			return b, f, c.ErrDenied
 		}
 	}
-	if _, err = a.session(ctx, b); err != nil {
+	if _, err = a.readSession(ctx, b, signedOwn); err != nil {
 		return b, f, err
 	}
 	return b, f, nil
 }
 func sameBinding(x, y c.Binding) bool {
-	return x.Scope == y.Scope && x.Target == y.Target && x.Custody == y.Custody && x.Session == y.Session && x.SessionGeneration == y.SessionGeneration && x.CustodyGeneration == y.CustodyGeneration && x.Visitor == y.Visitor && x.UID == y.UID
+	return x.Target == y.Target && sameSessionAuthority(x, y)
+}
+
+func sameSessionAuthority(x, y c.Binding) bool {
+	return x.Scope == y.Scope && x.Custody == y.Custody && x.Session == y.Session && x.SessionGeneration == y.SessionGeneration && x.CustodyGeneration == y.CustodyGeneration && x.Visitor == y.Visitor && x.UID == y.UID
 }
 func (a *Attempt) channelReady(b c.Binding, f c.Floor, ch c.Channel) bool {
 	return ch == c.Email && b.EmailAllowed && f.EmailQualified && a.service.ports.Email != nil || ch == c.Phone && b.PhoneAllowed && f.PhoneQualified && a.service.ports.Phone != nil
