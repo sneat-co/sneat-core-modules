@@ -33,6 +33,10 @@ func (v DirectPaymentRequest) Validate() error {
 		// currency is never a real payment.
 		return validation.NewErrBadRequestFieldValue("currency", dbo4wallet.ErrGameCurrencyNotAllowed.Error())
 	}
+	if dbo4wallet.IsScopedCurrency(v.Currency) {
+		// Direct payment settlement is forbidden for scoped currency (§4.2, §4.10).
+		return validation.NewErrBadRequestFieldValue("currency", dbo4wallet.ErrScopedCurrencyNotAllowed.Error())
+	}
 	if v.Amount == 0 {
 		return validation.NewErrRequestIsMissingRequiredField("amount")
 	}

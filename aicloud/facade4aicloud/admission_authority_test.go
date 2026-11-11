@@ -111,6 +111,32 @@ func TestAuthorizedStoreCurrentGrantBeforeAdmissionAndReplay(t *testing.T) {
 		})
 	}
 }
+func seedLegacyGrant(t *testing.T, f *fixture, key *record.Key, grant *currentAIGrant) {
+	t.Helper()
+	data, err := json.Marshal(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawMap); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(key, rawMap))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Assert actual typed read-back retains the exact nano value BEFORE claiming authorization/expiry/corruption proof
+	rec := record.NewRecordWithData(key, &currentAIGrant{})
+	if err := f.db.Get(f.ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	readBack := rec.Data().(*currentAIGrant)
+	if !readBack.PaidUntil.Equal(grant.PaidUntil) || readBack.PaidUntil.Nanosecond() != grant.PaidUntil.Nanosecond() {
+		t.Fatalf("typed read-back lost nano precision: got %v, want %v", readBack.PaidUntil, grant.PaidUntil)
+	}
+}
+
 func TestAuthorizedStoreRetryRereadsAuthorityAndFreshUnroundedTime(t *testing.T) {
 	for _, deny := range []string{"expiry", "revocation"} {
 		t.Run(deny, func(t *testing.T) {
@@ -118,7 +144,7 @@ func TestAuthorizedStoreRetryRereadsAuthorityAndFreshUnroundedTime(t *testing.T)
 			now := qNow.Add(123456789 * time.Nanosecond)
 			var seen []aicloud.AdmissionAuthorityInput
 			grant := currentAIGrant{Active: true, PaidUntil: now.Add(time.Nanosecond), UserID: "u1", AccountID: "a1"}
-			f.seed(currentGrantKey(), &grant)
+			seedLegacyGrant(t, f, currentGrantKey(), &grant)
 			useAuthorizedStore(t, f, grantAuthority(t, &seen), func() time.Time { return now })
 			retry := errors.New("injected transaction rollback")
 			f.s.run = func(ctx context.Context, worker dal.RWTxWorker) error {
@@ -135,7 +161,7 @@ func TestAuthorizedStoreRetryRereadsAuthorityAndFreshUnroundedTime(t *testing.T)
 				if deny == "revocation" {
 					grant.Active = false
 					grant.PaidUntil = now.Add(time.Hour)
-					f.seed(currentGrantKey(), &grant)
+					seedLegacyGrant(t, f, currentGrantKey(), &grant)
 				}
 				return f.db.RunReadwriteTransaction(ctx, worker)
 			}

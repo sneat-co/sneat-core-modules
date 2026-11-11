@@ -25,6 +25,7 @@ func TestDirectPaymentRequest_Validate(t *testing.T) {
 		{"negative-amount", func(r *DirectPaymentRequest) { r.Amount = -1 }, true},
 		{"no-platform", func(r *DirectPaymentRequest) { r.AppPlatform = "" }, true},
 		{"no-appID", func(r *DirectPaymentRequest) { r.AppID = "" }, true},
+		{"scoped-currency-rejected", func(r *DirectPaymentRequest) { r.Currency = "committedme:EUR" }, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -48,6 +48,15 @@ type WalletTransactionDbo struct {
 	//
 	IsRefunded bool       `json:"isRefunded" firestore:"isRefunded"` // intentionally do not omitempty
 	RefundedAt *time.Time `json:"refundedAt,omitempty" firestore:"refundedAt,omitempty"`
+
+	// Additive T75 fields:
+	Scope     string `json:"scope,omitempty" firestore:"scope,omitempty"`
+	Ref       string `json:"ref,omitempty" firestore:"ref,omitempty"`
+	HoldKey   string `json:"holdKey,omitempty" firestore:"holdKey,omitempty"`
+	Seq       int    `json:"seq,omitempty" firestore:"seq,omitempty"`
+	Overdrawn int    `json:"overdrawn,omitempty" firestore:"overdrawn,omitempty"`
+	Recovered int    `json:"recovered,omitempty" firestore:"recovered,omitempty"`
+	Reverses  string `json:"reverses,omitempty" firestore:"reverses,omitempty"`
 }
 
 func (v *WalletTransactionDbo) Validate() error {
@@ -66,7 +75,7 @@ func (v *WalletTransactionDbo) Validate() error {
 	case "":
 		return validation.NewErrRecordIsMissingRequiredField("type")
 	}
-	if !IsGameCurrency(v.Currency) { // game currencies are intentionally non-ISO
+	if !IsGameCurrency(v.Currency) && !IsScopedCurrency(v.Currency) { // game and scoped currencies are intentionally non-ISO
 		switch currencyLength := len(v.Currency); currencyLength {
 		case 0:
 			return validation.NewErrRecordIsMissingRequiredField("currency")
@@ -82,6 +91,15 @@ func (v *WalletTransactionDbo) Validate() error {
 		default:
 			return validation.NewErrBadRecordFieldValue("currency", "expected to be 3 characters long, got "+strconv.Itoa(currencyLength))
 		}
+	}
+	if v.Seq < 0 {
+		return validation.NewErrBadRequestFieldValue("seq", "must be positive or zero")
+	}
+	if v.Overdrawn < 0 {
+		return validation.NewErrBadRequestFieldValue("overdrawn", "must be positive or zero")
+	}
+	if v.Recovered < 0 {
+		return validation.NewErrBadRequestFieldValue("recovered", "must be positive or zero")
 	}
 	//switch v.Operation {
 	//case TopupOperation:

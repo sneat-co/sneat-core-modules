@@ -3,6 +3,8 @@ package facade4wallet
 import (
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -30,9 +32,10 @@ var ErrWithdrawalExceedsPaidIn = errors.New("withdrawal exceeds paid-in cash for
 type moveKind int
 
 const (
-	moveCredit   moveKind = iota // add to balance (internal credit; e.g. stake refund)
-	moveSpend                    // subtract from balance (internal spend; e.g. stake hold)
-	moveWithdraw                 // subtract from balance AND cash-out, capped at cash-in
+	moveCredit          moveKind = iota // add to balance (internal credit; e.g. stake refund)
+	moveSpend                           // subtract from balance (internal spend; e.g. stake hold)
+	moveWithdraw                        // subtract from balance AND cash-out, capped at cash-in
+	moveProviderOutflow                 // mandatory provider outflow: deducts in full, raises CashOut, balance can go negative
 )
 
 // IdempotencyKeysCollection is the durable per-user dedup index for internal
@@ -52,6 +55,9 @@ type WalletMoveRequest struct {
 	Amount         int
 	IdempotencyKey string // durable dedup; a replay is a no-op (ErrAlreadyProcessed)
 	Operation      string // audit label recorded on the wallet transaction
+	Ref            string // optional reference / ledger entry ID
+	WriteOff       bool   // credit only: write-off cannot exceed max(0, -Balance)
+	ExpectedSeq    *int   // optional expected sequence; mismatch returns ErrWalletStale
 }
 
 func (r WalletMoveRequest) validate() error {
@@ -70,10 +76,11 @@ func (r WalletMoveRequest) validate() error {
 // walletMoveIdempotencyDbo is the dedup marker stored under IdempotencyKeysCollection.
 type walletMoveIdempotencyDbo struct {
 	with.CreatedAtField
-	Kind      string `json:"kind" firestore:"kind"` // "debit" | "credit"
-	Operation string `json:"operation,omitempty" firestore:"operation,omitempty"`
-	Currency  string `json:"currency" firestore:"currency"`
-	Amount    int    `json:"amount" firestore:"amount"`
+	Kind          string `json:"kind" firestore:"kind"` // "debit" | "credit" | "withdraw" | "provider_outflow" | "hold" | "release" | "consume"
+	Operation     string `json:"operation,omitempty" firestore:"operation,omitempty"`
+	Currency      string `json:"currency" firestore:"currency"`
+	Amount        int    `json:"amount" firestore:"amount"`
+	TransactionID string `json:"transactionID,omitempty" firestore:"transactionID,omitempty"`
 }
 
 func (v *walletMoveIdempotencyDbo) Validate() error {
@@ -128,6 +135,18 @@ func WithdrawFromUserWallet(ctx facade.ContextWithUser, req WalletMoveRequest) (
 	return applyWalletMove(ctx, req, moveWithdraw)
 }
 
+// RecordProviderOutflow records a mandatory payment provider outflow (an out-of-band
+// refund or dispute withdrawal). It is never refused for insufficient funds: it deducts
+// in full, raises CashOut, and allows Balance to go negative, setting OverdraftLimit
+// to -Balance. It records overdrawn on the transaction row.
+// Game currencies are rejected (game currency never leaves through a provider).
+func RecordProviderOutflow(ctx facade.ContextWithUser, req WalletMoveRequest) (balance int, err error) {
+	if dbo4wallet.IsGameCurrency(req.Currency) {
+		return 0, fmt.Errorf("%w: cannot record provider outflow for %s", dbo4wallet.ErrGameCurrencyNotAllowed, req.Currency)
+	}
+	return applyWalletMove(ctx, req, moveProviderOutflow)
+}
+
 func applyWalletMove(ctx facade.ContextWithUser, req WalletMoveRequest, kind moveKind) (balance int, err error) {
 	if err = req.validate(); err != nil {
 		return 0, err
@@ -139,6 +158,32 @@ func applyWalletMove(ctx facade.ContextWithUser, req WalletMoveRequest, kind mov
 	return balance, err
 }
 
+func isCmOperation(op string) bool {
+	return strings.HasPrefix(op, "cm-")
+}
+
+func isMoneyInOperation(op string) bool {
+	return op == dbo4wallet.TopupOperation || strings.HasPrefix(op, "topup") || strings.HasPrefix(op, "money_in")
+}
+
+func isRequestedWithdrawalOperation(op string) bool {
+	switch op {
+	case "wallet_refund", "refund", "withdrawal", "requested_refund":
+		return true
+	default:
+		return false
+	}
+}
+
+func isProviderOutflowOperation(op string) bool {
+	switch op {
+	case "dispute_withdrawal", "out_of_band_refund", "chargeback", "dispute_outflow", "provider_outflow":
+		return true
+	default:
+		return false
+	}
+}
+
 func walletMoveTxWorker(
 	ctx facade.ContextWithUser,
 	tx dal.ReadwriteTransaction,
@@ -147,8 +192,52 @@ func walletMoveTxWorker(
 	kind moveKind,
 ) (balance int, err error) {
 	userID := params.User.ID
-	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
 
+	// Scope and game currency guards (M1)
+	var spec dbo4wallet.ScopeSpec
+	isScoped := dbo4wallet.IsScopedCurrency(req.Currency)
+	if isScoped {
+		switch kind {
+		case moveSpend:
+			// Direct/free-standing spend is forbidden for scoped currency (§4.2, §4.10)
+			return 0, fmt.Errorf("%w: direct spend not allowed for scoped currency %s", dbo4wallet.ErrScopedCurrencyNotAllowed, req.Currency)
+		case moveCredit:
+			// Scoped credit must be bound to OpCmCredit
+			if req.Operation != dbo4wallet.OpCmCredit {
+				return 0, fmt.Errorf("%w: scoped credit must use operation %q, got %q", dbo4wallet.ErrScopedCurrencyNotAllowed, dbo4wallet.OpCmCredit, req.Operation)
+			}
+			spec, err = dbo4wallet.ValidateScopeMove(req.Currency, req.Operation)
+			if err != nil {
+				return 0, err
+			}
+		case moveWithdraw:
+			spec, err = dbo4wallet.ValidateScopeMove(req.Currency, req.Operation)
+			if err != nil {
+				return 0, err
+			}
+			if !spec.RefundableToOriginalMethod {
+				return 0, fmt.Errorf("%w: refund not permitted for scope %s", dbo4wallet.ErrScopedCurrencyNotAllowed, spec.Product)
+			}
+			if isMoneyInOperation(req.Operation) || isCmOperation(req.Operation) || !isRequestedWithdrawalOperation(req.Operation) || isProviderOutflowOperation(req.Operation) {
+				return 0, fmt.Errorf("%w: invalid withdrawal operation %q", dbo4wallet.ErrScopedCurrencyNotAllowed, req.Operation)
+			}
+		case moveProviderOutflow:
+			spec, err = dbo4wallet.ValidateScopeMove(req.Currency, req.Operation)
+			if err != nil {
+				return 0, err
+			}
+			if isMoneyInOperation(req.Operation) || isCmOperation(req.Operation) || !isProviderOutflowOperation(req.Operation) || isRequestedWithdrawalOperation(req.Operation) {
+				return 0, fmt.Errorf("%w: invalid provider outflow operation %q", dbo4wallet.ErrScopedCurrencyNotAllowed, req.Operation)
+			}
+		}
+	} else if dbo4wallet.IsGameCurrency(req.Currency) {
+		if kind == moveWithdraw || kind == moveProviderOutflow {
+			return 0, fmt.Errorf("%w: cannot withdraw or outflow game currency %s", dbo4wallet.ErrGameCurrencyNotAllowed, req.Currency)
+		}
+	}
+
+	// 1. Durable idempotency lookup first
+	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
 	var exists bool
 	if exists, err = tx.Exists(ctx, idemKey); err != nil {
 		return 0, fmt.Errorf("failed to check wallet idempotency key: %w", err)
@@ -162,33 +251,105 @@ func walletMoveTxWorker(
 	}
 	walletItem := params.User.Data.Wallet[req.Currency]
 
+	// 2. ExpectedSeq check after idempotency lookup (M3: required for new CM mutation)
+	isCmIntent := isScoped && kind == moveCredit && req.Operation == dbo4wallet.OpCmCredit
+	if isCmIntent {
+		if req.ExpectedSeq == nil || *req.ExpectedSeq != walletItem.Seq {
+			return 0, fmt.Errorf("%w: expected seq missing or mismatch", dbo4wallet.ErrWalletStale)
+		}
+	} else {
+		if req.ExpectedSeq != nil && *req.ExpectedSeq != walletItem.Seq {
+			return 0, fmt.Errorf("%w: expected seq %d, have %d", dbo4wallet.ErrWalletStale, *req.ExpectedSeq, walletItem.Seq)
+		}
+	}
+	nextSeq, err := checkNextSeq(walletItem.Seq)
+	if err != nil {
+		return 0, err
+	}
+
+	// 3. WriteOff credit check (§4.10): refused with stale above max(0, -Balance)
+	if req.WriteOff {
+		maxWriteOff := 0
+		if walletItem.Balance < 0 {
+			maxWriteOff = -walletItem.Balance
+		}
+		if req.Amount > maxWriteOff {
+			return 0, fmt.Errorf("%w: write-off %d exceeds negative balance %d", dbo4wallet.ErrWalletStale, req.Amount, maxWriteOff)
+		}
+	}
+
+	bBefore := walletItem.Balance
+	recovered := 0
+	overdrawn := 0
 	txnType := dbo4wallet.TransactionTypeCredit
 	txnAmount := req.Amount
 	idemKind := "credit"
+
 	switch kind {
 	case moveCredit:
+		if walletItem.Balance > math.MaxInt-req.Amount {
+			return 0, errors.New("balance overflow on credit")
+		}
 		walletItem.Balance += req.Amount
+		if bBefore < 0 {
+			rec := -bBefore
+			if req.Amount < rec {
+				rec = req.Amount
+			}
+			recovered = rec
+		}
 	case moveSpend:
 		if walletItem.Balance < req.Amount {
 			return 0, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
 		}
+		// Invariant: req.Amount > 0 and Balance >= req.Amount > 0, so Balance - req.Amount >= 0 (no underflow possible).
 		walletItem.Balance -= req.Amount
 		txnType = dbo4wallet.TransactionTypeDebit
 		txnAmount = -req.Amount
 		idemKind = "debit"
 	case moveWithdraw:
-		if walletItem.Balance < req.Amount {
-			return 0, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
+		// M2: Check Available (cannot spend an open hold) and Withdrawable
+		if walletItem.Available() < req.Amount {
+			return 0, fmt.Errorf("%w: have available %d, need %d %s", ErrInsufficientFunds, walletItem.Available(), req.Amount, req.Currency)
 		}
-		if walletItem.CashOut+req.Amount > walletItem.CashIn {
+		withdrawable := walletItem.WithdrawableCents()
+		if req.Amount > withdrawable {
 			return 0, fmt.Errorf("%w: cashIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.CashOut, req.Amount, req.Currency)
 		}
+		// Invariant: Balance >= Available() >= req.Amount > 0, so Balance - req.Amount >= 0 (no underflow possible).
+		// Invariant: req.Amount <= withdrawable <= CashIn - CashOut <= math.MaxInt - CashOut, so CashOut + req.Amount <= math.MaxInt (no overflow possible).
 		walletItem.Balance -= req.Amount
 		walletItem.CashOut += req.Amount
 		txnType = dbo4wallet.TransactionTypeDebit
 		txnAmount = -req.Amount
 		idemKind = "withdraw"
+	case moveProviderOutflow:
+		if walletItem.Balance < math.MinInt+req.Amount {
+			return 0, errors.New("balance underflow on provider outflow")
+		}
+		if walletItem.CashOut > math.MaxInt-req.Amount {
+			return 0, errors.New("cashOut overflow on provider outflow")
+		}
+		walletItem.Balance -= req.Amount
+		walletItem.CashOut += req.Amount
+		coverable := 0
+		if bBefore > 0 {
+			coverable = bBefore
+		}
+		if coverable > req.Amount {
+			coverable = req.Amount
+		}
+		overdrawn = req.Amount - coverable
+		txnType = dbo4wallet.TransactionTypeDebit
+		txnAmount = -req.Amount
+		idemKind = "provider_outflow"
 	}
+
+	maxOverdraft := 0
+	if isScoped {
+		maxOverdraft = spec.MaxOverdraft
+	}
+	applyWalletItemBounds(&walletItem, req.Currency, maxOverdraft, nextSeq)
 
 	params.User.Data.Wallet[req.Currency] = walletItem
 	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", req.Currency}, walletItem))
@@ -200,6 +361,13 @@ func walletMoveTxWorker(
 		Currency:  req.Currency,
 		Amount:    txnAmount,
 		Balance:   walletItem.Balance,
+		Ref:       req.Ref,
+		Seq:       walletItem.Seq,
+		Overdrawn: overdrawn,
+		Recovered: recovered,
+	}
+	if isScoped {
+		txnDbo.Scope = spec.Product
 	}
 	txnDbo.CreatedAt = params.Started // explicit clock, not derived from the key ID
 	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
@@ -207,7 +375,13 @@ func walletMoveTxWorker(
 		return 0, fmt.Errorf("failed to insert wallet transaction: %w", err)
 	}
 
-	idemDbo := &walletMoveIdempotencyDbo{Kind: idemKind, Operation: req.Operation, Currency: req.Currency, Amount: req.Amount}
+	idemDbo := &walletMoveIdempotencyDbo{
+		Kind:          idemKind,
+		Operation:     req.Operation,
+		Currency:      req.Currency,
+		Amount:        req.Amount,
+		TransactionID: txnEntry.ID,
+	}
 	idemDbo.CreatedAt = params.Started
 	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idemDbo)); err != nil {
 		return 0, fmt.Errorf("failed to record wallet idempotency key: %w", err)

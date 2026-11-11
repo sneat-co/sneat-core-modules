@@ -31,7 +31,7 @@ func TestAuthorizationCodeUsesAuthInfrastructureAndRemainsSingleUse(t *testing.T
 		t.Fatal(e)
 	}
 	ctx := context.Background()
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(dal.TimePrecision)
 	code := dbo4oauth.AuthorizationCode{ClientID: "web-client", Audience: "aud", Product: "datatug", UserID: "user", RedirectURI: "https://app.test/cb", Scopes: []string{"openid"}, CodeChallenge: "challenge", CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
 	if e := store.PutAuthorizationCode(ctx, "opaque-code", code); e != nil {
 		t.Fatal(e)

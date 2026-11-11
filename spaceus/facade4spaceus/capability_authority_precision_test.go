@@ -160,9 +160,16 @@ func TestCapabilityAuthority_LegacyFractionalExpiryUsesUnroundedClock(t *testing
 	evidence := dbo4spaceus.NewCapabilityReservationEntry(spaceID, first.CommandDigest)
 	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Update(txCtx, evidence.Key, []update.Update{
-			update.ByFieldName("issuedAt", legacy.IssuedAt), update.ByFieldName("expiresAt", legacy.ExpiresAt),
+			update.ByFieldName("issuedAt", legacy.IssuedAt.Format(time.RFC3339Nano)),
+			update.ByFieldName("expiresAt", legacy.ExpiresAt.Format(time.RFC3339Nano)),
 		})
 	}))
+	// Assert actual typed read-back retains the exact nano value BEFORE claiming authorization/expiry/corruption proof
+	readBack := dbo4spaceus.NewCapabilityReservationEntry(spaceID, first.CommandDigest)
+	require.NoError(t, db.Get(context.Background(), readBack.Record))
+	require.True(t, readBack.Data.ExpiresAt.Equal(legacy.ExpiresAt))
+	require.Equal(t, legacy.ExpiresAt.Nanosecond(), readBack.Data.ExpiresAt.Nanosecond())
+
 	clock = legacy.ExpiresAt.Add(time.Nanosecond)
 	require.ErrorIs(t, authority.ValidateReservation(ctx, legacy), ErrCapabilityReservationExpired)
 	renewed, err := authority.Reserve(ctx, request)
