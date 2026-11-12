@@ -819,11 +819,11 @@ func TestCreateChildSpace_CrashRecoveryAndReceipt(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "could not be linked to parent")
 
-	// Native readback of child shows unlinked (ParentSpaceID == ""), but receipt has ParentSpaceID == parentID!
+	// Phase one atomically binds the verified parent in both child and receipt.
 	childSpaceID := idempotentSpaceID(sysUID, unlinkedReqID)
 	unlinkedEntry := dbo4spaceus.NewSpaceEntry(childSpaceID)
 	require.NoError(t, db.Get(ctx, unlinkedEntry.Record))
-	assert.Empty(t, unlinkedEntry.Data.ParentSpaceID, "unlinked child space has no parent link yet")
+	assert.Equal(t, string(parentID), unlinkedEntry.Data.ParentSpaceID, "verified parent is committed before phase two")
 
 	var unlinkedReceipt SystemChildReceipt
 	require.NoError(t, db.Get(ctx, dalrecord.NewRecordWithData(SystemChildReceiptKey(childSpaceID), &unlinkedReceipt)))
@@ -1779,8 +1779,9 @@ func TestCreateChildSpace_Phase2CommittedAuthorityRevocation(t *testing.T) {
 	require.NoError(t, db.Get(ctx, dalrecord.NewRecordWithData(contactKey, &contact)))
 	assert.Equal(t, dbmodels.StatusActive, contact.Status)
 
-	// Phase-two effects refused: child space must NOT have parent link
-	assert.Empty(t, childSpace.Data.ParentSpaceID, "child space must not have parent link after phase 2 refusal")
+	// Revocation refuses phase two, while the previously authorized phase-one
+	// parent binding remains immutable alongside its receipt.
+	assert.Equal(t, string(parentID), childSpace.Data.ParentSpaceID, "phase-two refusal preserves the authorized first-phase parent")
 
 	// Parent space must NOT have child link / remains unchanged
 	parentReread := dbo4spaceus.NewSpaceEntry(parentID)

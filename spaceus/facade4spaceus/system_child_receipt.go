@@ -148,6 +148,12 @@ func ValidateSystemChildReceiptReplay(
 		return nil, fmt.Errorf("%w: receipt parent %q != expected parent %q", contract4spaceus.ErrMismatchedParent, receipt.ParentSpaceID, expectedParent)
 	}
 
+	// An empty parent remains compatible with legacy phase-one receipts; the
+	// generic child linker can finish them. A conflicting link is never replayable.
+	if space.Data.ParentSpaceID != "" && space.Data.ParentSpaceID != receipt.ParentSpaceID {
+		return nil, fmt.Errorf("%w: current space parent conflicts with creation receipt", contract4spaceus.ErrMismatchedParent)
+	}
+
 	// Restore Space.Validate on replay
 	if err := space.Data.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: invalid space data on replay: %v", facade.ErrUnauthorized, err)
