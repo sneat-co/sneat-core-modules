@@ -516,6 +516,8 @@ func VerifySystemPrincipalInTransaction(
 		return contract4spaceus.ErrSystemRoleLossUnexplained
 	}
 	if space.Data == nil ||
+		space.Data.Status != dbmodels.StatusActive ||
+		(policy.RequiredSpaceType != "" && space.Data.Type != policy.RequiredSpaceType) ||
 		space.Data.InviteGate != params.Gate ||
 		(policy.RequiredMarker != "" && space.Data.BootstrapMarker != policy.RequiredMarker) {
 		return contract4spaceus.ErrSystemRoleLossUnexplained
@@ -553,6 +555,22 @@ func VerifySystemPrincipalInTransaction(
 		return contract4spaceus.ErrSystemRoleLossUnexplained
 	}
 
+	// A marked bootstrap owns a canonical reserved User as well as a contact.
+	// Legacy unmarked role policies retain their existing contact-only contract.
+	if policy.RequiredMarker != "" {
+		user := dbo4userus.NewUserEntry(params.ExpectedUserID)
+		if err := tx.Get(ctx, user.Record); err != nil {
+			return contract4spaceus.ErrSystemRoleLossUnexplained
+		}
+		if user.Data == nil || !user.Data.IsReservedUser(policy.RequiredMarker) || user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" || !dbo4userus.IsValidAccountContinuityID(user.Data.AccountContinuityID) {
+			return contract4spaceus.ErrSystemRoleLossUnexplained
+		}
+		brief := user.Data.GetUserSpaceInfoByID(params.SpaceID)
+		if brief == nil || brief.UserContactID != params.ContactID || !slices.Contains(user.Data.SpaceIDs, string(params.SpaceID)) || !slices.Contains(space.Data.UserIDs, params.ExpectedUserID) {
+			return contract4spaceus.ErrSystemRoleLossUnexplained
+		}
+	}
+
 	// 4. Role missing branch: check intended owner pause
 	if !slices.Contains(contact.Roles, params.RequiredRole) {
 		if params.OwnerPauseReceipt != nil && params.OwnerPauseVerifier != nil {
@@ -568,9 +586,10 @@ func VerifySystemPrincipalInTransaction(
 		return contract4spaceus.ErrSystemRoleLossUnexplained
 	}
 
-	// 5. Role present branch: generations must match expected
-	if contact.MembershipGeneration != params.ExpectedMembershipGeneration ||
-		contact.BindingGeneration != params.ExpectedBindingGeneration {
+	// 5. Active write proof must bind registration, canonical contact and the
+	// caller snapshot. An intended owner pause above is a denial classification,
+	// not write authority, and deliberately survives rotation of the old proof.
+	if claim.MembershipGeneration != params.ExpectedMembershipGeneration || claim.BindingGeneration != params.ExpectedBindingGeneration || contact.MembershipGeneration != claim.MembershipGeneration || contact.BindingGeneration != claim.BindingGeneration {
 		return contract4spaceus.ErrGenerationProofLost
 	}
 

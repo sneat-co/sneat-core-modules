@@ -584,6 +584,7 @@ func TestVerifySystemPrincipalInTransaction_Branches(t *testing.T) {
 		space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
 			InviteGate:      "other_gate",
 			BootstrapMarker: marker,
+			SpaceBrief:      dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeCompany, Status: dbmodels.StatusActive},
 		})
 		rs2 := mock_dal.NewMockReadSession(ctrl)
 		rs2.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, r dalrecord.Record) error {
@@ -604,6 +605,7 @@ func TestVerifySystemPrincipalInTransaction_Branches(t *testing.T) {
 		space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
 			InviteGate:      gate,
 			BootstrapMarker: marker,
+			SpaceBrief:      dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeCompany, Status: dbmodels.StatusActive},
 		})
 
 		// Space read succeeds, claim read fails with DB error
@@ -648,6 +650,7 @@ func TestVerifySystemPrincipalInTransaction_Branches(t *testing.T) {
 		space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
 			InviteGate:      gate,
 			BootstrapMarker: marker,
+			SpaceBrief:      dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeCompany, Status: dbmodels.StatusActive},
 		})
 		validClaim := contract4authority.ReservedPrincipalClaim{
 			Version:   1,

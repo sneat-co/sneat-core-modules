@@ -54,6 +54,7 @@ func childGateFixture(t *testing.T) (facade.ContextWithUser, dal.DB) {
 	parent.Data.Modules = []string{"contactus", "commitius"}
 	user.Data.BootstrapMarker = childGateMarker
 	user.Data.AccountContinuityID = strings.Repeat("e", 32)
+	user.Data.SetSpaceBrief(childGateParent, &dbo4userus.UserSpaceBrief{SpaceBrief: parent.Data.SpaceBrief, UserContactID: "system", Roles: []string{childGateRole}})
 	contact := &briefs4contactus.ContactBase{ContactBrief: briefs4contactus.ContactBrief{Type: "person", Title: "Native system", Gender: dbmodels.GenderUnknown, AgeGroup: dbmodels.AgeGroupUnknown, UserID: childGateCreator, Roles: []string{childGateRole}}, Status: dbmodels.StatusActive, MembershipGeneration: strings.Repeat("a", 32), BindingGeneration: strings.Repeat("b", 32)}
 	claim := contract4authority.ReservedPrincipalClaim{Version: 1, UID: childGateCreator, SpaceID: string(childGateParent), Gate: childGateStaff, Marker: childGateMarker, ContactID: "system", Role: childGateRole, Roles: []string{childGateRole}, MembershipGeneration: contact.MembershipGeneration, BindingGeneration: contact.BindingGeneration}
 	registration := struct {
