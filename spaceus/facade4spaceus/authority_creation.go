@@ -11,13 +11,21 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/contract4authority"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
 
 // creationAuthorityGate prevents an enrolled product principal or reserved principal from creating
 // an ungated Space through a generic alias that omitted native admission.
 // Ordinary principals preserve their existing ungated creation behavior.
 func creationAuthorityGate(ctx context.Context, reader dal.ReadSession, userID string) (string, error) {
+	return creationAuthorityGateForChild(ctx, reader, userID, "")
+}
+
+// Only the staged child worker supplies an intended parent. Ordinary/register
+// calls retain the strict principal gate fence through creationAuthorityGate.
+func creationAuthorityGateForChild(ctx context.Context, reader dal.ReadSession, userID, intendedParent string) (string, error) {
 	if reader == nil {
 		return "", facade.ErrUnauthorized
 	}
@@ -122,10 +130,38 @@ func creationAuthorityGate(ctx context.Context, reader dal.ReadSession, userID s
 			return "", facade.ErrUnauthorized
 		}
 		if fenceGate != "" && ownerGate != fenceGate {
-			return "", contract4spaceus.ErrMismatchedGate
+			// A child gate is separate from current parent authority. This is
+			// restricted to a CURRENT reserved native system principal anchored
+			// to the exact trusted parent, with both gates owned by one module.
+			// The staged worker still requires the explicit create-child policy
+			// before preparing any records, on creation AND receipt replay.
+			if intendedParent == "" || !hasTP || !hasReservedClaim || !gateOwner.IsSystemCreator() || gateOwner.ParentSpaceID() != intendedParent || reservedClaim.SpaceID != intendedParent {
+				return "", contract4spaceus.ErrMismatchedGate
+			}
+			if err := contract4spaceus.ValidateModuleGateOwnership(fenceGate, gateOwner.Module()); err != nil {
+				return "", err
+			}
+			parent := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(intendedParent))
+			if err := reader.Get(ctx, parent.Record); err != nil {
+				return "", facade.ErrUnauthorized
+			}
+			if parent.Data.Validate() != nil || parent.Data.Status != dbmodels.StatusActive || parent.Data.Type != coretypes.SpaceTypeCompany || parent.Data.ParentSpaceID != "" || parent.Data.InviteGate != fenceGate || parent.Data.BootstrapMarker != tp.Marker() || !parent.Data.HasUserID(userID) {
+				return "", facade.ErrUnauthorized
+			}
 		}
 		return ownerGate, nil
 	}
 
 	return fenceGate, nil
+}
+
+// A distinct intended or persisted child gate requires explicit native policy;
+// phase two cannot downgrade that decision by losing its context GateOwner.
+// Ordinary and same-gate callers retain the existing legacy policy behavior.
+func checkChildCreationPolicy(ctx context.Context, tx dal.ReadSession, p GatedWriteParams, childGate string) error {
+	principal, hasPrincipal := contract4authority.TrustedPrincipalFromContext(ctx)
+	if hasPrincipal && childGate != "" && childGate != principal.Gate() {
+		return contract4spaceus.CheckExplicitGatedWrite(ctx, tx, p)
+	}
+	return CheckGatedWrite(ctx, tx, p)
 }

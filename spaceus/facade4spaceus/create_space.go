@@ -122,7 +122,11 @@ func createSpaceTxWithCreatorRolesAndLineageFactory(
 	creatorRoles []string,
 	lineageFactory func() (string, error),
 ) (err error) {
-	gate, err := creationAuthorityGate(ctx, tx, params.User.ID)
+	intendedParent, err := contract4spaceus.ResolveIntendedParentSpaceID(ctx, "")
+	if err != nil {
+		return err
+	}
+	gate, err := creationAuthorityGateForChild(ctx, tx, params.User.ID, intendedParent)
 	if err != nil {
 		return err
 	}
@@ -142,10 +146,6 @@ func createSpaceTxWithCreatorRolesAndLineageFactory(
 		}
 	}
 
-	intendedParent, err := contract4spaceus.ResolveIntendedParentSpaceID(ctx, "")
-	if err != nil {
-		return err
-	}
 	var inheritedModules []string
 	if intendedParent != "" {
 		parentEntry := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(intendedParent))
@@ -167,14 +167,14 @@ func createSpaceTxWithCreatorRolesAndLineageFactory(
 			parentGate = gate
 		}
 		if parentGate != "" {
-			if gErr := CheckGatedWrite(ctx, tx, GatedWriteParams{
+			if gErr := checkChildCreationPolicy(ctx, tx, GatedWriteParams{
 				SpaceID:      coretypes.SpaceID(intendedParent),
 				Gate:         parentGate,
 				Action:       WriteActionCreateChildSpace,
 				ActorUserID:  params.User.ID,
 				TargetUserID: params.User.ID,
 				Payload:      request,
-			}); gErr != nil {
+			}, gate); gErr != nil {
 				return gErr
 			}
 		}

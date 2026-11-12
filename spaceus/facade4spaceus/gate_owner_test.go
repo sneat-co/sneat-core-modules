@@ -1622,7 +1622,8 @@ func TestCreateChildSpace_EdgeCases(t *testing.T) {
 		}
 		_, err := CreateChildSpace(p2DiffReceiptCtx, req)
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "resolves to a child space bound to parent")
+		assert.ErrorIs(t, err, contract4spaceus.ErrMismatchedParent)
+		assert.Contains(t, err.Error(), "receipt parent")
 	})
 
 	t.Run("phase 2 adapter contract fault parent not exists", func(t *testing.T) {
