@@ -47,6 +47,11 @@ func CreateChildSpace(
 		return response, err
 	}
 
+	initialOwner, hadInitialOwner := contract4spaceus.GateOwnerFromContext(ctx)
+	intendedChildGate := ""
+	if hadInitialOwner {
+		intendedChildGate = initialOwner.Gate()
+	}
 	db, err := facade.GetSneatDB(ctx)
 	if err != nil {
 		return response, err
@@ -81,14 +86,14 @@ func CreateChildSpace(
 				"cannot create a child space under a space that is itself a child")
 		}
 		if parent.Data.InviteGate != "" {
-			if err := CheckGatedWrite(txCtx, tx, GatedWriteParams{
+			if err := checkChildCreationPolicy(txCtx, tx, GatedWriteParams{
 				SpaceID:      request.SpaceID,
 				Gate:         parent.Data.InviteGate,
 				Action:       WriteActionCreateChildSpace,
 				ActorUserID:  ctx.User().GetUserID(),
 				TargetUserID: ctx.User().GetUserID(),
 				Payload:      request,
-			}); err != nil {
+			}, intendedChildGate); err != nil {
 				return err
 			}
 		}
@@ -135,22 +140,49 @@ func CreateChildSpace(
 				return fmt.Errorf("%w: you do not belong to the SpaceIDs", facade.ErrUnauthorized)
 			}
 			// For a reserved creator, ensure current owning principal proof is included at each effect boundary
-			if _, authErr := creationAuthorityGate(txCtx, tx, txUserID); authErr != nil {
+			currentGate, authErr := creationAuthorityGateForChild(txCtx, tx, txUserID, parentID)
+			if authErr != nil {
 				return authErr
 			}
+			if currentGate != space.Data.InviteGate {
+				return contract4spaceus.ErrMismatchedGate
+			}
+
+			// Persisted child/receipt identity remains authoritative if a later
+			// callback loses or substitutes its original creation owner.
+			var receipt SystemChildReceipt
+			receiptRec := dalrecord.NewRecordWithData(SystemChildReceiptKey(childID), &receipt)
+			rErr := tx.Get(txCtx, receiptRec)
+			currentOwner, hasCurrentOwner := contract4spaceus.GateOwnerFromContext(txCtx)
+			if rErr != nil {
+				if !dalrecord.IsNotFound(rErr) {
+					return fmt.Errorf("failed to get system child receipt: %w", rErr)
+				}
+				if hadInitialOwner || (hasCurrentOwner && currentOwner.IsSystemCreator()) {
+					return fmt.Errorf("missing required system child receipt for space %s", childID)
+				}
+			} else {
+				if !hasCurrentOwner || (hadInitialOwner && currentOwner.IsSystemCreator() != initialOwner.IsSystemCreator()) {
+					return contract4spaceus.ErrGateOwnerRequired
+				}
+				if _, err := ValidateSystemChildReceiptReplay(txCtx, tx, space, currentGate, currentOwner.Module(), txUserID, currentOwner.OperationID(), request.RequestID); err != nil {
+					return err
+				}
+			}
+
 			gateToCheck := parentEntry.Data.InviteGate
 			if gateToCheck == "" {
 				gateToCheck = space.Data.InviteGate
 			}
 			if gateToCheck != "" {
-				if err := CheckGatedWrite(txCtx, tx, GatedWriteParams{
+				if err := checkChildCreationPolicy(txCtx, tx, GatedWriteParams{
 					SpaceID:      request.SpaceID,
 					Gate:         gateToCheck,
 					Action:       WriteActionCreateChildSpace,
 					ActorUserID:  txUserID,
 					TargetUserID: txUserID,
 					Payload:      request,
-				}); err != nil {
+				}, space.Data.InviteGate); err != nil {
 					return err
 				}
 			}
@@ -177,28 +209,6 @@ func CreateChildSpace(
 			if len(space.Data.Modules) != moduleCount {
 				params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("modules", space.Data.Modules))
 				space.Record.MarkAsChanged()
-			}
-
-			receiptKey := SystemChildReceiptKey(childID)
-			var receipt SystemChildReceipt
-			receiptRec := dalrecord.NewRecordWithData(receiptKey, &receipt)
-			rErr := tx.Get(txCtx, receiptRec)
-			if rErr != nil {
-				if !dalrecord.IsNotFound(rErr) {
-					return fmt.Errorf("failed to get system child receipt: %w", rErr)
-				}
-				gateOwner, hasGateOwner := contract4spaceus.GateOwnerFromContext(txCtx)
-				if hasGateOwner && gateOwner.IsSystemCreator() {
-					return fmt.Errorf("missing required system child receipt for space %s", childID)
-				}
-			} else {
-				if err := receipt.Validate(); err != nil {
-					return fmt.Errorf("invalid system child receipt: %w", err)
-				}
-				if receipt.ParentSpaceID != parentID {
-					return validation.NewErrBadRequestFieldValue("requestID",
-						fmt.Sprintf("resolves to a child space bound to parent %s, not %s", receipt.ParentSpaceID, parentID))
-				}
 			}
 
 			response.Space = dto4spaceus.ChildSpaceBrief{

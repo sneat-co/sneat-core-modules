@@ -19,23 +19,23 @@ const (
 	WriteActionTransitionChildSpaceStatus = "transition_child_space_status"
 	WriteActionEnrollSpaceLegacyLineage   = "enroll_space_legacy_lineage"
 	WriteActionAddMetric                  = "add_metric"
-	WriteActionRemoveMetrics     = "remove_metrics"
-	WriteActionUpdateRelated     = "update_related"
-	WriteActionRefuseToJoinSpace = "refuse_to_join_space"
-	WriteActionLeaveSpace        = "leave_space"
-	WriteActionDeleteSpace       = "delete_space"
-	WriteActionCreateInvite      = "create_invite"
-	WriteActionCreateInviteLink  = "create_invite_link"
-	WriteActionCreateMassInvite  = "create_mass_invite"
-	WriteActionRevokeInvites     = "revoke_invites"
-	WriteActionUpdateSpaceTitle  = "update_space_title"
-	WriteActionClaimPublicSlug   = "claim_public_slug"
-	WriteActionRenamePublicSlug  = "rename_public_slug"
-	WriteActionRegisterSpace     = "register_space"
-	WriteActionSetSpaceTimezone  = "set_space_timezone"
-	WriteActionSetInviteStatus   = "set_invite_status"
-	WriteActionLinkSpace         = "link_space"
-	WriteActionUnlinkSpace       = "unlink_space"
+	WriteActionRemoveMetrics              = "remove_metrics"
+	WriteActionUpdateRelated              = "update_related"
+	WriteActionRefuseToJoinSpace          = "refuse_to_join_space"
+	WriteActionLeaveSpace                 = "leave_space"
+	WriteActionDeleteSpace                = "delete_space"
+	WriteActionCreateInvite               = "create_invite"
+	WriteActionCreateInviteLink           = "create_invite_link"
+	WriteActionCreateMassInvite           = "create_mass_invite"
+	WriteActionRevokeInvites              = "revoke_invites"
+	WriteActionUpdateSpaceTitle           = "update_space_title"
+	WriteActionClaimPublicSlug            = "claim_public_slug"
+	WriteActionRenamePublicSlug           = "rename_public_slug"
+	WriteActionRegisterSpace              = "register_space"
+	WriteActionSetSpaceTimezone           = "set_space_timezone"
+	WriteActionSetInviteStatus            = "set_invite_status"
+	WriteActionLinkSpace                  = "link_space"
+	WriteActionUnlinkSpace                = "unlink_space"
 )
 
 var (
@@ -184,7 +184,18 @@ func GetGatedWriteAuthorizer(gate string) (GatedWriteAuthorizer, bool) {
 // - Registered denial cannot be overridden.
 // - Undeclared or unauthorized writes deny by default.
 func CheckGatedWrite(ctx context.Context, tx dal.ReadSession, params GatedWriteParams) error {
-	if params.Gate == "" {
+	return checkGatedWrite(ctx, tx, params, false)
+}
+
+// CheckExplicitGatedWrite executes the same authoritative registry/context policy
+// as CheckGatedWrite, but requires a non-nil gate-specific policy. It is for
+// exceptional authority transitions that cannot use legacy non-opted-in allow.
+// A general context authorizer may restrict it, never replace a missing policy.
+func CheckExplicitGatedWrite(ctx context.Context, tx dal.ReadSession, params GatedWriteParams) error {
+	return checkGatedWrite(ctx, tx, params, true)
+}
+func checkGatedWrite(ctx context.Context, tx dal.ReadSession, params GatedWriteParams, explicit bool) error {
+	if params.Gate == "" && !explicit {
 		return nil // ungated space: ordinary legacy behavior stays compatible
 	}
 	gatedWriteMu.RLock()
@@ -202,6 +213,16 @@ func CheckGatedWrite(ctx context.Context, tx dal.ReadSession, params GatedWriteP
 				authorizer = a
 				optedIn = true
 			}
+		}
+	}
+
+	if explicit {
+		if !optedIn || authorizer == nil {
+			return fmt.Errorf("%w: explicit gate policy required", ErrGatedWriteDenied)
+		}
+		v := reflect.ValueOf(authorizer)
+		if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Func || v.Kind() == reflect.Interface) && v.IsNil() {
+			return fmt.Errorf("%w: non-nil explicit gate policy required", ErrGatedWriteDenied)
 		}
 	}
 
