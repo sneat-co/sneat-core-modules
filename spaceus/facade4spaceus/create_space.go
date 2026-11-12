@@ -146,6 +146,7 @@ func createSpaceTxWithCreatorRolesAndLineageFactory(
 	if err != nil {
 		return err
 	}
+	var inheritedModules []string
 	if intendedParent != "" {
 		parentEntry := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(intendedParent))
 		if pErr := tx.Get(ctx, parentEntry.Record); pErr != nil {
@@ -177,6 +178,8 @@ func createSpaceTxWithCreatorRolesAndLineageFactory(
 				return gErr
 			}
 		}
+		// Stage the verified relationship before contributors prepare the child.
+		inheritedModules = slices.Clone(parentEntry.Data.Modules)
 	}
 
 	if request.Title == "" && (request.Type == coretypes.SpaceTypeFamily || request.Type == coretypes.SpaceTypePersonal) {
@@ -285,10 +288,12 @@ func createSpaceTxWithCreatorRolesAndLineageFactory(
 		CreatedByAccountContinuityID: createdByContinuity,
 		InviteGate:                   gate,
 		SpaceBrief: dbo4spaceus.SpaceBrief{
-			Type:      request.Type,
-			GroupKind: request.GroupKind,
-			Title:     request.Title,
-			Status:    dbmodels.StatusActive,
+			ParentSpaceID: intendedParent,
+			Modules:       inheritedModules,
+			Type:          request.Type,
+			GroupKind:     request.GroupKind,
+			Title:         request.Title,
+			Status:        dbmodels.StatusActive,
 		},
 		WithUserIDs: dbmodels.WithUserIDs{
 			UserIDs: []string{params.User.ID},
