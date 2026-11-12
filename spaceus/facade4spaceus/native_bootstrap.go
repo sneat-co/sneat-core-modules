@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -309,17 +310,27 @@ func bootstrapReservedSpaceTxWorkerWithFactories(
 	expectedContactKey := dbo4spaceus.NewSpaceModuleItemKey(request.SpaceID, "contactus", "contacts", request.SystemContactID)
 	var canonicalContact *briefs4contactus.ContactBase
 	for _, rec := range records {
-		if rec == nil {
+		if nilBootstrapValue(rec) {
 			return contract4spaceus.BootstrapReservedSpaceResult{}, errors.New("nil contact record returned by contributor")
 		}
-		if v, ok := rec.Data().(interface{ Validate() error }); ok {
+		data := rec.Data()
+		if nilBootstrapValue(data) {
+			return contract4spaceus.BootstrapReservedSpaceResult{}, errors.New("nil contact record data returned by contributor")
+		}
+		if v, ok := data.(interface{ Validate() error }); ok {
 			if err := v.Validate(); err != nil {
 				return contract4spaceus.BootstrapReservedSpaceResult{}, fmt.Errorf("invalid contact record data: %w", err)
 			}
 		}
 		if rec.Key().String() == expectedContactKey.String() {
-			if cb, ok := rec.Data().(*briefs4contactus.ContactBase); ok {
-				canonicalContact = cb
+			switch v := data.(type) {
+			case *briefs4contactus.ContactBase:
+				canonicalContact = v
+			case interface {
+				GetContactBase() *briefs4contactus.ContactBase
+				Validate() error
+			}:
+				canonicalContact = v.GetContactBase()
 			}
 		}
 	}
@@ -564,4 +575,13 @@ func VerifySystemPrincipalInTransaction(
 	}
 
 	return nil
+}
+
+// A typed-nil owning record/data pointer must not reach its Validate/getter.
+func nilBootstrapValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	value := reflect.ValueOf(v)
+	return (value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface) && value.IsNil()
 }
