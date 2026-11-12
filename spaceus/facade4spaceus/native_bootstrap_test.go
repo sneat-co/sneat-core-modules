@@ -780,6 +780,19 @@ func TestVerifySystemPrincipalInTransaction(t *testing.T) {
 	}
 	insertRecord(t, db, dalrecord.NewRecordWithData(claimKey, &claim))
 
+	// Marked policies also require the canonical reserved User installed by
+	// bootstrap; this fixture no longer substitutes a contact alone for it.
+	systemUser := dbo4userus.NewUserEntry(userID)
+	systemUser.Data.ContactBrief = contactData.ContactBrief
+	systemUser.Data.CountryID = with.UnknownCountryID
+	systemUser.Data.CreatedAt = time.Now()
+	systemUser.Data.CreatedBy = ownerUID
+	systemUser.Data.Status = dbmodels.StatusActive
+	systemUser.Data.AccountContinuityID = strings.Repeat("a", 32)
+	systemUser.Data.MarkAsReserved("committed")
+	systemUser.Data.SetSpaceBrief(spaceID, &dbo4userus.UserSpaceBrief{SpaceBrief: space.Data.SpaceBrief, UserContactID: contactID, Roles: []string{"cm-system"}})
+	insertRecord(t, db, systemUser.Record)
+
 	// 1. Success on initial attempt
 	err = db.RunReadonlyTransaction(ctx, func(txCtx context.Context, tx dal.ReadTransaction) error {
 		return VerifySystemPrincipalInTransaction(txCtx, tx, contract4spaceus.VerifySystemPrincipalParams{
