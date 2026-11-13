@@ -17,9 +17,15 @@ func TestEmail_KeysAndValidation(t *testing.T) {
 	// 1. NewEmailKey
 	kEmpty := NewEmailKey("")
 	assert.Nil(t, kEmpty.ID)
+	assert.Equal(t, "emails", kEmpty.Collection())
+	assert.Equal(t, "ext/emailing", kEmpty.Parent().String())
 
 	kID := NewEmailKey("test@example.com")
 	assert.Equal(t, "test@example.com", kID.ID)
+	assert.Equal(t, "emails", kID.Collection())
+	assert.Equal(t, "ext/emailing", kID.Parent().String())
+	assert.Equal(t, "emails", EmailKind)
+	assert.Equal(t, "ext/emailing", NewEmailsParentKey().String())
 
 	// 2. NewEmail with nil data
 	e := NewEmail("test@example.com", nil)
