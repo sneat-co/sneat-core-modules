@@ -170,7 +170,7 @@ func TestCapabilityAuthority_FailsClosedForCorruptEvidence(t *testing.T) {
 			return update.ByFieldName("ttlNanoseconds", int64(0))
 		}},
 		{name: "expiry", update: func(reservation contract4spaceus.Reservation) update.Update {
-			return update.ByFieldName("expiresAt", reservation.ExpiresAt.Add(time.Nanosecond))
+			return update.ByFieldName("expiresAt", reservation.ExpiresAt.Add(dal.TimePrecision))
 		}},
 	}
 	for _, tt := range tests {
