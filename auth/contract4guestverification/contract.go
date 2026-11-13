@@ -169,6 +169,29 @@ type Attempt interface {
 	CurrentContactProof(context.Context, any, string, string) (Proof, error)
 	CurrentContact(context.Context, any, string) (ContactValue, error)
 }
+
+// SignedOwnContactAttempt is the optional signed maintenance view of an
+// active Attempt. It verifies current request evidence, the applicable floor,
+// and the exact open scope and signed session independently of contact/proof
+// projection. Call AuthorizeSignedOwnContact before an own read or withdrawal,
+// including when no value is present; write selects the writer floor.
+// A missing stored session is valid before a signed owner begins a ceremony.
+// Mount this view only for a dedicated scope whose qualified writer floor
+// excludes old sweepers and whose prior signed session revocations cannot
+// have been lost to legacy cleanup. An audited fresh scope or fenced namespace
+// can meet this prerequisite. This view cannot reconstruct deleted revocations.
+//
+// The projection methods disclose only own contact metadata and return zero
+// values on errors. A proof expiry is display-only. Callers must use the existing exact CurrentContactProof checks
+// before reporting verification=current or granting protected policy authority.
+// Expiry alone cannot authorize an OTP ceremony. Projection denial is not
+// evidence of any particular proof lifecycle state.
+type SignedOwnContactAttempt interface {
+	AuthorizeSignedOwnContact(ctx context.Context, evidence any, write bool) error
+	CurrentSignedOwnContact(ctx context.Context, evidence any, handle string) (ContactValue, error)
+	CurrentSignedOwnContactProofExpiry(ctx context.Context, evidence any, handle, proofID string) (time.Time, error)
+}
+
 type Work func(context.Context, Attempt) error
 
 // Producer is the contract-only consumer seam. The application composes its real
