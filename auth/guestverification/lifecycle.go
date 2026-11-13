@@ -47,7 +47,12 @@ func (s *Service) Revoke(ctx context.Context, operator any, r Revoke) error {
 			}
 			v.Revoked = true
 			v.Generation++
-			p.save("sessions", r.ID, v, v.Binding.Until.Add(72*time.Hour))
+			until := v.Binding.Until.Add(72 * time.Hour)
+			if v.Binding.Visitor == "" {
+				v.Binding = signedSessionTombstone(v.Binding.Scope)
+				until = retainedUntil()
+			}
+			p.save("sessions", r.ID, v, until)
 			if v.Binding.Visitor != "" {
 				p.save("custodyRetirements", s.digest("custody-retirement", v.Binding.Scope, v.Binding.Custody), retirement{Scope: v.Binding.Scope, Generation: v.Binding.CustodyGeneration}, retainedUntil())
 			}
@@ -271,7 +276,17 @@ func (a *Attempt) sweepOne(ctx context.Context, collection, id string, changed *
 			return err
 		}
 		until = v.Binding.Until.Add(72 * time.Hour)
-		if !a.now.Before(v.Binding.Until) && !v.Revoked {
+		if v.Binding.Visitor == "" && v.Revoked && !v.legacySignedBearerExpiry(a.now) {
+			until = retainedUntil()
+			tombstone := signedSessionTombstone(v.Binding.Scope)
+			if v.Binding != tombstone {
+				v.Binding = tombstone
+				p.save(collection, id, v, until)
+				dirty = true
+			}
+		} else if !a.now.Before(v.Binding.Until) && !v.Revoked {
+			// Preserve the separate legacy expiry phase for signed ceremonies.
+			// Only the own-contact view can accept this generation-one marker.
 			v.Revoked = true
 			p.save(collection, id, v, until)
 			if v.Binding.Visitor != "" {
@@ -319,4 +334,10 @@ func (a *Attempt) sweepOne(ctx context.Context, collection, id string, changed *
 		return a.tx.Delete(ctx, a.service.key(collection, id))
 	}
 	return nil
+}
+
+// Keep only the opaque scoped key, scope, record generation and revocation.
+// The sentinel deadline also prevents old sweep code from deleting the row.
+func signedSessionTombstone(scope string) c.Binding {
+	return c.Binding{Scope: scope, Until: retainedUntil()}
 }

@@ -3,6 +3,7 @@ package guestverification
 
 import (
 	"context"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	c "github.com/sneat-co/sneat-core-modules/auth/contract4guestverification"
@@ -19,6 +20,8 @@ func (s *Service) Run(ctx context.Context, work c.Work) error {
 }
 
 type contractAttempt struct{ owned *Attempt }
+
+var _ c.SignedOwnContactAttempt = contractAttempt{}
 
 func (p *Plan) VerificationPlanVersion() int                    { return 1 }
 func (a contractAttempt) Transaction() dal.ReadwriteTransaction { return a.owned.Transaction() }
@@ -60,4 +63,22 @@ func (a contractAttempt) CurrentContactProof(ctx context.Context, evidence any, 
 }
 func (a contractAttempt) CurrentContact(ctx context.Context, evidence any, handle string) (c.ContactValue, error) {
 	return a.owned.CurrentContact(ctx, evidence, handle)
+}
+
+func (a contractAttempt) AuthorizeSignedOwnContact(ctx context.Context, evidence any, write bool) error {
+	_, _, err := a.owned.authenticateContact(ctx, evidence, write, true)
+	return err
+}
+
+func (a contractAttempt) CurrentSignedOwnContact(ctx context.Context, evidence any, handle string) (c.ContactValue, error) {
+	value, err := a.owned.readContact(ctx, evidence, handle, true)
+	if err != nil {
+		return c.ContactValue{}, err
+	}
+	return value, nil
+}
+
+func (a contractAttempt) CurrentSignedOwnContactProofExpiry(ctx context.Context, evidence any, handle, id string) (time.Time, error) {
+	p, err := a.owned.readContactProof(ctx, evidence, handle, id, true)
+	return p.ExpiresAt, err
 }
