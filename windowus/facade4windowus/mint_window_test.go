@@ -137,6 +137,11 @@ func TestMintWindowIsIdempotentOnReClaim(t *testing.T) {
 	if second.Created {
 		t.Fatal("a re-claim reported Created")
 	}
+	// The first mint answers from memory, the re-claim from storage, which
+	// keeps at most dal.TimePrecision: the audit stamp must already be there.
+	if !first.Window.GrantedAt.Equal(dal.NormalizeTime(first.Window.GrantedAt)) {
+		t.Fatalf("grantedAt %v is finer than storage keeps", first.Window.GrantedAt)
+	}
 	if !second.Window.GrantedAt.Equal(first.Window.GrantedAt) {
 		t.Fatal("a re-claim restamped the original grant's audit")
 	}

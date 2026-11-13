@@ -141,7 +141,7 @@ func roundTripCapabilityTimestamps(t *testing.T, db dal.DB, reservation contract
 	}))
 }
 
-func TestCapabilityAuthority_LegacyFractionalExpiryUsesUnroundedClock(t *testing.T) {
+func TestCapabilityAuthority_ExpiryBoundaryUsesUnroundedClock(t *testing.T) {
 	const spaceID = coretypes.SpaceID("legacy_fractional_expiry")
 	db := sneatcoretesting.NewMemoryDB()
 	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeClub, dbmodels.StatusActive, "member_1")
@@ -152,23 +152,21 @@ func TestCapabilityAuthority_LegacyFractionalExpiryUsesUnroundedClock(t *testing
 	request := capabilityRequest(spaceID)
 	first, err := authority.Reserve(ctx, request)
 	require.NoError(t, err)
-	// Legacy storage that retained nanoseconds must still use the true clock
-	// for renewal, not a floored clock which could replay an expired grant.
-	legacy := first
-	legacy.IssuedAt = legacy.IssuedAt.Add(500 * time.Nanosecond)
-	legacy.ExpiresAt = legacy.ExpiresAt.Add(500 * time.Nanosecond)
-	evidence := dbo4spaceus.NewCapabilityReservationEntry(spaceID, first.CommandDigest)
-	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		return tx.Update(txCtx, evidence.Key, []update.Update{
-			update.ByFieldName("issuedAt", legacy.IssuedAt), update.ByFieldName("expiresAt", legacy.ExpiresAt),
-		})
-	}))
-	clock = legacy.ExpiresAt.Add(time.Nanosecond)
-	require.ErrorIs(t, authority.ValidateReservation(ctx, legacy), ErrCapabilityReservationExpired)
+	// No DALgo adapter keeps a time more precisely than dal.TimePrecision, so
+	// persisted expiry is always microsecond-aligned. Expiry must still be
+	// judged with the true clock: a clock rounded up to the microsecond would
+	// expire this grant one nanosecond early.
+	clock = first.ExpiresAt.Add(-time.Nanosecond)
+	require.NoError(t, authority.ValidateReservation(ctx, first))
+	replay, err := authority.Reserve(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, first, replay)
+	clock = first.ExpiresAt.Add(time.Nanosecond)
+	require.ErrorIs(t, authority.ValidateReservation(ctx, first), ErrCapabilityReservationExpired)
 	renewed, err := authority.Reserve(ctx, request)
 	require.NoError(t, err)
-	require.NotEqual(t, legacy.ID, renewed.ID)
-	require.Equal(t, clock.Truncate(time.Microsecond), renewed.IssuedAt)
+	require.NotEqual(t, first.ID, renewed.ID)
+	require.Equal(t, dal.NormalizeTime(clock), renewed.IssuedAt)
 	require.NoError(t, authority.ValidateReservation(ctx, renewed))
-	require.ErrorIs(t, authority.ValidateReservation(ctx, legacy), ErrCapabilityReservationNotFound)
+	require.ErrorIs(t, authority.ValidateReservation(ctx, first), ErrCapabilityReservationNotFound)
 }
