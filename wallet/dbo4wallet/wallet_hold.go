@@ -17,12 +17,17 @@ const (
 
 type WalletHoldDbo struct {
 	with.CreatedAtField
-	Scope     string     `json:"scope" firestore:"scope"`
-	Amount    int        `json:"amount" firestore:"amount"`
-	Ref       string     `json:"ref,omitempty" firestore:"ref,omitempty"`
-	State     HoldState  `json:"state" firestore:"state"`
-	Currency  string     `json:"currency,omitempty" firestore:"currency,omitempty"`
-	UpdatedAt *time.Time `json:"updatedAt,omitempty" firestore:"updatedAt,omitempty"`
+	// Reservation execution requires an exact native account incarnation and
+	// mode. Optional for historical ordinary-hold callers; an unbound hold is
+	// never imported into the reservation executor from UID/aggregate alone.
+	AccountContinuityID string     `json:"accountContinuityID,omitempty" firestore:"accountContinuityID,omitempty"`
+	PaymentMode         string     `json:"paymentMode,omitempty" firestore:"paymentMode,omitempty"`
+	Scope               string     `json:"scope" firestore:"scope"`
+	Amount              int        `json:"amount" firestore:"amount"`
+	Ref                 string     `json:"ref,omitempty" firestore:"ref,omitempty"`
+	State               HoldState  `json:"state" firestore:"state"`
+	Currency            string     `json:"currency,omitempty" firestore:"currency,omitempty"`
+	UpdatedAt           *time.Time `json:"updatedAt,omitempty" firestore:"updatedAt,omitempty"`
 }
 
 func (v *WalletHoldDbo) Validate() error {
