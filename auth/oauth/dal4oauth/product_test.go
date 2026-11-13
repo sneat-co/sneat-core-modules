@@ -141,7 +141,7 @@ func TestProductStoreAtomicIssuanceFailureAndRetry(t *testing.T) {
 				stored, readErr := store.GetProductDelegation(ctx, candidate.Digest)
 				committed := fault == "commit" || fault == "retry"
 				if committed {
-					if readErr != nil || !stored.ExpiresAt.Equal(candidate.ExpiresAt) {
+					if readErr != nil || !stored.ExpiresAt.Equal(dal.NormalizeTime(candidate.ExpiresAt)) {
 						t.Fatalf("committed original expiry missing: %v", readErr)
 					}
 					another := candidate
@@ -347,7 +347,7 @@ func TestProductRevokeCurrentRecordAndErrors(t *testing.T) {
 		}
 	}
 	p, err := store.GetProductDelegation(ctx, candidate.Digest)
-	if err != nil || p.RevokedAt == nil || !p.ExpiresAt.Equal(candidate.ExpiresAt) {
+	if err != nil || p.RevokedAt == nil || !p.ExpiresAt.Equal(dal.NormalizeTime(candidate.ExpiresAt)) {
 		t.Fatal("revoke changed expiry or lost state", err)
 	}
 	store, _, candidate, auth, _ = productStoreFixture(t)

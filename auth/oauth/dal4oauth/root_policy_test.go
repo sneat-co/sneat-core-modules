@@ -41,7 +41,7 @@ func TestAuthorizationCodeUsesAuthInfrastructureAndRemainsSingleUse(t *testing.T
 	if e := db.Get(ctx, record.NewRecordWithData(target, &stored)); e != nil {
 		t.Fatal(e)
 	}
-	if stored.ExpiresAt != code.ExpiresAt || stored.CodeChallenge != code.CodeChallenge {
+	if !stored.ExpiresAt.Equal(dal.NormalizeTime(code.ExpiresAt)) || stored.CodeChallenge != code.CodeChallenge {
 		t.Fatal("binding or expiry changed")
 	}
 	if e := db.Get(ctx, record.NewRecord(record.NewKeyWithID("oauthAuthorizationCodes", "opaque-code"))); !record.IsNotFound(e) {

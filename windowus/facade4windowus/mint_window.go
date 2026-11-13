@@ -213,7 +213,9 @@ func (m WindowMinter) Mint(ctx facade.ContextWithUser, request MintWindowRequest
 	}
 	grantedBy := ctx.User().GetUserID()
 
-	dbo, err := request.newWindowDbo(grantedBy, time.Now().UTC())
+	// GrantedAt is stamped at storage precision so the result of a first mint
+	// carries the same audit time a re-claim later reads back.
+	dbo, err := request.newWindowDbo(grantedBy, dal.NormalizeTime(time.Now().UTC()))
 	if err != nil {
 		return result, err
 	}

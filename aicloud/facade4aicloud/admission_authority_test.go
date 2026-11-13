@@ -117,7 +117,9 @@ func TestAuthorizedStoreRetryRereadsAuthorityAndFreshUnroundedTime(t *testing.T)
 			f := newFixture(t)
 			now := qNow.Add(123456789 * time.Nanosecond)
 			var seen []aicloud.AdmissionAuthorityInput
-			grant := currentAIGrant{Active: true, PaidUntil: now.Add(time.Nanosecond), UserID: "u1", AccountID: "a1"}
+			// Storage keeps at most dal.TimePrecision, so the stored paid-until
+			// boundary is the next microsecond after the unrounded clock.
+			grant := currentAIGrant{Active: true, PaidUntil: dal.NormalizeTime(now).Add(dal.TimePrecision), UserID: "u1", AccountID: "a1"}
 			f.seed(currentGrantKey(), &grant)
 			useAuthorizedStore(t, f, grantAuthority(t, &seen), func() time.Time { return now })
 			retry := errors.New("injected transaction rollback")
@@ -131,7 +133,7 @@ func TestAuthorizedStoreRetryRereadsAuthorityAndFreshUnroundedTime(t *testing.T)
 				if !errors.Is(err, retry) {
 					t.Fatalf("first attempt=%v", err)
 				}
-				now = now.Add(time.Nanosecond)
+				now = grant.PaidUntil.Add(time.Nanosecond)
 				if deny == "revocation" {
 					grant.Active = false
 					grant.PaidUntil = now.Add(time.Hour)
