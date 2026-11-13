@@ -8,7 +8,23 @@ import (
 	"errors"
 )
 
-const EmailKind = "EmailAddress"
+// EmailingExtensionID owns the queued-email records in the Firestore placement
+// registry (sneat-go-core firestorepolicy/root-collections.json).
+const EmailingExtensionID = "emailing"
+
+// EmailsCollection is the server-only collection of queued-email records:
+// ext/emailing/emails/{id}.
+const EmailsCollection = "emails"
+
+// EmailKind is the collection name of queued-email records. Records live under
+// NewEmailsParentKey(); the former root collection "EmailAddress" is refused by
+// the root placement policy.
+const EmailKind = EmailsCollection
+
+// NewEmailsParentKey returns the ext/emailing parent key of queued-email records.
+func NewEmailsParentKey() *dalrecord.Key {
+	return dalrecord.NewKeyWithID("ext", EmailingExtensionID)
+}
 
 type Email struct {
 	dalrecord.WithID[string]
@@ -17,9 +33,9 @@ type Email struct {
 
 func NewEmailKey(id string) *dalrecord.Key {
 	if id == "" {
-		return dalrecord.NewIncompleteKey(EmailKind, reflect.String, nil)
+		return dalrecord.NewIncompleteKey(EmailKind, reflect.String, NewEmailsParentKey())
 	}
-	return dalrecord.NewKeyWithID(EmailKind, id)
+	return dalrecord.NewKeyWithParentAndID(NewEmailsParentKey(), EmailKind, id)
 }
 
 func NewEmail(id string, data *EmailData) Email {
