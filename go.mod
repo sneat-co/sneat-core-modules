@@ -15,7 +15,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/crediterra/money v0.4.2
 	github.com/crewjam/saml v0.5.1
-	github.com/dal-go/dalgo v0.97.1
+	github.com/dal-go/dalgo v0.102.2
 	github.com/dal-go/dalgo2firestore v0.10.41
 	github.com/dal-go/record v0.1.5
 	github.com/go-jose/go-jose/v4 v4.1.6
@@ -26,7 +26,7 @@ require (
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102200843-5369c566c639
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
-	github.com/sneat-co/sneat-go-core v0.77.0
+	github.com/sneat-co/sneat-go-core v0.78.1-0.20261113140424-1f734361fb6b
 	github.com/sneat-co/sneat-translations v0.10.15
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.3
