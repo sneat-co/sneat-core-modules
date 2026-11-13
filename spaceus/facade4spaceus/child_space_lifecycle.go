@@ -111,7 +111,7 @@ func (a *ChildSpaceLifecycleAuthority) ReadSpaceLifecycleAndLineageInSession(
 		}
 	} else if anchorErr != nil && !dalrecord.IsNotFound(anchorErr) {
 		return contract4spaceus.SpaceLifecycleAndLineageSnapshot{}, fmt.Errorf(
-			"%w: failed reading lineage anchor: %v", contract4spaceus.ErrSpaceLineageUnavailable, anchorErr)
+			"%w: failed reading lineage anchor: %w", contract4spaceus.ErrSpaceLineageUnavailable, anchorErr)
 	}
 	return snapshot, nil
 }
@@ -505,7 +505,7 @@ func (a *ChildSpaceLifecycleAuthority) PrepareSpaceLegacyLineageEnrollmentInTran
 		}
 		if anchorErr != nil {
 			if !dalrecord.IsNotFound(anchorErr) {
-				return nil, fmt.Errorf("%w: failed reading lineage anchor: %v", contract4spaceus.ErrSpaceLineageUnavailable, anchorErr)
+				return nil, fmt.Errorf("%w: failed reading lineage anchor: %w", contract4spaceus.ErrSpaceLineageUnavailable, anchorErr)
 			}
 			insertAnchor = true
 		} else if vErr := existingAnchor.Validate(); vErr != nil ||

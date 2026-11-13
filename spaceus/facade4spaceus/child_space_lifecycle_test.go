@@ -2,11 +2,15 @@ package facade4spaceus
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
@@ -662,4 +666,173 @@ func (t *testBootstrapContactContributor) BuildBootstrapContactRecords(
 		BindingGeneration:    "bgen-boot-1",
 	}
 	return []dalrecord.Record{dalrecord.NewRecordWithData(key, cb)}, nil
+}
+
+// The canonical owner and Space are produced by the actual CreateSpace path;
+// only the original-lineage anchor is added for this bounded owner-read race.
+type lineageAnchorRetryFixture struct {
+	db        dal.DB
+	ctx       facade.ContextWithUser
+	authority *ChildSpaceLifecycleAuthority
+	space     dbo4spaceus.SpaceEntry
+	owner     dbo4userus.UserEntry
+	anchor    dalrecord.Record
+}
+
+func newLineageAnchorRetryFixture(t *testing.T) lineageAnchorRetryFixture {
+	t.Helper()
+	withLifecycleContributor(t)
+	db := newProtectedMemoryDB(t)
+	owner := newLifecycleCreationUser(t)
+	continuity, err := dbo4userus.NewAccountContinuityID()
+	require.NoError(t, err)
+	owner.Data.AccountContinuityID = continuity
+	owner.Data.CreatedAt = time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	insertRenameFixtures(t, db, owner.Record)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(t.Context(), db), owner.ID)
+	made, err := CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, Title: "Anchor retry fixture", RequestID: "anchor-retry"})
+	require.NoError(t, err)
+	anchor := &dbo4spaceus.HistoryLineageDbo{Version: 1, SpaceID: made.Space.ID, SpaceType: coretypes.CanonicalSpaceType(made.Space.Data.Type), LineageID: made.Space.Data.LineageID, OriginOwnerUID: owner.ID, OriginOwnerAccountContinuityID: continuity, EnrollmentMode: "legacy_enrolled", CreatedAt: made.Space.Data.CreatedAt}
+	require.NoError(t, anchor.Validate())
+	record := dalrecord.NewRecordWithData(dbo4spaceus.NewHistoryLineageKey(made.Space.ID, anchor.LineageID), anchor)
+	require.NoError(t, db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, record) }))
+	require.NoError(t, db.Get(t.Context(), made.Space.Record))
+	return lineageAnchorRetryFixture{db: db, ctx: ctx, authority: NewChildSpaceLifecycleAuthority(), space: made.Space, owner: owner, anchor: record}
+}
+func (f lineageAnchorRetryFixture) run(ctx context.Context, tx dal.ReadwriteTransaction, path string) (contract4spaceus.SpaceLifecycleAndLineageSnapshot, error) {
+	if path == "read" {
+		return f.authority.ReadSpaceLifecycleAndLineageInSession(ctx, tx, f.space.ID)
+	}
+	plan, err := f.authority.PrepareSpaceLegacyLineageEnrollmentInTransaction(ctx, tx, contract4spaceus.SpaceLegacyLineageEnrollmentRequest{SpaceID: f.space.ID, AllowRootSpace: true, ActorUID: f.owner.ID, ExpectedOwnerUID: f.owner.ID, ExpectedOwnerAccountContinuityID: f.owner.Data.AccountContinuityID})
+	if err != nil {
+		return contract4spaceus.SpaceLifecycleAndLineageSnapshot{}, err
+	}
+	return plan.Snapshot(), plan.Apply(ctx, tx)
+}
+
+type lineageAnchorRetryTx struct {
+	dal.ReadwriteTransaction
+	get func(context.Context, dalrecord.Record) error
+}
+
+func (tx lineageAnchorRetryTx) Get(ctx context.Context, r dalrecord.Record) error {
+	return tx.get(ctx, r)
+}
+
+func TestChildSpaceLineageAnchorConflictPreservesCauseAndRetries(t *testing.T) {
+	for _, path := range []string{"read", "enroll"} {
+		t.Run(path, func(t *testing.T) {
+			f := newLineageAnchorRetryFixture(t)
+			before, err := json.Marshal(f.space.Data)
+			require.NoError(t, err)
+			attempts := 0
+			interleaved := false
+			var storageConflict, wrappedConflict error
+			var got contract4spaceus.SpaceLifecycleAndLineageSnapshot
+			err = f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				attempts++
+				decorated := &lineageAnchorRetryTx{ReadwriteTransaction: tx, get: func(ctx context.Context, r dalrecord.Record) error {
+					if r.Key().Equal(f.anchor.Key()) && !interleaved {
+						interleaved = true
+						// A separate client commits after the outer read snapshot. The real
+						// memory adapter, not an injected conflict sentinel, rejects its read.
+						f.anchor.Data().(*dbo4spaceus.HistoryLineageDbo).Version++
+						require.NoError(t, f.db.RunReadwriteTransaction(context.Background(), func(other context.Context, otherTx dal.ReadwriteTransaction) error {
+							return otherTx.Set(other, f.anchor)
+						}))
+					}
+					e := tx.Get(ctx, r)
+					if dalgo2memory.IsTransactionConflict(e) {
+						storageConflict = e
+					}
+					return e
+				}}
+				var e error
+				got, e = f.run(ctx, decorated, path)
+				if e != nil && wrappedConflict == nil {
+					wrappedConflict = e
+				}
+				return e
+			})
+			require.Error(t, storageConflict, "fixture did not create a real adapter conflict")
+			require.ErrorIs(t, wrappedConflict, contract4spaceus.ErrSpaceLineageUnavailable)
+			require.ErrorIs(t, wrappedConflict, storageConflict, "lineage wrapper discarded the real cause")
+			require.True(t, dalgo2memory.IsTransactionConflict(wrappedConflict))
+			require.NoError(t, err, "existing DAL retry must admit the unchanged owning operation")
+			require.Equal(t, 2, attempts)
+			require.Equal(t, f.space.Data.LineageID, got.LineageID)
+			require.NoError(t, f.db.Get(t.Context(), f.space.Record))
+			after, err := json.Marshal(f.space.Data)
+			require.NoError(t, err)
+			require.Equal(t, string(before), string(after), "read/replay repaired or changed Space metadata")
+		})
+	}
+}
+
+func TestChildSpaceLineageAnchorStorageFailureKeepsCauseWithoutRetry(t *testing.T) {
+	for _, path := range []string{"read", "enroll"} {
+		t.Run(path, func(t *testing.T) {
+			f := newLineageAnchorRetryFixture(t)
+			cause := errors.New("anchor storage unavailable")
+			attempts := 0
+			err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				attempts++
+				_, e := f.run(ctx, &lineageAnchorRetryTx{ReadwriteTransaction: tx, get: func(ctx context.Context, r dalrecord.Record) error {
+					if r.Key().Equal(f.anchor.Key()) {
+						return cause
+					}
+					return tx.Get(ctx, r)
+				}}, path)
+				return e
+			})
+			require.ErrorIs(t, err, contract4spaceus.ErrSpaceLineageUnavailable)
+			require.ErrorIs(t, err, cause)
+			require.False(t, dalgo2memory.IsTransactionConflict(err))
+			require.Equal(t, 1, attempts)
+		})
+	}
+}
+
+func TestChildSpaceLineageAnchorRefusalsRemainNonRetryable(t *testing.T) {
+	for _, path := range []string{"read", "enroll"} {
+		t.Run(path+"/corrupt_anchor", func(t *testing.T) {
+			f := newLineageAnchorRetryFixture(t)
+			f.anchor.Data().(*dbo4spaceus.HistoryLineageDbo).OriginOwnerAccountContinuityID = strings.Repeat("b", 32)
+			require.NoError(t, f.db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error { return tx.Set(ctx, f.anchor) }))
+			attempts := 0
+			err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				attempts++
+				_, e := f.run(ctx, tx, path)
+				return e
+			})
+			require.ErrorIs(t, err, contract4spaceus.ErrSpaceLineageUnavailable)
+			require.False(t, dalgo2memory.IsTransactionConflict(err))
+			require.Equal(t, 1, attempts)
+		})
+	}
+	t.Run("unauthorized_enrollment", func(t *testing.T) {
+		f := newLineageAnchorRetryFixture(t)
+		attempts := 0
+		err := f.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			attempts++
+			_, e := f.run(ctx, tx, "enroll")
+			return e
+		})
+		require.ErrorIs(t, err, facade.ErrUnauthorized)
+		require.False(t, dalgo2memory.IsTransactionConflict(err))
+		require.Equal(t, 1, attempts)
+	})
+	t.Run("missing_lineage", func(t *testing.T) {
+		f := newLineageAnchorRetryFixture(t)
+		require.NoError(t, f.db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, f.space.Key, []update.Update{update.ByFieldName("lineageId", "")})
+		}))
+		err := f.db.RunReadwriteTransaction(f.ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			snapshot, e := f.run(ctx, tx, "read")
+			require.Equal(t, contract4spaceus.SpaceLifecycleAndLineageSnapshot{}, snapshot)
+			return e
+		})
+		require.Error(t, err)
+		require.False(t, dalgo2memory.IsTransactionConflict(err))
+	})
 }
