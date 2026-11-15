@@ -64,3 +64,8 @@ func TestCarbonFirestoreMinor7(t *testing.T) {
 	s, run := carbonEmulator(t)
 	runCarbonMinor7(t, "m7-"+run, s)
 }
+
+func TestCarbonFirestoreGender(t *testing.T) {
+	s, run := carbonEmulator(t)
+	runCarbonGender(t, "gender-"+run, s)
+}

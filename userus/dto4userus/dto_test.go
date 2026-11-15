@@ -71,6 +71,20 @@ func TestInitUserRecordRequest_Validate(t *testing.T) {
 		t.Fatalf("unexpected error for valid email: %v", err)
 	}
 
+	// 7a. AppID from Core's registration-app catalog is accepted
+	req = &InitUserRecordRequest{AppID: "askstage"}
+	if err := req.Validate(); err != nil {
+		t.Fatalf("unexpected error for a catalog app ID: %v", err)
+	}
+
+	// 7b. AppID outside the catalog is refused on the appId field
+	req = &InitUserRecordRequest{AppID: "not-a-registered-app"}
+	if err := req.Validate(); err == nil {
+		t.Fatal("expected error for an app ID outside the registration-app catalog")
+	} else if !strings.Contains(err.Error(), "appId") {
+		t.Errorf("error does not name the appId field: %v", err)
+	}
+
 	// 8. Gender: the values the required-fields modal offers, and the other known ones, are valid
 	for _, g := range []string{"male", "female", "other", "undisclosed", "nonbinary", "unknown"} {
 		req = &InitUserRecordRequest{Gender: g}
