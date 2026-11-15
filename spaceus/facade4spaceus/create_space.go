@@ -290,11 +290,7 @@ func validateIdempotentSpaceReplay(
 		space.Data.Type != request.Type ||
 		space.Data.GroupKind != request.GroupKind ||
 		space.Data.Title != request.Title {
-		return fmt.Errorf(
-			"%w: requestID %q was already used for a different space creation request",
-			facade.ErrBadRequest,
-			request.RequestID,
-		)
+		return NewCreateSpaceRequestIDReusedError(request.RequestID)
 	}
 	if !space.Data.HasUserID(user.ID) {
 		return fmt.Errorf(
