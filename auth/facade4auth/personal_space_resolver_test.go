@@ -194,7 +194,9 @@ func TestResolvePersonalSpaceFaultsRollbackAndRefuse(t *testing.T) {
 	t.Run("stored_nil_brief_preworker_validation", func(t *testing.T) {
 		ctx, db, _ := resolvedPersonalFixture(t)
 		faultCtx := facade.NewContextWithUserID(facade.WithSneatDB(ctx, personalFaultDB{DB: db, corruptUser: true}), ctx.User().GetUserID())
-		if id, err := ResolvePersonalSpace(faultCtx, nil); err == nil || id != "" || !strings.Contains(err.Error(), "brief is nil") {
+		if id, err := ResolvePersonalSpace(faultCtx, nil); err == nil || id != "" ||
+			// The error names the failing field only; the validator's detail stays out of it (issue #394).
+			!strings.Contains(err.Error(), "user record loaded from DB is not valid") || !strings.Contains(err.Error(), "fields=[spaces]") {
 			t.Fatalf("malformed stored user did not fail before worker: %q %v", id, err)
 		}
 	})

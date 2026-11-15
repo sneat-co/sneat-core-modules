@@ -235,7 +235,8 @@ func (v *UserDbo) validateEmails() error {
 	primaryEmailInEmails := false
 	for emailAddress, emailProps := range v.Emails {
 		if err := emailProps.Validate(); err != nil {
-			return validation.NewErrBadRecordFieldValue(fmt.Sprintf("emails[%s]", emailAddress), err.Error())
+			// The address is the map key; it stays out of the error, which can reach logs (issue #394).
+			return validation.NewErrBadRecordFieldValue("emails", "invalid entry: "+err.Error())
 		}
 		if emailAddress == v.Email {
 			primaryEmailInEmails = true
@@ -264,7 +265,8 @@ func (v *UserDbo) validateSpaces() error {
 				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces[%s]", spaceID), "brief is nil")
 			}
 			if err := space.Validate(); err != nil {
-				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces[%s]{title=%s}", spaceID, space.Title), err.Error())
+				// No Space title: it is user content and the error can reach logs (issue #394).
+				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces[%s]", spaceID), err.Error())
 			}
 		}
 	}
