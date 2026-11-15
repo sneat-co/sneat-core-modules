@@ -274,6 +274,40 @@ func TestCreateSpaceRejectsRequestIDReuseWithDifferentPayload(t *testing.T) {
 	require.ErrorIs(t, err, facade.ErrBadRequest)
 }
 
+func TestValidateIdempotentSpaceReplay_RequestIDReusedCode(t *testing.T) {
+	userData := &dbo4userus.UserDbo{
+		Spaces: map[string]*dbo4userus.UserSpaceBrief{},
+	}
+	user := dbo4userus.NewUserEntryWithDbo("creator-1", userData)
+	request := dto4spaceus.CreateSpaceRequest{
+		Type:      coretypes.SpaceTypeGroup,
+		Title:     "Renamed Title",
+		RequestID: "req-reused-1",
+	}
+	spaceID := idempotentSpaceID(user.ID, request.RequestID)
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, newValidSpaceDbo([]string{user.ID}))
+	space.Data.Type = coretypes.SpaceTypeGroup
+	space.Data.Title = "Original Title"
+	space.Data.CreatedBy = user.ID
+
+	err := validateIdempotentSpaceReplay(request, user, space)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, facade.ErrBadRequest))
+	assert.True(t, strings.HasPrefix(err.Error(), "request_id_reused: "), "got %q", err.Error())
+	assert.Contains(t, err.Error(), `requestID "req-reused-1" was already used for a different space creation request`)
+	assert.True(t, errors.Is(err, ErrCreateSpaceRequestIDReused))
+}
+
+func TestCreateSpaceRefusal(t *testing.T) {
+	err := NewCreateSpaceRequestIDReusedError("req-1")
+	assert.Equal(t, CreateSpaceCodeRequestIDReused, ErrCreateSpaceRequestIDReused.Error())
+	assert.True(t, errors.Is(err, ErrCreateSpaceRequestIDReused))
+	assert.True(t, errors.Is(err, NewCreateSpaceRequestIDReusedError("req-other")))
+	assert.False(t, errors.Is(err, &CreateSpaceRefusal{Code: "other_code"}))
+	assert.False(t, errors.Is(err, (*CreateSpaceRefusal)(nil)))
+	assert.False(t, errors.Is(err, errors.New("other")))
+}
+
 func TestCreateSpaceRejectsRequestIDReuseWithDifferentGroupKind(t *testing.T) {
 	userData := &dbo4userus.UserDbo{Spaces: map[string]*dbo4userus.UserSpaceBrief{}}
 	user := dbo4userus.NewUserEntryWithDbo("creator-1", userData)

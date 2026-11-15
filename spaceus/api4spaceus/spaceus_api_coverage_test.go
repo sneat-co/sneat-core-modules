@@ -229,6 +229,22 @@ func TestHttpPostCreateSpace(t *testing.T) {
 		}
 	})
 
+	t.Run("request_id_reused", func(t *testing.T) {
+		mockVerifyAndDecode(t, "u1")
+		createSpace = func(ctx facade.ContextWithUser, request dto4spaceus.CreateSpaceRequest) (facade4spaceus.CreateSpaceParams, error) {
+			return facade4spaceus.CreateSpaceParams{}, facade4spaceus.NewCreateSpaceRequestIDReusedError("req-1")
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/v0/spaces/create_space", strings.NewReader(`{"type":"group","title":"My Group","requestID":"req-1"}`))
+		httpPostCreateSpace(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "request_id_reused: ") {
+			t.Fatalf("expected body to contain request_id_reused: , got %s", w.Body.String())
+		}
+	})
+
 	t.Run("create_success", func(t *testing.T) {
 		mockVerifyAndDecode(t, "u1")
 		createSpace = func(ctx facade.ContextWithUser, request dto4spaceus.CreateSpaceRequest) (facade4spaceus.CreateSpaceParams, error) {
