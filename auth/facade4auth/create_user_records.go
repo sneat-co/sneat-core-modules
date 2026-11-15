@@ -126,8 +126,12 @@ func CreateUserRecordsTxWorkerForApp(
 		return
 	}
 
+	// Init with default Spaces ensures them (owner ruling "A"): any user who lacks a family or a personal
+	// Space gets the missing ones, e.g. an AskStage host who created a team Space and later opens another
+	// app. createDefaultUserSpacesTx creates only the missing types and links them in the same write, so
+	// repeated init creates nothing more. An app marked NoDefaultSpaces (AskStage) never ensures them.
 	isCreateDefaultSpaces = isCreateDefaultSpaces && const4userus.CreatesDefaultSpacesOnSignUp(appID)
-	if isCreateDefaultSpaces && (!params.User.Record.Exists() || len(params.User.Data.Spaces) == 0) {
+	if isCreateDefaultSpaces && (!params.User.Record.Exists() || !hasAllDefaultSpaces(params.User.Data)) {
 		if err = createDefaultUserSpacesTx(ctx, tx, params); err != nil {
 			return fmt.Errorf("failed to create default user spaces: %w", err)
 		}
