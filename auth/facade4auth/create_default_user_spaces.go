@@ -32,44 +32,56 @@ func hasAllDefaultSpaces(user *dbo4userus.UserDbo) bool {
 	return true
 }
 
-// existingUserNeedsDefaultSpaces reports whether init should ensure default Spaces for an existing user,
-// and whether it refuses the init outright. It refuses the records ResolvePersonalSpace refuses, so init
-// never builds on them:
-//   - a tombstone left by an account merge (MergedIntoUserID is set);
-//   - a user who is not active (archived, deleted);
+// refuseInit logs that init refuses the user and why. It logs at warning level with a fixed message, the
+// user ID and a reason code: no Space ID and no error text, which could carry another user's Space ID or
+// name.
+func refuseInit(ctx context.Context, userID, reason string) {
+	logus.Warningf(ctx, "init refused: userID=%s reason=%s", userID, reason)
+}
+
+// existingUserInitRefused reports whether init refuses an existing account outright, whatever the app and
+// the Space policy: a tombstone left by an account merge (MergedIntoUserID is set) or a user who is not
+// active (archived, deleted). It only reads the loaded user, so the caller asks it before staging any
+// write and a refused init writes nothing (issues #390, #399).
+func existingUserInitRefused(ctx context.Context, user dbo4userus.UserEntry) bool {
+	if user.Data.MergedIntoUserID != "" {
+		refuseInit(ctx, user.ID, "merge_tombstone")
+		return true
+	}
+	if user.Data.Status != dbmodels.StatusActive {
+		refuseInit(ctx, user.ID, "user_not_active")
+		return true
+	}
+	return false
+}
+
+// existingUserNeedsDefaultSpaces reports whether init should ensure default Spaces for an existing,
+// active account (see existingUserInitRefused), and whether it refuses the init. It refuses the records
+// ResolvePersonalSpace refuses, so init never builds Spaces on them:
 //   - more than one personal brief;
 //   - a personal brief that fails VerifyPersonalSpaceOwner: a Space someone else owns, a deleted Space, a
 //     non-active Space, or a brief of an invalid type.
 //
 // It only reads, and the caller asks it before staging any write, so a refused init writes nothing.
-// A user who already has every default Space is never refused: there is nothing to ensure.
+// A user who already has every default Space is never refused here: no Space is built on the record, and
+// the names and registration init writes are the account's own.
 // A user with a personal brief is never given a second personal Space anyway, because
 // createDefaultUserSpacesTx creates only the missing types. The ownership check reads only when a
 // personal brief exists and the family Space is missing.
-// Each refusal is logged at warning level with a fixed message, the user ID and a reason code: no Space
-// ID and no error text, which could carry another user's Space ID or name.
 func existingUserNeedsDefaultSpaces(ctx context.Context, tx dal.ReadwriteTransaction, user dbo4userus.UserEntry) (needs, refused bool, err error) {
 	if hasAllDefaultSpaces(user.Data) {
 		return false, false, nil
 	}
-	refuse := func(reason string) (bool, bool, error) {
-		logus.Warningf(ctx, "init withholds default Spaces: userID=%s reason=%s", user.ID, reason)
-		return false, true, nil
-	}
-	if user.Data.MergedIntoUserID != "" {
-		return refuse("merge_tombstone")
-	}
-	if user.Data.Status != dbmodels.StatusActive {
-		return refuse("user_not_active")
-	}
 	personal := user.Data.GetSpaceBriefsByType(coretypes.SpaceTypePersonal)
 	if len(personal) > 1 {
-		return refuse("multiple_personal_briefs")
+		refuseInit(ctx, user.ID, "multiple_personal_briefs")
+		return false, true, nil
 	}
 	for id := range personal {
 		if err = verifyPersonalSpaceOwner(ctx, tx, user.ID, coretypes.SpaceID(id)); err != nil {
 			if errors.Is(err, facade.ErrUnauthorized) {
-				return refuse("personal_space_ownership_refused")
+				refuseInit(ctx, user.ID, "personal_space_ownership_refused")
+				return false, true, nil
 			}
 			return false, false, fmt.Errorf("failed to verify the personal Space owner: %w", err)
 		}

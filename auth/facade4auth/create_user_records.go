@@ -118,17 +118,31 @@ func CreateUserRecordsTxWorkerForApp(
 		panic("userInfo is nil")
 	}
 
+	// The app is input: it is validated before the state, so an unknown app is an error even for a
+	// refused account. The facade entry points check it too; this guards hosts that call the worker.
+	if appID != "" {
+		if _, ok := LookupRegistrationApp(appID); !ok {
+			return fmt.Errorf("%w: %q", ErrUnknownRegistrationApp, appID)
+		}
+	}
+
 	isNewUser := !params.User.Record.Exists()
+
+	// A refused init writes nothing at all, neither the init data (names, timezone, title) nor a Space nor
+	// the registration marker and outbox row (issues #390, #399), and that is decided before anything is
+	// staged. The refusal is not an error: the caller gets success without Spaces, as before the fix.
+	//   - A merge tombstone or a user who is not active is refused by every init, whatever the app and the
+	//     Space policy (existingUserInitRefused).
+	//   - A record ResolvePersonalSpace refuses is refused by an init that would ensure default Spaces on
+	//     it (existingUserNeedsDefaultSpaces).
+	if !isNewUser && existingUserInitRefused(ctx, params.User) {
+		return nil
+	}
 
 	// Init with default Spaces ensures them (owner ruling "A"): any user who lacks a family or a personal
 	// Space gets the missing ones, e.g. an AskStage host who created a team Space and later opens another
 	// app. createDefaultUserSpacesTx creates only the missing types and links them in the same write, so
 	// repeated init creates nothing more. An app marked NoDefaultSpaces (AskStage) never ensures them.
-	//
-	// A record ResolvePersonalSpace refuses is refused here too (see existingUserNeedsDefaultSpaces), and
-	// that is decided before anything is staged: a refused init writes nothing at all, neither the init
-	// data (names, timezone, title) nor a Space nor the registration marker and outbox row (issue #390).
-	// The refusal is not an error: the caller gets success without Spaces, as before the fix.
 	isCreateDefaultSpaces = isCreateDefaultSpaces && const4userus.CreatesDefaultSpacesOnSignUp(appID)
 	if isCreateDefaultSpaces && !isNewUser {
 		var refused bool

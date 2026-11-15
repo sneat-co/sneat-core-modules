@@ -2,6 +2,7 @@ package facade4auth
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -273,3 +274,51 @@ func TestCheckFirestoreUpdatePaths(t *testing.T) {
 type dottedFieldName struct{ update.Update }
 
 func (dottedFieldName) FieldName() string { return "timezone.iana" }
+
+// failingInsertMultiDB fails every InsertMulti, the call dal.ApplyChanges stages inserts with.
+type failingInsertMultiDB struct{ dal.DB }
+
+func (d failingInsertMultiDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
+	return d.DB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(c, failingInsertMultiTx{ReadwriteTransaction: tx})
+	}, opts...)
+}
+
+type failingInsertMultiTx struct{ dal.ReadwriteTransaction }
+
+func (failingInsertMultiTx) InsertMulti(context.Context, []record.Record, ...dal.InsertOption) error {
+	return errInsertMulti
+}
+
+var errInsertMulti = errors.New("insert multi refused by the test")
+
+// A failure to apply the staged changes (the default Spaces) fails init.
+func TestInitFailsWhenStagedChangesCannotBeApplied(t *testing.T) {
+	carbonAuth(t)
+	fixtureCtx, memoryDB, _ := personalResolverFixture(t)
+	userID := fixtureCtx.User().GetUserID()
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(fixtureCtx, failingInsertMultiDB{DB: memoryDB}), userID)
+	_, err := CreateUserRecords(ctx, carbonRequest(userID), true)
+	if !errors.Is(err, errInsertMulti) || !strings.Contains(err.Error(), "failed to apply changes") {
+		t.Fatalf("err = %v, want the apply-changes failure", err)
+	}
+}
+
+// The registration event needs the verified user ID.
+func TestInitRefusesRegistrationWithoutUserID(t *testing.T) {
+	user := dbo4userus.NewUserEntry("no-id")
+	user.Record.SetError(record.ErrRecordNotFound) // a new user
+	user.ID = ""
+	params := CreateUserWorkerParams{UserWorkerParams: &dal4userus.UserWorkerParams{User: user}}
+	userInfo := &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: "no-id", Email: "no-id@example.test"}}
+	err := CreateUserRecordsTxWorkerForApp(context.Background(), nil, userInfo, carbonRequest("no-id"), &params, false, "")
+	if err == nil || !strings.Contains(err.Error(), "no verified user ID") {
+		t.Fatalf("err = %v, want the missing user ID error", err)
+	}
+}
+
+func TestCreateUserRecordsForAppRejectsUnknownApp(t *testing.T) {
+	if _, err := CreateUserRecordsForApp(nil, dto4auth.DataToCreateUser{}, false, "caller-chosen-label"); !errors.Is(err, ErrUnknownRegistrationApp) {
+		t.Fatalf("err = %v, want ErrUnknownRegistrationApp", err)
+	}
+}

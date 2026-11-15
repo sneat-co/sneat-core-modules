@@ -6,7 +6,7 @@ package facade4auth
 //   - M5c: init that creates no Spaces still sends a valid update list.
 //   - M6: an unmodeled user field survives init with init data, and concurrent inits converge.
 //   - Minor 7: the refusal warning carries no Space ID.
-//   - B2 (issue #390): an init that withholds default Spaces writes nothing at all.
+//   - B2 (issues #390, #399): a refused init writes nothing at all, whatever the app and Space policy.
 //   - M3b (issue #390): ResolvePersonalSpace commits no Space for a non-active user.
 
 import (
@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -115,75 +116,220 @@ func carbonRawUser(t *testing.T, ctx context.Context, db dal.DB, userID string) 
 	return raw
 }
 
-// ---- B2: an init that withholds default Spaces writes nothing (issue #390) -------------------------
+// ---- B2: a refused init writes nothing (issues #390, #399) -----------------------------------------
 
-// runCarbonB2 covers each record init refuses to build default Spaces on: a merge tombstone, a user who
-// is not active, a personal brief of a Space someone else owns, and two personal briefs. The init asks
-// for default Spaces and names a trusted app with a registration marker, and carries names and a
-// timezone. It must succeed, as today, and write nothing: no names, timezone or title, no Space, no
-// registration marker or outbox row.
+// carbonInitCall is one way to init an existing user: an app and a Space policy.
+type carbonInitCall struct {
+	name string
+	run  func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error
+}
+
+// carbonInitCalls are the inits a refused account must refuse, whatever the app and the Space policy:
+// an app with default Spaces, AskStage (no default Spaces), default Spaces not requested, no app.
+var carbonInitCalls = []carbonInitCall{
+	{"datatug_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsForApp(ctx, req, true, "datatug")
+		return err
+	}},
+	{"askstage", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsForApp(ctx, req, true, "askstage")
+		return err
+	}},
+	{"askstage_from_client", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsFromClient(ctx, req, true, "askstage")
+		return err
+	}},
+	{"datatug_no_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsForApp(ctx, req, false, "datatug")
+		return err
+	}},
+	{"no_app_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecords(ctx, req, true)
+		return err
+	}},
+	{"no_app_no_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecords(ctx, req, false)
+		return err
+	}},
+}
+
+// carbonRefusal is a record an init refuses, and the inits that refuse it.
+type carbonRefusal struct {
+	name string
+	// withDefaultSpaces: the user already has a family and a personal Space. A merge leaves both on the
+	// tombstone, so this is the normal tombstone.
+	withDefaultSpaces bool
+	prepare           func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser)
+	calls             []carbonInitCall
+}
+
+// carbonRefusals: a merge tombstone and a user who is not active are refused by every init (#399), with
+// or without default Spaces. A personal brief of a Space someone else owns and two personal briefs are
+// refused by an init that would ensure default Spaces on them, i.e. for a user who lacks one.
+func carbonRefusals() []carbonRefusal {
+	status := func(value string) func(*testing.T, facade.ContextWithUser, dal.DB, facade.ContextWithUser) {
+		return func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, _ facade.ContextWithUser) {
+			carbonRawUpdate(t, ctx, db, ctx.User().GetUserID(), update.ByFieldName("status", value))
+		}
+	}
+	mergedAway := func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, _ facade.ContextWithUser) {
+		carbonRawUpdate(t, ctx, db, ctx.User().GetUserID(), update.ByFieldName("mergedIntoUserID", "survivor-user"))
+	}
+	unownedPersonal := func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser) {
+		p, err := facade4spaceus.CreateSpace(owner, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		carbonLinkSpace(t, ctx, db, ctx.User().GetUserID(), p.Space, const4contactus.SpaceMemberRoleMember)
+	}
+	duplicatePersonal := func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser) {
+		if _, err := facade4spaceus.CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal}); err != nil {
+			t.Fatal(err)
+		}
+		p, err := facade4spaceus.CreateSpace(owner, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal})
+		if err != nil {
+			t.Fatal(err)
+		}
+		carbonLinkSpace(t, ctx, db, ctx.User().GetUserID(), p.Space, const4contactus.SpaceMemberRoleOwner)
+	}
+	var refusals []carbonRefusal
+	for _, withSpaces := range []bool{false, true} {
+		suffix := "_no_spaces"
+		if withSpaces {
+			suffix = "_with_default_spaces"
+		}
+		refusals = append(refusals,
+			carbonRefusal{"merged_away" + suffix, withSpaces, mergedAway, carbonInitCalls},
+			carbonRefusal{"archived" + suffix, withSpaces, status(dbmodels.StatusArchived), carbonInitCalls},
+			carbonRefusal{"deleted" + suffix, withSpaces, status(dbmodels.StatusDeleted), carbonInitCalls},
+		)
+	}
+	ensuring := carbonInitCalls[:1]
+	return append(refusals,
+		carbonRefusal{"unowned_personal_no_family", false, unownedPersonal, ensuring},
+		carbonRefusal{"duplicate_personal_no_family", false, duplicatePersonal, ensuring},
+	)
+}
+
+// runCarbonB2 runs every refused init (see carbonRefusals) with names and a timezone. Each must succeed,
+// as before, and write nothing: no names, timezone, title or timestamp, no Space, no registration marker
+// or outbox row, and no registration hook call.
 func runCarbonB2(t *testing.T, prefix string, setup ensureDefaultSpacesSetup) {
 	carbonAuth(t)
-	for _, tc := range []struct {
-		name    string
-		prepare func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser)
-	}{
-		{"merged_away", func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, _ facade.ContextWithUser) {
-			carbonRawUpdate(t, ctx, db, ctx.User().GetUserID(), update.ByFieldName("mergedIntoUserID", "survivor-user"))
-		}},
-		{"not_active", func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, _ facade.ContextWithUser) {
-			carbonRawUpdate(t, ctx, db, ctx.User().GetUserID(), update.ByFieldName("status", dbmodels.StatusArchived))
-		}},
-		{"unowned_personal", func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser) {
-			p, err := facade4spaceus.CreateSpace(owner, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal})
-			if err != nil {
-				t.Fatal(err)
-			}
-			carbonLinkSpace(t, ctx, db, ctx.User().GetUserID(), p.Space, const4contactus.SpaceMemberRoleMember)
-		}},
-		{"duplicate_personal", func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser) {
-			if _, err := facade4spaceus.CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal}); err != nil {
-				t.Fatal(err)
-			}
-			p, err := facade4spaceus.CreateSpace(owner, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal})
-			if err != nil {
-				t.Fatal(err)
-			}
-			carbonLinkSpace(t, ctx, db, ctx.User().GetUserID(), p.Space, const4contactus.SpaceMemberRoleOwner)
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			userID := prefix + tc.name
-			ctx, db := setup(t, userID)
+	var hookCalls atomic.Int32
+	SetRegistrationRecordedHook(func(context.Context) { hookCalls.Add(1) })
+	t.Cleanup(func() { SetRegistrationRecordedHook(nil) })
+	for _, refusal := range carbonRefusals() {
+		for _, call := range refusal.calls {
+			name := refusal.name + "/" + call.name
+			t.Run(name, func(t *testing.T) {
+				userID := prefix + strings.ReplaceAll(name, "/", "-")
+				ctx, db := setup(t, userID)
+				owner := facade.NewContextWithUserID(facade.WithSneatDB(ctx, db), userID+"-owner")
+				carbonSignUp(t, owner, false)
+				carbonSignUp(t, ctx, refusal.withDefaultSpaces)
+				if refusal.withDefaultSpaces && !hasAllDefaultSpaces(carbonUser(t, ctx, db, userID).Data) {
+					t.Fatal("fixture: the user must have both default Spaces")
+				}
+				refusal.prepare(t, ctx, db, owner)
+				before := carbonRawUser(t, ctx, db, userID)
+
+				writes := carbonWrites(t, db)
+				// Positive control: the fixture wrote through this log, so an empty log below is a real zero.
+				if len(writes.written()) == 0 {
+					t.Fatal("write log recorded none of the fixture's writes: it is not connected")
+				}
+				writes.reset()
+				hookCalls.Store(0)
+				req := carbonRequest(userID)
+				req.Names = person.NameFields{FirstName: "New", LastName: "Name"}
+				req.IanaTimezone = "Europe/Dublin"
+				if err := call.run(ctx, req); err != nil {
+					t.Fatalf("refused init must succeed without Spaces, as before: %v", err)
+				}
+				written := writes.written()
+				t.Logf("refused init %s: %d document write(s)", name, len(written))
+				if len(written) != 0 {
+					t.Errorf("refused init wrote %d record(s), want none: %v", len(written), written)
+				}
+				if n := hookCalls.Load(); n != 0 {
+					t.Errorf("refused init called the registration hook %d time(s)", n)
+				}
+				if after := carbonRawUser(t, ctx, db, userID); fmt.Sprint(before) != fmt.Sprint(after) {
+					t.Errorf("refused init changed the user record:\nbefore %v\nafter  %v", before, after)
+				}
+			})
+		}
+	}
+}
+
+func carbonUser(t *testing.T, ctx context.Context, db dal.DB, userID string) dbo4userus.UserEntry {
+	t.Helper()
+	user, err := dal4userus.GetUserByID(ctx, db, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return user
+}
+
+func TestCarbonB2RefusedInitWritesNothing(t *testing.T) {
+	runCarbonB2(t, "b2-", carbonMemorySetup)
+}
+
+// An active, own account that already has both default Spaces is initialised by every init, even with a
+// second personal brief: no Space is built on it, and its names and registration are its own.
+func TestCarbonB2ActiveUserWithSpacesIsInitialised(t *testing.T) {
+	carbonAuth(t)
+	for _, call := range carbonInitCalls[:2] {
+		t.Run(call.name, func(t *testing.T) {
+			userID := "b2a-" + call.name
+			ctx, db := carbonMemorySetup(t, userID)
 			owner := facade.NewContextWithUserID(facade.WithSneatDB(ctx, db), userID+"-owner")
 			carbonSignUp(t, owner, false)
-			carbonSignUp(t, ctx, false)
-			tc.prepare(t, ctx, db, owner)
-			before := carbonRawUser(t, ctx, db, userID)
-
-			writes := carbonWrites(t, db)
-			writes.reset()
+			carbonSignUp(t, ctx, true)
+			p, err := facade4spaceus.CreateSpace(owner, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal})
+			if err != nil {
+				t.Fatal(err)
+			}
+			carbonLinkSpace(t, ctx, db, userID, p.Space, const4contactus.SpaceMemberRoleOwner)
 			req := carbonRequest(userID)
 			req.Names = person.NameFields{FirstName: "New", LastName: "Name"}
-			req.IanaTimezone = "Europe/Dublin"
-			if _, err := CreateUserRecordsForApp(ctx, req, true, "datatug"); err != nil {
-				t.Fatalf("refused init must succeed without Spaces, as before: %v", err)
+			if err = call.run(ctx, req); err != nil {
+				t.Fatal(err)
 			}
-			if written := writes.written(); len(written) != 0 {
-				t.Errorf("refused init wrote %d record(s), want none: %v", len(written), written)
-			}
-			after := carbonRawUser(t, ctx, db, userID)
-			for _, field := range []string{"names", "timezone", "title", "spaces", "spaceIDs"} {
-				if fmt.Sprint(before[field]) != fmt.Sprint(after[field]) {
-					t.Errorf("refused init changed %q", field)
-				}
+			if names := carbonUser(t, ctx, db, userID).Data.Names; names == nil || names.FirstName != "New" {
+				t.Errorf("names = %+v, want the init names", names)
 			}
 		})
 	}
 }
 
-func TestCarbonB2RefusedInitWritesNothing(t *testing.T) {
-	runCarbonB2(t, "b2-", carbonMemorySetup)
+// The write log sees every write the code under test can make: dal.DB has no write method, so every
+// write goes through a read-write transaction, which strictUpdateDB wraps.
+func TestStrictUpdateDBHasNoUnloggedWritePath(t *testing.T) {
+	if _, ok := any(strictUpdateDB{}).(dal.WriteSession); ok {
+		t.Fatal("strictUpdateDB exposes write methods it does not log")
+	}
+	if _, ok := any(strictUpdateDB{}).(dal.ReadwriteSession); ok {
+		t.Fatal("strictUpdateDB exposes write methods it does not log")
+	}
+}
+
+// An unknown app is an error even for a refused account: input is validated before state.
+func TestRefusedInitWithUnknownAppIsAnError(t *testing.T) {
+	carbonAuth(t)
+	userID := "b2-unknown-app"
+	ctx, db := carbonMemorySetup(t, userID)
+	carbonSignUp(t, ctx, false)
+	carbonRawUpdate(t, ctx, db, userID, update.ByFieldName("mergedIntoUserID", "survivor-user"))
+	userInfo, _ := sneatauth.GetUserInfo(ctx, userID)
+	err := dal4userus.RunUserWorker(ctx, false, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams) error {
+		params := CreateUserWorkerParams{UserWorkerParams: p}
+		return CreateUserRecordsTxWorkerForApp(ctx, tx, userInfo, carbonRequest(userID), &params, true, "unknown-app")
+	})
+	if !errors.Is(err, ErrUnknownRegistrationApp) {
+		t.Fatalf("err = %v, want ErrUnknownRegistrationApp", err)
+	}
 }
 
 // ---- M3b: the resolver commits no Space for a non-active user (issue #390) ------------------------
@@ -198,15 +344,24 @@ func runCarbonM3Resolver(t *testing.T, prefix string, setup ensureDefaultSpacesS
 	carbonSignUp(t, ctx, false)
 	carbonRawUpdate(t, ctx, db, userID, update.ByFieldName("status", dbmodels.StatusArchived))
 	writes := carbonWrites(t, db)
+	if len(writes.written()) == 0 {
+		t.Fatal("write log recorded none of the fixture's writes: it is not connected")
+	}
 	writes.reset()
 	_, err := ResolvePersonalSpace(ctx, nil)
 	if !errors.Is(err, facade.ErrUnauthorized) {
 		t.Errorf("resolver err = %v, want the unavailable personal account error", err)
 	}
-	if written := writes.written(); len(written) != 0 {
+	written := writes.written()
+	t.Logf("refused resolver: %d document write(s)", len(written))
+	if len(written) != 0 {
 		t.Errorf("resolver refused a non-active user but wrote %d record(s): %v", len(written), written)
 	}
-	if created, _ := userSpaceRecords(ctx, db, userID); len(created) != 0 {
+	created, err := userSpaceRecords(ctx, db, userID)
+	if err != nil {
+		t.Fatalf("query the user's Spaces: %v", err)
+	}
+	if len(created) != 0 {
 		t.Errorf("resolver left %d committed Space(s) for a non-active user", len(created))
 	}
 }
