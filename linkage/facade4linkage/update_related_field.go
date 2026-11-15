@@ -144,6 +144,14 @@ func UpdateRelatedFields(
 			return nil, err
 		}
 	}
+	// Every record this batch writes must still pass its own relationship rules
+	// after the change; otherwise a stored graph fails every later Validate()
+	// (sneat-co/backstage#709). Checked before policies and before any write.
+	for _, entity := range batch.Entities {
+		if err = validateProposedRelationshipGraph(entity.Before, entity.Proposed); err != nil {
+			return nil, err
+		}
+	}
 	if err = authorizeRelationshipBatch(ctx, tx, policies, batch); err != nil {
 		return nil, err
 	}
@@ -158,6 +166,47 @@ func UpdateRelatedFields(
 	*item.WithRelatedAndIDs = batch.Entities[0].Proposed
 	addUpdatesToParams(relationshipGraphUpdates(batch.Entities[0].Before, batch.Entities[0].Proposed))
 	return recordsUpdates, nil
+}
+
+// errInvalidProposedRelationships names only the field: the underlying record
+// error would echo caller-supplied extension, collection, item and role IDs.
+var errInvalidProposedRelationships = validation.NewErrBadRequestFieldValue("related", "the change would make the record fail its relationship validation")
+
+// validateProposedRelationshipGraph refuses a change whose resulting graph
+// fails the record's own relationship validation.
+//
+// A graph that was already invalid before the change (written before
+// sneat-co/backstage#709 was fixed) is not refused for its old defects: that
+// would deny every later change to the record. For such a graph only what the
+// change touches or creates is checked: each related item that differs from
+// its stored version must be valid, unless it was already invalid before. The
+// relatedIDs index is regenerated from the graph on every change.
+func validateProposedRelationshipGraph(before, proposed dbo4linkage.WithRelatedAndIDs) error {
+	if proposed.Validate() == nil {
+		return nil
+	}
+	if before.Validate() == nil {
+		return errInvalidProposedRelationships
+	}
+	for extID, collections := range proposed.Related {
+		for collection, items := range collections {
+			for itemID, item := range items {
+				prior := before.Related[extID][collection][itemID]
+				if reflect.DeepEqual(prior, item) {
+					continue // untouched legacy data is left for a repair
+				}
+				if singleRelatedItemGraph(extID, collection, itemID, item).Validate() != nil &&
+					(prior == nil || singleRelatedItemGraph(extID, collection, itemID, prior).Validate() == nil) {
+					return errInvalidProposedRelationships
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func singleRelatedItemGraph(extID, collection, itemID string, item *dbo4linkage.RelatedItem) *dbo4linkage.WithRelated {
+	return &dbo4linkage.WithRelated{Related: dbo4linkage.RelatedModules{extID: {collection: {itemID: item}}}}
 }
 
 func relationshipGraphUpdates(before, proposed dbo4linkage.WithRelatedAndIDs) []update.Update {
