@@ -22,6 +22,9 @@ func createDefaultUserSpacesTx(ctx context.Context, tx dal.ReadwriteTransaction,
 			if err = createSpaceTxWorker(ctx, tx, params.Started, spaceRequest, &createSpaceParams); err != nil {
 				return
 			}
+			// An existing user is saved through params.UserUpdates whenever init data (names, timezone)
+			// added any, so the Space briefs must travel there too or the new Spaces are never linked.
+			params.UserUpdates = append(params.UserUpdates, createSpaceParams.UserUpdates...)
 		}
 	}
 	return
