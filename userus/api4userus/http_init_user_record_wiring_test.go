@@ -1,0 +1,113 @@
+package api4userus
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/sneat-co/sneat-core-modules/auth/facade4auth"
+	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
+	"github.com/sneat-co/sneat-go-core/apicore"
+	"github.com/sneat-co/sneat-go-core/apicore/verify"
+	"github.com/sneat-co/sneat-go-core/dto4auth"
+	"github.com/sneat-co/sneat-go-core/extension"
+	"github.com/sneat-co/sneat-go-core/facade"
+)
+
+const initUserRecordRoute = "POST /v0/users/init_user_record"
+
+// registeredInitHandler returns the init_user_record handler a route composition registers.
+func registeredInitHandler(t *testing.T, compose func(extension.HTTPHandleFunc) error) http.HandlerFunc {
+	t.Helper()
+	handlers := map[string]http.HandlerFunc{}
+	if err := compose(func(method, path string, handler http.HandlerFunc) { handlers[method+" "+path] = handler }); err != nil {
+		t.Fatal(err)
+	}
+	handler := handlers[initUserRecordRoute]
+	if handler == nil {
+		t.Fatalf("composition did not register %s", initUserRecordRoute)
+	}
+	return handler
+}
+
+type initFacadeCall struct {
+	called         bool
+	defaultSpaces  bool
+	registrationID string
+}
+
+// stubInitFacade records what the handler asks the facade for, without a database.
+func stubInitFacade(t *testing.T) *initFacadeCall {
+	t.Helper()
+	origVerify, origCreate := apicore.VerifyRequestAndCreateUserContext, createUserRecordsFromClient
+	t.Cleanup(func() {
+		apicore.VerifyRequestAndCreateUserContext, createUserRecordsFromClient = origVerify, origCreate
+	})
+	apicore.VerifyRequestAndCreateUserContext = func(w http.ResponseWriter, r *http.Request, _ verify.RequestOptions) (facade.ContextWithUser, error) {
+		return facade.NewContextWithUserID(r.Context(), "u1"), nil
+	}
+	got := &initFacadeCall{}
+	createUserRecordsFromClient = func(_ facade.ContextWithUser, _ dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (facade4auth.CreateUserWorkerParams, error) {
+		*got = initFacadeCall{called: true, defaultSpaces: isCreateDefaultSpaces, registrationID: appID}
+		return facade4auth.CreateUserWorkerParams{UserWorkerParams: &dal4userus.UserWorkerParams{User: dbo4userus.NewUserEntry("u1")}}, nil
+	}
+	return got
+}
+
+func postInit(handler http.HandlerFunc, body string) *httptest.ResponseRecorder {
+	res := httptest.NewRecorder()
+	handler(res, httptest.NewRequest(http.MethodPost, "/v0/users/init_user_record", strings.NewReader(body)))
+	return res
+}
+
+// B1a wiring: every route composition registers the handler that matches its binding. A host bound to
+// AskStage passes "askstage" and no default Spaces whatever the body says; an unbound host passes no app.
+func TestInitUserRecordRouteCompositionBindsTheApp(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		compose           func(extension.HTTPHandleFunc) error
+		wantApp           string
+		wantDefaultSpaces bool
+	}{
+		{name: "RegisterHttpRoutesForApp_askstage", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesForApp(h, "askstage") }, wantApp: "askstage"},
+		{name: "RegisterHttpRoutesWithOptions_askstage", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesWithOptions(h, "askstage", "") }, wantApp: "askstage"},
+		{name: "RegisterHttpRoutesForApp_datatug", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesForApp(h, "datatug") }, wantApp: "datatug", wantDefaultSpaces: true},
+		{name: "RegisterHttpRoutes_unbound", compose: func(h extension.HTTPHandleFunc) error { RegisterHttpRoutes(h); return nil }, wantDefaultSpaces: true},
+		{name: "RegisterHttpRoutesWithOptions_unbound", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesWithOptions(h, "", "") }, wantDefaultSpaces: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := stubInitFacade(t)
+			handler := registeredInitHandler(t, tc.compose)
+			// The body names other apps: the binding (or its absence) must win over every one of them.
+			for _, body := range []string{`{}`, `{"appId":"askstage"}`, `{"appId":"datatug"}`} {
+				// The stub's empty user fails response validation; only what reached the facade matters here.
+				postInit(handler, body)
+				if !got.called || got.registrationID != tc.wantApp || got.defaultSpaces != tc.wantDefaultSpaces {
+					t.Errorf("body %s: facade got app=%q defaultSpaces=%v, want app=%q defaultSpaces=%v",
+						body, got.registrationID, got.defaultSpaces, tc.wantApp, tc.wantDefaultSpaces)
+				}
+			}
+		})
+	}
+}
+
+// An unknown body appId answers 400 on the unbound and the bound route, and reaches no facade.
+func TestInitUserRecordUnknownBodyAppIDIsBadRequest(t *testing.T) {
+	for name, compose := range map[string]func(extension.HTTPHandleFunc) error{
+		"unbound":        func(h extension.HTTPHandleFunc) error { RegisterHttpRoutes(h); return nil },
+		"bound_askstage": func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesForApp(h, "askstage") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := stubInitFacade(t)
+			res := postInit(registeredInitHandler(t, compose), `{"appId":"not-a-catalog-app"}`)
+			if res.Code != http.StatusBadRequest || got.called {
+				t.Errorf("status=%d facadeCalled=%v body=%s, want 400 and no facade call", res.Code, got.called, res.Body.String())
+			}
+			if !strings.Contains(res.Body.String(), "appId") {
+				t.Errorf("400 body does not name the appId field: %s", res.Body.String())
+			}
+		})
+	}
+}
