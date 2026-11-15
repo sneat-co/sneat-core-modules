@@ -12,9 +12,9 @@ type RegistrationApp struct {
 	Label string `json:"label"`
 
 	// NoDefaultSpaces is a code-only sign-up policy: a user whose init request
-	// names this app gets no default family and personal Spaces. Nothing
-	// creates them automatically later: a later init from another product adds
-	// them only while the user still has no Space at all. It is enforced in
+	// names this app gets no default family and personal Spaces. A later init
+	// with default Spaces from an app without this flag creates whichever of
+	// the two the user still lacks. It is enforced in
 	// facade4auth.CreateUserRecordsTxWorkerForApp and never serialised, so the
 	// catalog's wire shape stays {id, label}.
 	NoDefaultSpaces bool `json:"-"`

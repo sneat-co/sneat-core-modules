@@ -2,6 +2,7 @@ package facade4spaceus
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -400,4 +401,26 @@ func Test_getUniqueSpaceIDStopsAfterNineCandidates(t *testing.T) {
 
 	_, err := getUniqueSpaceID(context.Background(), readSession, "TestCompany")
 	require.ErrorContains(t, err, "too many attempts")
+}
+
+// Firestore unmarshals a found document into the record's data and fails on a nil target ("nil or not a
+// pointer"), so the collision probe must pass a data target; else a taken slug fails Space creation.
+func Test_getUniqueSpaceIDProbesWithDataTarget(t *testing.T) {
+	mockCtrl := gomock.NewController(t)
+	readSession := mock_dal.NewMockReadSession(mockCtrl)
+	calls := 0
+	readSession.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, record dalrecord.Record) error {
+		calls++
+		if record.Data() == nil {
+			return errors.New("firestore: nil or not a pointer")
+		}
+		if calls == 1 {
+			return nil // the title slug is taken
+		}
+		return dalrecord.ErrRecordNotFound
+	}).Times(2)
+
+	spaceID, err := getUniqueSpaceID(context.Background(), readSession, "Existing group")
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(string(spaceID), "existinggroup_"), "got %q", spaceID)
 }
