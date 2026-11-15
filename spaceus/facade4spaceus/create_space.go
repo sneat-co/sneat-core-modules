@@ -351,7 +351,8 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 			return "", fmt.Errorf("generated invalid space ID candidate: %w", err)
 		}
 		spaceKey := dalrecord.NewKeyWithID(dbo4spaceus.SpacesCollection, spaceID)
-		spaceRecord := dalrecord.NewRecordWithData(spaceKey, nil)
+		// Firestore unmarshals a found document into the data and refuses a nil target.
+		spaceRecord := dalrecord.NewRecordWithData(spaceKey, new(dbo4spaceus.SpaceDbo))
 		if err = getter.Get(ctx, spaceRecord); dalrecord.IsNotFound(err) {
 			return spaceID, nil
 		} else if err != nil {
