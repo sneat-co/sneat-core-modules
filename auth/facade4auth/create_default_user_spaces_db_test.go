@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -120,25 +122,112 @@ func checkInitData(user *dbo4userus.UserDbo, names person.NameFields, timezone s
 
 // strictUpdateDB makes the memory DB refuse what Firestore refuses in one update: a field name with a "."
 // (dalgo2firestore wants a FieldPath) and a field path that repeats, or is a prefix of, another one.
+// With writes set it also records the key of every write made in a read-write transaction.
 type strictUpdateDB struct {
 	dal.DB
+	writes *writeLog
 }
 
 func (d strictUpdateDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
 	return d.DB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-		return worker(c, strictUpdateTx{ReadwriteTransaction: tx})
+		return worker(c, strictUpdateTx{ReadwriteTransaction: tx, writes: d.writes})
 	}, opts...)
+}
+
+// writeLog is the list of keys written through a strictUpdateDB. A nil log records nothing.
+type writeLog struct {
+	mu   sync.Mutex
+	keys []string
+}
+
+func (l *writeLog) add(keys ...*record.Key) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, key := range keys {
+		l.keys = append(l.keys, key.String())
+	}
+}
+
+func (l *writeLog) reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.keys = nil
+}
+
+func (l *writeLog) written() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.keys)
+}
+
+func recordKeys(records []record.Record) []*record.Key {
+	keys := make([]*record.Key, len(records))
+	for i, r := range records {
+		keys[i] = r.Key()
+	}
+	return keys
 }
 
 type strictUpdateTx struct {
 	dal.ReadwriteTransaction
+	writes *writeLog
 }
 
 func (tx strictUpdateTx) Update(ctx context.Context, key *record.Key, updates []update.Update, preconditions ...dal.Precondition) error {
 	if err := checkFirestoreUpdatePaths(updates); err != nil {
 		return err
 	}
+	tx.writes.add(key)
 	return tx.ReadwriteTransaction.Update(ctx, key, updates, preconditions...)
+}
+
+func (tx strictUpdateTx) UpdateRecord(ctx context.Context, r record.Record, updates []update.Update, preconditions ...dal.Precondition) error {
+	if err := checkFirestoreUpdatePaths(updates); err != nil {
+		return err
+	}
+	tx.writes.add(r.Key())
+	return tx.ReadwriteTransaction.UpdateRecord(ctx, r, updates, preconditions...)
+}
+
+func (tx strictUpdateTx) UpdateMulti(ctx context.Context, keys []*record.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+	if err := checkFirestoreUpdatePaths(updates); err != nil {
+		return err
+	}
+	tx.writes.add(keys...)
+	return tx.ReadwriteTransaction.UpdateMulti(ctx, keys, updates, preconditions...)
+}
+
+func (tx strictUpdateTx) Set(ctx context.Context, r record.Record) error {
+	tx.writes.add(r.Key())
+	return tx.ReadwriteTransaction.Set(ctx, r)
+}
+
+func (tx strictUpdateTx) SetMulti(ctx context.Context, records []record.Record) error {
+	tx.writes.add(recordKeys(records)...)
+	return tx.ReadwriteTransaction.SetMulti(ctx, records)
+}
+
+func (tx strictUpdateTx) Insert(ctx context.Context, r record.Record, opts ...dal.InsertOption) error {
+	tx.writes.add(r.Key())
+	return tx.ReadwriteTransaction.Insert(ctx, r, opts...)
+}
+
+func (tx strictUpdateTx) InsertMulti(ctx context.Context, records []record.Record, opts ...dal.InsertOption) error {
+	tx.writes.add(recordKeys(records)...)
+	return tx.ReadwriteTransaction.InsertMulti(ctx, records, opts...)
+}
+
+func (tx strictUpdateTx) Delete(ctx context.Context, key *record.Key) error {
+	tx.writes.add(key)
+	return tx.ReadwriteTransaction.Delete(ctx, key)
+}
+
+func (tx strictUpdateTx) DeleteMulti(ctx context.Context, keys []*record.Key) error {
+	tx.writes.add(keys...)
+	return tx.ReadwriteTransaction.DeleteMulti(ctx, keys)
 }
 
 func checkFirestoreUpdatePaths(updates []update.Update) error {

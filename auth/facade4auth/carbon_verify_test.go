@@ -6,9 +6,12 @@ package facade4auth
 //   - M5c: init that creates no Spaces still sends a valid update list.
 //   - M6: an unmodeled user field survives init with init data, and concurrent inits converge.
 //   - Minor 7: the refusal warning carries no Space ID.
+//   - B2 (issue #390): an init that withholds default Spaces writes nothing at all.
+//   - M3b (issue #390): ResolvePersonalSpace commits no Space for a non-active user.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -33,11 +36,21 @@ import (
 	"github.com/strongo/strongoapp/person"
 )
 
-// carbonMemorySetup runs a case on a fresh strict memory DB.
+// carbonMemorySetup runs a case on a fresh strict memory DB that logs its writes.
 func carbonMemorySetup(t *testing.T, userID string) (facade.ContextWithUser, dal.DB) {
 	fixtureCtx, memoryDB, _ := personalResolverFixture(t)
-	db := strictUpdateDB{DB: memoryDB}
+	db := strictUpdateDB{DB: memoryDB, writes: new(writeLog)}
 	return facade.NewContextWithUserID(facade.WithSneatDB(fixtureCtx, db), userID), db
+}
+
+// carbonWrites returns the write log of a DB built by a carbon setup.
+func carbonWrites(t *testing.T, db dal.DB) *writeLog {
+	t.Helper()
+	strict, ok := db.(strictUpdateDB)
+	if !ok || strict.writes == nil {
+		t.Fatalf("db %T does not log its writes", db)
+	}
+	return strict.writes
 }
 
 func carbonAuth(t *testing.T) {
@@ -100,6 +113,106 @@ func carbonRawUser(t *testing.T, ctx context.Context, db dal.DB, userID string) 
 		t.Fatal(err)
 	}
 	return raw
+}
+
+// ---- B2: an init that withholds default Spaces writes nothing (issue #390) -------------------------
+
+// runCarbonB2 covers each record init refuses to build default Spaces on: a merge tombstone, a user who
+// is not active, a personal brief of a Space someone else owns, and two personal briefs. The init asks
+// for default Spaces and names a trusted app with a registration marker, and carries names and a
+// timezone. It must succeed, as today, and write nothing: no names, timezone or title, no Space, no
+// registration marker or outbox row.
+func runCarbonB2(t *testing.T, prefix string, setup ensureDefaultSpacesSetup) {
+	carbonAuth(t)
+	for _, tc := range []struct {
+		name    string
+		prepare func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser)
+	}{
+		{"merged_away", func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, _ facade.ContextWithUser) {
+			carbonRawUpdate(t, ctx, db, ctx.User().GetUserID(), update.ByFieldName("mergedIntoUserID", "survivor-user"))
+		}},
+		{"not_active", func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, _ facade.ContextWithUser) {
+			carbonRawUpdate(t, ctx, db, ctx.User().GetUserID(), update.ByFieldName("status", dbmodels.StatusArchived))
+		}},
+		{"unowned_personal", func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser) {
+			p, err := facade4spaceus.CreateSpace(owner, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal})
+			if err != nil {
+				t.Fatal(err)
+			}
+			carbonLinkSpace(t, ctx, db, ctx.User().GetUserID(), p.Space, const4contactus.SpaceMemberRoleMember)
+		}},
+		{"duplicate_personal", func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser) {
+			if _, err := facade4spaceus.CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal}); err != nil {
+				t.Fatal(err)
+			}
+			p, err := facade4spaceus.CreateSpace(owner, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal})
+			if err != nil {
+				t.Fatal(err)
+			}
+			carbonLinkSpace(t, ctx, db, ctx.User().GetUserID(), p.Space, const4contactus.SpaceMemberRoleOwner)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			userID := prefix + tc.name
+			ctx, db := setup(t, userID)
+			owner := facade.NewContextWithUserID(facade.WithSneatDB(ctx, db), userID+"-owner")
+			carbonSignUp(t, owner, false)
+			carbonSignUp(t, ctx, false)
+			tc.prepare(t, ctx, db, owner)
+			before := carbonRawUser(t, ctx, db, userID)
+
+			writes := carbonWrites(t, db)
+			writes.reset()
+			req := carbonRequest(userID)
+			req.Names = person.NameFields{FirstName: "New", LastName: "Name"}
+			req.IanaTimezone = "Europe/Dublin"
+			if _, err := CreateUserRecordsForApp(ctx, req, true, "datatug"); err != nil {
+				t.Fatalf("refused init must succeed without Spaces, as before: %v", err)
+			}
+			if written := writes.written(); len(written) != 0 {
+				t.Errorf("refused init wrote %d record(s), want none: %v", len(written), written)
+			}
+			after := carbonRawUser(t, ctx, db, userID)
+			for _, field := range []string{"names", "timezone", "title", "spaces", "spaceIDs"} {
+				if fmt.Sprint(before[field]) != fmt.Sprint(after[field]) {
+					t.Errorf("refused init changed %q", field)
+				}
+			}
+		})
+	}
+}
+
+func TestCarbonB2RefusedInitWritesNothing(t *testing.T) {
+	runCarbonB2(t, "b2-", carbonMemorySetup)
+}
+
+// ---- M3b: the resolver commits no Space for a non-active user (issue #390) ------------------------
+
+// runCarbonM3Resolver: ResolvePersonalSpace for a non-active user with no personal brief refuses with
+// the usual unavailable-account error and writes nothing. It used to commit a personal Space and only
+// then refuse in the post-commit ownership check.
+func runCarbonM3Resolver(t *testing.T, prefix string, setup ensureDefaultSpacesSetup) {
+	carbonAuth(t)
+	userID := prefix + "resolver"
+	ctx, db := setup(t, userID)
+	carbonSignUp(t, ctx, false)
+	carbonRawUpdate(t, ctx, db, userID, update.ByFieldName("status", dbmodels.StatusArchived))
+	writes := carbonWrites(t, db)
+	writes.reset()
+	_, err := ResolvePersonalSpace(ctx, nil)
+	if !errors.Is(err, facade.ErrUnauthorized) {
+		t.Errorf("resolver err = %v, want the unavailable personal account error", err)
+	}
+	if written := writes.written(); len(written) != 0 {
+		t.Errorf("resolver refused a non-active user but wrote %d record(s): %v", len(written), written)
+	}
+	if created, _ := userSpaceRecords(ctx, db, userID); len(created) != 0 {
+		t.Errorf("resolver left %d committed Space(s) for a non-active user", len(created))
+	}
+}
+
+func TestCarbonM3ResolverCommitsSpaceForNonActiveUser(t *testing.T) {
+	runCarbonM3Resolver(t, "m3-", carbonMemorySetup)
 }
 
 // ---- M3: non-active user must not be given default Spaces -----------------------------------------
