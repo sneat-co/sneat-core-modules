@@ -120,22 +120,25 @@ func CreateUserRecordsTxWorkerForApp(
 
 	isNewUser := !params.User.Record.Exists()
 
-	// TODO: Should we do it after spaces creation so we update user with spaces brief?
-	// Caution required as can be tricky - check createDefaultUserSpacesTx does not expect user record to exist.
-	if err = createOrUpdateUserRecord(userInfo, userToCreate, params); err != nil {
-		return
-	}
-
 	// Init with default Spaces ensures them (owner ruling "A"): any user who lacks a family or a personal
 	// Space gets the missing ones, e.g. an AskStage host who created a team Space and later opens another
 	// app. createDefaultUserSpacesTx creates only the missing types and links them in the same write, so
-	// repeated init creates nothing more. An app marked NoDefaultSpaces (AskStage) never ensures them, and
-	// neither does a record ResolvePersonalSpace refuses (see existingUserNeedsDefaultSpaces).
+	// repeated init creates nothing more. An app marked NoDefaultSpaces (AskStage) never ensures them.
+	//
+	// A record ResolvePersonalSpace refuses is refused here too (see existingUserNeedsDefaultSpaces), and
+	// that is decided before anything is staged: a refused init writes nothing at all, neither the init
+	// data (names, timezone, title) nor a Space nor the registration marker and outbox row (issue #390).
+	// The refusal is not an error: the caller gets success without Spaces, as before the fix.
 	isCreateDefaultSpaces = isCreateDefaultSpaces && const4userus.CreatesDefaultSpacesOnSignUp(appID)
 	if isCreateDefaultSpaces && !isNewUser {
-		if isCreateDefaultSpaces, err = existingUserNeedsDefaultSpaces(ctx, tx, params.User); err != nil {
+		var refused bool
+		if isCreateDefaultSpaces, refused, err = existingUserNeedsDefaultSpaces(ctx, tx, params.User); err != nil || refused {
 			return err
 		}
+	}
+
+	if err = createOrUpdateUserRecord(userInfo, userToCreate, params); err != nil {
+		return
 	}
 	if isCreateDefaultSpaces {
 		if err = createDefaultUserSpacesTx(ctx, tx, params); err != nil {

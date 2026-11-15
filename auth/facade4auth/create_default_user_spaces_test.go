@@ -38,9 +38,9 @@ func TestExistingUserNeedsDefaultSpacesRefusesTwoPersonalBriefs(t *testing.T) {
 			UserContactID: "self",
 		})
 	}
-	needs, err := existingUserNeedsDefaultSpaces(context.Background(), nil, user)
-	if err != nil || needs {
-		t.Fatalf("needs=%v err=%v, want false and no error", needs, err)
+	needs, refused, err := existingUserNeedsDefaultSpaces(context.Background(), nil, user)
+	if err != nil || needs || !refused {
+		t.Fatalf("needs=%v refused=%v err=%v, want a refusal and no error", needs, refused, err)
 	}
 }
 

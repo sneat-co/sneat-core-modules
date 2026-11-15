@@ -132,7 +132,10 @@ func resolvePersonalSpaceTx(ctx facade.ContextWithUser, userInfo *sneatauth.Auth
 			}
 			return dal.ApplyChanges(ctx, tx, &createParams.Changes)
 		}
-		if params.User.Data.MergedIntoUserID != "" {
+		// Refuse before anything is staged what the post-commit VerifyPersonalSpaceOwner refuses for the
+		// user record, so a refused resolve commits nothing (issue #390): a merge tombstone or a user who
+		// is not active. RunUserWorkerTx has already validated the loaded record and its briefs.
+		if params.User.Data.MergedIntoUserID != "" || params.User.Data.Status != dbmodels.StatusActive {
 			return personalAccountUnavailable()
 		}
 		personal := params.User.Data.GetSpaceBriefsByType(coretypes.SpaceTypePersonal)
