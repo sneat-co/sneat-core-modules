@@ -251,7 +251,7 @@ func createSpaceTxWithCreatorRoles(
 	params.UserUpdates = append(params.UserUpdates, updateUserWithSpaceBrief(params.User, spaceID, userSpaceContactID, params.Space.Data.SpaceBrief, roles)...)
 
 	if err = params.User.Data.Validate(); err != nil {
-		err = fmt.Errorf("user record is not valid after adding new space info: %v", err)
+		err = dbo4userus.InvalidRecordError("user record is not valid after adding new space info", params.User.ID, err)
 		return
 	}
 	params.User.Record.MarkAsChanged()

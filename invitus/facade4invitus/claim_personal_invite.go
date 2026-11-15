@@ -653,7 +653,7 @@ func createOrUpdateUserRecord(
 		userUpdates := spaceBriefUpdates
 		userUpdates = updatePersonDetails(&user.Data.ContactBase, member.ContactBase(), spaceMember, userUpdates)
 		if err = user.Data.Validate(); err != nil {
-			return fmt.Errorf("user record prepared for update is not valid: %w", err)
+			return dbo4userus.InvalidRecordError("user record prepared for update is not valid", user.ID, err)
 		}
 		if len(userUpdates) == 0 {
 			// A non-member claim onto a user whose person details are already
@@ -685,7 +685,7 @@ func createOrUpdateUserRecord(
 			user.Data.Phones = member.Phones()
 		}
 		if err = user.Data.Validate(); err != nil {
-			return fmt.Errorf("user record prepared for insert is not valid: %w", err)
+			return dbo4userus.InvalidRecordError("user record prepared for insert is not valid", user.ID, err)
 		}
 		if err = tx.Insert(ctx, user.Record); err != nil {
 			return fmt.Errorf("failed to insert user record: %w", err)
