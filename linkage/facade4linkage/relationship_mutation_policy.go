@@ -45,23 +45,51 @@ type RelationshipMutationPolicies struct {
 }
 
 func NewRelationshipMutationPolicies(bindings []contract4linkage.RelationshipPolicyBinding) (*RelationshipMutationPolicies, error) {
-	policies := &RelationshipMutationPolicies{bindings: make(map[coretypes.ModuleCollectionRef]contract4linkage.RelationshipMutationPolicy, len(bindings))}
+	return (*RelationshipMutationPolicies)(nil).With(bindings...)
+}
+
+// With returns a NEW registry holding the receiver's bindings plus bindings,
+// validated by the same rules as NewRelationshipMutationPolicies. The receiver
+// is never modified and shares no mutable map with the result, so a registry
+// built at startup stays safe to read concurrently while hosts compose others.
+// It fails (returning nil) on an invalid or undeclared collection, a missing
+// policy, or a collection already bound in the receiver or earlier in
+// bindings: a policy is never silently replaced. A nil receiver behaves as
+// the empty registry.
+func (p *RelationshipMutationPolicies) With(bindings ...contract4linkage.RelationshipPolicyBinding) (*RelationshipMutationPolicies, error) {
+	var existing map[coretypes.ModuleCollectionRef]contract4linkage.RelationshipMutationPolicy
+	if p != nil {
+		existing = p.bindings
+	}
+	extended := &RelationshipMutationPolicies{bindings: make(map[coretypes.ModuleCollectionRef]contract4linkage.RelationshipMutationPolicy, len(existing)+len(bindings))}
+	for collection, policy := range existing {
+		extended.bindings[collection] = policy
+	}
 	for _, binding := range bindings {
-		if err := binding.Collection.Validate(); err != nil {
+		if err := extended.add(binding); err != nil {
 			return nil, err
 		}
-		if _, declared := protectedRelationshipCollections.Load(binding.Collection); !declared {
-			return nil, fmt.Errorf("relationship policy collection is not declared protected")
-		}
-		if nilRelationshipPolicy(binding.Policy) {
-			return nil, fmt.Errorf("relationship mutation policy is missing")
-		}
-		if _, exists := policies.bindings[binding.Collection]; exists {
-			return nil, fmt.Errorf("duplicate relationship mutation policy")
-		}
-		policies.bindings[binding.Collection] = binding.Policy
 	}
-	return policies, nil
+	return extended, nil
+}
+
+// add is the single admission rule for a binding; only With calls it, on a
+// registry that has not been published yet.
+func (p *RelationshipMutationPolicies) add(binding contract4linkage.RelationshipPolicyBinding) error {
+	if err := binding.Collection.Validate(); err != nil {
+		return err
+	}
+	if _, declared := protectedRelationshipCollections.Load(binding.Collection); !declared {
+		return fmt.Errorf("relationship policy collection is not declared protected")
+	}
+	if nilRelationshipPolicy(binding.Policy) {
+		return fmt.Errorf("relationship mutation policy is missing")
+	}
+	if _, exists := p.bindings[binding.Collection]; exists {
+		return fmt.Errorf("duplicate relationship mutation policy")
+	}
+	p.bindings[binding.Collection] = binding.Policy
+	return nil
 }
 
 // Bind preserves the request's actor context. Only trusted host composition may
