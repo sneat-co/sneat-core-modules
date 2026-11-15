@@ -2,16 +2,21 @@ package const4userus
 
 import "sort"
 
-// RegistrationApp is a stable app identity used only to classify a user's
-// first-registration event. It carries no permission or capability.
+// RegistrationApp is a stable app identity. It classifies a user's
+// first-registration event and selects the app's sign-up policy
+// (NoDefaultSpaces). It grants no permission: the ID is a client-supplied
+// claim validated only against this closed catalog, so a policy may only ever
+// make sign-up do less.
 type RegistrationApp struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 
 	// NoDefaultSpaces is a code-only sign-up policy: a user whose init request
-	// names this app gets no default family and personal Spaces. Those are
-	// created later, when the user first initialises in another product.
-	// It is never serialised, so the catalog's wire shape stays {id, label}.
+	// names this app gets no default family and personal Spaces. Nothing
+	// creates them automatically later: a later init from another product adds
+	// them only while the user still has no Space at all. It is enforced in
+	// facade4auth.CreateUserRecordsTxWorkerForApp and never serialised, so the
+	// catalog's wire shape stays {id, label}.
 	NoDefaultSpaces bool `json:"-"`
 }
 
