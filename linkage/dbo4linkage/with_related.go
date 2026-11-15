@@ -386,20 +386,17 @@ func (v *WithRelated) removeRolesFromRelatedItemWithOppositeRoles(itemRef ItemRe
 		}
 	}
 
-	// Any STORED key can be removed, including a nil-valued, blank or untrimmed
-	// one written before sneat-co/backstage#709. A blank or untrimmed key cannot
-	// be named in a field path (an empty component panics in dal-go), so its
-	// removal rewrites the whole related item instead.
+	// A stored empty or blank key (written before sneat-co/backstage#709)
+	// cannot be named in a field path (an empty component panics in dal-go),
+	// so its removal rewrites the whole related item instead.
 	var rewriteItem bool
 	removeRoles := func(field string, roles RelationshipRoles, rolesToRemove []RelationshipRoleID) (updates []update.Update) {
 		for _, role := range rolesToRemove {
-			if _, stored := roles[role]; !stored {
-				continue
-			}
-			delete(roles, role)
-			if role == "" || strings.TrimSpace(role) != role {
+			if _, stored := roles[role]; stored && strings.TrimSpace(role) == "" {
+				delete(roles, role)
 				rewriteItem = true
-			} else {
+			} else if roles[role] != nil {
+				delete(roles, role)
 				updates = append(updates, update.ByFieldPath([]string{
 					relatedField,
 					string(itemRef.ExtID),

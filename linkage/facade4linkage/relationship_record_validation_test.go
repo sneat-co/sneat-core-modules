@@ -222,10 +222,8 @@ func TestLinkageRoutesRefuseBlankRoleKeysWithoutWriting(t *testing.T) {
 		"empty rolesToItem":      {Add: &dbo4linkage.RolesCommand{RolesToItem: []string{""}}},
 		"whitespace rolesOfItem": {Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{"  "}}},
 		"whitespace rolesToItem": {Add: &dbo4linkage.RolesCommand{RolesToItem: []string{"\t"}}},
-		"empty after valid role": {Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{"reader", ""}}},
-		// Remove may name a blank key so a legacy record can be repaired; see
-		// TestLinkageRoutesRepairStoredBlankRoleKeysOnBothEndpoints and
-		// TestLinkageRoutesRemoveOfUnstoredBlankKeyWritesNothing.
+		"empty after valid role": {Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{"secret", ""}}},
+		"blank after valid role": {Add: &dbo4linkage.RolesCommand{RolesToItem: []string{"secret", " "}}},
 	}
 	for _, route := range recordValidationRoutes(t) {
 		for name, command := range cases {
@@ -236,10 +234,9 @@ func TestLinkageRoutesRefuseBlankRoleKeysWithoutWriting(t *testing.T) {
 				var err error
 				require.NotPanics(t, func() { err = route.call(f.ctx, f.source, []dbo4linkage.RelationshipItemRolesCommand{command}) })
 				requireRefusedWithoutWrites(t, f, err, before)
-				// Each stored record still passes its own full validation.
-				for ref := range before {
-					graph := f.read(t, ref)
-					require.NoError(t, graph.Validate())
+				require.ErrorContains(t, err, "must not be empty or blank")
+				for _, echoed := range []string{"secret", f.target.ItemID, string(route.extID)} {
+					require.NotContains(t, err.Error(), echoed, "the refusal names only the field")
 				}
 			})
 		}

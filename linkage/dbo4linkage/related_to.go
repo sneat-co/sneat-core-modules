@@ -47,16 +47,16 @@ func (v RelationshipItemRolesCommand) Validate() error {
 	return nil
 }
 
-// Validate checks roles that will be ADDED: an empty, blank or untrimmed role
-// ID would be stored as a key the record's own validation refuses
-// (sneat-co/backstage#709).
+// Validate checks roles that will be ADDED. An empty or blank role ID would be
+// stored as a key the record's own validation refuses (sneat-co/backstage#709).
 func (v *RolesCommand) Validate() error {
 	return v.validate(true)
 }
 
 // validateRemove checks roles that will be REMOVED. Removing can only delete a
-// key that is already stored, so it may name a blank or untrimmed key written
-// before #709: that is how such a record is repaired. Duplicates are refused.
+// key that is already stored, so the role IDs are not checked: a request that
+// names an empty or blank key written before #709 is not refused here.
+// Duplicates are refused.
 func (v *RolesCommand) validateRemove() error {
 	return v.validate(false)
 }

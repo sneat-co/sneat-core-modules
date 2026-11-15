@@ -36,7 +36,7 @@ func TestRolesCommandRefusesBlankRoleIDsInBothDirections(t *testing.T) {
 		ItemRef: ItemRef{ExtID: "m1", Collection: "c1", ItemID: "i1"},
 		Remove:  &RolesCommand{RolesToItem: []string{""}},
 	}
-	require.NoError(t, command.Validate(), "remove may name a blank key that is already stored, so it can be repaired")
+	require.NoError(t, command.Validate(), "request validation does not refuse a remove that names a blank key")
 	missing := RolesCommand{}
 	require.True(t, validation.IsBadRequestError(missing.Validate()), "a command without roles is a bad request")
 	// The add/remove clash names the field but never echoes the role.
