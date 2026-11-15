@@ -874,14 +874,23 @@ func TestMoreUpdateItemRelationships(t *testing.T) {
 		SpaceIDs: []string{string(spaceID)},
 	})
 	user.Data.Title = "U1"
-	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
-		SpaceBrief:  dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Status: dbmodels.StatusActive},
+	// The Space must actually be stored: UpdateItemRelationships now checks
+	// membership before reading the item (sneat-co/backstage#711).
+	spaceDbo := &dbo4spaceus.SpaceDbo{
+		SpaceBrief:  dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeFamily, Status: dbmodels.StatusActive},
 		WithUserIDs: dbmodels.WithUserIDs{UserIDs: []string{"u1"}},
-	})
+	}
+	spaceDbo.CreatedBy, spaceDbo.CreatedAt = "u1", time.Now()
+	spaceDbo.UpdatedBy, spaceDbo.UpdatedAt = "u1", time.Now()
+	spaceDbo.Version = 1
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, spaceDbo)
 	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 		_ = tx.Insert(c, user.Record)
-		return tx.Insert(c, space.Record)
+		return nil
 	})
+	assert.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(c, space.Record)
+	}))
 
 	ctxMem := facade.NewContextWithUser(facade.WithSneatDB(ctx, memDB), userCtx)
 
@@ -1394,6 +1403,12 @@ func TestMoreUpdateItemRelationships_Errors(t *testing.T) {
 	mockDB := mock_dal.NewMockBackend(mockCtrl)
 	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockTx3 := mock_dal.NewMockReadwriteTransaction(mockCtrl)
+	// Space membership check (sneat-co/backstage#711) reads the Space first.
+	mockTx3.EXPECT().GetMulti(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, records []dalrecord.Record) error {
+		records[0].SetError(nil)
+		records[0].Data().(*dbo4spaceus.SpaceDbo).UserIDs = []string{"u1"}
+		return nil
+	}).Times(1)
 	mockTx3.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
 		rec.SetError(nil)
 		d := rec.Data().(*dbo4linkage.WithRelatedAndIDsAndUserID)

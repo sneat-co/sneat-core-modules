@@ -27,6 +27,11 @@ func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.Upd
 	}
 	if err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, request.SpaceID,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) (err error) {
+			// Membership first, before any record of the Space is read: a
+			// non-member must get one answer whether the record exists or not.
+			if err = params.AuthorizeSpaceAccess(ctx, tx); err != nil {
+				return err
+			}
 			item, err = txUpdateItemRelationships(ctx, tx, params, request)
 			return err
 		},
