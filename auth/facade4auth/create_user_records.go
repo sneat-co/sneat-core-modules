@@ -121,7 +121,10 @@ func CreateUserRecordsTxWorkerForApp(
 		return
 	}
 
-	if isCreateDefaultSpaces && (!params.User.Record.Exists() || len(params.User.Data.Spaces) == 0) {
+	// An existing user gets each missing default Space, not only a user with no Spaces at all:
+	// e.g. an AskStage host (signed up without default Spaces) who created a team Space and
+	// later initialises in another product. createDefaultUserSpacesTx skips the types present.
+	if isCreateDefaultSpaces && (!params.User.Record.Exists() || !hasAllDefaultSpaces(params.User.Data)) {
 		if err = createDefaultUserSpacesTx(ctx, tx, params); err != nil {
 			return fmt.Errorf("failed to create default user spaces: %w", err)
 		}

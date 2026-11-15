@@ -6,13 +6,28 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 )
 
 var createSpaceTxWorker = facade4spaceus.CreateSpaceTxWorker
 
+// defaultUserSpaceTypes are the Spaces a user gets on init with default Spaces.
+var defaultUserSpaceTypes = []coretypes.SpaceType{coretypes.SpaceTypeFamily, coretypes.SpaceTypePersonal}
+
+// hasAllDefaultSpaces reports whether the user already has every default Space type.
+func hasAllDefaultSpaces(user *dbo4userus.UserDbo) bool {
+	for _, spaceType := range defaultUserSpaceTypes {
+		if spaceID, _ := user.GetFirstSpaceBriefBySpaceType(spaceType); spaceID == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// createDefaultUserSpacesTx creates each default Space type the user does not have yet.
 func createDefaultUserSpacesTx(ctx context.Context, tx dal.ReadwriteTransaction, params *CreateUserWorkerParams) (err error) {
-	for _, spaceType := range []coretypes.SpaceType{coretypes.SpaceTypeFamily, coretypes.SpaceTypePersonal} {
+	for _, spaceType := range defaultUserSpaceTypes {
 		if spaceID, _ := params.User.Data.GetFirstSpaceBriefBySpaceType(spaceType); spaceID == "" {
 			createSpaceParams := facade4spaceus.CreateSpaceParams{
 				User:    params.User,
