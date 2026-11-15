@@ -7,6 +7,8 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
+	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -14,10 +16,13 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func runAuthorizeSpaceAccess(t *testing.T, db dal.DB, spaceID coretypes.SpaceID, userID string) (*SpaceWorkerParams, error) {
+// runAuthorizeSpaceAccess builds the params INSIDE the transaction callback,
+// the way RunSpaceWorkerTx does in production, so a retried attempt can never
+// inherit the previous attempt's spaceRecordLoaded flag (issue #202).
+func runAuthorizeSpaceAccess(t *testing.T, db dal.DB, spaceID coretypes.SpaceID, userID string) (params *SpaceWorkerParams, err error) {
 	t.Helper()
-	params := NewSpaceWorkerParams(facade.NewUserContext(userID), spaceID)
-	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+	err = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		params = NewSpaceWorkerParams(facade.NewUserContext(userID), spaceID)
 		return params.AuthorizeSpaceAccess(ctx, tx)
 	})
 	return params, err
@@ -72,4 +77,44 @@ func TestSpaceWorkerParams_AuthorizeSpaceAccess_EverySpaceType(t *testing.T) {
 			require.True(t, errors.Is(err, facade.ErrUnauthorized), "non-member: got: %v", err)
 		})
 	}
+}
+
+// emptyUserID is a user context whose ID is empty; facade.NewUserContext
+// refuses to build one, but a caller can still hand one in.
+type emptyUserID struct{}
+
+func (emptyUserID) GetUserID() string { return "" }
+
+// B2: an empty or absent user is refused before any read, whatever the Space.
+func TestSpaceWorkerParams_AuthorizeSpaceAccess_RefusesAnonymousBeforeAnyRead(t *testing.T) {
+	for name, userCtx := range map[string]facade.UserContext{
+		"empty_user_id": emptyUserID{},
+		"no_user":       nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			tx := mock_dal.NewMockReadwriteTransaction(ctrl) // no expectations: any read fails the test
+			params := NewSpaceWorkerParams(userCtx, "s_member_check")
+			err := params.AuthorizeSpaceAccess(context.Background(), tx)
+			require.True(t, errors.Is(err, facade.ErrUnauthorized), "got: %v", err)
+			require.False(t, params.spaceRecordLoaded)
+		})
+	}
+}
+
+// M5(2): a retried attempt re-reads the Space, so a member evicted between
+// attempts is refused on the retry.
+func TestSpaceWorkerParams_AuthorizeSpaceAccess_RetryAfterEvictionIsRefused(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, "s_evict", coretypes.SpaceTypeFamily, []string{"member", "other"})
+
+	_, err := runAuthorizeSpaceAccess(t, db, "s_evict", "member")
+	require.NoError(t, err, "first attempt: still a member")
+
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, dbo4spaceus.NewSpaceKey("s_evict"), []update.Update{update.ByFieldName("userIDs", []string{"other"})})
+	}))
+
+	_, err = runAuthorizeSpaceAccess(t, db, "s_evict", "member")
+	require.True(t, errors.Is(err, facade.ErrUnauthorized), "retry after eviction must be refused, got: %v", err)
 }

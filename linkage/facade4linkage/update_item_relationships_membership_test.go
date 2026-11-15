@@ -19,11 +19,13 @@ import (
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/require"
+	"github.com/strongo/validation"
 )
 
-// countingDB wraps a real dal.DB and records every key read and every write
-// issued through a transaction, so a test can prove that a refused request
-// touched nothing but the Space record.
+// countingDB wraps a real dal.DB and records every key read and every write,
+// transactional or not (including the optional Select read surface and the
+// DB-level WriteSession), so a test can prove that a refused request touched
+// nothing but the Space record.
 type countingDB struct {
 	dal.DB
 	reads  []string
@@ -69,6 +71,60 @@ func (c *countingDB) ExecuteQueryToRecordsetReader(ctx context.Context, q dal.Qu
 	return c.DB.ExecuteQueryToRecordsetReader(ctx, q, options...)
 }
 
+func (c *countingDB) Select(ctx context.Context, q dal.Query) (dal.Reader, error) {
+	c.reads = append(c.reads, "select")
+	return c.DB.(interface {
+		Select(context.Context, dal.Query) (dal.Reader, error)
+	}).Select(ctx, q)
+}
+
+func (c *countingDB) ws() dal.WriteSession { return c.DB.(dal.WriteSession) }
+
+func (c *countingDB) Set(ctx context.Context, r dalrecord.Record) error {
+	c.writes++
+	return c.ws().Set(ctx, r)
+}
+
+func (c *countingDB) SetMulti(ctx context.Context, records []dalrecord.Record) error {
+	c.writes += len(records)
+	return c.ws().SetMulti(ctx, records)
+}
+
+func (c *countingDB) Insert(ctx context.Context, r dalrecord.Record, opts ...dal.InsertOption) error {
+	c.writes++
+	return c.ws().Insert(ctx, r, opts...)
+}
+
+func (c *countingDB) InsertMulti(ctx context.Context, records []dalrecord.Record, opts ...dal.InsertOption) error {
+	c.writes += len(records)
+	return c.ws().InsertMulti(ctx, records, opts...)
+}
+
+func (c *countingDB) Update(ctx context.Context, key *dalrecord.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+	c.writes++
+	return c.ws().Update(ctx, key, updates, preconditions...)
+}
+
+func (c *countingDB) UpdateRecord(ctx context.Context, r dalrecord.Record, updates []update.Update, preconditions ...dal.Precondition) error {
+	c.writes++
+	return c.ws().UpdateRecord(ctx, r, updates, preconditions...)
+}
+
+func (c *countingDB) UpdateMulti(ctx context.Context, keys []*dalrecord.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+	c.writes += len(keys)
+	return c.ws().UpdateMulti(ctx, keys, updates, preconditions...)
+}
+
+func (c *countingDB) Delete(ctx context.Context, key *dalrecord.Key) error {
+	c.writes++
+	return c.ws().Delete(ctx, key)
+}
+
+func (c *countingDB) DeleteMulti(ctx context.Context, keys []*dalrecord.Key) error {
+	c.writes += len(keys)
+	return c.ws().DeleteMulti(ctx, keys)
+}
+
 type countingROTx struct {
 	dal.ReadTransaction
 	db *countingDB
@@ -101,6 +157,13 @@ func (t *countingROTx) ExecuteQueryToRecordsetReader(ctx context.Context, q dal.
 	return t.ReadTransaction.ExecuteQueryToRecordsetReader(ctx, q, options...)
 }
 
+func (t *countingROTx) Select(ctx context.Context, q dal.Query) (dal.Reader, error) {
+	t.db.reads = append(t.db.reads, "select")
+	return t.ReadTransaction.(interface {
+		Select(context.Context, dal.Query) (dal.Reader, error)
+	}).Select(ctx, q)
+}
+
 type countingTx struct {
 	dal.ReadwriteTransaction
 	db *countingDB
@@ -131,6 +194,13 @@ func (t *countingTx) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Quer
 func (t *countingTx) ExecuteQueryToRecordsetReader(ctx context.Context, q dal.Query, options ...recordset.Option) (dal.RecordsetReader, error) {
 	t.db.reads = append(t.db.reads, "query")
 	return t.ReadwriteTransaction.ExecuteQueryToRecordsetReader(ctx, q, options...)
+}
+
+func (t *countingTx) Select(ctx context.Context, q dal.Query) (dal.Reader, error) {
+	t.db.reads = append(t.db.reads, "select")
+	return t.ReadwriteTransaction.(interface {
+		Select(context.Context, dal.Query) (dal.Reader, error)
+	}).Select(ctx, q)
 }
 
 func (t *countingTx) Set(ctx context.Context, r dalrecord.Record) error {
@@ -178,6 +248,10 @@ func (t *countingTx) DeleteMulti(ctx context.Context, keys []*dalrecord.Key) err
 	return t.ReadwriteTransaction.DeleteMulti(ctx, keys)
 }
 
+// membershipProtected is a collection declared protected only by these tests,
+// so a request touching it needs a relationship policy the context lacks.
+var membershipProtected = coretypes.ModuleCollectionRef{ModuleID: "membership_protected", Collection: "items"}
+
 const (
 	membershipSpaceID  = coretypes.SpaceID("s_membership")
 	membershipMemberID = "member_user"
@@ -194,6 +268,7 @@ func newMembershipFixture(t *testing.T) dal.DB {
 func newMembershipFixtureOfType(t *testing.T, spaceType coretypes.SpaceType) dal.DB {
 	t.Helper()
 	ctx := context.Background()
+	require.NoError(t, RegisterProtectedRelationshipCollection(membershipProtected))
 	db := sneatcoretesting.NewMemoryDB()
 	spaceDbo := &dbo4spaceus.SpaceDbo{}
 	spaceDbo.Type = spaceType
@@ -216,7 +291,14 @@ func newMembershipFixtureOfType(t *testing.T, spaceType coretypes.SpaceType) dal
 			})
 	}
 	require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return tx.InsertMulti(ctx, []dalrecord.Record{space.Record, newItem("source"), newItem("target")})
+		protectedItem := dalrecord.NewRecordWithData(
+			dbo4spaceus.NewSpaceModuleItemKey(membershipSpaceID, membershipProtected.ModuleID, membershipProtected.Collection, "source"),
+			&dbo4linkage.WithRelatedAndIDsAndUserID{
+				WithRelatedAndIDs: &dbo4linkage.WithRelatedAndIDs{
+					WithRelatedIDs: dbo4linkage.WithRelatedIDs{RelatedIDs: []string{dbo4linkage.NoRelatedID}},
+				},
+			})
+		return tx.InsertMulti(ctx, []dalrecord.Record{space.Record, newItem("source"), newItem("target"), protectedItem})
 	}))
 	return db
 }
@@ -238,9 +320,19 @@ func membershipRequest(spaceID coretypes.SpaceID, sourceID string) dto4linkage.U
 	}
 }
 
+// anonymousUser is a user context without a user ID; facade.NewUserContext
+// refuses to build one, but a caller can still hand one in.
+type anonymousUser struct{}
+
+func (anonymousUser) GetUserID() string { return "" }
+
 func runMembershipRequest(db dal.DB, userID string, request dto4linkage.UpdateItemRequest) (*countingDB, error) {
 	counting := &countingDB{DB: db}
-	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), counting), userID)
+	var user facade.UserContext = anonymousUser{}
+	if userID != "" {
+		user = facade.NewUserContext(userID)
+	}
+	ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), counting), user)
 	_, err := UpdateItemRelationships(ctx, request)
 	return counting, err
 }
@@ -262,7 +354,7 @@ func TestUpdateItemRelationships_NonMemberIsRefusedBeforeAnyRecordRead(t *testin
 	counting, err := runMembershipRequest(db, membershipOutsider, membershipRequest(membershipSpaceID, "source"))
 
 	require.Error(t, err)
-	require.True(t, errors.Is(err, facade.ErrUnauthorized), "want a 403-class error, got: %v", err)
+	require.True(t, errors.Is(err, facade.ErrUnauthorized), "want ErrUnauthorized (HTTP 401, parity with /v0/space/update_related), got: %v", err)
 	require.Zero(t, counting.writes, "a refused request must not write")
 	require.Equal(t, []string{dbo4spaceus.NewSpaceKey(membershipSpaceID).String()}, counting.reads,
 		"only the Space record may be read before the membership check")
@@ -281,12 +373,22 @@ func TestUpdateItemRelationships_NonMemberGetsIdenticalAnswerForExistingAndMissi
 		{name: "existing_record", request: membershipRequest(membershipSpaceID, "source")},
 		{name: "missing_record", request: membershipRequest(membershipSpaceID, "no_such_record")},
 		{name: "missing_space", request: membershipRequest("s_no_such_space", "source")},
+		{name: "unknown_module_collection", request: func() dto4linkage.UpdateItemRequest {
+			r := membershipRequest(membershipSpaceID, "source")
+			r.ExtID, r.Collection = "no_such_module", "no_such_collection"
+			return r
+		}()},
+		{name: "protected_collection_without_policy", request: func() dto4linkage.UpdateItemRequest {
+			r := membershipRequest(membershipSpaceID, "source")
+			r.ExtID, r.Collection = membershipProtected.ModuleID, membershipProtected.Collection
+			return r
+		}()},
 	}
 	var answers []string
 	for _, tc := range cases {
 		counting, err := runMembershipRequest(db, membershipOutsider, tc.request)
 		require.Error(t, err, tc.name)
-		require.True(t, errors.Is(err, facade.ErrUnauthorized), "%s: want a 403-class error, got: %v", tc.name, err)
+		require.True(t, errors.Is(err, facade.ErrUnauthorized), "%s: want ErrUnauthorized (HTTP 401), got: %v", tc.name, err)
 		require.Zero(t, counting.writes, tc.name)
 		require.Equal(t, []string{dbo4spaceus.NewSpaceKey(tc.request.SpaceID).String()}, counting.reads, tc.name)
 		answers = append(answers, err.Error())
@@ -303,6 +405,11 @@ func TestUpdateItemRelationships_MemberStillStoresRelationship(t *testing.T) {
 
 	require.NoError(t, err)
 	require.NotZero(t, counting.writes)
+	// The Space is read first, before the source item.
+	require.NotEmpty(t, counting.reads)
+	require.Equal(t, dbo4spaceus.NewSpaceKey(membershipSpaceID).String(), counting.reads[0])
+	sourceKey := dbo4spaceus.NewSpaceModuleItemKey(membershipSpaceID, "m1", "c1", "source").String()
+	require.Contains(t, counting.reads[1:], sourceKey)
 	source := loadMembershipItem(t, db, "source")
 	require.NotNil(t, source.Related["m1"]["c1"]["target"], "source must now relate to target")
 	target := loadMembershipItem(t, db, "target")
@@ -316,7 +423,7 @@ func TestUpdateItemRelationships_InvalidSourceRefIsRejectedBeforeAnyRead(t *test
 
 	counting, err := runMembershipRequest(db, membershipOutsider, request)
 
-	require.Error(t, err)
+	require.True(t, validation.IsValidationError(err), "want a validation error (HTTP 400), got: %v", err)
 	require.Empty(t, counting.reads)
 	require.Zero(t, counting.writes)
 }
@@ -343,4 +450,37 @@ func TestUpdateItemRelationships_MembershipAppliesToEverySpaceType(t *testing.T)
 			require.NotNil(t, loadMembershipItem(t, db, "source").Related["m1"]["c1"]["target"])
 		})
 	}
+}
+
+// B1: system Spaces admit any signed-in user in AuthorizeSpaceAccess, but this
+// generic route has no owning extension to authorize each record, so it must
+// require real membership there too, with the same answer as anywhere else.
+func TestUpdateItemRelationships_SystemSpaceNonMemberIsRefused(t *testing.T) {
+	db := newMembershipFixtureOfType(t, coretypes.SpaceTypeSystem)
+
+	counting, err := runMembershipRequest(db, membershipOutsider, membershipRequest(membershipSpaceID, "source"))
+
+	require.True(t, errors.Is(err, facade.ErrUnauthorized), "got: %v", err)
+	require.Zero(t, counting.writes)
+	require.Equal(t, []string{dbo4spaceus.NewSpaceKey(membershipSpaceID).String()}, counting.reads)
+	require.Empty(t, loadMembershipItem(t, db, "source").Related)
+
+	_, familyErr := runMembershipRequest(newMembershipFixture(t), membershipOutsider, membershipRequest(membershipSpaceID, "source"))
+	require.Equal(t, familyErr.Error(), err.Error(), "a system Space must answer a non-member exactly like any other Space")
+
+	counting, err = runMembershipRequest(db, membershipMemberID, membershipRequest(membershipSpaceID, "source"))
+	require.NoError(t, err, "a member of a system Space is still allowed")
+	require.NotZero(t, counting.writes)
+}
+
+// B2: a caller without a user ID is refused before anything is read.
+func TestUpdateItemRelationships_AnonymousCallerIsRefusedBeforeAnyRead(t *testing.T) {
+	db := newMembershipFixture(t)
+
+	counting, err := runMembershipRequest(db, "", membershipRequest(membershipSpaceID, "source"))
+
+	require.True(t, errors.Is(err, facade.ErrUnauthorized), "got: %v", err)
+	require.Empty(t, counting.reads)
+	require.Zero(t, counting.writes)
+	require.Empty(t, loadMembershipItem(t, db, "source").Related)
 }

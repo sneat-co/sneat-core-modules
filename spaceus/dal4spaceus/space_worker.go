@@ -145,7 +145,13 @@ func authorizeSpaceAccess(space dbo4spaceus.SpaceEntry, userID string) error {
 // from a Space the caller is not a member of. Here a missing Space has no
 // UserIDs, so a non-member gets one fixed answer whether the Space exists or
 // not.
-func (v *SpaceWorkerParams) AuthorizeSpaceAccess(ctx context.Context, tx dal.MultiGetter) error {
+//
+// Unlike authorizeSpaceAccess, it refuses a caller without a user ID first,
+// before any read, whatever the Space type.
+func (v *SpaceWorkerParams) AuthorizeSpaceAccess(ctx context.Context, tx dal.ReadTransaction) error {
+	if v.UserID() == "" {
+		return fmt.Errorf("%w: authentication is required", facade.ErrUnauthorized)
+	}
 	if err := v.loadSpaceRecord(ctx, tx); err != nil {
 		return err
 	}
