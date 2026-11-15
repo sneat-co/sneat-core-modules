@@ -235,8 +235,7 @@ func (v *UserDbo) validateEmails() error {
 	primaryEmailInEmails := false
 	for emailAddress, emailProps := range v.Emails {
 		if err := emailProps.Validate(); err != nil {
-			// The address is the map key; it stays out of the error, which can reach logs (issue #394).
-			return validation.NewErrBadRecordFieldValue("emails", "invalid entry: "+err.Error())
+			return validation.NewErrBadRecordFieldValue(fmt.Sprintf("emails[%s]", emailAddress), err.Error())
 		}
 		if emailAddress == v.Email {
 			primaryEmailInEmails = true

@@ -352,7 +352,7 @@ func createUserRecord(userToCreate dto4auth.DataToCreateUser, user dbo4userus.Us
 	}
 	//_ = dbo4linkage.UpdateRelatedIDs( &user.Data.WithRelated, &user.Data.WithRelatedIDs)
 	if err := user.Data.Validate(); err != nil {
-		return fmt.Errorf("user record prepared for insert is not valid: %w", err)
+		return dbo4userus.InvalidRecordError("user record prepared for insert is not valid", user.ID, err)
 	}
 	return nil
 }

@@ -48,14 +48,14 @@ var RunUserWorkerTx = func(ctx facade.ContextWithUser, tx dal.ReadwriteTransacti
 			return fmt.Errorf("failed to load user record: %w", err)
 		}
 	} else if err = params.User.Data.Validate(); err != nil { // Do not validate if user record is not found
-		err = invalidUserRecordError("user record loaded from DB is not valid", params.User.ID, err)
+		err = dbo4userus.InvalidRecordError("user record loaded from DB is not valid", params.User.ID, err)
 		return
 	}
 	if err = worker(ctx, tx, &params); err != nil {
 		return fmt.Errorf("failed to execute spaceWorker: %w", err)
 	}
 	if err = params.User.Data.Validate(); err != nil {
-		return invalidUserRecordError("user record is not valid after userWorker completion", params.User.ID, err)
+		return dbo4userus.InvalidRecordError("user record is not valid after userWorker completion", params.User.ID, err)
 	}
 	if params.User.Record.HasChanged() {
 		if params.User.Record.Exists() {

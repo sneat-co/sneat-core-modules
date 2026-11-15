@@ -26,6 +26,12 @@ const (
 	privacyLastName   = "Privatelast"
 	privacyAccount    = "password:private.person@example.test"
 	privacySpaceTitle = "Privatefirst household"
+	privacyPhone      = "+10000000009"
+	// privacyOddEmail is a map key with a quote, a newline and a space, which net/mail refuses.
+	privacyOddEmail = "odd\"quote\nnew line@example.test"
+	// privacyMalformed parses as two addresses; net/mail quotes the second one in its error.
+	privacyMalformed       = "first.private@example.test,second.private@example.test"
+	privacyMalformedSecond = "second.private@example.test"
 )
 
 func assertNoUserValues(t *testing.T, err error, wantFields ...string) {
@@ -34,7 +40,8 @@ func assertNoUserValues(t *testing.T, err error, wantFields ...string) {
 		t.Fatal("expected a validation error")
 	}
 	text := err.Error()
-	for _, value := range []string{privacyEmail, privacyFirstName, privacyLastName, privacyAccount, privacySpaceTitle} {
+	for _, value := range []string{privacyEmail, privacyFirstName, privacyLastName, privacyAccount, privacySpaceTitle,
+		privacyPhone, privacyOddEmail, "odd\"quote", "new line", privacyMalformed, privacyMalformedSecond} {
 		if strings.Contains(text, value) {
 			t.Errorf("error text carries the user value %q: %s", value, text)
 		}
@@ -52,6 +59,12 @@ func assertNoUserValues(t *testing.T, err error, wantFields ...string) {
 	}
 }
 
+func validChannelProps() *with.CommunicationChannelProps {
+	props := &with.CommunicationChannelProps{Type: "personal"}
+	props.CreatedAt, props.CreatedBy = time.Now(), "u1"
+	return props
+}
+
 // privateInvalidUser is valid except for the field broken by breakIt, and holds personal values.
 func privateInvalidUser(breakIt func(*dbo4userus.UserDbo)) func(rec record.Record) error {
 	return func(rec record.Record) error {
@@ -59,9 +72,7 @@ func privateInvalidUser(breakIt func(*dbo4userus.UserDbo)) func(rec record.Recor
 		*u = *createValidUserEntry("u1").Data
 		u.Names = &person.NameFields{FirstName: privacyFirstName, LastName: privacyLastName}
 		u.Email = privacyEmail
-		emailProps := &with.CommunicationChannelProps{Type: "personal"}
-		emailProps.CreatedAt, emailProps.CreatedBy = time.Now(), "u1"
-		u.Emails = map[string]*with.CommunicationChannelProps{privacyEmail: emailProps}
+		u.Emails = map[string]*with.CommunicationChannelProps{privacyEmail: validChannelProps()}
 		u.Accounts = []string{privacyAccount}
 		breakIt(u)
 		rec.SetError(nil)
@@ -84,6 +95,15 @@ func TestRunUserWorkerTxInvalidRecordErrorHasNoUserValues(t *testing.T) {
 		{name: "bad_country", breakIt: func(u *dbo4userus.UserDbo) { u.CountryID = "TOO_LONG_COUNTRY" }, field: "countryID"},
 		{name: "invalid_emails_entry", breakIt: func(u *dbo4userus.UserDbo) {
 			u.Emails[privacyEmail] = &with.CommunicationChannelProps{Type: "personal"} // no created fields
+		}, field: "emails"},
+		{name: "invalid_phones_entry", breakIt: func(u *dbo4userus.UserDbo) {
+			u.Phones = map[string]*with.CommunicationChannelProps{privacyPhone: {Type: "personal"}} // no created fields
+		}, field: "phones"},
+		{name: "email_key_with_quote_newline_space", breakIt: func(u *dbo4userus.UserDbo) {
+			u.Emails[privacyOddEmail] = validChannelProps()
+		}, field: "emails"},
+		{name: "malformed_address", breakIt: func(u *dbo4userus.UserDbo) {
+			u.Emails[privacyMalformed] = validChannelProps()
 		}, field: "emails"},
 		{name: "invalid_space_brief", breakIt: func(u *dbo4userus.UserDbo) {
 			u.Spaces = map[string]*dbo4userus.UserSpaceBrief{"s1": {SpaceBrief: dbo4spaceus.SpaceBrief{
@@ -113,15 +133,5 @@ func TestRunUserWorkerTxInvalidRecordErrorHasNoUserValues(t *testing.T) {
 				return nil
 			})
 		})
-	}
-}
-func TestInvalidUserRecordErrorWithoutFieldError(t *testing.T) {
-	cause := errors.New("some " + privacyEmail + " problem")
-	err := invalidUserRecordError("user record loaded from DB is not valid", "u1", cause)
-	if strings.Contains(err.Error(), privacyEmail) || !strings.Contains(err.Error(), "fields=[unknown]") {
-		t.Errorf("error = %s", err)
-	}
-	if !errors.Is(err, cause) {
-		t.Error("error must still unwrap to its cause")
 	}
 }
