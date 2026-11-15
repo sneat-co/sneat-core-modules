@@ -19,6 +19,16 @@ import (
 	"github.com/strongo/validation"
 )
 
+// Unexported seams for UpdateRelatedFields. The JSON clone of these plain
+// graphs and the re-application of an already validated command cannot fail
+// with real data; tests replace them to prove each failure aborts the batch
+// before any callback or write.
+var (
+	cloneRelationshipCommands = cloneRelationshipValue[[]dbo4linkage.RelationshipItemRolesCommand]
+	cloneRelationshipGraph    = cloneRelationshipValue[dbo4linkage.WithRelatedAndIDs]
+	applyRelationshipCommand  = (*dbo4linkage.WithRelatedAndIDs).AddRelationshipAndID
+)
+
 func UpdateRelatedFields(
 	ctx context.Context,
 	tx dal.ReadwriteTransaction,
@@ -42,7 +52,7 @@ func UpdateRelatedFields(
 	if err != nil {
 		return nil, fmt.Errorf("invalid source relationship reference: %w", err)
 	}
-	commands, err := cloneRelationshipValue(request.Related)
+	commands, err := cloneRelationshipCommands(request.Related)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +83,7 @@ func UpdateRelatedFields(
 	}
 	// Each target is read once before applying any command. Repeated targets share
 	// one proposed graph so two additions cannot each authorize against count N.
-	source, err := cloneRelationshipValue(*item.WithRelatedAndIDs)
+	source, err := cloneRelationshipGraph(*item.WithRelatedAndIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +96,7 @@ func UpdateRelatedFields(
 		Entities: []contract4linkage.RelationshipEntityMutation{{Ref: relationshipEntityRef(spaceID, objectRef), Before: source, Proposed: source}},
 	}
 	// Before and Proposed never share maps, including with the caller's source.
-	batch.Entities[0].Proposed, err = cloneRelationshipValue(source)
+	batch.Entities[0].Proposed, err = cloneRelationshipGraph(source)
 	if err != nil {
 		return nil, err
 	}
@@ -115,11 +125,11 @@ func UpdateRelatedFields(
 				return nil, err
 			}
 		}
-		before, cloneErr := cloneRelationshipValue(*dbo.WithRelatedAndIDs)
+		before, cloneErr := cloneRelationshipGraph(*dbo.WithRelatedAndIDs)
 		if cloneErr != nil {
 			return nil, cloneErr
 		}
-		proposed, cloneErr := cloneRelationshipValue(before)
+		proposed, cloneErr := cloneRelationshipGraph(before)
 		if cloneErr != nil {
 			return nil, cloneErr
 		}
@@ -128,7 +138,7 @@ func UpdateRelatedFields(
 		targetRecords = append(targetRecords, r)
 	}
 	for _, command := range commands {
-		if _, err = batch.Entities[0].Proposed.AddRelationshipAndID(now, userID, spaceID, command); err != nil {
+		if _, err = applyRelationshipCommand(&batch.Entities[0].Proposed, now, userID, spaceID, command); err != nil {
 			return nil, err
 		}
 		if command.ItemRef.SubPath != "" {
@@ -140,7 +150,7 @@ func UpdateRelatedFields(
 			continue
 		}
 		index := targets[command.ItemRef]
-		if _, err = batch.Entities[index].Proposed.AddRelationshipAndID(now, userID, spaceID, reverseRelationshipCommand(objectRef, command)); err != nil {
+		if _, err = applyRelationshipCommand(&batch.Entities[index].Proposed, now, userID, spaceID, reverseRelationshipCommand(objectRef, command)); err != nil {
 			return nil, err
 		}
 	}
