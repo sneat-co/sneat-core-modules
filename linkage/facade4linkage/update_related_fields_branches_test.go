@@ -13,10 +13,8 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
-	"github.com/sneat-co/sneat-go-core/acl/dbo4acl"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
-	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/require"
 )
@@ -25,13 +23,6 @@ import (
 // callback is published and no reciprocal updates are returned.
 
 var errBranchFault = errors.New("injected fault")
-
-func replaceSeam[T any](t *testing.T, target *T, value T) {
-	t.Helper()
-	previous := *target
-	*target = value
-	t.Cleanup(func() { *target = previous })
-}
 
 func branchRef(itemID string) dbo4linkage.ItemRef {
 	return dbo4linkage.ItemRef{ExtID: "branch709", Collection: "items", ItemID: itemID}
@@ -82,18 +73,6 @@ func requireAborted(t *testing.T, result branchResult) {
 	require.Nil(t, result.updates, "no reciprocal update may be returned")
 }
 
-func nthCallFails[T any](n int, clone func(T) (T, error)) func(T) (T, error) {
-	calls := 0
-	return func(value T) (T, error) {
-		calls++
-		if calls == n {
-			var zero T
-			return zero, errBranchFault
-		}
-		return clone(value)
-	}
-}
-
 func TestUpdateRelatedFieldsRefusesInvalidRefs(t *testing.T) {
 	ctx := facade.NewContextWithUserID(context.Background(), "actor")
 	db := newBranchDB(t, "space1", map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{branchRef("target"): emptyRelationshipGraph()})
@@ -120,80 +99,15 @@ func TestUpdateRelatedFieldsRefusesEmbeddedRefInProtectedBatch(t *testing.T) {
 	require.ErrorContains(t, result.err, "protected batch cannot include embedded relationships")
 }
 
-func TestUpdateRelatedFieldsAbortsOnCloneFailure(t *testing.T) {
+func TestUpdateRelatedFieldsRefusesAnInvalidStoredTarget(t *testing.T) {
 	ctx := facade.NewContextWithUserID(context.Background(), "actor")
-	db := newBranchDB(t, "space1", map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{branchRef("target"): emptyRelationshipGraph()})
-
-	t.Run("commands", func(t *testing.T) {
-		replaceSeam(t, &cloneRelationshipCommands, func([]dbo4linkage.RelationshipItemRolesCommand) ([]dbo4linkage.RelationshipItemRolesCommand, error) {
-			return nil, errBranchFault
-		})
-		result := runBranch(ctx, db, "space1", branchRef("source"), branchLink(branchRef("target")))
-		requireAborted(t, result)
-		require.ErrorIs(t, result.err, errBranchFault)
-	})
-	// Calls in order: source Before, source Proposed, target Before, target Proposed.
-	for call, name := range []string{"source before", "source proposed", "target before", "target proposed"} {
-		t.Run(name, func(t *testing.T) {
-			replaceSeam(t, &cloneRelationshipGraph, nthCallFails(call+1, cloneRelationshipValue[dbo4linkage.WithRelatedAndIDs]))
-			result := runBranch(ctx, db, "space1", branchRef("source"), branchLink(branchRef("target")))
-			requireAborted(t, result)
-			require.ErrorIs(t, result.err, errBranchFault)
-		})
-	}
+	broken := emptyRelationshipGraph()
+	broken.Related = dbo4linkage.RelatedModules{"branch709": {"items": {"other": {RolesOfItem: dbo4linkage.RelationshipRoles{"": {}}}}}}
+	db := newBranchDB(t, "space1", map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{branchRef("target"): broken})
+	result := runBranch(ctx, db, "space1", branchRef("source"), branchLink(branchRef("target")))
+	requireAborted(t, result)
+	require.ErrorContains(t, result.err, "relationship key is empty string")
 }
-
-func TestUpdateRelatedFieldsAbortsWhenACommandCannotBeApplied(t *testing.T) {
-	ctx := facade.NewContextWithUserID(context.Background(), "actor")
-	db := newBranchDB(t, "space1", map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{branchRef("target"): emptyRelationshipGraph()})
-	for call, name := range []string{"source", "reciprocal"} {
-		t.Run(name, func(t *testing.T) {
-			calls := 0
-			replaceSeam(t, &applyRelationshipCommand, func(graph *dbo4linkage.WithRelatedAndIDs, now time.Time, userID string, spaceID coretypes.SpaceID, command dbo4linkage.RelationshipItemRolesCommand) ([]update.Update, error) {
-				if calls++; calls == call+1 {
-					return nil, errBranchFault
-				}
-				return graph.AddRelationshipAndID(now, userID, spaceID, command)
-			})
-			result := runBranch(ctx, db, "space1", branchRef("source"), branchLink(branchRef("target")))
-			requireAborted(t, result)
-			require.ErrorIs(t, result.err, errBranchFault)
-			require.Equal(t, call+1, calls)
-		})
-	}
-}
-
-// storedTargetDbo stores a whole target (owner, ACL and graph) without
-// validation, as a pre-fix write could.
-type storedTargetDbo struct {
-	dbo4linkage.WithRelatedAndIDsAndUserID
-}
-
-func (*storedTargetDbo) Validate() error { return nil }
-
-// The target's graph is judged after the change (see the legacy tests); its
-// owner and ACL are checked at load and refused without echoing stored data.
-func TestUpdateRelatedFieldsRefusesTargetWithInvalidOwnerOrACL(t *testing.T) {
-	ctx := facade.NewContextWithUserID(context.Background(), "actor")
-	for name, target := range map[string]*storedTargetDbo{
-		"owner": {dbo4linkage.WithRelatedAndIDsAndUserID{WithUserID: dbmodels.WithUserID{UserID: " stored-owner "}, WithRelatedAndIDs: ptr(emptyRelationshipGraph())}},
-		"acl": {dbo4linkage.WithRelatedAndIDsAndUserID{WithRelatedAndIDs: ptr(emptyRelationshipGraph()),
-			ACL: &dbo4acl.ACL{Users: map[string]dbo4acl.Permissions{"": {}}}}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db := sneatcoretesting.NewMemoryDB()
-			require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-				return tx.Insert(ctx, record.NewRecordWithData(dbo4spaceus.NewSpaceModuleItemKeyFromItemRef("space1", branchRef("target")), target))
-			}))
-			result := runBranch(ctx, db, "space1", branchRef("source"), branchLink(branchRef("target")))
-			requireAborted(t, result)
-			require.ErrorIs(t, result.err, errInvalidRelationshipTarget)
-			require.NotContains(t, result.err.Error(), "stored-owner")
-		})
-	}
-}
-
-func ptr[T any](v T) *T { return &v }
 
 func TestUpdateRelatedFieldsRefusesSpacelessTargetWithoutEditGrant(t *testing.T) {
 	ctx := facade.NewContextWithUserID(context.Background(), "actor")

@@ -2,7 +2,6 @@ package facade4linkage
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -18,16 +17,6 @@ import (
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/validation"
-)
-
-// Unexported seams for UpdateRelatedFields. The JSON clone of these plain
-// graphs and the re-application of an already validated command cannot fail
-// with real data; tests replace them to prove each failure aborts the batch
-// before any callback or write.
-var (
-	cloneRelationshipCommands = cloneRelationshipValue[[]dbo4linkage.RelationshipItemRolesCommand]
-	cloneRelationshipGraph    = cloneRelationshipValue[dbo4linkage.WithRelatedAndIDs]
-	applyRelationshipCommand  = (*dbo4linkage.WithRelatedAndIDs).AddRelationshipAndID
 )
 
 func UpdateRelatedFields(
@@ -53,7 +42,7 @@ func UpdateRelatedFields(
 	if err != nil {
 		return nil, fmt.Errorf("invalid source relationship reference: %w", err)
 	}
-	commands, err := cloneRelationshipCommands(request.Related)
+	commands, err := cloneRelationshipValue(request.Related)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +73,7 @@ func UpdateRelatedFields(
 	}
 	// Each target is read once before applying any command. Repeated targets share
 	// one proposed graph so two additions cannot each authorize against count N.
-	source, err := cloneRelationshipGraph(*item.WithRelatedAndIDs)
+	source, err := cloneRelationshipValue(*item.WithRelatedAndIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +86,7 @@ func UpdateRelatedFields(
 		Entities: []contract4linkage.RelationshipEntityMutation{{Ref: relationshipEntityRef(spaceID, objectRef), Before: source, Proposed: source}},
 	}
 	// Before and Proposed never share maps, including with the caller's source.
-	batch.Entities[0].Proposed, err = cloneRelationshipGraph(source)
+	batch.Entities[0].Proposed, err = cloneRelationshipValue(source)
 	if err != nil {
 		return nil, err
 	}
@@ -117,10 +106,7 @@ func UpdateRelatedFields(
 		if err = tx.Get(ctx, r); err != nil {
 			return nil, err
 		}
-		// The target's relationship graph is judged after the change, exactly
-		// like the source's, so a target corrupted before #709 stays repairable.
-		// Its owner and ACL are checked now; neither error echoes stored data.
-		if err = validateRelationshipTargetAuthority(dbo); err != nil {
+		if err = dbo.Validate(); err != nil {
 			return nil, err
 		}
 		spaceless, _ := classifyRelatedItemRef(spaceID, ref)
@@ -129,11 +115,11 @@ func UpdateRelatedFields(
 				return nil, err
 			}
 		}
-		before, cloneErr := cloneRelationshipGraph(*dbo.WithRelatedAndIDs)
+		before, cloneErr := cloneRelationshipValue(*dbo.WithRelatedAndIDs)
 		if cloneErr != nil {
 			return nil, cloneErr
 		}
-		proposed, cloneErr := cloneRelationshipGraph(before)
+		proposed, cloneErr := cloneRelationshipValue(before)
 		if cloneErr != nil {
 			return nil, cloneErr
 		}
@@ -142,7 +128,7 @@ func UpdateRelatedFields(
 		targetRecords = append(targetRecords, r)
 	}
 	for _, command := range commands {
-		if _, err = applyRelationshipCommand(&batch.Entities[0].Proposed, now, userID, spaceID, command); err != nil {
+		if _, err = batch.Entities[0].Proposed.AddRelationshipAndID(now, userID, spaceID, command); err != nil {
 			return nil, err
 		}
 		if command.ItemRef.SubPath != "" {
@@ -154,15 +140,7 @@ func UpdateRelatedFields(
 			continue
 		}
 		index := targets[command.ItemRef]
-		if _, err = applyRelationshipCommand(&batch.Entities[index].Proposed, now, userID, spaceID, reverseRelationshipCommand(objectRef, command)); err != nil {
-			return nil, err
-		}
-	}
-	// Every record this batch writes must still pass its own relationship rules
-	// after the change; otherwise a stored graph fails every later Validate()
-	// (sneat-co/backstage#709). Checked before policies and before any write.
-	for _, entity := range batch.Entities {
-		if err = validateProposedRelationshipGraph(entity.Ref.SpaceID, entity.Before, entity.Proposed); err != nil {
+		if _, err = batch.Entities[index].Proposed.AddRelationshipAndID(now, userID, spaceID, reverseRelationshipCommand(objectRef, command)); err != nil {
 			return nil, err
 		}
 	}
@@ -180,105 +158,6 @@ func UpdateRelatedFields(
 	*item.WithRelatedAndIDs = batch.Entities[0].Proposed
 	addUpdatesToParams(relationshipGraphUpdates(batch.Entities[0].Before, batch.Entities[0].Proposed))
 	return recordsUpdates, nil
-}
-
-// errInvalidProposedRelationships names only the field: the underlying record
-// error would echo caller-supplied extension, collection, item and role IDs.
-var errInvalidProposedRelationships = validation.NewErrBadRequestFieldValue("related", "the change would make the record fail its relationship validation")
-
-// errInvalidRelationshipTarget reports a stored target whose owner or ACL is
-// invalid. That is a data fault, not the caller's, and the detailed error
-// would echo stored third-party identifiers.
-var errInvalidRelationshipTarget = errors.New("a related record has an invalid owner or access list")
-
-func validateRelationshipTargetAuthority(dbo *dbo4linkage.WithRelatedAndIDsAndUserID) error {
-	if dbo.WithUserID.Validate() != nil {
-		return errInvalidRelationshipTarget
-	}
-	if dbo.ACL != nil && dbo.ACL.Validate() != nil {
-		return errInvalidRelationshipTarget
-	}
-	return nil
-}
-
-// validateProposedRelationshipGraph refuses a change whose resulting graph
-// fails the record's own relationship validation.
-//
-// A graph that was already invalid before the change (written before
-// sneat-co/backstage#709 was fixed) is not refused for its old defects: that
-// would deny every later change to the record, including its repair. For such
-// a graph only what the change touches or creates must be valid: for each
-// related item that differs from its stored version, the roles and sub-paths
-// that are new or changed, together with the relatedIDs entries they produce.
-// A change can therefore leave a legacy record valid or less invalid, never
-// more invalid.
-func validateProposedRelationshipGraph(spaceID coretypes.SpaceID, before, proposed dbo4linkage.WithRelatedAndIDs) error {
-	if proposed.Validate() == nil {
-		return nil
-	}
-	if before.Validate() == nil {
-		return errInvalidProposedRelationships
-	}
-	for extID, collections := range proposed.Related {
-		for collection, items := range collections {
-			for itemID, item := range items {
-				prior := before.Related[extID][collection][itemID]
-				if reflect.DeepEqual(prior, item) {
-					continue // untouched legacy data is left for a repair
-				}
-				if changedRelationshipGraph(spaceID, extID, collection, itemID, changedRelatedItemPart(item, prior)).Validate() != nil {
-					return errInvalidProposedRelationships
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// changedRelationshipGraph is a one-item graph with its relatedIDs rebuilt, so
-// validating it also checks the index entries the item produces.
-func changedRelationshipGraph(spaceID coretypes.SpaceID, extID, collection, itemID string, item *dbo4linkage.RelatedItem) *dbo4linkage.WithRelatedAndIDs {
-	graph := &dbo4linkage.WithRelatedAndIDs{WithRelated: dbo4linkage.WithRelated{Related: dbo4linkage.RelatedModules{extID: {collection: {itemID: item}}}}}
-	dbo4linkage.UpdateRelatedIDs(spaceID, &graph.WithRelated, &graph.WithRelatedIDs)
-	return graph
-}
-
-// changedRelatedItemPart keeps what differs from prior: new or changed roles
-// and sub-paths. Unchanged legacy roles and sub-paths are left out.
-func changedRelatedItemPart(item, prior *dbo4linkage.RelatedItem) *dbo4linkage.RelatedItem {
-	if item == nil || prior == nil {
-		return item
-	}
-	part := &dbo4linkage.RelatedItem{
-		Associated:  item.Associated,
-		Note:        item.Note,
-		RolesOfItem: changedRelationshipRoles(item.RolesOfItem, prior.RolesOfItem),
-		RolesToItem: changedRelationshipRoles(item.RolesToItem, prior.RolesToItem),
-	}
-	for path, child := range item.SubPaths {
-		priorChild := prior.SubPaths[path]
-		if reflect.DeepEqual(priorChild, child) {
-			continue
-		}
-		if part.SubPaths == nil {
-			part.SubPaths = make(map[string]*dbo4linkage.RelatedItem)
-		}
-		part.SubPaths[path] = changedRelatedItemPart(child, priorChild)
-	}
-	return part
-}
-
-func changedRelationshipRoles(roles, prior dbo4linkage.RelationshipRoles) (changed dbo4linkage.RelationshipRoles) {
-	for roleID, role := range roles {
-		if priorRole, stored := prior[roleID]; stored && reflect.DeepEqual(priorRole, role) {
-			continue
-		}
-		if changed == nil {
-			changed = make(dbo4linkage.RelationshipRoles)
-		}
-		changed[roleID] = role
-	}
-	return changed
 }
 
 func relationshipGraphUpdates(before, proposed dbo4linkage.WithRelatedAndIDs) []update.Update {

@@ -55,8 +55,8 @@ func (v *RolesCommand) Validate() error {
 }
 
 // validateRemove checks roles that will be REMOVED. Removing can only delete a
-// key that is already stored, so it may name a blank key written before #709:
-// that is how such a record is repaired.
+// key that is already stored, so it may name a blank or untrimmed key written
+// before #709: that is how such a record is repaired. Duplicates are refused.
 func (v *RolesCommand) validateRemove() error {
 	return v.validate(false)
 }
