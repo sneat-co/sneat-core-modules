@@ -54,6 +54,7 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 			AuthAccount:     authAccountHint(request),
 			Email:           request.Email,
 			EmailIsVerified: request.EmailIsVerified,
+			Gender:          request.Gender,
 			IanaTimezone:    request.IanaTimezone,
 			RemoteClient:    request.RemoteClient,
 		}
