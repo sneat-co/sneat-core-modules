@@ -26,7 +26,7 @@ require (
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261102200843-5369c566c639
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
-	github.com/sneat-co/sneat-go-core v0.78.2-0.20261115170837-13f1d77e7e44
+	github.com/sneat-co/sneat-go-core v0.79.0
 	github.com/sneat-co/sneat-translations v0.10.15
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.3
@@ -77,6 +77,7 @@ require (
 	github.com/googleapis/gax-go/v2 v2.26.2 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/jonboulle/clockwork v0.5.0 // indirect
+	github.com/kr/text v0.2.0 // indirect
 	github.com/mattermost/xml-roundtrip-validator v0.1.0 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
