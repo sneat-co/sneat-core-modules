@@ -7,6 +7,12 @@ import "sort"
 type RegistrationApp struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+
+	// NoDefaultSpaces is a code-only sign-up policy: a user whose init request
+	// names this app gets no default family and personal Spaces. Those are
+	// created later, when the user first initialises in another product.
+	// It is never serialised, so the catalog's wire shape stays {id, label}.
+	NoDefaultSpaces bool `json:"-"`
 }
 
 // registrationApps is the closed first-party app catalog. The first-party
@@ -15,6 +21,7 @@ type RegistrationApp struct {
 var registrationApps = map[string]RegistrationApp{
 	"aaproject":        {ID: "aaproject", Label: "aaproject"},
 	"agendum":          {ID: "agendum", Label: "agendum"},
+	"askstage":         {ID: "askstage", Label: "AskStage.tv", NoDefaultSpaces: true},
 	"bookius":          {ID: "bookius", Label: "Bookius.app"},
 	"budgetus":         {ID: "budgetus", Label: "Budgetus.app"},
 	"class":            {ID: "class", Label: "class"},
@@ -65,6 +72,13 @@ var registrationApps = map[string]RegistrationApp{
 func LookupRegistrationApp(id string) (RegistrationApp, bool) {
 	app, ok := registrationApps[id]
 	return app, ok
+}
+
+// CreatesDefaultSpacesOnSignUp reports whether user init for appID creates the
+// default family and personal Spaces. It is true for an empty or unknown app
+// ID and for every catalog app except those marked NoDefaultSpaces.
+func CreatesDefaultSpacesOnSignUp(appID string) bool {
+	return !registrationApps[appID].NoDefaultSpaces
 }
 
 func RegistrationApps() []RegistrationApp {
