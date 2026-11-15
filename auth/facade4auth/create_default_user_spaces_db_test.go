@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/dto4auth"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -62,6 +63,17 @@ func TestInitExistingUserWithInitDataLinksDefaultSpaces(t *testing.T) {
 				if _, err := CreateUserRecords(ctx, request, true); err != nil {
 					t.Fatalf("init %d: %v", i, err)
 				}
+				if i == 0 {
+					// After the first init, which also creates the Spaces: later inits rewrite the names
+					// alone and would hide a names or timezone update lost beside the Space updates.
+					first, err := dal4userus.GetUserByID(ctx, db, userID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = checkInitData(first.Data, tc.names, tc.timezone); err != nil {
+						t.Fatalf("after the first init: %v", err)
+					}
+				}
 			}
 			user, err := dal4userus.GetUserByID(ctx, db, userID)
 			if err != nil {
@@ -93,6 +105,17 @@ func TestInitExistingUserWithInitDataLinksDefaultSpaces(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkInitData reports whether the user holds the names and timezone an init request carried.
+func checkInitData(user *dbo4userus.UserDbo, names person.NameFields, timezone string) error {
+	if timezone != "" && (user.Timezone == nil || user.Timezone.Iana != timezone) {
+		return fmt.Errorf("timezone = %+v, want %q", user.Timezone, timezone)
+	}
+	if !names.IsEmpty() && (user.Names == nil || user.Names.FirstName != names.FirstName || user.Names.LastName != names.LastName) {
+		return fmt.Errorf("names = %+v, want %+v", user.Names, names)
+	}
+	return nil
 }
 
 // strictUpdateDB makes the memory DB refuse what Firestore refuses in one update: a field name with a "."
