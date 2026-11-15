@@ -10,6 +10,7 @@ package facade4auth
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,8 @@ import (
 // carbonMemorySetup runs a case on a fresh strict memory DB.
 func carbonMemorySetup(t *testing.T, userID string) (facade.ContextWithUser, dal.DB) {
 	fixtureCtx, memoryDB, _ := personalResolverFixture(t)
+	// personalResolverFixture installs its own one-user auth stub; restore the per-UID one.
+	carbonAuth(t)
 	db := strictUpdateDB{DB: memoryDB}
 	return facade.NewContextWithUserID(facade.WithSneatDB(fixtureCtx, db), userID), db
 }
@@ -119,11 +122,19 @@ func runCarbonM3(t *testing.T, prefix string, setup ensureDefaultSpacesSetup) {
 					}
 				}
 				carbonRawUpdate(t, ctx, db, userID, update.ByFieldName("status", status))
-				before, _ := userSpaceRecords(ctx, db, userID)
-				_, err := CreateUserRecords(ctx, carbonRequest(userID), true)
-				after, _ := userSpaceRecords(ctx, db, userID)
+				before, err := userSpaceRecords(ctx, db, userID)
+				if err != nil {
+					t.Fatalf("Spaces before init: %v", err)
+				}
+				if _, err = CreateUserRecords(ctx, carbonRequest(userID), true); err != nil {
+					t.Fatalf("init of a non-active (%s) user: %v", status, err)
+				}
+				after, err := userSpaceRecords(ctx, db, userID)
+				if err != nil {
+					t.Fatalf("Spaces after init: %v", err)
+				}
 				if len(after) != len(before) {
-					t.Errorf("non-active (%s) user given %d new Space(s) by init (err=%v)", status, len(after)-len(before), err)
+					t.Errorf("non-active (%s) user given %d new Space(s) by init", status, len(after)-len(before))
 				}
 			})
 		}
@@ -271,9 +282,16 @@ func runCarbonMinor7(t *testing.T, prefix string, setup ensureDefaultSpacesSetup
 	carbonSignUp(t, ctx, true)
 	carbonSink.mu.Lock()
 	defer carbonSink.mu.Unlock()
+	// The refusal must be logged, as the fixed message with the user ID and reason code only.
+	want := "init withholds default Spaces: userID=" + userID + " reason=personal_space_ownership_refused"
+	if !slices.Contains(carbonSink.lines, want) {
+		t.Errorf("refusal line %q not logged; lines: %q", want, carbonSink.lines)
+	}
 	for _, line := range carbonSink.lines {
-		if strings.Contains(line, string(p.Space.ID)) {
-			t.Errorf("log line carries the other user's personal Space ID %q: %s", p.Space.ID, line)
+		for _, leak := range []string{string(p.Space.ID), "ownership is unavailable", "unauthorized"} {
+			if strings.Contains(line, leak) {
+				t.Errorf("log line carries %q (a Space ID or raw error text): %s", leak, line)
+			}
 		}
 	}
 }
