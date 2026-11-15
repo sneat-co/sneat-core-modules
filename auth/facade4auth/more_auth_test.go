@@ -603,6 +603,7 @@ func TestCreateUserRecords_Branches(t *testing.T) {
 		},
 	}
 	failSpacesParams.User.Record.SetError(nil)
+	failSpacesParams.User.Data.Status = "active" // an existing user init ensures Spaces for only when active
 	// createSpaceTxWorker fails if spaceRequest is invalid (e.g. invalid type or tx fails)
 	origCreateSpaceTxWorker := createSpaceTxWorker
 	defer func() { createSpaceTxWorker = origCreateSpaceTxWorker }()

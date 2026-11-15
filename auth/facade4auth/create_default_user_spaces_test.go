@@ -31,6 +31,7 @@ func TestExistingUserNeedsDefaultSpacesRefusesTwoPersonalBriefs(t *testing.T) {
 		return nil
 	})
 	user := dbo4userus.NewUserEntry("two-personal")
+	user.Data.Status = "active"
 	for _, id := range []coretypes.SpaceID{"personal1", "personal2"} {
 		user.Data.SetSpaceBrief(id, &dbo4userus.UserSpaceBrief{
 			SpaceBrief:    dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypePersonal},
