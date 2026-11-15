@@ -64,6 +64,12 @@ func newInitUserRecordCall(t *testing.T, tokenProviders ...*sneatauth.AuthProvid
 
 func (c *initUserRecordCall) post(tokenUID, body string) *httptest.ResponseRecorder {
 	c.t.Helper()
+	return c.postTo(httpInitUserRecord, tokenUID, body)
+}
+
+// postTo calls the given init handler, e.g. one bound to an app by httpInitUserRecordForApp.
+func (c *initUserRecordCall) postTo(handler http.HandlerFunc, tokenUID, body string) *httptest.ResponseRecorder {
+	c.t.Helper()
 	apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
 		return &sneatauth.Token{UID: tokenUID}, nil
 	}
@@ -71,7 +77,7 @@ func (c *initUserRecordCall) post(tokenUID, body string) *httptest.ResponseRecor
 	req.Header.Set("Content-Type", "application/json")
 	req = req.WithContext(facade.WithSneatDB(req.Context(), c.db))
 	res := httptest.NewRecorder()
-	httpInitUserRecord(res, req)
+	handler(res, req)
 	return res
 }
 
