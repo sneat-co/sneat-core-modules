@@ -27,9 +27,19 @@ func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.Upd
 	if strings.HasSuffix(request.ItemID, dbo4linkage.SpaceItemIDSeparator) {
 		return item, fmt.Errorf("%w: spaceless relationship source is unavailable", facade.ErrUnauthorized)
 	}
+	// Validate here too, not only in the HTTP handler: a missing or malformed
+	// spaceID must be a validation error, not a NewSpaceKey panic inside the
+	// transaction.
+	if err = request.Validate(); err != nil {
+		return item, err
+	}
 	if request.ItemRef, err = normalizeRelationshipRef(request.SpaceID, request.ItemRef); err != nil {
 		return item, err
 	}
+	// The callback may run more than once (transaction retries). Keep each
+	// attempt's record local and hand it out only when the transaction
+	// succeeded, so a refused retry never returns an earlier attempt's data.
+	var txItem record.DataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID]
 	if err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, request.SpaceID,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) (err error) {
 			// Membership first, before any record of the Space is read: a
@@ -44,12 +54,13 @@ func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.Upd
 			if !slices.Contains(params.Space.Data.UserIDs, params.UserID()) {
 				return errNotSpaceMember
 			}
-			item, err = txUpdateItemRelationships(ctx, tx, params, request)
+			txItem, err = txUpdateItemRelationships(ctx, tx, params, request)
 			return err
 		},
 	); err != nil {
 		return item, err
 	}
+	item = txItem
 	// Protected endpoints have complete reciprocal updates in the original
 	// transaction. Never run a separate, unguarded legacy follow-up for them.
 	protected := protectedRelationshipRef(request.ItemRef)

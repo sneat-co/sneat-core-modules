@@ -30,12 +30,34 @@ type countingDB struct {
 	dal.DB
 	reads  []string
 	writes int
+	txs    int // read-write transactions opened
+	// beforeRetry, when set, makes the next read-write transaction behave
+	// like a real conflict retry: attempt 1 runs and is rolled back, then
+	// beforeRetry runs, then the SAME callback runs again as attempt 2.
+	beforeRetry func()
+	// retryReadsFrom is len(reads) when attempt 2 started.
+	retryReadsFrom int
 }
 
+var errSimulatedConflict = errors.New("simulated transaction conflict")
+
 func (c *countingDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
-	return c.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return f(ctx, &countingTx{ReadwriteTransaction: tx, db: c})
-	}, options...)
+	c.txs++
+	attempt := func() error {
+		return c.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return f(ctx, &countingTx{ReadwriteTransaction: tx, db: c})
+		}, options...)
+	}
+	if retry := c.beforeRetry; retry != nil {
+		c.beforeRetry = nil
+		_ = c.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			_ = f(ctx, &countingTx{ReadwriteTransaction: tx, db: c})
+			return errSimulatedConflict // roll attempt 1 back, as a conflict would
+		}, options...)
+		retry()
+		c.retryReadsFrom = len(c.reads)
+	}
+	return attempt()
 }
 
 func (c *countingDB) RunReadonlyTransaction(ctx context.Context, f dal.ROTxWorker, options ...dal.TransactionOption) error {
@@ -327,14 +349,18 @@ type anonymousUser struct{}
 func (anonymousUser) GetUserID() string { return "" }
 
 func runMembershipRequest(db dal.DB, userID string, request dto4linkage.UpdateItemRequest) (*countingDB, error) {
-	counting := &countingDB{DB: db}
+	counting, _, err := runMembershipRequestOn(&countingDB{DB: db}, userID, request)
+	return counting, err
+}
+
+func runMembershipRequestOn(counting *countingDB, userID string, request dto4linkage.UpdateItemRequest) (*countingDB, dalrecord.DataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID], error) {
 	var user facade.UserContext = anonymousUser{}
 	if userID != "" {
 		user = facade.NewUserContext(userID)
 	}
 	ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), counting), user)
-	_, err := UpdateItemRelationships(ctx, request)
-	return counting, err
+	item, err := UpdateItemRelationships(ctx, request)
+	return counting, item, err
 }
 
 func loadMembershipItem(t *testing.T, db dal.DB, id string) *dbo4linkage.WithRelatedAndIDsAndUserID {
@@ -409,7 +435,10 @@ func TestUpdateItemRelationships_MemberStillStoresRelationship(t *testing.T) {
 	require.NotEmpty(t, counting.reads)
 	require.Equal(t, dbo4spaceus.NewSpaceKey(membershipSpaceID).String(), counting.reads[0])
 	sourceKey := dbo4spaceus.NewSpaceModuleItemKey(membershipSpaceID, "m1", "c1", "source").String()
-	require.Contains(t, counting.reads[1:], sourceKey)
+	targetKey := dbo4spaceus.NewSpaceModuleItemKey(membershipSpaceID, "m1", "c1", "target").String()
+	require.GreaterOrEqual(t, len(counting.reads), 3)
+	require.Equal(t, []string{dbo4spaceus.NewSpaceKey(membershipSpaceID).String(), sourceKey, targetKey}, counting.reads[:3],
+		"reads must go Space, then source, then target")
 	source := loadMembershipItem(t, db, "source")
 	require.NotNil(t, source.Related["m1"]["c1"]["target"], "source must now relate to target")
 	target := loadMembershipItem(t, db, "target")
@@ -433,7 +462,7 @@ func TestUpdateItemRelationships_InvalidSourceRefIsRejectedBeforeAnyRead(t *test
 // unnoticed.
 func TestUpdateItemRelationships_MembershipAppliesToEverySpaceType(t *testing.T) {
 	for _, spaceType := range []coretypes.SpaceType{
-		coretypes.SpaceTypeFamily, coretypes.SpaceTypeTeam, coretypes.SpaceTypeClub,
+		coretypes.SpaceTypeFamily, coretypes.SpaceTypeTeam, coretypes.SpaceTypeClub, coretypes.SpaceTypePersonal,
 	} {
 		t.Run(string(spaceType), func(t *testing.T) {
 			db := newMembershipFixtureOfType(t, spaceType)
@@ -483,4 +512,57 @@ func TestUpdateItemRelationships_AnonymousCallerIsRefusedBeforeAnyRead(t *testin
 	require.Empty(t, counting.reads)
 	require.Zero(t, counting.writes)
 	require.Empty(t, loadMembershipItem(t, db, "source").Related)
+}
+
+// M3a: a REAL retry. One transaction call whose callback runs twice; the
+// member is evicted between attempts. Attempt 2 must be refused, return a
+// zero item (not attempt 1's loaded record), and read nothing but the Space.
+func TestUpdateItemRelationships_RetryAfterEvictionReturnsZeroItem(t *testing.T) {
+	db := newMembershipFixture(t)
+	counting := &countingDB{DB: db}
+	counting.beforeRetry = func() {
+		require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, dbo4spaceus.NewSpaceKey(membershipSpaceID), []update.Update{update.ByFieldName("userIDs", []string{"someone_else"})})
+		}))
+	}
+
+	_, item, err := runMembershipRequestOn(counting, membershipMemberID, membershipRequest(membershipSpaceID, "source"))
+
+	require.True(t, errors.Is(err, facade.ErrUnauthorized), "attempt 2 must be refused, got: %v", err)
+	require.Nil(t, item.Data, "a refused call must not return attempt 1's record")
+	require.Nil(t, item.Record)
+	sourceKey := dbo4spaceus.NewSpaceModuleItemKey(membershipSpaceID, "m1", "c1", "source").String()
+	require.Contains(t, counting.reads[:counting.retryReadsFrom], sourceKey, "attempt 1 did load the source")
+	require.Equal(t, []string{dbo4spaceus.NewSpaceKey(membershipSpaceID).String()}, counting.reads[counting.retryReadsFrom:],
+		"attempt 2 reads only the Space")
+	require.Empty(t, loadMembershipItem(t, db, "source").Related, "attempt 1 was rolled back")
+}
+
+// M3b: the facade itself, not only the HTTP handler, rejects a missing or
+// malformed spaceID as a validation error before opening a transaction.
+func TestUpdateItemRelationships_InvalidSpaceIDIsAValidationErrorBeforeAnyTransaction(t *testing.T) {
+	for _, spaceID := range []coretypes.SpaceID{"", "bad-space"} {
+		t.Run(string(spaceID), func(t *testing.T) {
+			counting := &countingDB{DB: newMembershipFixture(t)}
+			var err error
+			require.NotPanics(t, func() {
+				_, _, err = runMembershipRequestOn(counting, membershipMemberID, membershipRequest(spaceID, "source"))
+			})
+			require.True(t, validation.IsValidationError(err), "want a validation error, got: %v", err)
+			require.Zero(t, counting.txs, "no transaction may be opened")
+			require.Empty(t, counting.reads)
+		})
+	}
+}
+
+func TestUpdateItemRelationships_ForeignSpaceSourceIsRefusedBeforeAnyRead(t *testing.T) {
+	db := newMembershipFixture(t)
+	request := membershipRequest(membershipSpaceID, "source")
+	request.ItemID = "source" + dbo4linkage.SpaceItemIDSeparator + "other_space"
+
+	counting, err := runMembershipRequest(db, membershipMemberID, request)
+
+	require.True(t, errors.Is(err, facade.ErrUnauthorized), "got: %v", err)
+	require.Empty(t, counting.reads)
+	require.Zero(t, counting.writes)
 }
