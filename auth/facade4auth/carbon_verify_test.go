@@ -292,12 +292,14 @@ func runCarbonPersonalAnomalies(t *testing.T, prefix string, setup ensureDefault
 		// ownPersonal: the user also has an own personal Space before the anomaly is added.
 		ownPersonal bool
 		link        func(*testing.T, facade.ContextWithUser, dal.DB, facade.ContextWithUser)
+		// kind is the anomaly the warning names.
+		kind string
 	}
 	anomalies := []anomaly{
-		{"duplicate_personal_no_family", false, true, carbonLinkSecondPersonal},
-		{"duplicate_personal_with_family", true, true, carbonLinkSecondPersonal},
-		{"unowned_personal_no_family", false, false, carbonLinkUnownedPersonal},
-		{"unowned_personal_with_family", true, false, carbonLinkUnownedPersonal},
+		{"duplicate_personal_no_family", false, true, carbonLinkSecondPersonal, "multiple_personal_briefs"},
+		{"duplicate_personal_with_family", true, true, carbonLinkSecondPersonal, "multiple_personal_briefs"},
+		{"unowned_personal_no_family", false, false, carbonLinkUnownedPersonal, "personal_space_ownership_refused"},
+		{"unowned_personal_with_family", true, false, carbonLinkUnownedPersonal, "personal_space_ownership_refused"},
 	}
 	for _, a := range anomalies {
 		for _, call := range carbonInitCalls {
@@ -336,9 +338,11 @@ func runCarbonPersonalAnomalies(t *testing.T, prefix string, setup ensureDefault
 				req := carbonRequest(userID)
 				req.Names = person.NameFields{FirstName: "New", LastName: "Name"}
 				req.IanaTimezone = "Europe/Dublin"
+				logs := carbonCaptureLogs()
 				if err = call.run(ctx, req); err != nil {
 					t.Fatalf("init of an active account with a personal-Space anomaly must succeed: %v", err)
 				}
+				carbonCheckAnomalyLog(t, logs(), userID, a.kind, carbonUser(t, ctx, db, userID).Data)
 
 				written := writes.written()
 				t.Logf("anomaly init %s: %d document write(s): %v", name, len(written), written)
@@ -686,7 +690,6 @@ var carbonSink = &carbonLogSink{}
 var carbonSinkOnce sync.Once
 
 func runCarbonMinor7(t *testing.T, prefix string, setup ensureDefaultSpacesSetup) {
-	carbonSinkOnce.Do(func() { logus.AddLogEntryHandler(carbonSink) })
 	carbonAuth(t)
 	userID := prefix + "unowned-log"
 	ctx, db := setup(t, userID)
@@ -698,15 +701,61 @@ func runCarbonMinor7(t *testing.T, prefix string, setup ensureDefaultSpacesSetup
 		t.Fatal(err)
 	}
 	carbonLinkSpace(t, ctx, db, userID, p.Space, const4contactus.SpaceMemberRoleMember)
+	logs := carbonCaptureLogs()
+	carbonSignUp(t, ctx, true)
+	lines := logs()
+	for _, line := range lines {
+		if strings.Contains(line, string(p.Space.ID)) {
+			t.Errorf("log line carries the other user's personal Space ID %q: %s", p.Space.ID, line)
+		}
+	}
+	carbonCheckAnomalyLog(t, lines, userID, "personal_space_ownership_refused", carbonUser(t, ctx, db, userID).Data)
+}
+
+// carbonCaptureLogs starts capturing log lines and returns a function that reports the lines logged
+// since. Tests in this package run one at a time, so the shared sink sees only the test's own lines.
+func carbonCaptureLogs() func() []string {
+	carbonSinkOnce.Do(func() { logus.AddLogEntryHandler(carbonSink) })
 	carbonSink.mu.Lock()
 	carbonSink.lines = nil
 	carbonSink.mu.Unlock()
-	carbonSignUp(t, ctx, true)
-	carbonSink.mu.Lock()
-	defer carbonSink.mu.Unlock()
-	for _, line := range carbonSink.lines {
-		if strings.Contains(line, string(p.Space.ID)) {
-			t.Errorf("log line carries the other user's personal Space ID %q: %s", p.Space.ID, line)
+	return func() []string {
+		carbonSink.mu.Lock()
+		defer carbonSink.mu.Unlock()
+		return slices.Clone(carbonSink.lines)
+	}
+}
+
+// carbonCheckAnomalyLog asserts that the init logged exactly one personal-Space anomaly warning, naming
+// the user and the anomaly kind, and that no logged line carries a Space ID, a Space title or the user's
+// email.
+func carbonCheckAnomalyLog(t *testing.T, lines []string, userID, kind string, user *dbo4userus.UserDbo) {
+	t.Helper()
+	var anomalyLines []string
+	for _, line := range lines {
+		if strings.Contains(line, "anomaly=") {
+			anomalyLines = append(anomalyLines, line)
+		}
+	}
+	if len(anomalyLines) != 1 {
+		t.Fatalf("anomaly warnings = %d, want exactly 1: %q", len(anomalyLines), anomalyLines)
+	}
+	line := anomalyLines[0]
+	if !strings.Contains(line, "anomaly="+kind) || !strings.Contains(line, "userID="+userID) {
+		t.Errorf("anomaly warning %q, want anomaly=%s and userID=%s", line, kind, userID)
+	}
+	secrets := []string{userID + "@example.test"}
+	for id, brief := range user.Spaces {
+		secrets = append(secrets, id)
+		if brief != nil && brief.Title != "" {
+			secrets = append(secrets, brief.Title)
+		}
+	}
+	for _, line := range lines {
+		for _, secret := range secrets {
+			if strings.Contains(line, secret) {
+				t.Errorf("log line %q carries %q (a Space ID, a Space title or the email)", line, secret)
+			}
 		}
 	}
 }
