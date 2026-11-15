@@ -24,5 +24,14 @@ func createDefaultUserSpacesTx(ctx context.Context, tx dal.ReadwriteTransaction,
 			}
 		}
 	}
+	// RunUserWorker saves an existing user with TxUpdateUser whenever params.UserUpdates is non-empty,
+	// otherwise with tx.Set. Init data (names, timezone) may have queued partial updates, and those alone
+	// would drop the new Space briefs; forwarding the briefs' updates is no better, because each Space adds
+	// its own "spaceIDs" update and Firestore rejects a field path repeated in one update. The record was
+	// read in this transaction and its in-memory data holds every change (init data, briefs, gender), so
+	// the whole record is saved with tx.Set instead. A new user is inserted, which ignores UserUpdates.
+	if params.User.Record.Exists() {
+		params.UserUpdates = nil
+	}
 	return
 }
