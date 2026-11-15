@@ -60,9 +60,13 @@ func failingFieldNames(cause error) (fields []string) {
 
 func safeFieldNameLen(s string) int {
 	for i, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.') {
+		if !isSafeFieldNameChar(c) {
 			return i
 		}
 	}
 	return len(s)
+}
+
+func isSafeFieldNameChar(c rune) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.'
 }
