@@ -1,8 +1,10 @@
 package facade4auth
 
 import (
+	"context"
 	"testing"
 
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/dto4auth"
@@ -59,15 +61,13 @@ func TestUpdateUserRecordWithInitData_Gender(t *testing.T) {
 		return
 	}
 
-	for _, existing := range []string{"", "unknown"} {
-		t.Run("sets_a_missing_gender_"+existing, func(t *testing.T) {
-			p, err := run(existing, "female")
-			require.NoError(t, err)
-			assert.Equal(t, "female", p.User.Data.Gender)
-			assert.Equal(t, []any{"female"}, genderUpdates(p))
-			assert.True(t, p.User.Record.HasChanged())
-		})
-	}
+	t.Run("sets_an_unknown_gender", func(t *testing.T) {
+		p, err := run("unknown", "female")
+		require.NoError(t, err)
+		assert.Equal(t, "female", p.User.Data.Gender)
+		assert.Equal(t, []any{"female"}, genderUpdates(p))
+		assert.True(t, p.User.Record.HasChanged())
+	})
 	t.Run("keeps_a_known_gender", func(t *testing.T) {
 		p, err := run("male", "female")
 		require.NoError(t, err)
@@ -81,9 +81,25 @@ func TestUpdateUserRecordWithInitData_Gender(t *testing.T) {
 		assert.Equal(t, "unknown", p.User.Data.Gender)
 		assert.Empty(t, genderUpdates(p))
 	})
-	t.Run("unknown_sent_does_not_write_unknown_over_empty", func(t *testing.T) {
-		p, err := run("", "unknown")
+	t.Run("unknown_sent_writes_nothing", func(t *testing.T) {
+		p, err := run("unknown", "unknown")
 		require.NoError(t, err)
 		assert.Empty(t, genderUpdates(p))
+		assert.False(t, p.User.Record.HasChanged())
 	})
+}
+
+// A host that calls the tx worker with a user entry that has no ID gets an error, not an app-less
+// registration event under an empty user ID.
+func TestCreateUserRecordsTxWorkerForApp_NoUserID(t *testing.T) {
+	user := dbo4userus.NewUserEntry("")
+	user.Record.SetError(record.ErrRecordNotFound) // loaded and not found: a new user
+	params := CreateUserWorkerParams{UserWorkerParams: &dal4userus.UserWorkerParams{User: user}}
+	userInfo := &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{Email: "ada@example.com"}}
+	userToCreate := dto4auth.DataToCreateUser{
+		Gender:       "female",
+		RemoteClient: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"},
+	}
+	err := CreateUserRecordsTxWorkerForApp(context.Background(), nil, userInfo, userToCreate, &params, false, "")
+	require.EqualError(t, err, "registration event has no verified user ID")
 }

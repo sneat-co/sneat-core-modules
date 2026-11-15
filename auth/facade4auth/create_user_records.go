@@ -117,6 +117,11 @@ func CreateUserRecordsTxWorkerForApp(
 	if userInfo == nil {
 		panic("userInfo is nil")
 	}
+	// Hosts call this worker directly, without validateUserToCreate, so the gender is checked here as well:
+	// an unknown value is a bad request, never stored and never echoed.
+	if err = validateGenderToCreate(userToCreate.Gender); err != nil {
+		return fmt.Errorf("%w: %w", facade.ErrBadRequest, err)
+	}
 
 	isNewUser := !params.User.Record.Exists()
 
@@ -247,8 +252,13 @@ func validateUserToCreate(v dto4auth.DataToCreateUser) error {
 	if err := v.RemoteClient.Validate(); err != nil {
 		return fmt.Errorf("invalid remote client: %w", err)
 	}
-	// The refused value is not echoed: it is untrusted client text.
-	if !dbmodels.IsKnownGenderOrEmpty(v.Gender) {
+	return validateGenderToCreate(v.Gender)
+}
+
+// validateGenderToCreate accepts an empty gender or one of dbmodels.Genders. The refused value is not
+// echoed: it is untrusted client text.
+func validateGenderToCreate(gender dbmodels.Gender) error {
+	if !dbmodels.IsKnownGenderOrEmpty(gender) {
 		return validation.NewErrBadRequestFieldValue("gender", "unknown gender")
 	}
 	return nil
@@ -412,9 +422,11 @@ func defaultUpdateUserRecordWithInitData(userToCreate dto4auth.DataToCreateUser,
 		params.User.Data.Names = &name
 	}
 
-	// A later init never overwrites a gender the user already has: only a missing or "unknown" one is set.
-	if g := userToCreate.Gender; g != "" && g != dbmodels.GenderUnknown &&
-		(params.User.Data.Gender == "" || params.User.Data.Gender == dbmodels.GenderUnknown) {
+	// A later init never overwrites a gender the user already has: only an "unknown" one is set. A stored
+	// empty gender cannot get here: UserDbo.Validate requires a gender, so RunUserWorker refuses that record
+	// at load.
+	if g := userToCreate.Gender; dbmodels.IsKnownGender(g) && g != dbmodels.GenderUnknown &&
+		params.User.Data.Gender == dbmodels.GenderUnknown {
 		params.User.Data.Gender = g
 		params.UserUpdates = append(params.UserUpdates, update.ByFieldName("gender", g))
 		params.User.Record.MarkAsChanged()
