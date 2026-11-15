@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sneat-co/sneat-core-modules/auth/facade4auth"
+	"github.com/sneat-co/sneat-core-modules/userus/const4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dto4userus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
@@ -60,7 +61,10 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 			userToCreate.Names = *request.Names
 		}
 		// The body is an untrusted claim about the email and the account: the facade keeps only what the verified token backs.
-		params, err := createUserRecordsFromClient(ctx, userToCreate, true, registrationAppID)
+		// The app ID only selects the sign-up policy: an app marked NoDefaultSpaces (AskStage) gets no default Spaces,
+		// which grants nothing; every other caller gets them as before.
+		isCreateDefaultSpaces := const4userus.CreatesDefaultSpacesOnSignUp(registrationAppID)
+		params, err := createUserRecordsFromClient(ctx, userToCreate, isCreateDefaultSpaces, registrationAppID)
 		if err != nil {
 			apicore.ReturnError(ctx, w, r, err)
 			return
