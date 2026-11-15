@@ -40,12 +40,14 @@ type InitUserRecordRequest struct {
 	// the app's sign-up policy (an app marked NoDefaultSpaces, e.g. AskStage,
 	// gets no default Spaces). It is an unbound client claim and grants no
 	// permission. A host-bound route may override it.
-	AppID           string             `json:"appId,omitempty"`
-	AuthProvider    string             `json:"authProvider,omitempty"`
-	Email           string             `json:"email,omitempty"`
-	EmailIsVerified bool               `json:"emailIsVerified,omitempty"`
-	IanaTimezone    string             `json:"ianaTimezone,omitempty"`
-	Names           *person.NameFields `json:"names"`
+	AppID           string `json:"appId,omitempty"`
+	AuthProvider    string `json:"authProvider,omitempty"`
+	Email           string `json:"email,omitempty"`
+	EmailIsVerified bool   `json:"emailIsVerified,omitempty"`
+	// Gender is optional; when set it must be one of dbmodels.Genders (the required-fields modal sends it).
+	Gender       dbmodels.Gender    `json:"gender,omitempty"`
+	IanaTimezone string             `json:"ianaTimezone,omitempty"`
+	Names        *person.NameFields `json:"names"`
 
 	// RemoteClient contains information about the remote client making the request.
 	RemoteClient dbmodels.RemoteClientInfo `json:"remoteClient"`
@@ -67,6 +69,10 @@ func (v *InitUserRecordRequest) Validate() error {
 		if err := v.Names.Validate(); err != nil {
 			return fmt.Errorf("%w: %v", facade.ErrBadRequest, err)
 		}
+	}
+	// The refused value is not echoed: it is untrusted client text.
+	if !dbmodels.IsKnownGenderOrEmpty(v.Gender) {
+		return validation.NewErrBadRequestFieldValue("gender", "unknown gender")
 	}
 	if v.Email != "" {
 		if _, err := mail.ParseAddress(v.Email); err != nil {
