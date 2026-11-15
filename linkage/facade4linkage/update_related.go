@@ -47,12 +47,19 @@ func UpdateRelatedAndIDsOfSpaceItem(ctx facade.ContextWithUser, request dto4link
 	moduleDbo := dboFactory.NewSpaceModuleDbo()
 	itemDbo := dboFactory.NewItemDbo()
 
-	return dal4spaceus.RunSpaceItemWorker(ctx,
+	err = dal4spaceus.RunSpaceItemWorker(ctx,
 		request.SpaceItemRequest, request.ModuleID, moduleDbo, request.Collection, itemDbo,
 		func(
 			ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 			params *dal4spaceus.SpaceItemWorkerParams[dal4spaceus.SpaceModuleDbo, SpaceItemDboWithRelatedAndIDs],
 		) (err error) {
+			// The runner admits any signed-in user to a system Space, leaving
+			// per-record checks to the owning extension. This generic route has
+			// no owning extension, so it requires real membership for every
+			// Space type, before the item is read.
+			if err = params.RequireSpaceMember(ctx, tx); err != nil {
+				return err
+			}
 			if err = params.GetRecords(ctx, tx); err != nil {
 				return err
 			}
@@ -66,6 +73,7 @@ func UpdateRelatedAndIDsOfSpaceItem(ctx facade.ContextWithUser, request dto4link
 			return nil
 		},
 	)
+	return dal4spaceus.AsSpaceMemberRefusal(err)
 }
 
 func updateRelatedTxWorker(

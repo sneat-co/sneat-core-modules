@@ -1522,8 +1522,18 @@ func TestMoreUpdateRelated_TxWorkerAndWorker(t *testing.T) {
 		return nil
 	}).Times(1)
 	mockTxWorker := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	// 1st GetMulti is loadSpaceAndModuleRecords
-	mockTxWorker.EXPECT().GetMulti(gomock.Any(), gomock.Any()).Return(nil).Times(1)
+	// 1st GetMulti is loadSpaceAndModuleRecords; it must load a Space the
+	// user belongs to, or RequireSpaceMember refuses before GetRecords.
+	mockTxWorker.EXPECT().GetMulti(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, records []dalrecord.Record) error {
+		for _, rec := range records {
+			if sp, ok := rec.Data().(*dbo4spaceus.SpaceDbo); ok {
+				rec.SetError(nil)
+				sp.Type = coretypes.SpaceTypeFamily
+				sp.UserIDs = []string{"u1"}
+			}
+		}
+		return nil
+	}).Times(1)
 	// 2nd GetMulti is params.GetRecords
 	mockTxWorker.EXPECT().GetMulti(gomock.Any(), gomock.Any()).Return(errors.New("params getrecords err")).Times(1)
 	mockDB.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {

@@ -36,11 +36,9 @@ func RenamePublicSlug(
 	if err = request.Validate(); err != nil {
 		return space, err
 	}
-	err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, request.SpaceID,
+	err = dal4spaceus.RunSpaceMemberWorker(ctx, request.SpaceID,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error {
-			if err = params.GetRecords(ctx, tx); err != nil {
-				return fmt.Errorf("failed to load space: %w", err)
-			}
+			// RunSpaceMemberWorker has loaded the Space and checked membership.
 			space = params.Space
 			if err := validatePublicSlugOwner(request.Namespace, space.Data); err != nil {
 				return err
