@@ -2,12 +2,17 @@ package facade4auth
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/facade4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 var createSpaceTxWorker = facade4spaceus.CreateSpaceTxWorker
@@ -25,6 +30,35 @@ func hasAllDefaultSpaces(user *dbo4userus.UserDbo) bool {
 	return true
 }
 
+// existingUserNeedsDefaultSpaces reports whether init should ensure default Spaces for an existing user.
+// It refuses the records ResolvePersonalSpace refuses, so init never builds on them:
+//   - a tombstone left by an account merge (MergedIntoUserID is set);
+//   - more than one personal brief;
+//   - a personal brief that fails VerifyPersonalSpaceOwner, e.g. a Space someone else owns.
+//
+// A second personal Space would not repair the last two: the resolver refuses any user with more than one.
+// The ownership check reads only when a personal brief exists and the family Space is missing.
+func existingUserNeedsDefaultSpaces(ctx context.Context, tx dal.ReadwriteTransaction, user dbo4userus.UserEntry) (bool, error) {
+	if hasAllDefaultSpaces(user.Data) || user.Data.MergedIntoUserID != "" {
+		return false, nil
+	}
+	personal := user.Data.GetSpaceBriefsByType(coretypes.SpaceTypePersonal)
+	if len(personal) > 1 {
+		return false, nil
+	}
+	for id := range personal {
+		if err := verifyPersonalSpaceOwner(ctx, tx, user.ID, coretypes.SpaceID(id)); err != nil {
+			if errors.Is(err, facade.ErrUnauthorized) {
+				return false, nil
+			}
+			return false, fmt.Errorf("failed to verify the personal Space owner: %w", err)
+		}
+	}
+	return true, nil
+}
+
+var verifyPersonalSpaceOwner = facade4spaceus.VerifyPersonalSpaceOwner
+
 // createDefaultUserSpacesTx creates each default Space type the user does not have yet.
 func createDefaultUserSpacesTx(ctx context.Context, tx dal.ReadwriteTransaction, params *CreateUserWorkerParams) (err error) {
 	for _, spaceType := range defaultUserSpaceTypes {
@@ -37,16 +71,37 @@ func createDefaultUserSpacesTx(ctx context.Context, tx dal.ReadwriteTransaction,
 			if err = createSpaceTxWorker(ctx, tx, params.Started, spaceRequest, &createSpaceParams); err != nil {
 				return
 			}
+			params.UserUpdates = append(params.UserUpdates, createSpaceParams.UserUpdates...)
 		}
 	}
-	// RunUserWorker saves an existing user with TxUpdateUser whenever params.UserUpdates is non-empty,
-	// otherwise with tx.Set. Init data (names, timezone) may have queued partial updates, and those alone
-	// would drop the new Space briefs; forwarding the briefs' updates is no better, because each Space adds
-	// its own "spaceIDs" update and Firestore rejects a field path repeated in one update. The record was
-	// read in this transaction and its in-memory data holds every change (init data, briefs, gender), so
-	// the whole record is saved with tx.Set instead. A new user is inserted, which ignores UserUpdates.
-	if params.User.Record.Exists() {
-		params.UserUpdates = nil
-	}
+	// RunUserWorker saves an existing user with TxUpdateUser whenever params.UserUpdates is non-empty. Never
+	// fall back to tx.Set: it rewrites the document from UserDbo and erases fields the struct does not model
+	// (TxUpdateUser's "timestamp", the legacy inline "datatug" project index the DataTug app still reads).
+	// The updates hold every change: init data (names, timezone, title) and each Space's brief. Each Space
+	// also adds its own "spaceIDs" update and Firestore rejects a field path repeated in one update, so only
+	// the last value per path is kept; the last "spaceIDs" holds the full list. Space creation also sets an
+	// empty gender to "unknown" in memory only, which cannot happen here: a loaded user is validated and
+	// UserDbo.Validate requires a gender. A new user is inserted, which ignores UserUpdates.
+	params.UserUpdates = lastUpdatePerPath(params.UserUpdates)
 	return
+}
+
+// lastUpdatePerPath keeps one update per field path, the last one, at the position of the first.
+func lastUpdatePerPath(updates []update.Update) []update.Update {
+	result := make([]update.Update, 0, len(updates))
+	index := make(map[string]int, len(updates))
+	for _, u := range updates {
+		path := u.FieldPath()
+		if len(path) == 0 {
+			path = update.FieldPath{u.FieldName()}
+		}
+		key := strings.Join(path, "\x00")
+		if i, seen := index[key]; seen {
+			result[i] = u
+			continue
+		}
+		index[key] = len(result)
+		result = append(result, u)
+	}
+	return result
 }
