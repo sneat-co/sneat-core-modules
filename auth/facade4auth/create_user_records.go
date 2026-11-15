@@ -400,7 +400,7 @@ func defaultUpdateUserRecordWithInitData(userToCreate dto4auth.DataToCreateUser,
 			params.User.Data.Timezone = &dbmodels.Timezone{}
 		}
 		params.User.Data.Timezone.Iana = userToCreate.IanaTimezone
-		params.UserUpdates = append(params.UserUpdates, update.ByFieldName("timezone.iana", userToCreate.IanaTimezone))
+		params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"timezone", "iana"}, userToCreate.IanaTimezone))
 		params.User.Record.MarkAsChanged()
 	}
 	// An email or unnamedUserTitle title is a placeholder (see placeholderUserTitle); real names replace it.
