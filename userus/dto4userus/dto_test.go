@@ -1,6 +1,7 @@
 package dto4userus
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/sneat-co/sneat-go-core/security"
@@ -68,6 +69,24 @@ func TestInitUserRecordRequest_Validate(t *testing.T) {
 	req = &InitUserRecordRequest{Email: "test@example.com"}
 	if err := req.Validate(); err != nil {
 		t.Fatalf("unexpected error for valid email: %v", err)
+	}
+
+	// 8. Gender: the values the required-fields modal offers, and the other known ones, are valid
+	for _, g := range []string{"male", "female", "other", "undisclosed", "nonbinary", "unknown"} {
+		req = &InitUserRecordRequest{Gender: g}
+		if err := req.Validate(); err != nil {
+			t.Errorf("unexpected error for gender %q: %v", g, err)
+		}
+	}
+
+	// 9. Gender: arbitrary text is refused and not echoed
+	req = &InitUserRecordRequest{Gender: "not-a-gender-xyz"}
+	if err := req.Validate(); err == nil {
+		t.Fatal("expected error for unknown gender")
+	} else if strings.Contains(err.Error(), "not-a-gender-xyz") {
+		t.Errorf("error echoes the refused value: %v", err)
+	} else if !strings.Contains(err.Error(), "gender") {
+		t.Errorf("error does not name the gender field: %v", err)
 	}
 }
 

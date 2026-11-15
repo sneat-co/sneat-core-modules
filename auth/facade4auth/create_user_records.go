@@ -247,6 +247,10 @@ func validateUserToCreate(v dto4auth.DataToCreateUser) error {
 	if err := v.RemoteClient.Validate(); err != nil {
 		return fmt.Errorf("invalid remote client: %w", err)
 	}
+	// The refused value is not echoed: it is untrusted client text.
+	if !dbmodels.IsKnownGenderOrEmpty(v.Gender) {
+		return validation.NewErrBadRequestFieldValue("gender", "unknown gender")
+	}
 	return nil
 }
 
@@ -289,7 +293,10 @@ func createUserRecord(userToCreate dto4auth.DataToCreateUser, user dbo4userus.Us
 	user.Data.Status = "active"
 	user.Data.Type = briefs4contactus.ContactTypePerson
 	user.Data.AgeGroup = "unknown"
-	user.Data.Gender = "unknown"
+	user.Data.Gender = dbmodels.GenderUnknown
+	if userToCreate.Gender != "" {
+		user.Data.Gender = userToCreate.Gender
+	}
 	user.Data.CountryID = with.UnknownCountryID
 
 	if !userToCreate.Names.IsEmpty() {
@@ -403,6 +410,14 @@ func defaultUpdateUserRecordWithInitData(userToCreate dto4auth.DataToCreateUser,
 			params.User.Record.MarkAsChanged()
 		}
 		params.User.Data.Names = &name
+	}
+
+	// A later init never overwrites a gender the user already has: only a missing or "unknown" one is set.
+	if g := userToCreate.Gender; g != "" && g != dbmodels.GenderUnknown &&
+		(params.User.Data.Gender == "" || params.User.Data.Gender == dbmodels.GenderUnknown) {
+		params.User.Data.Gender = g
+		params.UserUpdates = append(params.UserUpdates, update.ByFieldName("gender", g))
+		params.User.Record.MarkAsChanged()
 	}
 
 	if userToCreate.IanaTimezone != "" && (params.User.Data.Timezone == nil || params.User.Data.Timezone.Iana == "") {
