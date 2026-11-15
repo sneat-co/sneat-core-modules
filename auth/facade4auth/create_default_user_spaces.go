@@ -13,6 +13,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/logus"
 )
 
 var createSpaceTxWorker = facade4spaceus.CreateSpaceTxWorker
@@ -34,22 +35,33 @@ func hasAllDefaultSpaces(user *dbo4userus.UserDbo) bool {
 // It refuses the records ResolvePersonalSpace refuses, so init never builds on them:
 //   - a tombstone left by an account merge (MergedIntoUserID is set);
 //   - more than one personal brief;
-//   - a personal brief that fails VerifyPersonalSpaceOwner, e.g. a Space someone else owns.
+//   - a personal brief that fails VerifyPersonalSpaceOwner: a Space someone else owns, a deleted Space, a
+//     non-active user or Space, or a brief of an invalid type.
 //
-// A second personal Space would not repair the last two: the resolver refuses any user with more than one.
-// The ownership check reads only when a personal brief exists and the family Space is missing.
+// A user with a personal brief is never given a second personal Space anyway, because
+// createDefaultUserSpacesTx creates only the missing types. So the last two refusals only withhold the
+// family Space. The ownership check reads only when a personal brief exists and the family Space is missing.
+// Each refusal is logged at warning level with the user ID and the reason, so operators can find and repair
+// these records.
 func existingUserNeedsDefaultSpaces(ctx context.Context, tx dal.ReadwriteTransaction, user dbo4userus.UserEntry) (bool, error) {
-	if hasAllDefaultSpaces(user.Data) || user.Data.MergedIntoUserID != "" {
+	if hasAllDefaultSpaces(user.Data) {
 		return false, nil
+	}
+	refuse := func(reason string) (bool, error) {
+		logus.Warningf(ctx, "init withholds default Spaces from user %s: %s", user.ID, reason)
+		return false, nil
+	}
+	if user.Data.MergedIntoUserID != "" {
+		return refuse("the record is an account-merge tombstone")
 	}
 	personal := user.Data.GetSpaceBriefsByType(coretypes.SpaceTypePersonal)
 	if len(personal) > 1 {
-		return false, nil
+		return refuse(fmt.Sprintf("%d personal Space briefs", len(personal)))
 	}
 	for id := range personal {
 		if err := verifyPersonalSpaceOwner(ctx, tx, user.ID, coretypes.SpaceID(id)); err != nil {
 			if errors.Is(err, facade.ErrUnauthorized) {
-				return false, nil
+				return refuse(fmt.Sprintf("personal Space %s failed the ownership check: %v", id, err))
 			}
 			return false, fmt.Errorf("failed to verify the personal Space owner: %w", err)
 		}

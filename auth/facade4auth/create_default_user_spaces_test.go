@@ -72,15 +72,19 @@ func TestLastUpdatePerPath(t *testing.T) {
 	got := lastUpdatePerPath([]update.Update{
 		update.ByFieldPath([]string{"spaces", "a"}, 1),
 		update.ByFieldName("spaceIDs", []string{"a"}),
+		update.ByFieldName("names", "first"),
 		update.ByFieldName("spaces.b", 2),
 		update.ByFieldName("spaceIDs", []string{"a", "b"}),
 		update.ByFieldPath([]string{"spaces", "a"}, 3),
 	})
-	if len(got) != 3 {
-		t.Fatalf("got %d updates, want 3: %+v", len(got), got)
+	if len(got) != 4 {
+		t.Fatalf("got %d updates, want 4: %+v", len(got), got)
 	}
-	if got[0].Value() != 3 || got[2].Value() != 2 {
-		t.Errorf("spaces.a=%v spaces.b=%v, want the last values 3 and 2", got[0].Value(), got[2].Value())
+	if got[0].Value() != 3 || got[3].Value() != 2 {
+		t.Errorf("spaces.a=%v spaces.b=%v, want the last values 3 and 2", got[0].Value(), got[3].Value())
+	}
+	if got[2].FieldName() != "names" || got[2].Value() != "first" {
+		t.Errorf("names update = %s %v, want a separate plain-name update kept", got[2].FieldName(), got[2].Value())
 	}
 	if ids := got[1].Value().([]string); len(ids) != 2 || got[1].FieldName() != "spaceIDs" {
 		t.Errorf("spaceIDs update = %s %v, want the full list", got[1].FieldName(), ids)
