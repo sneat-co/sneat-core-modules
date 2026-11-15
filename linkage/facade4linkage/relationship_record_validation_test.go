@@ -2,7 +2,6 @@ package facade4linkage
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +9,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/linkage/contract4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
@@ -87,8 +87,6 @@ func (tx writeCountingTx) DeleteMulti(ctx context.Context, keys []*record.Key) e
 
 const recordValidationSpaceID coretypes.SpaceID = "space709"
 
-var registerRecordValidationFactory sync.Once
-
 // recordValidationRoute calls one REAL linkage facade with a source item and
 // relationship commands.
 type recordValidationRoute struct {
@@ -97,13 +95,12 @@ type recordValidationRoute struct {
 	call  func(ctx facade.ContextWithUser, source dbo4linkage.ItemRef, commands []dbo4linkage.RelationshipItemRolesCommand) error
 }
 
-func recordValidationRoutes() []recordValidationRoute {
-	registerRecordValidationFactory.Do(func() {
-		RegisterDboFactory("validate709b", "items", NewDboFactory(
-			func() SpaceItemDboWithRelatedAndIDs { return new(relationshipSourceDbo) },
-			func() dal4spaceus.SpaceModuleDbo { return new(fakeSpaceModuleDbo) },
-		))
-	})
+func recordValidationRoutes(t *testing.T) []recordValidationRoute {
+	t.Helper()
+	registerDboFactoryForTest(t, "validate709b", "items", NewDboFactory(
+		func() SpaceItemDboWithRelatedAndIDs { return new(relationshipSourceDbo) },
+		func() dal4spaceus.SpaceModuleDbo { return new(fakeSpaceModuleDbo) },
+	))
 	return []recordValidationRoute{
 		{
 			name: "UpdateItemRelationships", extID: "validate709a",
@@ -135,10 +132,15 @@ type recordValidationFixture struct {
 	writes *atomic.Int32
 	source dbo4linkage.ItemRef
 	target dbo4linkage.ItemRef
-	// reserved is a real target whose ID ("itemID") RolesCommand accepts but
+	// reserved is a real item whose ID ("itemID") RolesCommand accepts but
 	// the relationship graph forbids as an item key: a change that makes the
 	// record invalid for a reason other than a blank role.
 	reserved dbo4linkage.ItemRef
+	// guarded is a target in a protected collection, so a relationship
+	// mutation policy is bound for it.
+	guarded dbo4linkage.ItemRef
+	// policyCalls counts calls to the policy bound for guarded.
+	policyCalls *atomic.Int32
 }
 
 func newRecordValidationFixture(t *testing.T, extID coretypes.ExtID, sourceGraph dbo4linkage.WithRelatedAndIDs) recordValidationFixture {
@@ -149,7 +151,20 @@ func newRecordValidationFixture(t *testing.T, extID coretypes.ExtID, sourceGraph
 		source:   dbo4linkage.ItemRef{ExtID: extID, Collection: "items", ItemID: "source"},
 		target:   dbo4linkage.ItemRef{ExtID: extID, Collection: "items", ItemID: "target"},
 		reserved: dbo4linkage.ItemRef{ExtID: extID, Collection: "items", ItemID: "itemID"},
+		guarded:  dbo4linkage.ItemRef{ExtID: extID, Collection: "guarded", ItemID: "g1"},
+
+		policyCalls: new(atomic.Int32),
 	}
+	guardedCollection := coretypes.ModuleCollectionRef{ModuleID: extID, Collection: f.guarded.Collection}
+	require.NoError(t, RegisterProtectedRelationshipCollection(guardedCollection))
+	policies, err := NewRelationshipMutationPolicies([]contract4linkage.RelationshipPolicyBinding{{
+		Collection: guardedCollection,
+		Policy: relationshipPolicyFunc(func(context.Context, dal.ReadTransaction, contract4linkage.RelationshipMutationBatch) error {
+			f.policyCalls.Add(1)
+			return nil
+		}),
+	}})
+	require.NoError(t, err)
 	now := time.Now().UTC()
 	space := dbo4spaceus.NewSpaceEntry(recordValidationSpaceID)
 	space.Data.Type = coretypes.SpaceTypeGroup
@@ -170,14 +185,14 @@ func newRecordValidationFixture(t *testing.T, extID coretypes.ExtID, sourceGraph
 		if err := tx.Insert(ctx, record.NewRecordWithData(recordValidationKey(f.source), &storedAsIsGraphDbo{WithRelatedAndIDs: sourceGraph})); err != nil {
 			return err
 		}
-		for _, ref := range []dbo4linkage.ItemRef{f.target, f.reserved} {
+		for _, ref := range []dbo4linkage.ItemRef{f.target, f.reserved, f.guarded} {
 			if err := tx.Insert(ctx, record.NewRecordWithData(recordValidationKey(ref), &relationshipSourceDbo{WithRelatedAndIDs: emptyRelationshipGraph()})); err != nil {
 				return err
 			}
 		}
 		return nil
 	}))
-	f.ctx = facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), writeCountingDB{DB: f.db, writes: f.writes}), "actor")
+	f.ctx = facade.NewContextWithUserID(policies.Bind(facade.WithSneatDB(context.Background(), writeCountingDB{DB: f.db, writes: f.writes})), "actor")
 	return f
 }
 
@@ -222,19 +237,24 @@ func requireRefusedWithoutWrites(t *testing.T, f recordValidationFixture, err er
 }
 
 func TestLinkageRoutesRefuseBlankRoleKeysWithoutWriting(t *testing.T) {
-	cases := map[string]*dbo4linkage.RolesCommand{
-		"empty rolesOfItem":      {RolesOfItem: []string{""}},
-		"empty rolesToItem":      {RolesToItem: []string{""}},
-		"whitespace rolesOfItem": {RolesOfItem: []string{"  "}},
-		"whitespace rolesToItem": {RolesToItem: []string{"\t"}},
-		"empty after valid role": {RolesOfItem: []string{"reader", ""}},
+	cases := map[string]dbo4linkage.RelationshipItemRolesCommand{
+		"empty rolesOfItem":      {Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{""}}},
+		"empty rolesToItem":      {Add: &dbo4linkage.RolesCommand{RolesToItem: []string{""}}},
+		"whitespace rolesOfItem": {Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{"  "}}},
+		"whitespace rolesToItem": {Add: &dbo4linkage.RolesCommand{RolesToItem: []string{"\t"}}},
+		"empty after valid role": {Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{"reader", ""}}},
+		// On origin/main these panicked ("empty field path component").
+		"remove empty rolesOfItem": {Remove: &dbo4linkage.RolesCommand{RolesOfItem: []string{""}}},
+		"remove empty rolesToItem": {Remove: &dbo4linkage.RolesCommand{RolesToItem: []string{""}}},
 	}
-	for _, route := range recordValidationRoutes() {
-		for name, add := range cases {
+	for _, route := range recordValidationRoutes(t) {
+		for name, command := range cases {
 			t.Run(route.name+"/"+name, func(t *testing.T) {
 				f := newRecordValidationFixture(t, route.extID, emptyRelationshipGraph())
 				before := map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{f.source: f.read(t, f.source), f.target: f.read(t, f.target)}
-				err := route.call(f.ctx, f.source, []dbo4linkage.RelationshipItemRolesCommand{{ItemRef: f.target, Add: add}})
+				command.ItemRef = f.target
+				var err error
+				require.NotPanics(t, func() { err = route.call(f.ctx, f.source, []dbo4linkage.RelationshipItemRolesCommand{command}) })
 				requireRefusedWithoutWrites(t, f, err, before)
 				// Each stored record still passes its own full validation.
 				for ref := range before {
@@ -247,7 +267,7 @@ func TestLinkageRoutesRefuseBlankRoleKeysWithoutWriting(t *testing.T) {
 }
 
 func TestLinkageRoutesValidateTheChangedRecordBeforeWriting(t *testing.T) {
-	for _, route := range recordValidationRoutes() {
+	for _, route := range recordValidationRoutes(t) {
 		t.Run(route.name, func(t *testing.T) {
 			f := newRecordValidationFixture(t, route.extID, emptyRelationshipGraph())
 			before := map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{f.source: f.read(t, f.source), f.reserved: f.read(t, f.reserved)}
@@ -271,7 +291,7 @@ func TestLinkageRoutesValidateTheChangedRecordBeforeWriting(t *testing.T) {
 // The routes therefore keep it exactly as writable as before, and refuse only
 // a defect that the change itself introduces in what it touches or creates.
 func TestLinkageRoutesKeepPreExistingInvalidRecordsWritable(t *testing.T) {
-	for _, route := range recordValidationRoutes() {
+	for _, route := range recordValidationRoutes(t) {
 		t.Run(route.name, func(t *testing.T) {
 			legacy := legacyBlankKeyGraph(route.extID)
 			require.Error(t, legacy.Validate(), "fixture must start invalid")
@@ -287,6 +307,44 @@ func TestLinkageRoutesKeepPreExistingInvalidRecordsWritable(t *testing.T) {
 			require.Contains(t, stored.Related[string(route.extID)]["items"]["legacy"].RolesOfItem, "", "untouched legacy data is left for a repair, not rewritten")
 			target := f.read(t, f.target)
 			require.NoError(t, target.Validate())
+		})
+	}
+}
+
+// The reciprocal target is validated too, not only the source: a source whose
+// own ID is a reserved item key would otherwise make the TARGET invalid.
+func TestLinkageRoutesValidateTheReciprocalTargetBeforeWriting(t *testing.T) {
+	for _, route := range recordValidationRoutes(t) {
+		t.Run(route.name, func(t *testing.T) {
+			f := newRecordValidationFixture(t, route.extID, emptyRelationshipGraph())
+			before := map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{f.reserved: f.read(t, f.reserved), f.target: f.read(t, f.target)}
+			err := route.call(f.ctx, f.reserved, []dbo4linkage.RelationshipItemRolesCommand{linkContact(f.target, "reader")})
+			requireRefusedWithoutWrites(t, f, err, before)
+			require.NotContains(t, err.Error(), f.reserved.ItemID)
+			require.NotContains(t, err.Error(), "reader")
+		})
+	}
+}
+
+// Validation runs before the relationship policies: a policy never sees a
+// proposal that would fail the record's own rules.
+func TestLinkageRoutesValidateBeforeCallingPolicies(t *testing.T) {
+	for _, route := range recordValidationRoutes(t) {
+		t.Run(route.name, func(t *testing.T) {
+			f := newRecordValidationFixture(t, route.extID, emptyRelationshipGraph())
+			before := map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{f.reserved: f.read(t, f.reserved), f.guarded: f.read(t, f.guarded)}
+			err := route.call(f.ctx, f.reserved, []dbo4linkage.RelationshipItemRolesCommand{linkContact(f.guarded, "reader")})
+			requireRefusedWithoutWrites(t, f, err, before)
+			require.Zero(t, f.policyCalls.Load(), "a refused proposal must not reach the policy")
+
+			// Positive control: a valid change to the same guarded target is
+			// authorized by the policy exactly once, then written.
+			require.NoError(t, route.call(f.ctx, f.source, []dbo4linkage.RelationshipItemRolesCommand{linkContact(f.guarded, "reader")}))
+			require.Equal(t, int32(1), f.policyCalls.Load())
+			require.NotZero(t, f.writes.Load())
+			guarded := f.read(t, f.guarded)
+			require.NoError(t, guarded.Validate())
+			require.Contains(t, guarded.Related[string(route.extID)]["items"]["source"].RolesToItem, "reader")
 		})
 	}
 }

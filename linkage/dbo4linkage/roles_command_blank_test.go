@@ -36,12 +36,19 @@ func TestRolesCommandRefusesBlankRoleIDsInBothDirections(t *testing.T) {
 		Remove:  &RolesCommand{RolesToItem: []string{""}},
 	}
 	require.Error(t, command.Validate(), "remove is a RolesCommand too")
-	command = RelationshipItemRolesCommand{
-		ItemRef: ItemRef{ExtID: "m1", Collection: "c1", ItemID: "i1"},
-		Add:     &RolesCommand{RolesToItem: []string{"secret"}},
-		Remove:  &RolesCommand{RolesToItem: []string{"secret"}},
+	// The add/remove clash names the field but never echoes the role.
+	for field, clash := range map[string]RolesCommand{
+		"add.rolesOfItem": {RolesOfItem: []string{"secret"}},
+		"add.rolesToItem": {RolesToItem: []string{"secret"}},
+	} {
+		command = RelationshipItemRolesCommand{
+			ItemRef: ItemRef{ExtID: "m1", Collection: "c1", ItemID: "i1"},
+			Add:     &clash,
+			Remove:  &clash,
+		}
+		err := command.Validate()
+		require.ErrorContains(t, err, field)
+		require.ErrorContains(t, err, "cannot add and remove the same role")
+		require.NotContains(t, err.Error(), "secret")
 	}
-	err := command.Validate()
-	require.ErrorContains(t, err, "add.rolesToItem")
-	require.NotContains(t, err.Error(), "secret")
 }
