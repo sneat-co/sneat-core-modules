@@ -243,9 +243,9 @@ func TestLinkageRoutesRefuseBlankRoleKeysWithoutWriting(t *testing.T) {
 		"whitespace rolesOfItem": {Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{"  "}}},
 		"whitespace rolesToItem": {Add: &dbo4linkage.RolesCommand{RolesToItem: []string{"\t"}}},
 		"empty after valid role": {Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{"reader", ""}}},
-		// On origin/main these panicked ("empty field path component").
-		"remove empty rolesOfItem": {Remove: &dbo4linkage.RolesCommand{RolesOfItem: []string{""}}},
-		"remove empty rolesToItem": {Remove: &dbo4linkage.RolesCommand{RolesToItem: []string{""}}},
+		// Remove may name a blank key so a legacy record can be repaired; see
+		// TestLinkageRoutesRepairStoredBlankRoleKeysOnBothEndpoints and
+		// TestLinkageRoutesRemoveOfUnstoredBlankKeyWritesNothing.
 	}
 	for _, route := range recordValidationRoutes(t) {
 		for name, command := range cases {

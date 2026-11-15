@@ -27,6 +27,7 @@ func TestRolesCommandRefusesBlankRoleIDsInBothDirections(t *testing.T) {
 			err := tc.command.Validate()
 			require.Error(t, err)
 			require.True(t, validation.IsBadFieldValueError(err))
+			require.True(t, validation.IsBadRequestError(err), "a command is a request, not a stored record")
 			require.Contains(t, err.Error(), tc.field)
 			require.NotContains(t, err.Error(), "secret")
 		})
@@ -35,7 +36,9 @@ func TestRolesCommandRefusesBlankRoleIDsInBothDirections(t *testing.T) {
 		ItemRef: ItemRef{ExtID: "m1", Collection: "c1", ItemID: "i1"},
 		Remove:  &RolesCommand{RolesToItem: []string{""}},
 	}
-	require.Error(t, command.Validate(), "remove is a RolesCommand too")
+	require.NoError(t, command.Validate(), "remove may name a blank key that is already stored, so it can be repaired")
+	missing := RolesCommand{}
+	require.True(t, validation.IsBadRequestError(missing.Validate()), "a command without roles is a bad request")
 	// The add/remove clash names the field but never echoes the role.
 	for field, clash := range map[string]RolesCommand{
 		"add.rolesOfItem": {RolesOfItem: []string{"secret"}},

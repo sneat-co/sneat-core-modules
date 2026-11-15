@@ -13,8 +13,10 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-go-core/acl/dbo4acl"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 	"github.com/stretchr/testify/require"
 )
@@ -161,15 +163,37 @@ func TestUpdateRelatedFieldsAbortsWhenACommandCannotBeApplied(t *testing.T) {
 	}
 }
 
-func TestUpdateRelatedFieldsRefusesAnInvalidStoredTarget(t *testing.T) {
-	ctx := facade.NewContextWithUserID(context.Background(), "actor")
-	broken := emptyRelationshipGraph()
-	broken.Related = dbo4linkage.RelatedModules{"branch709": {"items": {"other": {RolesOfItem: dbo4linkage.RelationshipRoles{"": {}}}}}}
-	db := newBranchDB(t, "space1", map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{branchRef("target"): broken})
-	result := runBranch(ctx, db, "space1", branchRef("source"), branchLink(branchRef("target")))
-	requireAborted(t, result)
-	require.ErrorContains(t, result.err, "relationship key is empty string")
+// storedTargetDbo stores a whole target (owner, ACL and graph) without
+// validation, as a pre-fix write could.
+type storedTargetDbo struct {
+	dbo4linkage.WithRelatedAndIDsAndUserID
 }
+
+func (*storedTargetDbo) Validate() error { return nil }
+
+// The target's graph is judged after the change (see the legacy tests); its
+// owner and ACL are checked at load and refused without echoing stored data.
+func TestUpdateRelatedFieldsRefusesTargetWithInvalidOwnerOrACL(t *testing.T) {
+	ctx := facade.NewContextWithUserID(context.Background(), "actor")
+	for name, target := range map[string]*storedTargetDbo{
+		"owner": {dbo4linkage.WithRelatedAndIDsAndUserID{WithUserID: dbmodels.WithUserID{UserID: " stored-owner "}, WithRelatedAndIDs: ptr(emptyRelationshipGraph())}},
+		"acl": {dbo4linkage.WithRelatedAndIDsAndUserID{WithRelatedAndIDs: ptr(emptyRelationshipGraph()),
+			ACL: &dbo4acl.ACL{Users: map[string]dbo4acl.Permissions{"": {}}}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := sneatcoretesting.NewMemoryDB()
+			require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				return tx.Insert(ctx, record.NewRecordWithData(dbo4spaceus.NewSpaceModuleItemKeyFromItemRef("space1", branchRef("target")), target))
+			}))
+			result := runBranch(ctx, db, "space1", branchRef("source"), branchLink(branchRef("target")))
+			requireAborted(t, result)
+			require.ErrorIs(t, result.err, errInvalidRelationshipTarget)
+			require.NotContains(t, result.err.Error(), "stored-owner")
+		})
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
 
 func TestUpdateRelatedFieldsRefusesSpacelessTargetWithoutEditGrant(t *testing.T) {
 	ctx := facade.NewContextWithUserID(context.Background(), "actor")
