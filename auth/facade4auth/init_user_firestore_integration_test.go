@@ -81,6 +81,12 @@ func TestInitUserFirestoreEmulatorLinksDefaultSpaces(t *testing.T) {
 			for i := 0; i < 3; i++ {
 				_, err = CreateUserRecords(ctx, request, true)
 				require.NoErrorf(t, err, "init %d", i)
+				if i == 0 {
+					// Later inits rewrite the names alone and would hide an update lost beside the Spaces.
+					first, err := dal4userus.GetUserByID(ctx, db, userID)
+					require.NoError(t, err)
+					require.NoError(t, checkInitData(first.Data, tc.names, tc.timezone), "after the first init")
+				}
 			}
 
 			user, err := dal4userus.GetUserByID(ctx, db, userID)
