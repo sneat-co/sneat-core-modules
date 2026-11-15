@@ -656,6 +656,7 @@ func TestMoreUpdateRelatedField(t *testing.T) {
 
 func TestMoreUpdateRelated(t *testing.T) {
 	// 1. RegisterDboFactory panics on duplicate
+	t.Cleanup(func() { unregisterDboFactoryForTest("dup_mod", "col") })
 	assert.Panics(t, func() {
 		RegisterDboFactory("dup_mod", "col", NewDboFactory(
 			func() SpaceItemDboWithRelatedAndIDs { return new(fakeSpaceItemDbo) },
@@ -685,7 +686,7 @@ func TestMoreUpdateRelated(t *testing.T) {
 
 	// 4. UpdateRelatedAndIDsOfSpaceItem: params.GetRecords fails
 	modID := coretypes.ExtID("test_mod_records")
-	RegisterDboFactory(modID, "items", NewDboFactory(
+	registerDboFactoryForTest(t, modID, "items", NewDboFactory(
 		func() SpaceItemDboWithRelatedAndIDs { return new(fakeSpaceItemDbo) },
 		func() dal4spaceus.SpaceModuleDbo { return new(fakeSpaceModuleDbo) },
 	))
@@ -1503,7 +1504,7 @@ func TestMoreUpdateRelated_TxWorkerAndWorker(t *testing.T) {
 
 	// 3. UpdateRelatedAndIDsOfSpaceItem: GetRecords fails and worker fails
 	factoryMod := coretypes.ExtID("worker_mod")
-	RegisterDboFactory(factoryMod, "col1", NewDboFactory(
+	registerDboFactoryForTest(t, factoryMod, "col1", NewDboFactory(
 		func() SpaceItemDboWithRelatedAndIDs { return new(fakeSpaceItemDbo) },
 		func() dal4spaceus.SpaceModuleDbo { return new(fakeSpaceModuleDbo) },
 	))

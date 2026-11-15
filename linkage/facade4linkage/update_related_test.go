@@ -24,6 +24,24 @@ type fakeSpaceModuleDbo struct{}
 
 func (fakeSpaceModuleDbo) Validate() error { return nil }
 
+// registerDboFactoryForTest registers through the real RegisterDboFactory and
+// removes the entry when the test ends, so the package stays rerunnable with
+// -count=N instead of panicking on a duplicate registration.
+func registerDboFactoryForTest(t *testing.T, moduleID coretypes.ExtID, collection string, f RelatedDboFactory) {
+	t.Helper()
+	RegisterDboFactory(moduleID, collection, f)
+	t.Cleanup(func() { unregisterDboFactoryForTest(moduleID, collection) })
+}
+
+func unregisterDboFactoryForTest(moduleID coretypes.ExtID, collection string) {
+	if m := relatedDboFactories[moduleID]; m != nil {
+		delete(m, collection)
+		if len(m) == 0 {
+			delete(relatedDboFactories, moduleID)
+		}
+	}
+}
+
 func TestRegisterDboFactory(t *testing.T) {
 	type args struct {
 		moduleID   coretypes.ExtID
@@ -52,7 +70,7 @@ func TestRegisterDboFactory(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RegisterDboFactory(tt.args.moduleID, tt.args.collection, tt.args.f)
+			registerDboFactoryForTest(t, tt.args.moduleID, tt.args.collection, tt.args.f)
 			f := getDboFactory(tt.args.moduleID, tt.args.collection)
 			if f == nil {
 				t.Errorf("getDboFactory() = nil")
