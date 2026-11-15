@@ -348,3 +348,24 @@ func TestLinkageRoutesValidateBeforeCallingPolicies(t *testing.T) {
 		})
 	}
 }
+
+// A legacy source whose UNTOUCHED item has an invalid key (the reserved item
+// ID "itemID") must stay writable: only items the change touches are judged.
+func TestLinkageRoutesKeepRecordWithUntouchedInvalidKeyWritable(t *testing.T) {
+	for _, route := range recordValidationRoutes(t) {
+		t.Run(route.name, func(t *testing.T) {
+			f := newRecordValidationFixture(t, route.extID, emptyRelationshipGraph())
+			f.storeAsIs(t, f.source, graphWith(f.reserved, rolesItem("rolesOfItem", "reader")))
+			legacy := f.read(t, f.source)
+			require.Error(t, legacy.Validate(), "fixture must start invalid")
+
+			require.NoError(t, route.call(f.ctx, f.source, []dbo4linkage.RelationshipItemRolesCommand{linkContact(f.target, "reader")}))
+			require.NotZero(t, f.writes.Load())
+			stored := f.read(t, f.source)
+			require.Contains(t, stored.Related[string(route.extID)]["items"]["target"].RolesOfItem, "reader")
+			require.Equal(t, legacy.Related[string(route.extID)]["items"]["itemID"], stored.Related[string(route.extID)]["items"]["itemID"], "the untouched legacy item is kept as stored")
+			target := f.read(t, f.target)
+			require.NoError(t, target.Validate())
+		})
+	}
+}
