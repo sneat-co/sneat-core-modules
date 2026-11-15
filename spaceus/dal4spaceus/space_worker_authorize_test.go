@@ -53,3 +53,23 @@ func TestSpaceWorkerParams_AuthorizeSpaceAccess(t *testing.T) {
 		require.False(t, errors.Is(err, facade.ErrUnauthorized))
 	})
 }
+
+// The rule must hold for every ordinary Space type: a check skipped for team
+// or club Spaces must fail this test.
+func TestSpaceWorkerParams_AuthorizeSpaceAccess_EverySpaceType(t *testing.T) {
+	for _, spaceType := range []coretypes.SpaceType{
+		coretypes.SpaceTypeFamily, coretypes.SpaceTypeTeam, coretypes.SpaceTypeClub,
+	} {
+		t.Run(string(spaceType), func(t *testing.T) {
+			db := sneatcoretesting.NewMemoryDB()
+			spaceID := coretypes.SpaceID("s_" + string(spaceType))
+			seedAuthzTestSpace(t, db, spaceID, spaceType, []string{"member"})
+
+			_, err := runAuthorizeSpaceAccess(t, db, spaceID, "member")
+			require.NoError(t, err, "member")
+
+			_, err = runAuthorizeSpaceAccess(t, db, spaceID, "outsider")
+			require.True(t, errors.Is(err, facade.ErrUnauthorized), "non-member: got: %v", err)
+		})
+	}
+}

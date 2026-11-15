@@ -188,10 +188,16 @@ const (
 // plus a source and a target item in that Space with no relationships yet.
 func newMembershipFixture(t *testing.T) dal.DB {
 	t.Helper()
+	return newMembershipFixtureOfType(t, coretypes.SpaceTypeFamily)
+}
+
+func newMembershipFixtureOfType(t *testing.T, spaceType coretypes.SpaceType) dal.DB {
+	t.Helper()
 	ctx := context.Background()
 	db := sneatcoretesting.NewMemoryDB()
 	spaceDbo := &dbo4spaceus.SpaceDbo{}
-	spaceDbo.Type = coretypes.SpaceTypeFamily
+	spaceDbo.Type = spaceType
+	spaceDbo.Title = "Membership test space" // required for team and club Spaces
 	spaceDbo.Status = dbmodels.StatusActive
 	spaceDbo.UserIDs = []string{membershipMemberID}
 	spaceDbo.CreatedBy = membershipMemberID
@@ -313,4 +319,28 @@ func TestUpdateItemRelationships_InvalidSourceRefIsRejectedBeforeAnyRead(t *test
 	require.Error(t, err)
 	require.Empty(t, counting.reads)
 	require.Zero(t, counting.writes)
+}
+
+// The membership check must hold for every ordinary Space type, not only for
+// family Spaces: a check skipped for team or club Spaces would otherwise go
+// unnoticed.
+func TestUpdateItemRelationships_MembershipAppliesToEverySpaceType(t *testing.T) {
+	for _, spaceType := range []coretypes.SpaceType{
+		coretypes.SpaceTypeFamily, coretypes.SpaceTypeTeam, coretypes.SpaceTypeClub,
+	} {
+		t.Run(string(spaceType), func(t *testing.T) {
+			db := newMembershipFixtureOfType(t, spaceType)
+
+			counting, err := runMembershipRequest(db, membershipOutsider, membershipRequest(membershipSpaceID, "source"))
+			require.True(t, errors.Is(err, facade.ErrUnauthorized), "non-member: want ErrUnauthorized, got: %v", err)
+			require.Zero(t, counting.writes, "non-member must not write")
+			require.Equal(t, []string{dbo4spaceus.NewSpaceKey(membershipSpaceID).String()}, counting.reads)
+			require.Empty(t, loadMembershipItem(t, db, "source").Related)
+
+			counting, err = runMembershipRequest(db, membershipMemberID, membershipRequest(membershipSpaceID, "source"))
+			require.NoError(t, err, "member")
+			require.NotZero(t, counting.writes)
+			require.NotNil(t, loadMembershipItem(t, db, "source").Related["m1"]["c1"]["target"])
+		})
+	}
 }
