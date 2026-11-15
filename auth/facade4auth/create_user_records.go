@@ -128,27 +128,28 @@ func CreateUserRecordsTxWorkerForApp(
 
 	isNewUser := !params.User.Record.Exists()
 
-	// A refused init writes nothing at all, neither the init data (names, timezone, title) nor a Space nor
-	// the registration marker and outbox row (issues #390, #399), and that is decided before anything is
-	// staged. The refusal is not an error: the caller gets success without Spaces, as before the fix.
-	//   - A merge tombstone or a user who is not active is refused by every init, whatever the app and the
-	//     Space policy (existingUserInitRefused).
-	//   - A record ResolvePersonalSpace refuses is refused by an init that would ensure default Spaces on
-	//     it (existingUserNeedsDefaultSpaces).
-	if !isNewUser && existingUserInitRefused(ctx, params.User) {
-		return nil
-	}
-
 	// Init with default Spaces ensures them (owner ruling "A"): any user who lacks a family or a personal
 	// Space gets the missing ones, e.g. an AskStage host who created a team Space and later opens another
 	// app. createDefaultUserSpacesTx creates only the missing types and links them in the same write, so
 	// repeated init creates nothing more. An app marked NoDefaultSpaces (AskStage) never ensures them.
 	isCreateDefaultSpaces = isCreateDefaultSpaces && const4userus.CreatesDefaultSpacesOnSignUp(appID)
-	if isCreateDefaultSpaces && !isNewUser {
-		var refused bool
-		if isCreateDefaultSpaces, refused, err = existingUserNeedsDefaultSpaces(ctx, tx, params.User); err != nil || refused {
+
+	// Both checks below only read and run before anything is staged, on every init of an existing account,
+	// whatever the app and the Space policy (issues #390, #399):
+	//   - A merge tombstone or a user who is not active is refused: the init writes nothing at all, neither
+	//     the init data (names, timezone, title) nor a Space nor the registration marker and outbox row. The
+	//     refusal is not an error: the caller gets success without Spaces, as before.
+	//   - A personal brief ResolvePersonalSpace refuses only stops default Spaces from being created; the
+	//     rest of the init proceeds as for any active account (personalSpaceAnomaly).
+	if !isNewUser {
+		if existingUserInitRefused(ctx, params.User) {
+			return nil
+		}
+		var anomalous bool
+		if anomalous, err = personalSpaceAnomaly(ctx, tx, params.User); err != nil {
 			return err
 		}
+		isCreateDefaultSpaces = isCreateDefaultSpaces && !anomalous && !hasAllDefaultSpaces(params.User.Data)
 	}
 
 	if err = createOrUpdateUserRecord(userInfo, userToCreate, params); err != nil {

@@ -55,38 +55,37 @@ func existingUserInitRefused(ctx context.Context, user dbo4userus.UserEntry) boo
 	return false
 }
 
-// existingUserNeedsDefaultSpaces reports whether init should ensure default Spaces for an existing,
-// active account (see existingUserInitRefused), and whether it refuses the init. It refuses the records
-// ResolvePersonalSpace refuses, so init never builds Spaces on them:
+// personalSpaceAnomaly reports whether an existing, active account (see existingUserInitRefused) has a
+// personal brief ResolvePersonalSpace refuses:
 //   - more than one personal brief;
 //   - a personal brief that fails VerifyPersonalSpaceOwner: a Space someone else owns, a deleted Space, a
 //     non-active Space, or a brief of an invalid type.
 //
-// It only reads, and the caller asks it before staging any write, so a refused init writes nothing.
-// A user who already has every default Space is never refused here: no Space is built on the record, and
-// the names and registration init writes are the account's own.
-// A user with a personal brief is never given a second personal Space anyway, because
-// createDefaultUserSpacesTx creates only the missing types. The ownership check reads only when a
-// personal brief exists and the family Space is missing.
-func existingUserNeedsDefaultSpaces(ctx context.Context, tx dal.ReadwriteTransaction, user dbo4userus.UserEntry) (needs, refused bool, err error) {
-	if hasAllDefaultSpaces(user.Data) {
-		return false, false, nil
+// Such an anomaly only stops init from creating default Spaces, so no Space is built on the record. It
+// never refuses the init: the account's names, timezone and registration are its own, and refusing them
+// would block them forever with no repair path. The caller asks on every init of an existing account,
+// whatever the app and the Space policy, so the outcome is the same on every path. It only reads, and it
+// logs each anomaly at warning level with a fixed message, the user ID and the anomaly kind: no Space ID
+// and no error text, which could carry another user's Space ID or name. A failure to read the ownership
+// (not a refusal) is an error, so the transaction can retry.
+func personalSpaceAnomaly(ctx context.Context, tx dal.ReadwriteTransaction, user dbo4userus.UserEntry) (anomalous bool, err error) {
+	anomaly := func(kind string) (bool, error) {
+		logus.Warningf(ctx, "init creates no default Spaces: userID=%s anomaly=%s", user.ID, kind)
+		return true, nil
 	}
 	personal := user.Data.GetSpaceBriefsByType(coretypes.SpaceTypePersonal)
 	if len(personal) > 1 {
-		refuseInit(ctx, user.ID, "multiple_personal_briefs")
-		return false, true, nil
+		return anomaly("multiple_personal_briefs")
 	}
 	for id := range personal {
 		if err = verifyPersonalSpaceOwner(ctx, tx, user.ID, coretypes.SpaceID(id)); err != nil {
 			if errors.Is(err, facade.ErrUnauthorized) {
-				refuseInit(ctx, user.ID, "personal_space_ownership_refused")
-				return false, true, nil
+				return anomaly("personal_space_ownership_refused")
 			}
-			return false, false, fmt.Errorf("failed to verify the personal Space owner: %w", err)
+			return false, fmt.Errorf("failed to verify the personal Space owner: %w", err)
 		}
 	}
-	return true, false, nil
+	return false, nil
 }
 
 var verifyPersonalSpaceOwner = facade4spaceus.VerifyPersonalSpaceOwner

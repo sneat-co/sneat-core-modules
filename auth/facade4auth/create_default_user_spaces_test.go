@@ -25,9 +25,9 @@ func stubVerifyPersonalSpaceOwner(t *testing.T, stub func(context.Context, dal.R
 	verifyPersonalSpaceOwner = stub
 }
 
-func TestExistingUserNeedsDefaultSpacesRefusesTwoPersonalBriefs(t *testing.T) {
+func TestPersonalSpaceAnomalyTwoPersonalBriefs(t *testing.T) {
 	stubVerifyPersonalSpaceOwner(t, func(context.Context, dal.ReadTransaction, string, coretypes.SpaceID) error {
-		t.Fatal("ownership must not be read for a user the resolver refuses outright")
+		t.Fatal("ownership must not be read for a user with two personal briefs")
 		return nil
 	})
 	user := dbo4userus.NewUserEntry("two-personal")
@@ -38,9 +38,9 @@ func TestExistingUserNeedsDefaultSpacesRefusesTwoPersonalBriefs(t *testing.T) {
 			UserContactID: "self",
 		})
 	}
-	needs, refused, err := existingUserNeedsDefaultSpaces(context.Background(), nil, user)
-	if err != nil || needs || !refused {
-		t.Fatalf("needs=%v refused=%v err=%v, want a refusal and no error", needs, refused, err)
+	anomalous, err := personalSpaceAnomaly(context.Background(), nil, user)
+	if err != nil || !anomalous {
+		t.Fatalf("anomalous=%v err=%v, want an anomaly and no error", anomalous, err)
 	}
 }
 

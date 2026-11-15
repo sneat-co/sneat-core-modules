@@ -123,10 +123,112 @@ func checkInitData(user *dbo4userus.UserDbo, names person.NameFields, timezone s
 
 // strictUpdateDB makes the memory DB refuse what Firestore refuses in one update: a field name with a "."
 // (dalgo2firestore wants a FieldPath) and a field path that repeats, or is a prefix of, another one.
-// With writes set it also records the key of every write made in a read-write transaction.
+// With writes set it also records the key of every write: those made in a read-write transaction and
+// those made directly on the DB. Production DBs (ProtectSneatDB, dal's validated write DB) implement
+// dal.WriteSession though dal.DB does not declare it, so strictUpdateDB wraps it too: a direct write
+// reached by a type assertion or dal.As is logged, not stripped.
 type strictUpdateDB struct {
 	dal.DB
 	writes *writeLog
+}
+
+var _ dal.WriteSession = strictUpdateDB{}
+
+func (d strictUpdateDB) writeSession() (dal.WriteSession, error) {
+	if ws, ok := dal.As[dal.WriteSession](d.DB); ok {
+		return ws, nil
+	}
+	return nil, fmt.Errorf("%T has no direct write session", d.DB)
+}
+
+func (d strictUpdateDB) Set(ctx context.Context, r record.Record) error {
+	ws, err := d.writeSession()
+	if err != nil {
+		return err
+	}
+	d.writes.add(r.Key())
+	return ws.Set(ctx, r)
+}
+
+func (d strictUpdateDB) SetMulti(ctx context.Context, records []record.Record) error {
+	ws, err := d.writeSession()
+	if err != nil {
+		return err
+	}
+	d.writes.add(recordKeys(records)...)
+	return ws.SetMulti(ctx, records)
+}
+
+func (d strictUpdateDB) Insert(ctx context.Context, r record.Record, opts ...dal.InsertOption) error {
+	ws, err := d.writeSession()
+	if err != nil {
+		return err
+	}
+	d.writes.add(r.Key())
+	return ws.Insert(ctx, r, opts...)
+}
+
+func (d strictUpdateDB) InsertMulti(ctx context.Context, records []record.Record, opts ...dal.InsertOption) error {
+	ws, err := d.writeSession()
+	if err != nil {
+		return err
+	}
+	d.writes.add(recordKeys(records)...)
+	return ws.InsertMulti(ctx, records, opts...)
+}
+
+func (d strictUpdateDB) Update(ctx context.Context, key *record.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+	ws, err := d.writeSession()
+	if err == nil {
+		err = checkFirestoreUpdatePaths(updates)
+	}
+	if err != nil {
+		return err
+	}
+	d.writes.add(key)
+	return ws.Update(ctx, key, updates, preconditions...)
+}
+
+func (d strictUpdateDB) UpdateRecord(ctx context.Context, r record.Record, updates []update.Update, preconditions ...dal.Precondition) error {
+	ws, err := d.writeSession()
+	if err == nil {
+		err = checkFirestoreUpdatePaths(updates)
+	}
+	if err != nil {
+		return err
+	}
+	d.writes.add(r.Key())
+	return ws.UpdateRecord(ctx, r, updates, preconditions...)
+}
+
+func (d strictUpdateDB) UpdateMulti(ctx context.Context, keys []*record.Key, updates []update.Update, preconditions ...dal.Precondition) error {
+	ws, err := d.writeSession()
+	if err == nil {
+		err = checkFirestoreUpdatePaths(updates)
+	}
+	if err != nil {
+		return err
+	}
+	d.writes.add(keys...)
+	return ws.UpdateMulti(ctx, keys, updates, preconditions...)
+}
+
+func (d strictUpdateDB) Delete(ctx context.Context, key *record.Key) error {
+	ws, err := d.writeSession()
+	if err != nil {
+		return err
+	}
+	d.writes.add(key)
+	return ws.Delete(ctx, key)
+}
+
+func (d strictUpdateDB) DeleteMulti(ctx context.Context, keys []*record.Key) error {
+	ws, err := d.writeSession()
+	if err != nil {
+		return err
+	}
+	d.writes.add(keys...)
+	return ws.DeleteMulti(ctx, keys)
 }
 
 func (d strictUpdateDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
