@@ -2,11 +2,22 @@ package const4userus
 
 import "sort"
 
-// RegistrationApp is a stable app identity used only to classify a user's
-// first-registration event. It carries no permission or capability.
+// RegistrationApp is a stable app identity. It classifies a user's
+// first-registration event and selects the app's sign-up policy
+// (NoDefaultSpaces). It grants no permission: the ID is a client-supplied
+// claim validated only against this closed catalog, so a policy may only ever
+// make sign-up do less.
 type RegistrationApp struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+
+	// NoDefaultSpaces is a code-only sign-up policy: a user whose init request
+	// names this app gets no default family and personal Spaces. Nothing
+	// creates them automatically later: a later init from another product adds
+	// them only while the user still has no Space at all. It is enforced in
+	// facade4auth.CreateUserRecordsTxWorkerForApp and never serialised, so the
+	// catalog's wire shape stays {id, label}.
+	NoDefaultSpaces bool `json:"-"`
 }
 
 // registrationApps is the closed first-party app catalog. The first-party
@@ -15,6 +26,7 @@ type RegistrationApp struct {
 var registrationApps = map[string]RegistrationApp{
 	"aaproject":        {ID: "aaproject", Label: "aaproject"},
 	"agendum":          {ID: "agendum", Label: "agendum"},
+	"askstage":         {ID: "askstage", Label: "AskStage.tv", NoDefaultSpaces: true},
 	"bookius":          {ID: "bookius", Label: "Bookius.app"},
 	"budgetus":         {ID: "budgetus", Label: "Budgetus.app"},
 	"class":            {ID: "class", Label: "class"},
@@ -65,6 +77,13 @@ var registrationApps = map[string]RegistrationApp{
 func LookupRegistrationApp(id string) (RegistrationApp, bool) {
 	app, ok := registrationApps[id]
 	return app, ok
+}
+
+// CreatesDefaultSpacesOnSignUp reports whether user init for appID creates the
+// default family and personal Spaces. It is true for an empty or unknown app
+// ID and for every catalog app except those marked NoDefaultSpaces.
+func CreatesDefaultSpacesOnSignUp(appID string) bool {
+	return !registrationApps[appID].NoDefaultSpaces
 }
 
 func RegistrationApps() []RegistrationApp {

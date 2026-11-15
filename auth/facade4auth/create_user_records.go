@@ -8,6 +8,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/userus/const4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
@@ -98,6 +99,10 @@ func CreateUserRecordsTxWorker(
 // hosts that create users inside a larger transaction (for example SSO/bot
 // bootstrap). It adds a first-app-registration marker and outbox event to that
 // same transaction.
+//
+// Every facade entry point passes through here, so this is where the app's
+// sign-up policy is enforced: for an app marked NoDefaultSpaces (AskStage) no
+// default Spaces are created even when isCreateDefaultSpaces is true.
 func CreateUserRecordsTxWorkerForApp(
 	ctx context.Context,
 	tx dal.ReadwriteTransaction,
@@ -121,6 +126,7 @@ func CreateUserRecordsTxWorkerForApp(
 		return
 	}
 
+	isCreateDefaultSpaces = isCreateDefaultSpaces && const4userus.CreatesDefaultSpacesOnSignUp(appID)
 	if isCreateDefaultSpaces && (!params.User.Record.Exists() || len(params.User.Data.Spaces) == 0) {
 		if err = createDefaultUserSpacesTx(ctx, tx, params); err != nil {
 			return fmt.Errorf("failed to create default user spaces: %w", err)

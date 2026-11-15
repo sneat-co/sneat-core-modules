@@ -36,8 +36,10 @@ func (v InitSpaceInfo) Validate() error {
 // InitUserRecordRequest request
 type InitUserRecordRequest struct {
 	// AppID is an optional stable ID from Core's closed registration-app
-	// catalog. It classifies this user's first registration alert only; it does
-	// not grant permissions. A host-bound route may override it.
+	// catalog. It classifies this user's first registration alert and selects
+	// the app's sign-up policy (an app marked NoDefaultSpaces, e.g. AskStage,
+	// gets no default Spaces). It is an unbound client claim and grants no
+	// permission. A host-bound route may override it.
 	AppID           string             `json:"appId,omitempty"`
 	AuthProvider    string             `json:"authProvider,omitempty"`
 	Email           string             `json:"email,omitempty"`
