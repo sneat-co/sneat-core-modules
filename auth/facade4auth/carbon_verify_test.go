@@ -244,6 +244,7 @@ func runCarbonB2(t *testing.T, prefix string, setup ensureDefaultSpacesSetup) {
 				req := carbonRequest(userID)
 				req.Names = person.NameFields{FirstName: "New", LastName: "Name"}
 				req.IanaTimezone = "Europe/Dublin"
+				req.AgeGroup = "adult" // a refused init writes no age group either (#401)
 				if err := call.run(ctx, req); err != nil {
 					t.Fatalf("refused init must succeed without Spaces, as before: %v", err)
 				}

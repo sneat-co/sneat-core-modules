@@ -51,6 +51,7 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 			registrationAppID = request.AppID
 		}
 		userToCreate := dto4auth.DataToCreateUser{
+			AgeGroup:        request.AgeGroup,
 			AuthAccount:     authAccountHint(request),
 			Email:           request.Email,
 			EmailIsVerified: request.EmailIsVerified,
