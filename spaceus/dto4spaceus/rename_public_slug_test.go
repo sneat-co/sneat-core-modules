@@ -28,3 +28,14 @@ func TestRenamePublicSlugRequestValidate(t *testing.T) {
 		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space"},
 	}).Validate(), "newSlug is required")
 }
+
+func TestRenamePublicSlugRequestRejectsSpaceScopedNamespace(t *testing.T) {
+	err := (RenamePublicSlugRequest{
+		SpaceRequest: SpaceRequest{SpaceID: coretypes.SpaceID("space1")},
+		Namespace:    slugs.Namespace{ExtensionID: "communitycentrum", Kind: "space", SpaceID: "space1"},
+		NewSlug:      "st-marys-village-hall",
+	}).Validate()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "namespace.spaceID")
+	require.Contains(t, err.Error(), "must be global")
+}
