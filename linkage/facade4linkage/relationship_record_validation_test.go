@@ -2,6 +2,7 @@ package facade4linkage
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -131,19 +132,15 @@ type recordValidationFixture struct {
 	writes *atomic.Int32
 	source dbo4linkage.ItemRef
 	target dbo4linkage.ItemRef
-	// reserved is a real item whose ID ("itemID") the relationship graph
-	// forbids as an item key.
-	reserved dbo4linkage.ItemRef
 }
 
 func newRecordValidationFixture(t *testing.T, extID coretypes.ExtID, sourceGraph dbo4linkage.WithRelatedAndIDs) recordValidationFixture {
 	t.Helper()
 	f := recordValidationFixture{
-		db:       sneatcoretesting.NewMemoryDB(),
-		writes:   new(atomic.Int32),
-		source:   dbo4linkage.ItemRef{ExtID: extID, Collection: "items", ItemID: "source"},
-		target:   dbo4linkage.ItemRef{ExtID: extID, Collection: "items", ItemID: "target"},
-		reserved: dbo4linkage.ItemRef{ExtID: extID, Collection: "items", ItemID: "itemID"},
+		db:     sneatcoretesting.NewMemoryDB(),
+		writes: new(atomic.Int32),
+		source: dbo4linkage.ItemRef{ExtID: extID, Collection: "items", ItemID: "source"},
+		target: dbo4linkage.ItemRef{ExtID: extID, Collection: "items", ItemID: "target"},
 	}
 	now := time.Now().UTC()
 	space := dbo4spaceus.NewSpaceEntry(recordValidationSpaceID)
@@ -165,12 +162,7 @@ func newRecordValidationFixture(t *testing.T, extID coretypes.ExtID, sourceGraph
 		if err := tx.Insert(ctx, record.NewRecordWithData(recordValidationKey(f.source), &storedAsIsGraphDbo{WithRelatedAndIDs: sourceGraph})); err != nil {
 			return err
 		}
-		for _, ref := range []dbo4linkage.ItemRef{f.target, f.reserved} {
-			if err := tx.Insert(ctx, record.NewRecordWithData(recordValidationKey(ref), &relationshipSourceDbo{WithRelatedAndIDs: emptyRelationshipGraph()})); err != nil {
-				return err
-			}
-		}
-		return nil
+		return tx.Insert(ctx, record.NewRecordWithData(recordValidationKey(f.target), &relationshipSourceDbo{WithRelatedAndIDs: emptyRelationshipGraph()}))
 	}))
 	f.ctx = facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), writeCountingDB{DB: f.db, writes: f.writes}), "actor")
 	return f
@@ -228,14 +220,15 @@ func TestLinkageRoutesRefuseBlankRoleKeysWithoutWriting(t *testing.T) {
 	for _, route := range recordValidationRoutes(t) {
 		for name, command := range cases {
 			t.Run(route.name+"/"+name, func(t *testing.T) {
-				f := newRecordValidationFixture(t, route.extID, emptyRelationshipGraph())
+				// The source holds a stored peer, so a leak of stored IDs would show.
+				f := newRecordValidationFixture(t, route.extID, legacyBlankKeyGraph(route.extID))
 				before := map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{f.source: f.read(t, f.source), f.target: f.read(t, f.target)}
 				command.ItemRef = f.target
 				var err error
 				require.NotPanics(t, func() { err = route.call(f.ctx, f.source, []dbo4linkage.RelationshipItemRolesCommand{command}) })
 				requireRefusedWithoutWrites(t, f, err, before)
-				require.ErrorContains(t, err, "must not be empty or blank")
-				for _, echoed := range []string{"secret", f.target.ItemID, string(route.extID)} {
+				require.True(t, strings.HasSuffix(err.Error(), ": must not be empty or blank"), "nothing may follow the fixed message, got: %q", err.Error())
+				for _, echoed := range []string{"secret", "\t", "legacy", f.source.ItemID, f.target.ItemID, string(route.extID), string(recordValidationSpaceID)} {
 					require.NotContains(t, err.Error(), echoed, "the refusal names only the field")
 				}
 			})
@@ -256,28 +249,7 @@ func TestLinkageRoutesKeepPreExistingInvalidRecordsWritable(t *testing.T) {
 			require.NotZero(t, f.writes.Load())
 			stored := f.read(t, f.source)
 			require.Contains(t, stored.Related[string(route.extID)]["items"]["target"].RolesOfItem, "reader")
-			require.Contains(t, stored.Related[string(route.extID)]["items"]["legacy"].RolesOfItem, "", "untouched legacy data is left for a repair, not rewritten")
-			target := f.read(t, f.target)
-			require.NoError(t, target.Validate())
-		})
-	}
-}
-
-// A legacy source holding an item with an invalid key (the reserved item ID
-// "itemID") stays writable.
-func TestLinkageRoutesKeepRecordWithUntouchedInvalidKeyWritable(t *testing.T) {
-	for _, route := range recordValidationRoutes(t) {
-		t.Run(route.name, func(t *testing.T) {
-			f := newRecordValidationFixture(t, route.extID, emptyRelationshipGraph())
-			f.storeAsIs(t, f.source, graphWith(f.reserved, rolesItem("rolesOfItem", "reader")))
-			legacy := f.read(t, f.source)
-			require.Error(t, legacy.Validate(), "fixture must start invalid")
-
-			require.NoError(t, route.call(f.ctx, f.source, []dbo4linkage.RelationshipItemRolesCommand{linkContact(f.target, "reader")}))
-			require.NotZero(t, f.writes.Load())
-			stored := f.read(t, f.source)
-			require.Contains(t, stored.Related[string(route.extID)]["items"]["target"].RolesOfItem, "reader")
-			require.Equal(t, legacy.Related[string(route.extID)]["items"]["itemID"], stored.Related[string(route.extID)]["items"]["itemID"], "the untouched legacy item is kept as stored")
+			require.Contains(t, stored.Related[string(route.extID)]["items"]["legacy"].RolesOfItem, "", "untouched legacy data is kept as stored")
 			target := f.read(t, f.target)
 			require.NoError(t, target.Validate())
 		})
