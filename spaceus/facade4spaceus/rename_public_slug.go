@@ -80,9 +80,5 @@ func RenamePublicSlug(
 			return nil
 		},
 	)
-	if err != nil {
-		// A refused retry must not hand back an earlier attempt's Space.
-		return dbo4spaceus.SpaceEntry{}, err
-	}
-	return space, nil
+	return zeroSpaceOnError(space, err)
 }

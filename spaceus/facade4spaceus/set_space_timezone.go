@@ -47,9 +47,14 @@ func SetSpaceTimezone(
 			return nil
 		},
 	)
+	return zeroSpaceOnError(space, err)
+}
+
+// zeroSpaceOnError returns space, or a zero SpaceEntry when err is set, so a
+// refused retry never hands back the Space an earlier attempt loaded.
+func zeroSpaceOnError(space dbo4spaceus.SpaceEntry, err error) (dbo4spaceus.SpaceEntry, error) {
 	if err != nil {
-		// A refused retry must not hand back an earlier attempt's Space.
 		return dbo4spaceus.SpaceEntry{}, err
 	}
-	return
+	return space, nil
 }

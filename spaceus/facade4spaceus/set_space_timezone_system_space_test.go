@@ -185,16 +185,22 @@ func (d *evictBeforeRetryDB) RunReadwriteTransaction(ctx context.Context, f dal.
 	return d.DB.RunReadwriteTransaction(ctx, f, options...)
 }
 
+// evictMemberBeforeRetry wraps db so that, between attempt 1 and attempt 2 of
+// every read-write transaction, the Space's only member is replaced.
+func evictMemberBeforeRetry(t *testing.T, db dal.DB, spaceID coretypes.SpaceID) *evictBeforeRetryDB {
+	t.Helper()
+	return &evictBeforeRetryDB{DB: db, evict: func() {
+		require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, dbo4spaceus.NewSpaceKey(spaceID), []update.Update{update.ByFieldName("userIDs", []string{"someone_else"})})
+		}))
+	}}
+}
+
 // Carbon review F5.1 on sneat-co/sneat-core-modules#413: a member evicted
 // between attempts is refused on attempt 2, and must not get back the Space
 // attempt 1 loaded and mutated but never committed.
 func TestSetSpaceTimezone_RetryAfterEvictionReturnsZeroSpace(t *testing.T) {
-	db := newTimezoneFixture(t, coretypes.SpaceTypeSystem)
-	retrying := &evictBeforeRetryDB{DB: db, evict: func() {
-		require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-			return tx.Update(ctx, dbo4spaceus.NewSpaceKey(tzSpaceID), []update.Update{update.ByFieldName("userIDs", []string{"someone_else"})})
-		}))
-	}}
+	retrying := evictMemberBeforeRetry(t, newTimezoneFixture(t, coretypes.SpaceTypeSystem), tzSpaceID)
 	loc, err := time.LoadLocation("Europe/Paris")
 	require.NoError(t, err)
 	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), retrying), tzMember)

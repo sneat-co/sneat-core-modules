@@ -86,3 +86,44 @@ func TestRenamePublicSlug_SystemSpaceRequiresMembership(t *testing.T) {
 	require.NotZero(t, db.writes)
 	require.Equal(t, slugs.Slug("system-hall-b"), storedPublicSlug(t, db, spaceID).Slug)
 }
+
+// Carbon review F5.1 on sneat-co/sneat-core-modules#413, for ClaimPublicSlug:
+// a member evicted between attempts gets the refusal and a zero Space.
+func TestClaimPublicSlug_RetryAfterEvictionReturnsZeroSpace(t *testing.T) {
+	const spaceID = coretypes.SpaceID("sys_slug_claim_retry")
+	retrying := evictMemberBeforeRetry(t, newSystemSpaceForPublicSlug(t, spaceID).DB, spaceID)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), retrying), testUserID)
+
+	space, err := ClaimPublicSlug(ctx, dto4spaceus.ClaimPublicSlugRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+		Namespace:    publicSlugNamespace,
+		Slug:         "system-hall-retry",
+	})
+
+	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.Equal(t, dbo4spaceus.SpaceEntry{}, space, "a refused call must not return attempt 1's Space")
+}
+
+// The same for RenamePublicSlug.
+func TestRenamePublicSlug_RetryAfterEvictionReturnsZeroSpace(t *testing.T) {
+	const spaceID = coretypes.SpaceID("sys_slug_rename_retry")
+	db := newSystemSpaceForPublicSlug(t, spaceID).DB
+	member := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), testUserID)
+	_, err := ClaimPublicSlug(member, dto4spaceus.ClaimPublicSlugRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+		Namespace:    publicSlugNamespace,
+		Slug:         "system-hall-retry-a",
+	})
+	require.NoError(t, err)
+	retrying := evictMemberBeforeRetry(t, db, spaceID)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), retrying), testUserID)
+
+	space, err := RenamePublicSlug(ctx, dto4spaceus.RenamePublicSlugRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+		Namespace:    publicSlugNamespace,
+		NewSlug:      "system-hall-retry-b",
+	})
+
+	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.Equal(t, dbo4spaceus.SpaceEntry{}, space, "a refused call must not return attempt 1's Space")
+}
