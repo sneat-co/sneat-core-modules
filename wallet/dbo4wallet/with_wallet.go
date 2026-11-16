@@ -67,6 +67,17 @@ func (v LastTransaction) Validate() error {
 }
 
 type WalletItem struct {
+	// PromoAmount is the sum of Promos[].Remaining: promo money the user can
+	// still spend. It is NEVER part of Balance, so VAT, withdrawal and
+	// refund-to-card logic, which read only Balance/CashIn/CashOut, cannot touch
+	// it (owner, 2026-11-16: "2 separate numbers"). Validate enforces the sum.
+	PromoAmount int `json:"promoAmount,omitempty" firestore:"promoAmount,omitempty"`
+	// Promos is the bounded list of promo credits in this currency
+	// (MaxPromoCreditsPerCurrency). Purchases use them first, soonest expiry
+	// first; they are never withdrawable and never refunded to a card.
+	Promos []PromoCredit `json:"promos,omitempty" firestore:"promos,omitempty"`
+
+	// Balance is the PAID balance: top-ups and internal credits, never promo money.
 	Balance int `json:"balance" firestore:"balance"`
 	// CashIn is the monotonic gross total of REAL payment-provider top-ups for this
 	// currency. It is credited ONLY by TopupUserWallet (external money paid in) —
@@ -93,6 +104,10 @@ func (v WalletItem) WithdrawableCents() int {
 }
 
 func (v *WalletItem) Validate() error {
+	if err := validatePromoCredits(v.PromoAmount, v.Promos); err != nil {
+		return err
+	}
+
 	if v.Balance < 0 {
 		return validation.NewErrBadRequestFieldValue("balance", "must be positive or zero")
 	}
@@ -116,6 +131,9 @@ func (w WithWallet) Validate() error {
 		}
 		if err := value.Validate(); err != nil {
 			return validation.NewErrBadRecordFieldValue("wallet."+currency, err.Error())
+		}
+		if len(value.Promos) > 0 && value.Promos[0].Currency != currency {
+			return validation.NewErrBadRecordFieldValue("wallet."+currency+".promos", "currency differs from the wallet key: "+value.Promos[0].Currency)
 		}
 	}
 	return nil

@@ -1,0 +1,369 @@
+package facade4wallet
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
+	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
+	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
+	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/validation"
+)
+
+// Promo vouchers (owner, 2026-11-16). A promo credit is gifted money kept in the
+// shared wallet next to — never inside — the paid Balance. A purchase uses promo
+// credits first (soonest expiry first), then the paid Balance; a card tops up
+// only the rest. A cancel puts the promo part back onto the same credits (with
+// their original expiry) and the paid part back onto the Balance. Promo money is
+// never withdrawn and never refunded to a card: WithdrawFromUserWallet and every
+// VAT figure read only Balance, CashIn and CashOut.
+
+const (
+	PromoGrantOperation     = "promo-grant"
+	PurchaseCancelOperation = "purchase-cancel"
+)
+
+// cancelKeySuffix makes the cancel's own idempotency key from the purchase key.
+const cancelKeySuffix = ":cancel"
+
+var (
+	// ErrPromoCreditsFull refuses a grant when the currency already holds
+	// dbo4wallet.MaxPromoCreditsPerCurrency credits.
+	ErrPromoCreditsFull = errors.New("the wallet already holds the maximum number of promo credits")
+	// ErrPurchaseNotFound is returned by a cancel of an unknown purchase key.
+	ErrPurchaseNotFound = errors.New("wallet purchase not found")
+	// ErrPromoCreditMissing is returned when a cancel cannot find the credit a
+	// purchase used. Credits are never removed, so this means a damaged record.
+	ErrPromoCreditMissing = errors.New("promo credit used by the purchase is missing")
+)
+
+// GrantPromoCreditRequest grants one promo credit. IdempotencyKey is also the
+// credit's ID, e.g. "invitus:gift:{inviteID}": the key lives under the user's
+// wallet, so the same key grants at most once per person.
+type GrantPromoCreditRequest struct {
+	Currency       string
+	Amount         int
+	Source         dbo4wallet.PromoSource
+	ExpiresAt      *time.Time
+	IdempotencyKey string
+}
+
+func (r GrantPromoCreditRequest) validate() error {
+	if r.Amount <= 0 {
+		return validation.NewErrBadRequestFieldValue("amount", "must be a positive magnitude")
+	}
+	if r.IdempotencyKey == "" {
+		return validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
+	}
+	return nil
+}
+
+// GrantPromoCredit adds a promo credit to the user's wallet in its own
+// transaction. It returns the new PromoAmount, or ErrAlreadyProcessed on a replay.
+func GrantPromoCredit(ctx facade.ContextWithUser, req GrantPromoCreditRequest) (promoAmount int, err error) {
+	err = dal4userus.RunUserWorker(ctx, true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
+		promoAmount, err = GrantPromoCreditTx(ctx, tx, params, req)
+		return err
+	})
+	return promoAmount, err
+}
+
+// GrantPromoCreditTx is GrantPromoCredit inside the caller's user worker.
+// Reads (the idempotency key) come before every write.
+func GrantPromoCreditTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req GrantPromoCreditRequest) (promoAmount int, err error) {
+	if err = req.validate(); err != nil {
+		return 0, err
+	}
+	credit := dbo4wallet.PromoCredit{
+		ID:        req.IdempotencyKey,
+		Amount:    req.Amount,
+		Remaining: req.Amount,
+		Currency:  req.Currency,
+		Source:    req.Source,
+		GrantedAt: params.Started,
+		ExpiresAt: req.ExpiresAt,
+	}
+	if err = credit.Validate(); err != nil {
+		return 0, validation.NewErrBadRequestFieldValue("promoCredit", err.Error())
+	}
+	idemKey := newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey)
+	if err = refuseReplay(ctx, tx, idemKey, req.IdempotencyKey); err != nil {
+		return 0, err
+	}
+	item := walletItemOf(params, req.Currency)
+	if len(item.Promos) >= dbo4wallet.MaxPromoCreditsPerCurrency {
+		return 0, fmt.Errorf("%w: %d %s credits", ErrPromoCreditsFull, len(item.Promos), req.Currency)
+	}
+	item.Promos = append(item.Promos, credit)
+	item.PromoAmount += req.Amount
+	uses := []dbo4wallet.PromoUse{{CreditID: credit.ID, Amount: req.Amount}}
+	txn := &dbo4wallet.WalletTransactionDbo{
+		Type:        dbo4wallet.TransactionTypeCredit,
+		Operation:   PromoGrantOperation,
+		Currency:    req.Currency,
+		Balance:     item.Balance,
+		PromoAmount: req.Amount,
+		PromoUses:   uses,
+	}
+	if _, err = writeWalletItemAndTransaction(ctx, tx, params, req.Currency, item, txn); err != nil {
+		return 0, err
+	}
+	idem := &walletMoveIdempotencyDbo{Kind: PromoGrantOperation, Operation: PromoGrantOperation, Currency: req.Currency, Amount: req.Amount}
+	idem.CreatedAt = params.Started
+	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idem)); err != nil {
+		return 0, fmt.Errorf("failed to record wallet idempotency key: %w", err)
+	}
+	return item.PromoAmount, nil
+}
+
+// WalletPurchaseRequest pays Price of Currency from the wallet.
+type WalletPurchaseRequest struct {
+	Currency       string
+	Price          int
+	IdempotencyKey string // e.g. "askstage:show:{space}:{show}:fee:{level}"
+	Operation      string // audit label on the wallet transaction
+}
+
+func (r WalletPurchaseRequest) validate() error {
+	if r.Currency == "" {
+		return validation.NewErrRequestIsMissingRequiredField("currency")
+	}
+	if r.Price <= 0 {
+		return validation.NewErrBadRequestFieldValue("price", "must be a positive magnitude")
+	}
+	if r.IdempotencyKey == "" {
+		return validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
+	}
+	return nil
+}
+
+// PurchaseSplit is how a price is paid: Promo + Paid + Card = price.
+type PurchaseSplit struct {
+	Promo     int // from promo credits
+	Paid      int // from the paid Balance
+	Card      int // still missing: the card tops this up first
+	PromoUses []dbo4wallet.PromoUse
+}
+
+// SplitPurchase computes the split of price for a wallet item at now without
+// changing it: promo credits first, soonest expiry first, never more than the
+// price; then the paid Balance; the rest is the card's.
+func SplitPurchase(item dbo4wallet.WalletItem, price int, now time.Time) (split PurchaseSplit) {
+	due := price
+	for _, i := range dbo4wallet.PromoSpendOrder(item.Promos, now) {
+		if due == 0 {
+			break
+		}
+		use := min(item.Promos[i].Remaining, due)
+		split.PromoUses = append(split.PromoUses, dbo4wallet.PromoUse{CreditID: item.Promos[i].ID, Amount: use})
+		split.Promo += use
+		due -= use
+	}
+	split.Paid = min(max(item.Balance, 0), due)
+	split.Card = due - split.Paid
+	return split
+}
+
+// WalletPurchaseResult is the split that was applied and the wallet after it.
+type WalletPurchaseResult struct {
+	PurchaseSplit
+	Balance     int
+	PromoAmount int
+}
+
+// PayFromWallet pays a purchase in its own transaction. When promo credits and
+// the paid Balance together fall short it changes nothing, returns the split
+// (Card = the top-up needed) and ErrInsufficientFunds. A replay returns
+// ErrAlreadyProcessed.
+func PayFromWallet(ctx facade.ContextWithUser, req WalletPurchaseRequest) (result WalletPurchaseResult, err error) {
+	err = dal4userus.RunUserWorker(ctx, true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
+		result, err = PayFromWalletTx(ctx, tx, params, req)
+		return err
+	})
+	return result, err
+}
+
+// PayFromWalletTx is PayFromWallet inside the caller's user worker, so a
+// product's own write (e.g. publishing a show) can commit with the payment.
+func PayFromWalletTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req WalletPurchaseRequest) (result WalletPurchaseResult, err error) {
+	if err = req.validate(); err != nil {
+		return result, err
+	}
+	idemKey := newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey)
+	if err = refuseReplay(ctx, tx, idemKey, req.IdempotencyKey); err != nil {
+		return result, err
+	}
+	item := walletItemOf(params, req.Currency)
+	result.PurchaseSplit = SplitPurchase(item, req.Price, params.Started)
+	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
+	if result.Card > 0 {
+		return result, fmt.Errorf("%w: price %d, promo %d, paid %d, card top-up %d %s",
+			ErrInsufficientFunds, req.Price, result.Promo, result.Paid, result.Card, req.Currency)
+	}
+	item.Promos = cloneCredits(item.Promos)
+	for _, use := range result.PromoUses {
+		c := &item.Promos[indexOfCredit(item.Promos, use.CreditID)] // the split took it from this list
+		c.Redeemed += use.Amount
+		c.Remaining -= use.Amount
+	}
+	item.PromoAmount -= result.Promo
+	item.Balance -= result.Paid
+	txn := &dbo4wallet.WalletTransactionDbo{
+		Type:        dbo4wallet.TransactionTypeDebit,
+		Operation:   req.Operation,
+		Currency:    req.Currency,
+		Amount:      -result.Paid,
+		Balance:     item.Balance,
+		PromoAmount: -result.Promo,
+		PromoUses:   result.PromoUses,
+	}
+	var txnID string
+	if txnID, err = writeWalletItemAndTransaction(ctx, tx, params, req.Currency, item, txn); err != nil {
+		return result, err
+	}
+	purchase := &dbo4wallet.WalletPurchaseDbo{
+		CreatedAt:     params.Started,
+		Kind:          dbo4wallet.WalletPurchaseKind,
+		Operation:     req.Operation,
+		Currency:      req.Currency,
+		Amount:        req.Price,
+		PaidAmount:    result.Paid,
+		PromoAmount:   result.Promo,
+		PromoUses:     result.PromoUses,
+		TransactionID: txnID,
+	}
+	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, purchase)); err != nil {
+		return result, fmt.Errorf("failed to record wallet purchase: %w", err)
+	}
+	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
+	return result, nil
+}
+
+// CancelWalletPurchaseRequest cancels the purchase made under PurchaseKey.
+type CancelWalletPurchaseRequest struct {
+	PurchaseKey string
+	Operation   string // audit label; PurchaseCancelOperation when empty
+}
+
+// CancelWalletPurchase returns a purchase in its own transaction: each promo
+// use goes back onto the same credit (keeping its original expiry) and the paid
+// part goes back onto the Balance. Nothing goes to a card. A second cancel
+// returns ErrAlreadyProcessed; an unknown key returns ErrPurchaseNotFound.
+func CancelWalletPurchase(ctx facade.ContextWithUser, req CancelWalletPurchaseRequest) (result WalletPurchaseResult, err error) {
+	err = dal4userus.RunUserWorker(ctx, true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
+		result, err = CancelWalletPurchaseTx(ctx, tx, params, req)
+		return err
+	})
+	return result, err
+}
+
+// CancelWalletPurchaseTx is CancelWalletPurchase inside the caller's user worker.
+func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req CancelWalletPurchaseRequest) (result WalletPurchaseResult, err error) {
+	if req.PurchaseKey == "" {
+		return result, validation.NewErrRequestIsMissingRequiredField("purchaseKey")
+	}
+	if req.Operation == "" {
+		req.Operation = PurchaseCancelOperation
+	}
+	cancelKey := req.PurchaseKey + cancelKeySuffix
+	cancelIdemKey := newWalletIdempotencyKey(params.User.ID, cancelKey)
+	if err = refuseReplay(ctx, tx, cancelIdemKey, cancelKey); err != nil {
+		return result, err
+	}
+	purchase := new(dbo4wallet.WalletPurchaseDbo)
+	purchaseRecord := record.NewRecordWithData(newWalletIdempotencyKey(params.User.ID, req.PurchaseKey), purchase)
+	if err = tx.Get(ctx, purchaseRecord); err != nil {
+		if record.IsNotFound(err) {
+			return result, fmt.Errorf("%w: %s", ErrPurchaseNotFound, req.PurchaseKey)
+		}
+		return result, fmt.Errorf("failed to read wallet purchase: %w", err)
+	}
+	if purchase.Kind != dbo4wallet.WalletPurchaseKind {
+		return result, fmt.Errorf("%w: %s is a %q record", ErrPurchaseNotFound, req.PurchaseKey, purchase.Kind)
+	}
+	item := walletItemOf(params, purchase.Currency)
+	item.Promos = cloneCredits(item.Promos)
+	for _, use := range purchase.PromoUses {
+		i := indexOfCredit(item.Promos, use.CreditID)
+		if i < 0 || item.Promos[i].Redeemed < use.Amount {
+			return result, fmt.Errorf("%w: credit %s, amount %d", ErrPromoCreditMissing, use.CreditID, use.Amount)
+		}
+		item.Promos[i].Redeemed -= use.Amount
+		item.Promos[i].Remaining += use.Amount
+	}
+	item.PromoAmount += purchase.PromoAmount
+	item.Balance += purchase.PaidAmount
+	txn := &dbo4wallet.WalletTransactionDbo{
+		RelatedTransactionID: purchase.TransactionID,
+		Type:                 dbo4wallet.TransactionTypeCredit,
+		Operation:            req.Operation,
+		Currency:             purchase.Currency,
+		Amount:               purchase.PaidAmount,
+		Balance:              item.Balance,
+		PromoAmount:          purchase.PromoAmount,
+		PromoUses:            purchase.PromoUses,
+	}
+	if _, err = writeWalletItemAndTransaction(ctx, tx, params, purchase.Currency, item, txn); err != nil {
+		return result, err
+	}
+	idem := &walletMoveIdempotencyDbo{Kind: PurchaseCancelOperation, Operation: req.Operation, Currency: purchase.Currency, Amount: purchase.Amount}
+	idem.CreatedAt = params.Started
+	if err = tx.Insert(ctx, record.NewRecordWithData(cancelIdemKey, idem)); err != nil {
+		return result, fmt.Errorf("failed to record wallet idempotency key: %w", err)
+	}
+	result.PurchaseSplit = PurchaseSplit{Promo: purchase.PromoAmount, Paid: purchase.PaidAmount, PromoUses: purchase.PromoUses}
+	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
+	return result, nil
+}
+
+// refuseReplay returns ErrAlreadyProcessed when the idempotency key exists.
+func refuseReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, id string) error {
+	exists, err := tx.Exists(ctx, key)
+	if err != nil {
+		return fmt.Errorf("failed to check wallet idempotency key: %w", err)
+	}
+	if exists {
+		return fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
+	}
+	return nil
+}
+
+func walletItemOf(params *dal4userus.UserWorkerParams, currency string) dbo4wallet.WalletItem {
+	if params.User.Data.Wallet == nil {
+		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
+	}
+	return params.User.Data.Wallet[currency]
+}
+
+// writeWalletItemAndTransaction stores the item on the user record (one field
+// update, wallet.{currency}) and inserts the wallet transaction.
+func writeWalletItemAndTransaction(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, currency string, item dbo4wallet.WalletItem, txn *dbo4wallet.WalletTransactionDbo) (txnID string, err error) {
+	params.User.Data.Wallet[currency] = item
+	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", currency}, item))
+	params.User.Record.MarkAsChanged()
+	txn.CreatedAt = params.Started
+	txnID = dal4wallet.NewTransactionID(params.Started)
+	entry := dal4wallet.NewTransactionEntry(params.User.ID, txnID, txn)
+	if err = tx.Insert(ctx, entry.Record); err != nil {
+		return "", fmt.Errorf("failed to insert wallet transaction: %w", err)
+	}
+	return txnID, nil
+}
+
+func cloneCredits(credits []dbo4wallet.PromoCredit) []dbo4wallet.PromoCredit {
+	return append([]dbo4wallet.PromoCredit(nil), credits...)
+}
+
+func indexOfCredit(credits []dbo4wallet.PromoCredit, id string) int {
+	for i, c := range credits {
+		if c.ID == id {
+			return i
+		}
+	}
+	return -1
+}
