@@ -9,6 +9,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -116,4 +117,24 @@ func TestUpdateSpaceTitle_SystemSpaceNonMemberReadsOnlyTheSpace(t *testing.T) {
 
 	require.ErrorIs(t, err, dal4spaceus.ErrNotSpaceMember)
 	require.Equal(t, []string{dbo4spaceus.NewSpaceKey(spaceID).String()}, reads, "an outsider must read only the Space key")
+}
+
+// UpdateSpaceTitle runs on RunSpaceMemberWorker, which loads the Space once for
+// the membership check; the worker must not read it again.
+func TestUpdateSpaceTitle_MemberReadsTheSpaceOnce(t *testing.T) {
+	const spaceID = coretypes.SpaceID("sys_title_once")
+	db := newSystemSpaceForRename(t, spaceID, "manager-1")
+	var reads []string
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), titleReadRecordingDB{DB: db, reads: &reads}), "manager-1")
+
+	_, err := UpdateSpaceTitle(ctx, dto4spaceus.UpdateSpaceTitleRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+		Title:        "New name",
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		dbo4spaceus.NewSpaceKey(spaceID).String(),
+		dbo4userus.NewUserKey("manager-1").String(),
+	}, reads, "the Space is read once, then the one member's user record")
 }

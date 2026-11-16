@@ -135,9 +135,7 @@ func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 			return err
 		}
 	}
-	if err = tx.Get(ctx, params.Space.Record); err != nil {
-		return
-	}
+	// The runner already loaded the Space in this transaction.
 	if err = tx.Get(ctx, params.SpaceItem.Record); err != nil && !dalrecord.IsNotFound(err) {
 		return err
 	}

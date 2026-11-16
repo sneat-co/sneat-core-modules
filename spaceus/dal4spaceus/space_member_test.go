@@ -193,3 +193,31 @@ func TestDeleteSpaceItem_NilWorkerRequiresMembership(t *testing.T) {
 	require.Contains(t, reads, itemKey.String())
 	require.False(t, itemExists())
 }
+
+// The runner loads the Space in the transaction; the delete worker must not
+// read it a second time.
+func TestDeleteSpaceItem_ReadsTheSpaceOnce(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, "s_del_once", coretypes.SpaceTypeSystem, []string{"member"})
+	itemKey := dbo4spaceus.NewSpaceModuleItemKey("s_del_once", "mod1", "items", "victim")
+	moduleRecord := dbo4spaceus.NewSpaceModuleEntry("s_del_once", "mod1", &dummyModuleDbo{}).Record
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Set(ctx, moduleRecord); err != nil {
+			return err
+		}
+		return tx.Set(ctx, record.NewDataWithID("victim", itemKey, &dummyItemDbo{}).Record)
+	}))
+	var reads []string
+	ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), readRecordingDB{DB: db, reads: &reads}), facade.NewUserContext("member"))
+	req := dto4spaceus.SpaceItemRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "s_del_once"}, ID: "victim"}
+	require.NoError(t, DeleteSpaceItem(ctx, req, "mod1", &dummyModuleDbo{}, "items", &dummyItemDbo{}, nil, nil))
+
+	spaceKey := dbo4spaceus.NewSpaceKey("s_del_once").String()
+	count := map[string]int{}
+	for _, k := range reads {
+		count[k]++
+	}
+	require.Equal(t, 1, count[spaceKey], "the Space key must be read exactly once; reads: %v", reads)
+	require.Equal(t, 1, count[itemKey.String()], "reads: %v", reads)
+	require.Len(t, count, 3, "only the Space, module and item keys are read; reads: %v", reads)
+}
