@@ -52,6 +52,12 @@ type InitUserRecordRequest struct {
 
 	// RemoteClient contains information about the remote client making the request.
 	RemoteClient dbmodels.RemoteClientInfo `json:"remoteClient"`
+
+	// ReferralCodes are the public referral codes the visitor opened before
+	// signing up (at most MaxReferralCodes, oldest first). They are credited
+	// only on the first registration in a bound app and only when a host wires
+	// the registration referral hook; otherwise they are ignored.
+	ReferralCodes ReferralCodes `json:"referralCodes,omitempty"`
 }
 
 // Validate validates request
@@ -79,6 +85,9 @@ func (v *InitUserRecordRequest) Validate() error {
 		if _, err := mail.ParseAddress(v.Email); err != nil {
 			return validation.NewErrBadRequestFieldValue("email", err.Error())
 		}
+	}
+	if err := v.ReferralCodes.Validate(); err != nil {
+		return err
 	}
 	//if v.SpaceID != nil {
 	//	if err := v.SpaceID.Validate(); err != nil {

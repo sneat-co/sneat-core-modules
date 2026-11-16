@@ -56,7 +56,16 @@ func ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite Invit
 	return service.ClaimInvite(ctx, r)
 }
 
+// ErrReferralInviteNotClaimable refuses the generic claim of a referral code.
+// A referral invite has no PIN (an empty PIN would otherwise match an empty
+// request PIN) and grants nothing; it is credited only at registration, and
+// nothing is ever written to the invite per person.
+var ErrReferralInviteNotClaimable = fmt.Errorf("%w: a referral code is not claimable", facade.ErrBadRequest)
+
 func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (err error) {
+	if invite.Data.TargetType == dbo4invitus.TargetTypeReferral {
+		return ErrReferralInviteNotClaimable
+	}
 	if !invitePinMatches(invite.Data.Pin, r.Pin) {
 		return ErrInvitePinDoesNotMatch
 	}

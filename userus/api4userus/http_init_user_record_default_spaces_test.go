@@ -1,6 +1,7 @@
 package api4userus
 
 import (
+	"github.com/sneat-co/sneat-core-modules/userus/dto4userus"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,7 +33,7 @@ func TestHttpInitUserRecordDefaultSpacesPerApp(t *testing.T) {
 	}
 	var gotDefaultSpaces bool
 	var gotAppID string
-	createUserRecordsFromClient = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (facade4auth.CreateUserWorkerParams, error) {
+	createUserRecordsFromClient = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string, _ dto4userus.ReferralCodes) (facade4auth.CreateUserWorkerParams, error) {
 		gotDefaultSpaces, gotAppID = isCreateDefaultSpaces, appID
 		user := dbo4userus.NewUserEntry("u1")
 		return facade4auth.CreateUserWorkerParams{UserWorkerParams: &dal4userus.UserWorkerParams{User: user}}, nil
