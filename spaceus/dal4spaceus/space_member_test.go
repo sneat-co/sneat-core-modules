@@ -222,3 +222,36 @@ func TestDeleteSpaceItem_ReadsEachRecordOnce(t *testing.T) {
 	require.Equal(t, 1, count[moduleRecord.Key().String()], "reads: %v", reads)
 	require.Len(t, count, 3, "only the Space, module and item keys are read; reads: %v", reads)
 }
+
+// A module entry that was never written must still refuse the delete with a
+// not-found error (the removed second read used to), and write nothing.
+func TestDeleteSpaceItem_MissingModuleEntryIsRefused(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, "s_del_nomod", coretypes.SpaceTypeSystem, []string{"member"})
+	itemKey := dbo4spaceus.NewSpaceModuleItemKey("s_del_nomod", "mod1", "items", "victim")
+	moduleKey := dbo4spaceus.NewSpaceModuleEntry("s_del_nomod", "mod1", &dummyModuleDbo{}).Record.Key()
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewDataWithID("victim", itemKey, &dummyItemDbo{}).Record)
+	}))
+	var reads []string
+	ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), readRecordingDB{DB: db, reads: &reads}), facade.NewUserContext("member"))
+	req := dto4spaceus.SpaceItemRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "s_del_nomod"}, ID: "victim"}
+
+	err := DeleteSpaceItem(ctx, req, "mod1", &dummyModuleDbo{}, "items", &dummyItemDbo{}, nil, nil)
+	require.Error(t, err)
+	require.True(t, record.IsNotFound(err), "got: %v", err)
+	require.ErrorIs(t, err, record.ErrRecordNotFound)
+
+	item := record.NewDataWithID("victim", itemKey, &dummyItemDbo{})
+	require.NoError(t, db.Get(context.Background(), item.Record), "the item must not be deleted")
+	module := record.NewDataWithID("mod1", moduleKey, &dummyModuleDbo{})
+	require.True(t, record.IsNotFound(db.Get(context.Background(), module.Record)), "nothing may be written to the module entry")
+
+	n := 0
+	for _, k := range reads {
+		if k == moduleKey.String() {
+			n++
+		}
+	}
+	require.Equal(t, 1, n, "the module entry is read exactly once; reads: %v", reads)
+}

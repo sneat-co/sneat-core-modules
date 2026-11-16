@@ -139,10 +139,14 @@ func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 	if err = tx.Get(ctx, params.SpaceItem.Record); err != nil && !dalrecord.IsNotFound(err) {
 		return err
 	}
-	// The runner loaded the module entry in this transaction too; a failed or
-	// not-found load is carried on the record, so keep refusing it.
+	// The runner loaded the module entry in this transaction too. Record.Error()
+	// reports a failed load but returns nil for a not-found one, so refuse a
+	// missing entry explicitly, as the second read it replaced did.
 	if err = params.SpaceModuleEntry.Record.Error(); err != nil {
 		return
+	}
+	if !params.SpaceModuleEntry.Record.Exists() {
+		return dal.NewErrNotFoundByKey(params.SpaceModuleEntry.Key, dalrecord.ErrRecordNotFound)
 	}
 	if worker != nil {
 		if err = worker(ctx, tx, params); err != nil {
