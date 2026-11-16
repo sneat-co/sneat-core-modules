@@ -136,6 +136,33 @@ func authorizeSpaceAccess(space dbo4spaceus.SpaceEntry, userID string) error {
 	return nil
 }
 
+// AuthorizeSpaceAccess loads Space.Record transactionally (once per attempt,
+// see loadSpaceRecord) and applies the same membership rule that
+// RunModuleSpaceWorkerTx and RunSpaceItemWorker apply up front. A worker
+// started by RunSpaceWorkerWithUserContext that reads any record other than
+// the Space must call this first: GetRecords only checks membership AFTER it
+// has read every record passed to it, and answers a missing Space differently
+// from a Space the caller is not a member of. Here a missing Space has no
+// UserIDs, so a non-member gets one fixed answer whether the Space exists or
+// not.
+//
+// Unlike authorizeSpaceAccess, it refuses a caller without a user ID (empty
+// or blank) first, before any read, whatever the Space type.
+//
+// It has no nil or zero-value guards on purpose: every caller gets its params
+// from NewSpaceWorkerParams inside the transaction callback (RunSpaceWorkerTx)
+// and passes that transaction, so no real caller can hand it a nil receiver,
+// a nil transaction or an unset Space record.
+func (v *SpaceWorkerParams) AuthorizeSpaceAccess(ctx context.Context, tx dal.ReadTransaction) error {
+	if strings.TrimSpace(v.UserID()) == "" {
+		return fmt.Errorf("%w: authentication is required", facade.ErrUnauthorized)
+	}
+	if err := v.loadSpaceRecord(ctx, tx); err != nil {
+		return err
+	}
+	return authorizeSpaceAccess(v.Space, v.UserID())
+}
+
 // GetRecords loads records from DB. If userID is passed, it will check for user permissions
 func (v *SpaceWorkerParams) GetRecords(ctx context.Context, tx dal.MultiGetter, records ...dalrecord.Record) (err error) {
 	userID := v.UserID()

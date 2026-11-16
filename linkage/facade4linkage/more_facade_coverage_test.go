@@ -16,8 +16,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
-	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
-	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/acl/dbo4acl"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -856,33 +854,20 @@ func TestMoreUpdateItemRelationships(t *testing.T) {
 	spaceID := coretypes.SpaceID("s_uir")
 	memDB := sneatcoretesting.NewMemoryDB()
 
-	// Setup valid user and space in memDB
-	user := dbo4userus.NewUserEntryWithDbo("u1", &dbo4userus.UserDbo{
-		ContactBase: briefs4contactus.ContactBase{
-			ContactBrief: briefs4contactus.ContactBrief{
-				Type:     briefs4contactus.ContactTypePerson,
-				Gender:   "unknown",
-				AgeGroup: "unknown",
-			},
-			Status: dbmodels.StatusActive,
-		},
-		Spaces: map[string]*dbo4userus.UserSpaceBrief{
-			string(spaceID): {
-				SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Status: dbmodels.StatusActive},
-				Roles:      []string{const4contactus.SpaceMemberRoleOwner},
-			},
-		},
-		SpaceIDs: []string{string(spaceID)},
-	})
-	user.Data.Title = "U1"
-	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, &dbo4spaceus.SpaceDbo{
-		SpaceBrief:  dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeTeam, Status: dbmodels.StatusActive},
+	// The user record is not needed: authorization reads only the Space.
+	// The Space must actually be stored: UpdateItemRelationships now checks
+	// membership before reading the item (sneat-co/backstage#711).
+	spaceDbo := &dbo4spaceus.SpaceDbo{
+		SpaceBrief:  dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeFamily, Status: dbmodels.StatusActive},
 		WithUserIDs: dbmodels.WithUserIDs{UserIDs: []string{"u1"}},
-	})
-	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-		_ = tx.Insert(c, user.Record)
+	}
+	spaceDbo.CreatedBy, spaceDbo.CreatedAt = "u1", time.Now()
+	spaceDbo.UpdatedBy, spaceDbo.UpdatedAt = "u1", time.Now()
+	spaceDbo.Version = 1
+	space := dbo4spaceus.NewSpaceEntryWithDbo(spaceID, spaceDbo)
+	assert.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Insert(c, space.Record)
-	})
+	}))
 
 	ctxMem := facade.NewContextWithUser(facade.WithSneatDB(ctx, memDB), userCtx)
 
@@ -893,9 +878,9 @@ func TestMoreUpdateItemRelationships(t *testing.T) {
 			WithRelatedIDs: dbo4linkage.WithRelatedIDs{RelatedIDs: []string{dbo4linkage.NoRelatedID}},
 		},
 	})
-	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+	assert.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Insert(c, itemRec)
-	})
+	}))
 
 	targetRef := dbo4linkage.NewItemRefSameSpace("m1", "c1", "item2")
 	targetKey := dbo4spaceus.NewSpaceModuleItemKey(spaceID, "m1", "c1", "item2")
@@ -904,9 +889,9 @@ func TestMoreUpdateItemRelationships(t *testing.T) {
 			WithRelatedIDs: dbo4linkage.WithRelatedIDs{RelatedIDs: []string{dbo4linkage.NoRelatedID}},
 		},
 	})
-	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+	assert.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Insert(c, targetRec)
-	})
+	}))
 
 	req := dto4linkage.UpdateItemRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
@@ -1386,16 +1371,24 @@ func TestMoreUpdateItemRelationships_Errors(t *testing.T) {
 			WithRelatedIDs: dbo4linkage.WithRelatedIDs{RelatedIDs: []string{dbo4linkage.NoRelatedID}},
 		},
 	})
-	_ = memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-		_ = tx.Insert(c, dalrecord.NewRecordWithData(spaceKey, spaceDbo))
-		return tx.Insert(c, itemRec)
-	})
+	assert.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.InsertMulti(c, []dalrecord.Record{dalrecord.NewRecordWithData(spaceKey, spaceDbo), itemRec})
+	}))
 	ctxMem := facade.NewContextWithUser(facade.WithSneatDB(ctx, memDB), userCtx)
 	// 3. UpdateItemRelationships: UpdateRelatedItemsWithLatestRelationships fails
 	mockDB := mock_dal.NewMockBackend(mockCtrl)
 	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockTx3 := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	mockTx3.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
+	// Space membership check (sneat-co/backstage#711) reads the Space first,
+	// before the item: the calls below are pinned in order.
+	spaceRead := mockTx3.EXPECT().GetMulti(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, records []dalrecord.Record) error {
+		assert.Len(t, records, 1)
+		assert.True(t, records[0].Key().Equal(spaceKey), "first read must be the Space, got %v", records[0].Key())
+		records[0].SetError(nil)
+		*records[0].Data().(*dbo4spaceus.SpaceDbo) = *spaceDbo
+		return nil
+	}).Times(1)
+	itemRead := mockTx3.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
 		rec.SetError(nil)
 		d := rec.Data().(*dbo4linkage.WithRelatedAndIDsAndUserID)
 		d.WithRelatedAndIDs = &dbo4linkage.WithRelatedAndIDs{
@@ -1414,7 +1407,7 @@ func TestMoreUpdateItemRelationships_Errors(t *testing.T) {
 		}
 		return nil
 	}).Times(1)
-	mockTx3.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
+	targetRead := mockTx3.EXPECT().Get(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, rec dalrecord.Record) error {
 		rec.SetError(nil)
 		d := rec.Data().(*dbo4linkage.WithRelatedAndIDsAndUserID)
 		d.WithRelatedAndIDs = &dbo4linkage.WithRelatedAndIDs{
@@ -1422,6 +1415,7 @@ func TestMoreUpdateItemRelationships_Errors(t *testing.T) {
 		}
 		return nil
 	}).Times(1)
+	gomock.InOrder(spaceRead, itemRead, targetRead)
 	mockTx3.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
 
 	mockDB.EXPECT().RunReadwriteTransaction(gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, f func(context.Context, dal.ReadwriteTransaction) error, options ...dal.TransactionOption) error {
