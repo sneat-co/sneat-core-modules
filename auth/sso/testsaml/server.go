@@ -81,6 +81,9 @@ func NewIDP(baseURL string, spMetadataXML []byte) (http.Handler, []byte, error) 
 	if err != nil {
 		return nil, nil, err
 	}
+	for i := range spMetadata.SPSSODescriptors {
+		spMetadata.SPSSODescriptors[i].AuthnRequestsSigned = nil
+	}
 	store := &samlidp.MemoryStore{}
 	if err = storePut(store, "/services/datatug", samlidp.Service{Name: "DataTug", Metadata: *spMetadata}); err != nil {
 		return nil, nil, err
