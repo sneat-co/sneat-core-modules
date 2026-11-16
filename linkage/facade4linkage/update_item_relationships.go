@@ -54,7 +54,9 @@ func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.Upd
 			return err
 		},
 	); err != nil {
-		return item, err
+		// Same unwrapping as UpdateRelatedAndIDsOfSpaceItem: the refusal text must
+		// not depend on the runner's wrapping.
+		return item, dal4spaceus.AsSpaceMemberRefusal(err)
 	}
 	item = txItem
 	// Protected endpoints have complete reciprocal updates in the original

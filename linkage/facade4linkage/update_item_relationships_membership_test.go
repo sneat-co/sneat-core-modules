@@ -383,6 +383,8 @@ func TestUpdateItemRelationships_NonMemberIsRefusedBeforeAnyRecordRead(t *testin
 
 	require.Error(t, err)
 	require.True(t, errors.Is(err, facade.ErrUnauthorized), "want ErrUnauthorized (HTTP 401, parity with /v0/space/update_related), got: %v", err)
+	require.ErrorIs(t, err, dal4spaceus.ErrNotSpaceMember)
+	require.Same(t, dal4spaceus.ErrNotSpaceMember, err, "the refusal must come back unwrapped, as from UpdateRelatedAndIDsOfSpaceItem")
 	require.Zero(t, counting.writes, "a refused request must not write")
 	require.Equal(t, []string{dbo4spaceus.NewSpaceKey(membershipSpaceID).String()}, counting.reads,
 		"only the Space record may be read before the membership check")
