@@ -28,8 +28,13 @@ func TestRolesCommandRefusesBlankRoleIDsInBothDirections(t *testing.T) {
 			require.Error(t, err)
 			require.True(t, validation.IsBadFieldValueError(err))
 			require.True(t, validation.IsBadRequestError(err), "a command is a request, not a stored record")
-			require.Contains(t, err.Error(), tc.field)
-			require.NotContains(t, err.Error(), "secret")
+			if name == "duplicate does not echo" {
+				require.Contains(t, err.Error(), tc.field)
+				require.NotContains(t, err.Error(), "secret")
+				return
+			}
+			// Exact text: a message that echoed the blank key would differ.
+			require.EqualError(t, err, "bad value for field ["+tc.field+"]: must not be empty or blank")
 		})
 	}
 	command := RelationshipItemRolesCommand{
@@ -50,6 +55,7 @@ func TestRolesCommandRefusesBlankRoleIDsInBothDirections(t *testing.T) {
 			Remove:  &clash,
 		}
 		err := command.Validate()
+		require.True(t, validation.IsBadRequestError(err))
 		require.ErrorContains(t, err, field)
 		require.ErrorContains(t, err, "cannot add and remove the same role")
 		require.NotContains(t, err.Error(), "secret")
