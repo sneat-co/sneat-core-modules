@@ -2,9 +2,12 @@ package facade4oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"github.com/sneat-co/sneat-core-modules/auth/oauth/const4oauth"
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
+	"github.com/stretchr/testify/require"
 	"strings"
 	"testing"
 	"time"
@@ -166,4 +169,24 @@ func TestLegacyBrowserContextRetainsExistingProtocol(t *testing.T) {
 	if _, err := service.Authorize(original, " ", AuthorizeRequest{}); !errors.Is(err, ErrInvalidGrant) {
 		t.Fatal("legacy blank authorization UID accepted", err)
 	}
+}
+
+func TestOrdinaryProductRefusesDecisionAndAuthorizeWithoutConsentContext(t *testing.T) {
+	service, store, _ := productServiceFixture(t)
+	store.putAuthCodeFunc = func(context.Context, string, dbo4oauth.AuthorizationCode) error {
+		t.Fatal("code stored without browser consent context")
+		return nil
+	}
+	store.decideDeviceAuthFunc = func(context.Context, string, string, bool, time.Time) error {
+		t.Fatal("decision stored without browser consent context")
+		return nil
+	}
+	err := service.DecideDevice(context.Background(), "ABCD-EFGH", "uid", true)
+	require.ErrorIs(t, err, ErrInvalidGrant)
+	web := service.config.Clients[const4oauth.ClientIDDataTugWeb]
+	_, err = service.Authorize(context.Background(), "uid", AuthorizeRequest{
+		ClientID: web.ID, RedirectURI: web.RedirectURIs[0], State: "state", CodeChallengeMethod: "S256",
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(make([]byte, 32)),
+	})
+	require.ErrorIs(t, err, ErrInvalidGrant)
 }

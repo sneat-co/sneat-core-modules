@@ -4,6 +4,8 @@ package facade4oauth
 
 import (
 	"context"
+	"encoding/base64"
+	"github.com/sneat-co/sneat-core-modules/auth/oauth/dbo4oauth"
 	"testing"
 
 	"github.com/sneat-co/sneat-core-modules/auth/oauth/const4oauth"
@@ -88,4 +90,52 @@ func TestAuthorityProductConstructorHasClosedModeAndNoStringNativeAdmission(t *t
 	var absent *Service
 	require.Empty(t, absent.ProductAuthorityRealm())
 	require.Empty(t, (&Service{}).ProductAuthorityRealm())
+}
+
+func authorityServiceFixture(t *testing.T) (*Service, *mockStore) {
+	t.Helper()
+	ordinary, store, _ := productServiceFixture(t)
+	config := ProductConfig{Config: ordinary.config, FirebaseProject: ordinary.product.project}
+	config.Clients = nil
+	mock := &mockStore{}
+	bound := authorityModeStoreStub{
+		productStoreStub: &productStoreStub{mockStore: mock, device: store.device, code: store.code, get: store.get, revoke: store.revoke},
+		realm:            ordinary.ProductIssuer(), project: ordinary.ProductFirebaseProject(),
+	}
+	service, err := NewAuthorityProductService(bound, config)
+	require.NoError(t, err)
+	return service, mock
+}
+
+func TestAuthorityProductStartDeviceStampsBindingVersion(t *testing.T) {
+	service, store := authorityServiceFixture(t)
+	var stored dbo4oauth.DeviceAuthorization
+	store.createDeviceAuthFunc = func(_ context.Context, _, _ string, a dbo4oauth.DeviceAuthorization, _ dbo4oauth.UserCodeRef) error {
+		stored = a
+		return nil
+	}
+	_, err := service.StartDevice(context.Background(), DeviceStartRequest{ClientID: const4oauth.ClientIDDataTugAuthorityCLI})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, stored.AuthorityBindingVersion)
+	require.Equal(t, service.ProductIssuer(), stored.CredentialIssuer)
+	require.Equal(t, service.ProductFirebaseProject(), stored.FirebaseProject)
+}
+
+func TestAuthorityProductAuthorizeStampsBindingVersion(t *testing.T) {
+	service, store := authorityServiceFixture(t)
+	var stored dbo4oauth.AuthorizationCode
+	store.putAuthCodeFunc = func(_ context.Context, _ string, c dbo4oauth.AuthorizationCode) error {
+		stored = c
+		return nil
+	}
+	web := service.config.Clients[const4oauth.ClientIDDataTugAuthorityWeb]
+	response, err := service.Authorize(context.Background(), "authority-user", AuthorizeRequest{
+		ClientID: web.ID, RedirectURI: web.RedirectURIs[0], State: "state", CodeChallengeMethod: "S256",
+		CodeChallenge: base64.RawURLEncoding.EncodeToString(make([]byte, 32)),
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, response.Code)
+	require.EqualValues(t, 1, stored.AuthorityBindingVersion)
+	require.Equal(t, "authority-user", stored.UserID)
+	require.Equal(t, service.ProductIssuer(), stored.CredentialIssuer)
 }
