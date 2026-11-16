@@ -61,7 +61,7 @@ func UpdateRelatedItemTx(
 		if resolveErr != nil {
 			return nil, resolveErr
 		}
-		reciprocal := reverseRelationshipCommand(objectRef, command)
+		reciprocal := dbo4linkage.ReverseRelationshipCommand(objectRef, command)
 		return resolver.PlanRelatedSubPathUpdate(ctx, tx, RelatedSubPathUpdateRequest{
 			Now: now, ActorUserID: userID, SpaceID: spaceID,
 			ObjectRef: objectRef, RelatedItemRef: relatedItemRef,
@@ -95,7 +95,7 @@ func UpdateRelatedItemTx(
 
 	var result SetRelatedResult
 
-	relatedItemCommand := reverseRelationshipCommand(objectRef, command)
+	relatedItemCommand := dbo4linkage.ReverseRelationshipCommand(objectRef, command)
 
 	result, _ = SetRelated(now, userID, spaceID, dbo, relatedItemRef, relatedItemCommand)
 	if len(result.ItemUpdates) > 0 {
@@ -114,15 +114,4 @@ func UpdateRelatedItemTx(
 	//	}
 	//}
 	return recordsUpdates, nil
-}
-
-func reverseRelationshipCommand(objectRef dbo4linkage.ItemRef, command dbo4linkage.RelationshipItemRolesCommand) dbo4linkage.RelationshipItemRolesCommand {
-	reversed := dbo4linkage.RelationshipItemRolesCommand{ItemRef: objectRef}
-	if command.Add != nil {
-		reversed.Add = &dbo4linkage.RolesCommand{RolesOfItem: command.Add.RolesToItem, RolesToItem: command.Add.RolesOfItem}
-	}
-	if command.Remove != nil {
-		reversed.Remove = &dbo4linkage.RolesCommand{RolesOfItem: command.Remove.RolesToItem, RolesToItem: command.Remove.RolesOfItem}
-	}
-	return reversed
 }

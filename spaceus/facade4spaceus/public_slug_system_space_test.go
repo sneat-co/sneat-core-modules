@@ -47,7 +47,8 @@ func TestClaimPublicSlug_SystemSpaceRequiresMembership(t *testing.T) {
 
 	outsider := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), "slug_outsider")
 	_, err := ClaimPublicSlug(outsider, request)
-	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.ErrorIs(t, err, dal4spaceus.ErrNotSpaceMember)
+	require.Same(t, dal4spaceus.ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	require.Zero(t, db.writes)
 	require.Nil(t, storedPublicSlug(t, db, spaceID))
 
@@ -77,7 +78,8 @@ func TestRenamePublicSlug_SystemSpaceRequiresMembership(t *testing.T) {
 	db.writes = 0
 	outsider := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), "slug_outsider")
 	_, err = RenamePublicSlug(outsider, request)
-	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.ErrorIs(t, err, dal4spaceus.ErrNotSpaceMember)
+	require.Same(t, dal4spaceus.ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	require.Zero(t, db.writes)
 	require.Equal(t, slugs.Slug("system-hall-a"), storedPublicSlug(t, db, spaceID).Slug)
 
@@ -100,7 +102,8 @@ func TestClaimPublicSlug_RetryAfterEvictionReturnsZeroSpace(t *testing.T) {
 		Slug:         "system-hall-retry",
 	})
 
-	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.ErrorIs(t, err, dal4spaceus.ErrNotSpaceMember)
+	require.Same(t, dal4spaceus.ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	require.Equal(t, dbo4spaceus.SpaceEntry{}, space, "a refused call must not return attempt 1's Space")
 }
 
@@ -124,6 +127,7 @@ func TestRenamePublicSlug_RetryAfterEvictionReturnsZeroSpace(t *testing.T) {
 		NewSlug:      "system-hall-retry-b",
 	})
 
-	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.ErrorIs(t, err, dal4spaceus.ErrNotSpaceMember)
+	require.Same(t, dal4spaceus.ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	require.Equal(t, dbo4spaceus.SpaceEntry{}, space, "a refused call must not return attempt 1's Space")
 }

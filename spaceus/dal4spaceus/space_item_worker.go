@@ -2,6 +2,7 @@ package dal4spaceus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
@@ -135,14 +136,33 @@ func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 			return err
 		}
 	}
-	if err = tx.Get(ctx, params.Space.Record); err != nil {
+	// The runner loads the Space and the module entry together in this
+	// transaction (GetMulti, which marks a missing document not-found without
+	// returning an error). The two tx.Get calls this replaced returned a
+	// not-found error for a missing document in production too (the
+	// dalgo2firestore single Get surfaces the Firestore NotFound status), so the
+	// refusals below keep the behaviour of the code they replaced.
+	// Record.Error() and Exists() are only meaningful once a record was loaded
+	// (Exists panics otherwise). DeleteSpaceItem is the only caller of this
+	// function and always goes through that load, so the guard below cannot fire
+	// for it; it turns a future misuse into an error instead of a panic.
+	if !params.spaceRecordLoaded || !params.spaceModuleRecordLoaded {
+		return errors.New("space and module records must be loaded in the transaction before deleting a space item")
+	}
+	if err = params.Space.Record.Error(); err != nil {
 		return
+	}
+	if !params.Space.Record.Exists() {
+		return dal.NewErrNotFoundByKey(params.Space.Key, dalrecord.ErrRecordNotFound)
 	}
 	if err = tx.Get(ctx, params.SpaceItem.Record); err != nil && !dalrecord.IsNotFound(err) {
 		return err
 	}
-	if err = tx.Get(ctx, params.SpaceModuleEntry.Record); err != nil {
+	if err = params.SpaceModuleEntry.Record.Error(); err != nil {
 		return
+	}
+	if !params.SpaceModuleEntry.Record.Exists() {
+		return dal.NewErrNotFoundByKey(params.SpaceModuleEntry.Key, dalrecord.ErrRecordNotFound)
 	}
 	if worker != nil {
 		if err = worker(ctx, tx, params); err != nil {

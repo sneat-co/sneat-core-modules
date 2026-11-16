@@ -535,33 +535,28 @@ func TestSpaceItemWorker(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
-	// 4. DeleteSpaceItem and deleteSpaceItemTxWorker:
-	// a. Space.Record fails to load
-	txFailSpace := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	txFailSpace.EXPECT().Get(gomock.Any(), gomock.Any()).Return(errors.New("space get fail")).Times(1)
-	err = deleteSpaceItemTxWorker(ctx, txFailSpace, itemParams, adapter, nil)
-	assert.Error(t, err)
-
-	// b. SpaceItem.Record fails to load (non-NotFound error)
+	// 4. DeleteSpaceItem and deleteSpaceItemTxWorker. The runner has loaded the
+	// Space and module entry in the transaction; mark these params the same way.
+	itemParams.spaceRecordLoaded, itemParams.spaceModuleRecordLoaded = true, true
+	itemParams.Space.Record.SetError(nil)
+	itemParams.SpaceModuleEntry.Record.SetError(nil)
+	// a. SpaceItem.Record fails to load (non-NotFound error)
 	txFailItem := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	txFailItem.EXPECT().Get(gomock.Any(), itemParams.Space.Record).Return(nil).Times(1)
 	txFailItem.EXPECT().Get(gomock.Any(), itemParams.SpaceItem.Record).Return(errors.New("item get fail")).Times(1)
 	err = deleteSpaceItemTxWorker(ctx, txFailItem, itemParams, adapter, nil)
 	assert.Error(t, err)
 
-	// c. SpaceModuleEntry.Record fails to load
+	// b. SpaceModuleEntry.Record carries a load error
 	txFailMod := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	txFailMod.EXPECT().Get(gomock.Any(), itemParams.Space.Record).Return(nil).Times(1)
 	txFailMod.EXPECT().Get(gomock.Any(), itemParams.SpaceItem.Record).Return(record.ErrRecordNotFound).Times(1)
-	txFailMod.EXPECT().Get(gomock.Any(), itemParams.SpaceModuleEntry.Record).Return(errors.New("mod get fail")).Times(1)
+	itemParams.SpaceModuleEntry.Record.SetError(errors.New("mod load fail"))
 	err = deleteSpaceItemTxWorker(ctx, txFailMod, itemParams, adapter, nil)
 	assert.Error(t, err)
+	itemParams.SpaceModuleEntry.Record.SetError(nil)
 
 	// d. worker != nil and returns error
 	txWorkerErr := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	txWorkerErr.EXPECT().Get(gomock.Any(), itemParams.Space.Record).Return(nil).Times(1)
 	txWorkerErr.EXPECT().Get(gomock.Any(), itemParams.SpaceItem.Record).Return(record.ErrRecordNotFound).Times(1)
-	txWorkerErr.EXPECT().Get(gomock.Any(), itemParams.SpaceModuleEntry.Record).Return(nil).Times(1)
 	err = deleteSpaceItemTxWorker(ctx, txWorkerErr, itemParams, adapter, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *SpaceItemWorkerParams[*dummyModuleDbo, *dummyItemDbo]) error {
 		return errors.New("custom worker fail")
 	})
@@ -569,9 +564,7 @@ func TestSpaceItemWorker(t *testing.T) {
 
 	// e. SpaceUpdates > 0: TxUpdateSpace error
 	txSpaceUpdErr := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	txSpaceUpdErr.EXPECT().Get(gomock.Any(), itemParams.Space.Record).Return(nil).Times(1)
 	txSpaceUpdErr.EXPECT().Get(gomock.Any(), itemParams.SpaceItem.Record).Return(record.ErrRecordNotFound).Times(1)
-	txSpaceUpdErr.EXPECT().Get(gomock.Any(), itemParams.SpaceModuleEntry.Record).Return(nil).Times(1)
 	itemParams.SpaceUpdates = []update.Update{update.ByFieldName("f", "v")}
 	itemParams.Space.Data = &dbo4spaceus.SpaceDbo{}   // invalid space -> TxUpdateSpace fails
 	itemParams.Space.Data.UserIDs = []string{"user1"} // still a member: nil worker requires it
@@ -587,17 +580,13 @@ func TestSpaceItemWorker(t *testing.T) {
 		},
 	)
 	txBriefErr := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	txBriefErr.EXPECT().Get(gomock.Any(), itemParams.Space.Record).Return(nil).Times(1)
 	txBriefErr.EXPECT().Get(gomock.Any(), itemParams.SpaceItem.Record).Return(record.ErrRecordNotFound).Times(1)
-	txBriefErr.EXPECT().Get(gomock.Any(), itemParams.SpaceModuleEntry.Record).Return(nil).Times(1)
 	err = deleteSpaceItemTxWorker(ctx, txBriefErr, itemParams, errAdapter, nil)
 	assert.Error(t, err)
 
 	// g. SpaceItem.Record.Exists() -> tx.Delete fails
 	txDelErr := mock_dal.NewMockReadwriteTransaction(mockCtrl)
-	txDelErr.EXPECT().Get(gomock.Any(), itemParams.Space.Record).Return(nil).Times(1)
 	txDelErr.EXPECT().Get(gomock.Any(), itemParams.SpaceItem.Record).Return(nil).Times(1)
-	txDelErr.EXPECT().Get(gomock.Any(), itemParams.SpaceModuleEntry.Record).Return(nil).Times(1)
 	txDelErr.EXPECT().Delete(gomock.Any(), itemParams.SpaceItem.Key).Return(errors.New("delete item fail")).Times(1)
 	itemParams.SpaceItem.Record.SetError(nil)
 	err = deleteSpaceItemTxWorker(ctx, txDelErr, itemParams, adapter, nil)

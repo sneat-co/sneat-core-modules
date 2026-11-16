@@ -155,7 +155,7 @@ func TestRelationshipProtectionRequiresDeclaredAndPresentPolicy(t *testing.T) {
 	for _, reverse := range []bool{false, true} {
 		source, command := f.project, linkContact(f.contacts[0], "reader")
 		if reverse {
-			source, command = f.contacts[0], reverseRelationshipCommand(f.project, command)
+			source, command = f.contacts[0], dbo4linkage.ReverseRelationshipCommand(f.project, command)
 		}
 		callbacks := 0
 		err = f.apply(source, []dbo4linkage.RelationshipItemRolesCommand{command}, &callbacks, nil)

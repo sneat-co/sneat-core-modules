@@ -42,10 +42,7 @@ func UpdateRelatedFields(
 	if err != nil {
 		return nil, fmt.Errorf("invalid source relationship reference: %w", err)
 	}
-	commands, err := cloneRelationshipValue(request.Related)
-	if err != nil {
-		return nil, err
-	}
+	commands := cloneRelationshipCommands(request.Related)
 	refs := []dbo4linkage.ItemRef{objectRef}
 	for i := range commands {
 		commands[i].ItemRef, err = normalizeRelationshipRef(spaceID, commands[i].ItemRef)
@@ -73,10 +70,10 @@ func UpdateRelatedFields(
 	}
 	// Each target is read once before applying any command. Repeated targets share
 	// one proposed graph so two additions cannot each authorize against count N.
-	source, err := cloneRelationshipValue(*item.WithRelatedAndIDs)
-	if err != nil {
+	if err = requireNoNestedSubPaths(item.Related); err != nil {
 		return nil, err
 	}
+	source := item.Clone()
 	batch := contract4linkage.RelationshipMutationBatch{
 		// Validation time is a fresh server observation on EACH owning transaction
 		// attempt. The legacy `now` argument remains relationship audit time only;
@@ -86,10 +83,7 @@ func UpdateRelatedFields(
 		Entities: []contract4linkage.RelationshipEntityMutation{{Ref: relationshipEntityRef(spaceID, objectRef), Before: source, Proposed: source}},
 	}
 	// Before and Proposed never share maps, including with the caller's source.
-	batch.Entities[0].Proposed, err = cloneRelationshipValue(source)
-	if err != nil {
-		return nil, err
-	}
+	batch.Entities[0].Proposed = source.Clone()
 	targets := make(map[dbo4linkage.ItemRef]int)
 	var targetRecords []record.Record
 	for _, command := range commands {
@@ -115,23 +109,17 @@ func UpdateRelatedFields(
 				return nil, err
 			}
 		}
-		before, cloneErr := cloneRelationshipValue(*dbo.WithRelatedAndIDs)
-		if cloneErr != nil {
-			return nil, cloneErr
-		}
-		proposed, cloneErr := cloneRelationshipValue(before)
-		if cloneErr != nil {
-			return nil, cloneErr
-		}
+		before := dbo.Clone()
+		proposed := before.Clone()
 		targets[ref] = len(batch.Entities)
 		batch.Entities = append(batch.Entities, contract4linkage.RelationshipEntityMutation{Ref: relationshipEntityRef(spaceID, ref), Before: before, Proposed: proposed})
 		targetRecords = append(targetRecords, r)
 	}
 	for _, command := range commands {
-		if _, err = batch.Entities[0].Proposed.AddRelationshipAndID(now, userID, spaceID, command); err != nil {
-			return nil, err
-		}
 		if command.ItemRef.SubPath != "" {
+			if _, err = batch.Entities[0].Proposed.AddRelationshipAndID(now, userID, spaceID, command); err != nil {
+				return nil, err
+			}
 			updates, planErr := UpdateRelatedItemTx(ctx, tx, now, userID, spaceID, objectRef, command)
 			if planErr != nil {
 				return nil, planErr
@@ -139,8 +127,9 @@ func UpdateRelatedFields(
 			recordsUpdates = append(recordsUpdates, updates...)
 			continue
 		}
-		index := targets[command.ItemRef]
-		if _, err = batch.Entities[index].Proposed.AddRelationshipAndID(now, userID, spaceID, reverseRelationshipCommand(objectRef, command)); err != nil {
+		// One validation covers the forward command and its reverse.
+		target := &batch.Entities[targets[command.ItemRef]].Proposed
+		if _, _, err = batch.Entities[0].Proposed.AddReciprocalRelationshipAndID(now, userID, spaceID, objectRef, target, command); err != nil {
 			return nil, err
 		}
 	}
@@ -158,6 +147,40 @@ func UpdateRelatedFields(
 	*item.WithRelatedAndIDs = batch.Entities[0].Proposed
 	addUpdatesToParams(relationshipGraphUpdates(batch.Entities[0].Before, batch.Entities[0].Proposed))
 	return recordsUpdates, nil
+}
+
+// requireNoNestedSubPaths refuses a graph whose embedded items carry further
+// SubPaths, which RelatedItem.Validate forbids. It also keeps a graph that
+// reaches itself out of the mutation.
+func requireNoNestedSubPaths(related dbo4linkage.RelatedModules) error {
+	for _, collections := range related {
+		for _, items := range collections {
+			for itemID, item := range items {
+				if item == nil {
+					continue
+				}
+				for path, child := range item.SubPaths {
+					if child != nil && len(child.SubPaths) != 0 {
+						return fmt.Errorf("invalid nested relationship at %q of related item %q", path, itemID)
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// cloneRelationshipCommands deep-copies commands. A nil slice stays nil and an
+// empty one stays empty, as the JSON round trip it replaces did.
+func cloneRelationshipCommands(commands []dbo4linkage.RelationshipItemRolesCommand) []dbo4linkage.RelationshipItemRolesCommand {
+	if commands == nil {
+		return nil
+	}
+	cloned := make([]dbo4linkage.RelationshipItemRolesCommand, len(commands))
+	for i, command := range commands {
+		cloned[i] = command.Clone()
+	}
+	return cloned
 }
 
 func relationshipGraphUpdates(before, proposed dbo4linkage.WithRelatedAndIDs) []update.Update {

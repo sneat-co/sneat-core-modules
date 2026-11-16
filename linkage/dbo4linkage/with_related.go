@@ -530,9 +530,20 @@ func (v *WithRelated) processRelatedCommand(
 	if err = command.Validate(); err != nil {
 		return nil, err
 	}
+	return v.applyRelatedCommand(now, userID, command, includeOppositeRoles), nil
+}
 
+// applyRelatedCommand applies a command that the caller has ALREADY validated.
+// It cannot fail, and it is deliberately unexported so no package can mutate a
+// graph with an unvalidated command.
+func (v *WithRelated) applyRelatedCommand(
+	now time.Time,
+	userID string,
+	command RelationshipItemRolesCommand,
+	includeOppositeRoles bool,
+) (updates []update.Update) {
 	if command.ItemRef.SubPath != "" {
-		return v.processSubPathCommand(now, userID, command, includeOppositeRoles)
+		return v.applySubPathCommand(now, userID, command, includeOppositeRoles)
 	}
 	if command.Remove != nil {
 		updates = append(updates, v.removeRolesFromRelatedItemWithOppositeRoles(command.ItemRef, *command.Remove, includeOppositeRoles)...)
@@ -542,7 +553,7 @@ func (v *WithRelated) processRelatedCommand(
 		updates = append(updates, v.addRolesToRelatedItem(command.ItemRef, *command.Add, userID, now, includeOppositeRoles)...)
 	}
 
-	return updates, nil
+	return updates
 }
 
 //func (v *WithRelated) SetRelationshipToItem(

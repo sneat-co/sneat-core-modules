@@ -43,6 +43,7 @@ func TestSpaceWorkerParams_RequireSpaceMember(t *testing.T) {
 		t.Run(string(spaceID)+"/non_member_is_refused", func(t *testing.T) {
 			_, err := runRequireSpaceMember(t, db, spaceID, "outsider")
 			require.ErrorIs(t, err, ErrNotSpaceMember)
+			require.Same(t, ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 		})
 	}
 
@@ -56,17 +57,20 @@ func TestSpaceWorkerParams_RequireSpaceMember(t *testing.T) {
 	t.Run("padded_id_is_refused", func(t *testing.T) {
 		_, err := runRequireSpaceMember(t, db, "s_family", " member ")
 		require.ErrorIs(t, err, ErrNotSpaceMember)
+		require.Same(t, ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	})
 
 	t.Run("missing_space_gets_the_same_answer", func(t *testing.T) {
 		_, err := runRequireSpaceMember(t, db, "s_no_such_space", "outsider")
 		require.ErrorIs(t, err, ErrNotSpaceMember)
+		require.Same(t, ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	})
 
 	// One sentinel: the ordinary-Space refusal IS ErrNotSpaceMember.
 	t.Run("authorizeSpaceAccess_returns_the_sentinel", func(t *testing.T) {
 		_, err := runAuthorizeSpaceAccess(t, db, "s_family", "outsider")
 		require.ErrorIs(t, err, ErrNotSpaceMember)
+		require.Same(t, ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	})
 
 	for name, userID := range map[string]string{"empty": "", "blank": "  \t "} {
@@ -143,6 +147,13 @@ func (t readRecordingTx) Get(ctx context.Context, r record.Record) error {
 	return t.ReadwriteTransaction.Get(ctx, r)
 }
 
+func (t readRecordingTx) GetMulti(ctx context.Context, records []record.Record) error {
+	for _, r := range records {
+		*t.reads = append(*t.reads, r.Key().String())
+	}
+	return t.ReadwriteTransaction.GetMulti(ctx, records)
+}
+
 // Carbon review F2.1 on sneat-co/sneat-core-modules#413: with no worker, no
 // owning extension authorizes the delete, and a system Space admits any
 // signed-in user, so DeleteSpaceItem let a non-member delete its items.
@@ -173,10 +184,176 @@ func TestDeleteSpaceItem_NilWorkerRequiresMembership(t *testing.T) {
 	}
 
 	require.ErrorIs(t, deleteAs("outsider"), ErrNotSpaceMember)
+
+	require.Same(t, ErrNotSpaceMember, deleteAs("outsider"), "the refusal must come back unwrapped")
 	require.NotContains(t, reads, itemKey.String(), "the item record must not be read for an outsider")
 	require.True(t, itemExists(), "a non-member must not delete the item")
 
 	require.NoError(t, deleteAs("member"))
 	require.Contains(t, reads, itemKey.String())
 	require.False(t, itemExists())
+}
+
+// The runner loads the Space and module entry in the transaction; the delete
+// worker must not read either a second time.
+func TestDeleteSpaceItem_ReadsEachRecordOnce(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, "s_del_once", coretypes.SpaceTypeSystem, []string{"member"})
+	itemKey := dbo4spaceus.NewSpaceModuleItemKey("s_del_once", "mod1", "items", "victim")
+	moduleRecord := dbo4spaceus.NewSpaceModuleEntry("s_del_once", "mod1", &dummyModuleDbo{}).Record
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Set(ctx, moduleRecord); err != nil {
+			return err
+		}
+		return tx.Set(ctx, record.NewDataWithID("victim", itemKey, &dummyItemDbo{}).Record)
+	}))
+	var reads []string
+	ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), readRecordingDB{DB: db, reads: &reads}), facade.NewUserContext("member"))
+	req := dto4spaceus.SpaceItemRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "s_del_once"}, ID: "victim"}
+	require.NoError(t, DeleteSpaceItem(ctx, req, "mod1", &dummyModuleDbo{}, "items", &dummyItemDbo{}, nil, nil))
+
+	spaceKey := dbo4spaceus.NewSpaceKey("s_del_once").String()
+	count := map[string]int{}
+	for _, k := range reads {
+		count[k]++
+	}
+	require.Equal(t, 1, count[spaceKey], "the Space key must be read exactly once; reads: %v", reads)
+	require.Equal(t, 1, count[itemKey.String()], "reads: %v", reads)
+	require.Equal(t, 1, count[moduleRecord.Key().String()], "reads: %v", reads)
+	require.Len(t, count, 3, "only the Space, module and item keys are read; reads: %v", reads)
+}
+
+// A module entry that was never written must still refuse the delete with a
+// not-found error, and write nothing. The removed tx.Get did the same in
+// production: dalgo2firestore's single Get returns the Firestore NotFound
+// status as a dal not-found error (only GetMulti, which the runner uses,
+// tolerates a missing document). The in-memory database behaves alike: its
+// GetMulti tolerates not-found and its Get returns it.
+func TestDeleteSpaceItem_MissingModuleEntryIsRefused(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, "s_del_nomod", coretypes.SpaceTypeSystem, []string{"member"})
+	itemKey := dbo4spaceus.NewSpaceModuleItemKey("s_del_nomod", "mod1", "items", "victim")
+	moduleKey := dbo4spaceus.NewSpaceModuleEntry("s_del_nomod", "mod1", &dummyModuleDbo{}).Record.Key()
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewDataWithID("victim", itemKey, &dummyItemDbo{}).Record)
+	}))
+	var reads []string
+	ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), readRecordingDB{DB: db, reads: &reads}), facade.NewUserContext("member"))
+	req := dto4spaceus.SpaceItemRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "s_del_nomod"}, ID: "victim"}
+
+	err := DeleteSpaceItem(ctx, req, "mod1", &dummyModuleDbo{}, "items", &dummyItemDbo{}, nil, nil)
+	require.Error(t, err)
+	require.True(t, record.IsNotFound(err), "got: %v", err)
+	require.ErrorIs(t, err, record.ErrRecordNotFound)
+
+	item := record.NewDataWithID("victim", itemKey, &dummyItemDbo{})
+	require.NoError(t, db.Get(context.Background(), item.Record), "the item must not be deleted")
+	module := record.NewDataWithID("mod1", moduleKey, &dummyModuleDbo{})
+	require.True(t, record.IsNotFound(db.Get(context.Background(), module.Record)), "nothing may be written to the module entry")
+
+	n := 0
+	for _, k := range reads {
+		if k == moduleKey.String() {
+			n++
+		}
+	}
+	require.Equal(t, 1, n, "the module entry is read exactly once; reads: %v", reads)
+}
+
+// vanishingSpaceDB deletes the Space just before each transaction starts, so
+// the pre-transaction read sees it and the transactional load does not.
+type vanishingSpaceDB struct {
+	dal.DB
+	spaceKey *record.Key
+}
+
+func (d vanishingSpaceDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
+	if err := d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Delete(ctx, d.spaceKey)
+	}); err != nil {
+		return err
+	}
+	return d.DB.RunReadwriteTransaction(ctx, f, options...)
+}
+
+// A Space that is gone by the time the transaction loads it must refuse the
+// delete inside the transaction, as the removed tx.Get of the Space did (in
+// production too: see the module-entry test above), even when an owning
+// extension's worker is set.
+func TestDeleteSpaceItem_SpaceMissingInTransactionIsRefused(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, "s_del_nospace", coretypes.SpaceTypeFamily, []string{"member"})
+	itemKey := dbo4spaceus.NewSpaceModuleItemKey("s_del_nospace", "mod1", "items", "victim")
+	moduleRecord := dbo4spaceus.NewSpaceModuleEntry("s_del_nospace", "mod1", &dummyModuleDbo{}).Record
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Set(ctx, moduleRecord); err != nil {
+			return err
+		}
+		return tx.Set(ctx, record.NewDataWithID("victim", itemKey, &dummyItemDbo{}).Record)
+	}))
+	spaceKey := dbo4spaceus.NewSpaceKey("s_del_nospace")
+	var reads []string
+	ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), readRecordingDB{DB: vanishingSpaceDB{DB: db, spaceKey: spaceKey}, reads: &reads}), facade.NewUserContext("member"))
+	req := dto4spaceus.SpaceItemRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "s_del_nospace"}, ID: "victim"}
+	workerRan := false
+	worker := func(facade.ContextWithUser, dal.ReadwriteTransaction, *SpaceItemWorkerParams[*dummyModuleDbo, *dummyItemDbo]) error {
+		workerRan = true
+		return nil
+	}
+
+	err := DeleteSpaceItem(ctx, req, "mod1", &dummyModuleDbo{}, "items", &dummyItemDbo{}, nil, worker)
+	require.Error(t, err)
+	require.True(t, record.IsNotFound(err), "got: %v", err)
+	require.ErrorIs(t, err, record.ErrRecordNotFound)
+	require.False(t, workerRan)
+
+	item := record.NewDataWithID("victim", itemKey, &dummyItemDbo{})
+	require.NoError(t, db.Get(context.Background(), item.Record), "the item must not be deleted")
+	n := 0
+	for _, k := range reads {
+		if k == spaceKey.String() {
+			n++
+		}
+	}
+	require.Equal(t, 1, n, "the Space key is read exactly once; reads: %v", reads)
+}
+
+// Params that were never loaded in the transaction must be refused, not panic
+// in Record.Exists().
+func TestDeleteSpaceItemTxWorker_RefusesParamsThatWereNeverLoaded(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		spaceParams := NewSpaceWorkerParams(facade.NewUserContext("member"), "s_unloaded")
+		moduleParams := NewSpaceModuleWorkerParams[*dummyModuleDbo]("mod1", spaceParams, &dummyModuleDbo{})
+		params := &SpaceItemWorkerParams[*dummyModuleDbo, *dummyItemDbo]{ModuleSpaceWorkerParams: moduleParams}
+		worker := func(facade.ContextWithUser, dal.ReadwriteTransaction, *SpaceItemWorkerParams[*dummyModuleDbo, *dummyItemDbo]) error {
+			return nil
+		}
+		require.NotPanics(t, func() {
+			err := deleteSpaceItemTxWorker[*dummyModuleDbo, *dummyItemDbo](facade.NewContextWithUser(ctx, facade.NewUserContext("member")), tx, params, nil, worker)
+			require.ErrorContains(t, err, "must be loaded")
+		})
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+// A Space whose transactional load failed (not merely not found) is refused
+// with that failure.
+func TestDeleteSpaceItemTxWorker_RefusesASpaceThatFailedToLoad(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		spaceParams := NewSpaceWorkerParams(facade.NewUserContext("member"), "s_failed")
+		moduleParams := NewSpaceModuleWorkerParams[*dummyModuleDbo]("mod1", spaceParams, &dummyModuleDbo{})
+		params := &SpaceItemWorkerParams[*dummyModuleDbo, *dummyItemDbo]{ModuleSpaceWorkerParams: moduleParams}
+		params.spaceRecordLoaded, params.spaceModuleRecordLoaded = true, true
+		params.Space.Record.SetError(errors.New("space load failed"))
+		worker := func(facade.ContextWithUser, dal.ReadwriteTransaction, *SpaceItemWorkerParams[*dummyModuleDbo, *dummyItemDbo]) error {
+			return nil
+		}
+		err := deleteSpaceItemTxWorker[*dummyModuleDbo, *dummyItemDbo](facade.NewContextWithUser(ctx, facade.NewUserContext("member")), tx, params, nil, worker)
+		require.ErrorContains(t, err, "space load failed")
+		return nil
+	})
+	require.NoError(t, err)
 }
