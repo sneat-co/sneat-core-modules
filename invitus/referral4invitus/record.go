@@ -54,10 +54,11 @@ func (c Candidate) Validate() error {
 }
 
 // Record is a person's referral state for one product: the candidates
-// collected so far and, once the product's fix point is reached, the one
-// fixed for good. Its field shape awaits the owner's approval; there is no
+// collected so far and, once the product's fix point is reached (FixedAt),
+// the one fixed for good, or none when no candidate was valid then. Its field shape awaits the owner's approval; there is no
 // stored implementation yet (see Store).
 type Record struct {
+	FixedAt    time.Time   `json:"fixedAt,omitempty"`
 	Fixed      *Candidate  `json:"fixed,omitempty"`
 	Candidates []Candidate `json:"candidates,omitempty"`
 }
@@ -73,6 +74,9 @@ func (r Record) Validate() error {
 		}
 	}
 	if r.Fixed != nil {
+		if r.FixedAt.IsZero() {
+			return errors.New("fixed needs fixedAt")
+		}
 		if err := r.Fixed.Validate(); err != nil {
 			return fmt.Errorf("fixed: %w", err)
 		}

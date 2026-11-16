@@ -104,11 +104,13 @@ func InviteID(key []byte, productID, referrerUserID string) string {
 // that fixes the last valid candidate, or nil when there is nothing to write.
 type FixPoint = func(ctx context.Context, tx dal.ReadSession, productID, userID string, codes ReferralCodes, now time.Time) (Writer, error)
 
-// NewFixPoint builds the product fix point over cfg.
+// NewFixPoint builds the product fix point over cfg. The first call for a
+// person closes the record for good (FixedAt), with the last valid candidate
+// or none: a later fix point never attributes.
 //
-// Cost with a Store: 1 read of the person's record; when nothing is fixed yet,
-// 1 read per presented code (at most 10) and 1 write. Once fixed, later calls
-// read the record only.
+// Cost with a Store: 1 read of the person's record; at the first fix point
+// also 1 read per presented code (at most 10) and 1 write. After that, later
+// calls read the record only.
 func NewFixPoint(cfg Config) (FixPoint, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -121,7 +123,7 @@ func NewFixPoint(cfg Config) (FixPoint, error) {
 			codes = nil // codes no valid client sends count for nothing
 		}
 		rec, err := cfg.Store.ReadTx(ctx, tx, userID, productID)
-		if err != nil || rec.Fixed != nil {
+		if err != nil || !rec.FixedAt.IsZero() {
 			return nil, err // fixed once, for good
 		}
 		presented, err := resolveCodes(ctx, tx, cfg.IDKey, productID, userID, codes, now)
@@ -129,11 +131,7 @@ func NewFixPoint(cfg Config) (FixPoint, error) {
 			return nil, err
 		}
 		all := withCandidates(rec.Candidates, presented...)
-		fixed := lastValid(all)
-		if fixed == nil {
-			return nil, nil
-		}
-		return writer(cfg.Store, userID, productID, Record{Fixed: fixed, Candidates: all}), nil
+		return writer(cfg.Store, userID, productID, Record{FixedAt: now, Fixed: lastValid(all), Candidates: all}), nil
 	}, nil
 }
 
@@ -169,7 +167,7 @@ func NewJoinInviteHook(cfg Config, ports JoinPorts) (facade4invitus.JoinInviteRe
 			return nil, err
 		}
 		rec, err := cfg.Store.ReadTx(ctx, tx, userID, productID)
-		if err != nil || rec.Fixed != nil {
+		if err != nil || !rec.FixedAt.IsZero() {
 			return nil, err
 		}
 		rec.Candidates = withCandidates(rec.Candidates, Candidate{Kind: CandidateJoin, ReferrerID: referrerID, Source: JoinSource, At: now})

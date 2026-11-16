@@ -163,7 +163,7 @@ func TestFixPoint_ServerJoinCandidateCanWin(t *testing.T) {
 }
 
 func TestFixPoint_NothingToWrite(t *testing.T) {
-	fixedRec := Record{Fixed: &Candidate{Kind: CandidateJoin, ReferrerID: "old", Source: JoinSource, At: t0}}
+	fixedRec := Record{FixedAt: t0, Fixed: &Candidate{Kind: CandidateJoin, ReferrerID: "old", Source: JoinSource, At: t0}}
 	valid := ReferralCodes{codeOf("rA", t0)}
 	unwired, _ := NewFixPoint(config(nil))
 	for name, tc := range map[string]struct {
@@ -174,8 +174,6 @@ func TestFixPoint_NothingToWrite(t *testing.T) {
 		"store not wired (owner has not approved the fields)": {unwired, "askstage", valid},
 		"product not configured":                              {mustFix(&fakeStore{}), "committedme", valid},
 		"already fixed":                                       {mustFix(&fakeStore{rec: fixedRec}), "askstage", valid},
-		"invalid codes count for nothing":                     {mustFix(&fakeStore{}), "askstage", ReferralCodes{{Code: "bad"}}},
-		"no valid code":                                       {mustFix(&fakeStore{}), "askstage", ReferralCodes{codeOf("rNone", t0)}},
 	} {
 		write, err := tc.fix(context.Background(), readerWith("rA"), tc.product, "creator", tc.codes, t0)
 		if err != nil || write != nil {
@@ -270,7 +268,7 @@ func TestJoinInviteHook_AddsInviterAsCandidate(t *testing.T) {
 }
 
 func TestJoinInviteHook_NothingToWrite(t *testing.T) {
-	fixed := &fakeStore{rec: Record{Fixed: &Candidate{Kind: CandidateJoin, ReferrerID: "old", Source: JoinSource, At: t0}}}
+	fixed := &fakeStore{rec: Record{FixedAt: t0}} // closed with no referrer
 	mk := func(store Store, ports JoinPorts) facade4invitus.JoinInviteReferralHook {
 		h, err := NewJoinInviteHook(config(store), ports)
 		if err != nil {
@@ -306,5 +304,28 @@ func TestJoinInviteHook_NothingToWrite(t *testing.T) {
 func TestNewJoinInviteHook_RequiresPorts(t *testing.T) {
 	if _, err := NewJoinInviteHook(config(nil), JoinPorts{ProductOf: joinPorts("a", true, nil).ProductOf}); err == nil {
 		t.Fatal("IsNewToProduct is required")
+	}
+}
+
+// The first fix point closes the record even with no valid candidate, so a
+// later fix point (a second show) never attributes.
+func TestFixPoint_FirstCallClosesWithoutCandidate(t *testing.T) {
+	for name, codes := range map[string]ReferralCodes{
+		"invalid codes count for nothing": {{Code: "bad"}},
+		"no valid code":                   {codeOf("rNone", t0)},
+		"no codes":                        nil,
+	} {
+		store := &fakeStore{}
+		write, err := mustFix(store)(context.Background(), readerWith("rA"), "askstage", "creator", codes, t0)
+		if err != nil || write == nil {
+			t.Fatalf("%s: the first fix point must write, got %v", name, err)
+		}
+		if err = write(context.Background(), nil); err != nil || store.rec.FixedAt.IsZero() || store.rec.Fixed != nil {
+			t.Fatalf("%s: closed with no referrer: %+v, %v", name, store.rec, err)
+		}
+		again, _ := mustFix(store)(context.Background(), readerWith("rA"), "askstage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+		if again != nil {
+			t.Fatalf("%s: a later fix point must not attribute", name)
+		}
 	}
 }

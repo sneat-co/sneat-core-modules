@@ -40,7 +40,7 @@ func TestRecord_Validate(t *testing.T) {
 		list = append(list, joinCandidate("r", t0.Add(time.Duration(i)*time.Minute)))
 	}
 	fixed := list[0]
-	if err := (Record{Fixed: &fixed, Candidates: list}).Validate(); err != nil {
+	if err := (Record{FixedAt: t0, Fixed: &fixed, Candidates: list}).Validate(); err != nil {
 		t.Fatalf("a full record must be valid: %v", err)
 	}
 	if err := (Record{Candidates: append(list, joinCandidate("r", t0))}).Validate(); err == nil || !strings.Contains(err.Error(), "at most") {
@@ -49,8 +49,11 @@ func TestRecord_Validate(t *testing.T) {
 	if err := (Record{Candidates: []Candidate{{Kind: "x"}}}).Validate(); err == nil || !strings.Contains(err.Error(), "candidates[0]") {
 		t.Errorf("bad candidate: %v", err)
 	}
-	if err := (Record{Fixed: &Candidate{Kind: "x"}}).Validate(); err == nil || !strings.Contains(err.Error(), "fixed") {
+	if err := (Record{FixedAt: t0, Fixed: &Candidate{Kind: "x"}}).Validate(); err == nil || !strings.Contains(err.Error(), "fixed") {
 		t.Errorf("bad fixed: %v", err)
+	}
+	if err := (Record{Fixed: &fixed}).Validate(); err == nil || !strings.Contains(err.Error(), "fixedAt") {
+		t.Errorf("fixed without fixedAt: %v", err)
 	}
 }
 
