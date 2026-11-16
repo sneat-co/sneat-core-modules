@@ -23,11 +23,11 @@ const (
 
 // Candidate is one link that could make ReferrerID the person's referrer.
 type Candidate struct {
-	Kind       string    `json:"kind"`
-	Code       string    `json:"code,omitempty"`
-	ReferrerID string    `json:"referrerID"`
-	Source     string    `json:"source,omitempty"`
-	At         time.Time `json:"at"`
+	Kind       string    `json:"kind" firestore:"kind"`
+	Code       string    `json:"code,omitempty" firestore:"code,omitempty"`
+	ReferrerID string    `json:"referrerID" firestore:"referrerID"`
+	Source     string    `json:"source,omitempty" firestore:"source,omitempty"`
+	At         time.Time `json:"at" firestore:"at"`
 }
 
 // Validate checks one candidate.
@@ -55,12 +55,11 @@ func (c Candidate) Validate() error {
 
 // Record is a person's referral state for one product: the candidates
 // collected so far and, once the product's fix point is reached (FixedAt),
-// the one fixed for good, or none when no candidate was valid then. Its field shape awaits the owner's approval; there is no
-// stored implementation yet (see Store).
+// the one fixed for good, or none when no candidate was valid then.
 type Record struct {
-	FixedAt    time.Time   `json:"fixedAt,omitempty"`
-	Fixed      *Candidate  `json:"fixed,omitempty"`
-	Candidates []Candidate `json:"candidates,omitempty"`
+	FixedAt    time.Time   `json:"fixedAt,omitempty" firestore:"fixedAt,omitempty"`
+	Fixed      *Candidate  `json:"fixed,omitempty" firestore:"fixed,omitempty"`
+	Candidates []Candidate `json:"candidates,omitempty" firestore:"candidates,omitempty"`
 }
 
 // Validate enforces the bounded list and valid entries.

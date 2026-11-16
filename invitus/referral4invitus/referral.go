@@ -8,9 +8,9 @@
 //
 // Nothing here is active by default: a host builds a Config and wires the
 // functions below into the product's port and facade4invitus's hook. Records
-// are written only through Config.Store, which has no implementation yet: the
-// record at users/{userID}/ext/invitus/products/{productID} waits for the
-// owner to approve its fields. A nil Store reads and writes nothing.
+// are written only through Config.Store: NewStore keeps them at
+// users/{userID}/ext/invitus/products/{productID}, the layout the owner
+// approved on 2026-11-16. A nil Store reads and writes nothing.
 package referral4invitus
 
 import (
@@ -40,8 +40,8 @@ const (
 
 var productIDPattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 
-// Store reads and writes a person's Record for one product. It has no
-// implementation until the owner approves the record's fields.
+// Store reads and writes a person's Record for one product; NewStore is the
+// Firestore implementation.
 type Store interface {
 	ReadTx(ctx context.Context, tx dal.ReadSession, userID, productID string) (Record, error)
 	WriteTx(ctx context.Context, tx dal.ReadwriteTransaction, userID, productID string, r Record) error
