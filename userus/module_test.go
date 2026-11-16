@@ -27,3 +27,11 @@ func TestExtensionWithOptionsRefusesUnknownRegistrationApp(t *testing.T) {
 		t.Fatalf("catalog app refused: config=%v err=%v", config, err)
 	}
 }
+
+func TestExtensionWithOperatorUIDsRegistersUnboundModule(t *testing.T) {
+	extension.AssertExtension(t, ExtensionWithOperatorUIDs("operator-1"), extension.Expected{
+		ExtID:         const4userus.ExtensionID,
+		HandlersCount: 5,
+		DelayersCount: 1,
+	})
+}
