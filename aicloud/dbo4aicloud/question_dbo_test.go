@@ -238,3 +238,100 @@ func TestQuestionCountDbo_wireNames(t *testing.T) {
 		t.Errorf("count document JSON =\n%s\nwant\n%s", raw, want)
 	}
 }
+
+func moneyCallFixture() QuestionCallDbo {
+	return QuestionCallDbo{
+		V: CallVersion, CallID: "call", GenerationID: "q:1", Generation: 1,
+		QuestionID: "q", Product: "p", UserID: "u", AccountID: "a",
+		AdmissionPeriodID: "2026-10", AdmittedAt: time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC),
+		CountCounter: []CounterSegment{{Collection: "count", ID: "a"}},
+		DayCounter:   []CounterSegment{{Collection: "day", ID: "u"}},
+		Intent: AdmissionIntent{Kind: "chat", Weight: 1, MoneyRequired: true,
+			ResetsAt: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)},
+	}
+}
+
+func freeMoneyFixture() *CallFreeMoney {
+	return &CallFreeMoney{Settings: []CounterSegment{{Collection: "settings", ID: "s"}}, SettingsRevision: 1,
+		ModelID: "model", BoundID: "bound", MaxMicroEUR: 1, State: "reserved"}
+}
+
+func paidMoneyFixture() *CallPaidMoney {
+	return &CallPaidMoney{Fence: []CounterSegment{{Collection: "fence", ID: "a"}}, Mode: "fake",
+		ModelID: "model", BoundID: "bound", BasisRevision: 1, MaxMicroEUR: 1, State: "reserved"}
+}
+
+func TestQuestionCallDbo_ValidateMoneyIntents(t *testing.T) {
+	counters := func(n int) []CounterPath {
+		path := CounterPath{Segments: []CounterSegment{{Collection: "money", ID: "a"}}}
+		out := make([]CounterPath, n)
+		for i := range out {
+			out[i] = path
+		}
+		return out
+	}
+	free := moneyCallFixture()
+	free.MoneyCounters, free.FreeMoney = counters(2), freeMoneyFixture()
+	if err := free.Validate(); err != nil {
+		t.Fatalf("valid free money call: %v", err)
+	}
+	paid := moneyCallFixture()
+	paid.MoneyCounters, paid.PaidMoney = counters(1), paidMoneyFixture()
+	if err := paid.Validate(); err != nil {
+		t.Fatalf("valid paid money call: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		build func() QuestionCallDbo
+		field string
+		text  string
+	}{
+		"both money intents": {func() QuestionCallDbo {
+			c := moneyCallFixture()
+			c.MoneyCounters, c.FreeMoney, c.PaidMoney = counters(1), freeMoneyFixture(), paidMoneyFixture()
+			return c
+		}, "money", "multiple money intents"},
+		"free state": {func() QuestionCallDbo {
+			c := moneyCallFixture()
+			c.MoneyCounters, c.FreeMoney = counters(2), freeMoneyFixture()
+			c.FreeMoney.State = "unknown"
+			return c
+		}, "freeMoney", "invalid call money state"},
+		"free settings reference": {func() QuestionCallDbo {
+			c := moneyCallFixture()
+			c.MoneyCounters, c.FreeMoney = counters(2), freeMoneyFixture()
+			c.FreeMoney.Settings = []CounterSegment{{Collection: "settings"}}
+			return c
+		}, "freeMoney", "invalid settings reference"},
+		"paid state": {func() QuestionCallDbo {
+			c := moneyCallFixture()
+			c.MoneyCounters, c.PaidMoney = counters(1), paidMoneyFixture()
+			c.PaidMoney.State = "unknown"
+			return c
+		}, "paidMoney", "invalid call money state"},
+		"paid fence reference": {func() QuestionCallDbo {
+			c := moneyCallFixture()
+			c.MoneyCounters, c.PaidMoney = counters(1), paidMoneyFixture()
+			c.PaidMoney.Fence = []CounterSegment{{ID: "a"}}
+			return c
+		}, "paidMoney", "invalid fence reference"},
+		"required reservation missing": {func() QuestionCallDbo {
+			return moneyCallFixture()
+		}, "paidMoney", "required reservation missing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			call := tc.build()
+			err := call.Validate()
+			if err == nil || !strings.Contains(err.Error(), tc.field) || !strings.Contains(err.Error(), tc.text) {
+				t.Fatalf("got %v, want a %s error mentioning %q", err, tc.field, tc.text)
+			}
+		})
+	}
+
+	freeWithoutMoneyIntent := moneyCallFixture()
+	freeWithoutMoneyIntent.Intent.MoneyRequired = false
+	freeWithoutMoneyIntent.MoneyCounters, freeWithoutMoneyIntent.FreeMoney = counters(2), freeMoneyFixture()
+	if err := freeWithoutMoneyIntent.Validate(); err == nil {
+		t.Fatal("free money accepted without a money-required intent")
+	}
+}
