@@ -535,7 +535,11 @@ func TestSpaceItemWorker(t *testing.T) {
 	})
 	assert.NoError(t, err)
 
-	// 4. DeleteSpaceItem and deleteSpaceItemTxWorker:
+	// 4. DeleteSpaceItem and deleteSpaceItemTxWorker. The runner has loaded the
+	// Space and module entry in the transaction; mark these params the same way.
+	itemParams.spaceRecordLoaded, itemParams.spaceModuleRecordLoaded = true, true
+	itemParams.Space.Record.SetError(nil)
+	itemParams.SpaceModuleEntry.Record.SetError(nil)
 	// a. SpaceItem.Record fails to load (non-NotFound error)
 	txFailItem := mock_dal.NewMockReadwriteTransaction(mockCtrl)
 	txFailItem.EXPECT().Get(gomock.Any(), itemParams.SpaceItem.Record).Return(errors.New("item get fail")).Times(1)

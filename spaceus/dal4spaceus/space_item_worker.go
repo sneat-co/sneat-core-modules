@@ -2,6 +2,7 @@ package dal4spaceus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
@@ -135,13 +136,23 @@ func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 			return err
 		}
 	}
-	// The runner already loaded the Space (and module entry) in this transaction.
+	// The runner loads the Space and the module entry together in this
+	// transaction. Record.Error() and Exists() are only meaningful once a record
+	// was loaded (Exists panics otherwise), so refuse params that were never
+	// loaded instead of panicking, then refuse a Space or module entry that the
+	// transactional load did not find, as the two reads they replaced did.
+	if !params.spaceRecordLoaded || !params.spaceModuleRecordLoaded {
+		return errors.New("space and module records must be loaded in the transaction before deleting a space item")
+	}
+	if err = params.Space.Record.Error(); err != nil {
+		return
+	}
+	if !params.Space.Record.Exists() {
+		return dal.NewErrNotFoundByKey(params.Space.Key, dalrecord.ErrRecordNotFound)
+	}
 	if err = tx.Get(ctx, params.SpaceItem.Record); err != nil && !dalrecord.IsNotFound(err) {
 		return err
 	}
-	// The runner loaded the module entry in this transaction too. Record.Error()
-	// reports a failed load but returns nil for a not-found one, so refuse a
-	// missing entry explicitly, as the second read it replaced did.
 	if err = params.SpaceModuleEntry.Record.Error(); err != nil {
 		return
 	}
