@@ -65,14 +65,11 @@ func TestNewServiceDefaultsToBoundedMemoryLimiter(t *testing.T) {
 	}
 }
 
-func TestLimitOutcomeMapsEveryInput(t *testing.T) {
-	if got := limitOutcome(true, nil); got != OutcomeAccepted {
-		t.Errorf("allowed: %q", got)
-	}
-	if got := limitOutcome(false, nil); got != OutcomeRateLimited {
+func TestRefusalOutcomeMapsEveryInput(t *testing.T) {
+	if got := refusalOutcome(nil); got != OutcomeRateLimited {
 		t.Errorf("denied: %q", got)
 	}
-	if got := limitOutcome(true, errors.New("x")); got != OutcomeRateLimitError {
+	if got := refusalOutcome(errors.New("x")); got != OutcomeRateLimitError {
 		t.Errorf("error: %q", got)
 	}
 }
