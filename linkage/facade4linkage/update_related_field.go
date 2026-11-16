@@ -70,10 +70,10 @@ func UpdateRelatedFields(
 	}
 	// Each target is read once before applying any command. Repeated targets share
 	// one proposed graph so two additions cannot each authorize against count N.
-	if err = requireNoNestedSubPaths(item.WithRelatedAndIDs.Related); err != nil {
+	if err = requireNoNestedSubPaths(item.Related); err != nil {
 		return nil, err
 	}
-	source := item.WithRelatedAndIDs.Clone()
+	source := item.Clone()
 	batch := contract4linkage.RelationshipMutationBatch{
 		// Validation time is a fresh server observation on EACH owning transaction
 		// attempt. The legacy `now` argument remains relationship audit time only;
@@ -109,7 +109,7 @@ func UpdateRelatedFields(
 				return nil, err
 			}
 		}
-		before := dbo.WithRelatedAndIDs.Clone()
+		before := dbo.Clone()
 		proposed := before.Clone()
 		targets[ref] = len(batch.Entities)
 		batch.Entities = append(batch.Entities, contract4linkage.RelationshipEntityMutation{Ref: relationshipEntityRef(spaceID, ref), Before: before, Proposed: proposed})
