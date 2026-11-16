@@ -131,7 +131,7 @@ func authorizeSpaceAccess(space dbo4spaceus.SpaceEntry, userID string) error {
 		return nil
 	}
 	if userID != "" && !slices.Contains(space.Data.UserIDs, userID) {
-		return fmt.Errorf("%w: user is not a member of the space", facade.ErrUnauthorized)
+		return ErrNotSpaceMember
 	}
 	return nil
 }

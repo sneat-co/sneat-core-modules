@@ -26,13 +26,10 @@ func UpdateSpaceTitle(
 	if err = request.Validate(); err != nil {
 		return space, err
 	}
-	err = dal4spaceus.RunSpaceWorkerWithUserContext(
+	err = dal4spaceus.RunSpaceMemberWorker(
 		ctx,
 		request.SpaceID,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error {
-			if err = params.GetRecords(ctx, tx); err != nil {
-				return fmt.Errorf("failed to load space: %w", err)
-			}
 			space = params.Space
 
 			users := make([]dbo4userus.UserEntry, len(space.Data.UserIDs))
@@ -91,7 +88,7 @@ func UpdateSpaceTitle(
 			return nil
 		},
 	)
-	return space, err
+	return zeroSpaceOnError(space, err)
 }
 
 func canManageSpace(brief *dbo4userus.UserSpaceBrief) bool {

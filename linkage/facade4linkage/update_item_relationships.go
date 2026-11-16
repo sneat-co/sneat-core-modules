@@ -68,7 +68,7 @@ func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.Upd
 		protected = protected || protectedRelationshipRef(command.ItemRef)
 	}
 	if !protected {
-		if err = UpdateRelatedItemsWithLatestRelationships(ctx, request, *item.Data.WithRelatedAndIDs); err != nil {
+		if err = updateRelatedItemsWithLatestRelationships(ctx, request, *item.Data.WithRelatedAndIDs); err != nil {
 			return item, err
 		}
 	}

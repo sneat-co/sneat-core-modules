@@ -14,11 +14,9 @@ func RemoveMetrics(ctx facade.ContextWithUser, request dto4spaceus.SpaceMetricsR
 	if err = request.Validate(); err != nil {
 		return
 	}
-	err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, request.SpaceID,
+	err = dal4spaceus.RunSpaceMemberWorker(ctx, request.SpaceID,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) (err error) {
-			if err = params.GetRecords(ctx, tx); err != nil {
-				return err
-			}
+			// RunSpaceMemberWorker has loaded the Space and checked membership.
 			changed := false
 			space := params.Space
 
