@@ -15,7 +15,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
-func UpdateRelatedItemsWithLatestRelationships(
+func updateRelatedItemsWithLatestRelationships(
 	ctx facade.ContextWithUser,
 	request dto4linkage.UpdateItemRequest,
 	itemData dbo4linkage.WithRelatedAndIDs,

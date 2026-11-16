@@ -328,6 +328,35 @@ func TestSpaceWriteRoutes_FamilySpaceUnchanged(t *testing.T) {
 	}
 }
 
+// A personal Space is refused to a non-member like any other, and a blank
+// user ID (whitespace only) never writes, on every route.
+func TestSpaceWriteRoutes_PersonalSpaceAndBlankUserAreRefused(t *testing.T) {
+	for _, route := range writeRoutes() {
+		t.Run(route.name+"/personal", func(t *testing.T) {
+			db := newWriteRouteFixture(t, coretypes.SpaceTypePersonal)
+
+			w, counting := callWriteRoute(t, db, route, writeRouteOutsider)
+			require.Equal(t, http.StatusUnauthorized, w.Code, "body: %s", w.Body.String())
+			require.Zero(t, counting.writes)
+			require.False(t, route.written(t, db))
+
+			w, counting = callWriteRoute(t, db, route, writeRouteMember)
+			require.Less(t, w.Code, 300, "body: %s", w.Body.String())
+			require.NotZero(t, counting.writes)
+			require.True(t, route.written(t, db))
+		})
+		t.Run(route.name+"/blank_user", func(t *testing.T) {
+			db := newWriteRouteFixture(t, coretypes.SpaceTypeSystem)
+
+			// sneat-go-core's apicore refuses a blank token UID by panicking
+			// (facade.NewUserContext) before any route code runs; the facade-level
+			// refusal is TestSpaceWorkerParams_RequireSpaceMember/blank_*.
+			require.Panics(t, func() { callWriteRoute(t, db, route, "  \t ") })
+			require.False(t, route.written(t, db))
+		})
+	}
+}
+
 // One fixed refusal. Every route refuses with the ErrNotSpaceMember text, for
 // a system Space, a family Space and (where the runner reads the Space only in
 // the transaction) a Space that does not exist. Routes that share a rendering
@@ -349,6 +378,9 @@ func TestSpaceWriteRoutes_RefusalIsByteIdentical(t *testing.T) {
 	}
 	for _, route := range writeRoutes() {
 		if !route.spaceWorker {
+			// update_related is skipped for a MISSING Space: its runner reads the
+			// Space before the transaction and answers not-found (HTTP 500), not
+			// this refusal. Tracked as Carbon F1 on sneat-co/sneat-core-modules#412.
 			continue
 		}
 		w, _ := callWriteRoute(t, sneatcoretesting.NewMemoryDB(), route, writeRouteOutsider)

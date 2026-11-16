@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -28,18 +29,19 @@ var ErrNotSpaceMember = fmt.Errorf("%w: user is not a member of the space", faca
 // collection no extension guards, has no such owner, so it must call this
 // instead.
 //
-// A caller without a user ID gets AuthorizeSpaceAccess's refusal, before any
+// A caller without a user ID (empty or blank) gets AuthorizeSpaceAccess's refusal, before any
 // read. The Space record is read at most once per transaction attempt (see
 // loadSpaceRecord), so a later GetRecords call reuses this read. A missing
 // Space has no UserIDs and therefore gets ErrNotSpaceMember too.
 func (v *SpaceWorkerParams) RequireSpaceMember(ctx context.Context, tx dal.ReadTransaction) error {
-	if v.UserID() == "" {
+	userID := strings.TrimSpace(v.UserID())
+	if userID == "" {
 		return v.AuthorizeSpaceAccess(ctx, tx)
 	}
 	if err := v.loadSpaceRecord(ctx, tx); err != nil {
 		return err
 	}
-	if !slices.Contains(v.Space.Data.UserIDs, v.UserID()) {
+	if !slices.Contains(v.Space.Data.UserIDs, userID) {
 		return ErrNotSpaceMember
 	}
 	return nil

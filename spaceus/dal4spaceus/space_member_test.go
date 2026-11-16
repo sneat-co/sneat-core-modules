@@ -8,6 +8,9 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
+	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -58,14 +61,16 @@ func TestSpaceWorkerParams_RequireSpaceMember(t *testing.T) {
 		require.Equal(t, err.Error(), ErrNotSpaceMember.Error())
 	})
 
-	t.Run("anonymous_is_refused_before_any_read", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		tx := mock_dal.NewMockReadwriteTransaction(ctrl) // no expectations: any read fails the test
-		params := NewSpaceWorkerParams(emptyUserID{}, "s_sys")
-		err := params.RequireSpaceMember(context.Background(), tx)
-		require.True(t, errors.Is(err, facade.ErrUnauthorized), "got: %v", err)
-		require.NotEqual(t, ErrNotSpaceMember, err)
-	})
+	for name, userID := range map[string]string{"empty": "", "blank": "  \t "} {
+		t.Run(name+"_user_is_refused_before_any_read", func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			tx := mock_dal.NewMockReadwriteTransaction(ctrl) // no expectations: any read fails the test
+			params := NewSpaceWorkerParams(userIDOf(userID), "s_sys")
+			err := params.RequireSpaceMember(context.Background(), tx)
+			require.True(t, errors.Is(err, facade.ErrUnauthorized), "got: %v", err)
+			require.NotEqual(t, ErrNotSpaceMember, err)
+		})
+	}
 
 	t.Run("load_failure_is_returned", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
@@ -106,4 +111,40 @@ func TestRunSpaceMemberWorker(t *testing.T) {
 	ran, err = run("member")
 	require.NoError(t, err)
 	require.True(t, ran)
+}
+
+// Carbon review F2.1 on sneat-co/sneat-core-modules#413: with no worker, no
+// owning extension authorizes the delete, and a system Space admits any
+// signed-in user, so DeleteSpaceItem let a non-member delete its items.
+func TestDeleteSpaceItem_NilWorkerRequiresMembership(t *testing.T) {
+	for _, spaceType := range []coretypes.SpaceType{coretypes.SpaceTypeSystem, coretypes.SpaceTypePersonal} {
+		t.Run(string(spaceType), func(t *testing.T) {
+			db := sneatcoretesting.NewMemoryDB()
+			seedAuthzTestSpace(t, db, "s_del", spaceType, []string{"member"})
+			itemKey := dbo4spaceus.NewSpaceModuleItemKey("s_del", "mod1", "items", "victim")
+			require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				if err := tx.Set(ctx, dbo4spaceus.NewSpaceModuleEntry("s_del", "mod1", &dummyModuleDbo{}).Record); err != nil {
+					return err
+				}
+				return tx.Set(ctx, record.NewDataWithID("victim", itemKey, &dummyItemDbo{}).Record)
+			}))
+			deleteAs := func(userID string) error {
+				ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), db), facade.NewUserContext(userID))
+				req := dto4spaceus.SpaceItemRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "s_del"}, ID: "victim"}
+				return DeleteSpaceItem(ctx, req, "mod1", &dummyModuleDbo{}, "items", &dummyItemDbo{}, nil, nil)
+			}
+			itemExists := func() bool {
+				item := record.NewDataWithID("victim", itemKey, &dummyItemDbo{})
+				err := db.Get(context.Background(), item.Record)
+				require.True(t, err == nil || record.IsNotFound(err), "got: %v", err)
+				return err == nil
+			}
+
+			require.Equal(t, ErrNotSpaceMember, deleteAs("outsider"))
+			require.True(t, itemExists(), "a non-member must not delete the item")
+
+			require.NoError(t, deleteAs("member"))
+			require.False(t, itemExists())
+		})
+	}
 }

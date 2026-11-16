@@ -2,6 +2,7 @@ package facade4spaceus
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -161,4 +162,45 @@ func TestSetSpaceTimezone_FamilySpaceUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	require.NotZero(t, counting.writes)
 	require.Equal(t, "Europe/Paris", storedTimezone(t, db).Iana)
+}
+
+var errAbortAttempt = errors.New("attempt aborted at commit")
+
+// evictBeforeRetryDB runs every read-write transaction twice, like a store
+// whose first commit is aborted by a conflict: attempt 1 runs and is rolled
+// back, evict runs, then attempt 2 runs for real.
+type evictBeforeRetryDB struct {
+	dal.DB
+	evict func()
+}
+
+func (d *evictBeforeRetryDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
+	_ = d.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := f(ctx, tx); err != nil {
+			return err
+		}
+		return errAbortAttempt
+	}, options...)
+	d.evict()
+	return d.DB.RunReadwriteTransaction(ctx, f, options...)
+}
+
+// Carbon review F5.1 on sneat-co/sneat-core-modules#413: a member evicted
+// between attempts is refused on attempt 2, and must not get back the Space
+// attempt 1 loaded and mutated but never committed.
+func TestSetSpaceTimezone_RetryAfterEvictionReturnsZeroSpace(t *testing.T) {
+	db := newTimezoneFixture(t, coretypes.SpaceTypeSystem)
+	retrying := &evictBeforeRetryDB{DB: db, evict: func() {
+		require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, dbo4spaceus.NewSpaceKey(tzSpaceID), []update.Update{update.ByFieldName("userIDs", []string{"someone_else"})})
+		}))
+	}}
+	loc, err := time.LoadLocation("Europe/Paris")
+	require.NoError(t, err)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), retrying), tzMember)
+
+	space, err := SetSpaceTimezone(ctx, tzSpaceID, loc)
+
+	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.Equal(t, dbo4spaceus.SpaceEntry{}, space, "a refused call must not return attempt 1's Space")
 }

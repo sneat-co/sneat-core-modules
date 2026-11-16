@@ -705,7 +705,7 @@ func TestMoreUpdateRelatedItems(t *testing.T) {
 	ctx := facade.NewContextWithUser(context.Background(), facade.NewUserContext("u1"))
 	const spaceID = coretypes.SpaceID("s1")
 
-	// 1. UpdateRelatedItemsWithLatestRelationships with error
+	// 1. updateRelatedItemsWithLatestRelationships with error
 	sourceRef := dbo4linkage.NewItemRefSameSpace("m1", "c1", "src")
 	reqWithErr := dto4linkage.UpdateItemRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
@@ -732,7 +732,7 @@ func TestMoreUpdateRelatedItems(t *testing.T) {
 			},
 		},
 	}
-	err := UpdateRelatedItemsWithLatestRelationships(ctx, reqWithErr, itemData)
+	err := updateRelatedItemsWithLatestRelationships(ctx, reqWithErr, itemData)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to update 1 related items")
 
@@ -1353,7 +1353,7 @@ func TestMoreUpdateItemRelationships_Errors(t *testing.T) {
 	_, err = txUpdateItemRelationships(ctx, mockTx2, params2, reqSuccess)
 	assert.Error(t, err)
 
-	// 3. UpdateItemRelationships: UpdateRelatedItemsWithLatestRelationships fails
+	// 3. UpdateItemRelationships: updateRelatedItemsWithLatestRelationships fails
 	memDB := sneatcoretesting.NewMemoryDB()
 	spaceKey := dbo4spaceus.NewSpaceKey(spaceID)
 	spaceDbo := &dbo4spaceus.SpaceDbo{}
@@ -1375,7 +1375,7 @@ func TestMoreUpdateItemRelationships_Errors(t *testing.T) {
 		return tx.InsertMulti(c, []dalrecord.Record{dalrecord.NewRecordWithData(spaceKey, spaceDbo), itemRec})
 	}))
 	ctxMem := facade.NewContextWithUser(facade.WithSneatDB(ctx, memDB), userCtx)
-	// 3. UpdateItemRelationships: UpdateRelatedItemsWithLatestRelationships fails
+	// 3. UpdateItemRelationships: updateRelatedItemsWithLatestRelationships fails
 	mockDB := mock_dal.NewMockBackend(mockCtrl)
 	mockDB.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
 	mockTx3 := mock_dal.NewMockReadwriteTransaction(mockCtrl)
