@@ -736,6 +736,11 @@ func TestMoreUpdateRelatedItems(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to update 1 related items")
 
+	// The exported name is kept for external callers and behaves identically.
+	err = UpdateRelatedItemsWithLatestRelationships(ctx, reqWithErr, itemData)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to update 1 related items")
+
 	// 2. updateItemWithLatestRelationshipsFromRelatedItem: facade.GetSneatDB error
 	targetRef := dbo4linkage.NewItemRefSameSpace("m1", "c1", "target")
 	itemDataTarget := dbo4linkage.RelatedModules{

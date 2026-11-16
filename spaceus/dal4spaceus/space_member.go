@@ -34,8 +34,10 @@ var ErrNotSpaceMember = fmt.Errorf("%w: user is not a member of the space", faca
 // loadSpaceRecord), so a later GetRecords call reuses this read. A missing
 // Space has no UserIDs and therefore gets ErrNotSpaceMember too.
 func (v *SpaceWorkerParams) RequireSpaceMember(ctx context.Context, tx dal.ReadTransaction) error {
-	userID := strings.TrimSpace(v.UserID())
-	if userID == "" {
+	// TrimSpace only detects a blank ID; the match is on the exact raw ID, so a
+	// padded " member " is refused, never admitted as "member".
+	userID := v.UserID()
+	if strings.TrimSpace(userID) == "" {
 		return v.AuthorizeSpaceAccess(ctx, tx)
 	}
 	if err := v.loadSpaceRecord(ctx, tx); err != nil {
