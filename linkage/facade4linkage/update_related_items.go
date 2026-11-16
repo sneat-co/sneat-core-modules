@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -82,7 +83,15 @@ func updateItemWithLatestRelationshipsFromRelatedItem(
 			}
 			roles := make([]string, 0, len(itemRelationshipInRelatedItem.RolesToItem))
 			for roleID := range itemRelationshipInRelatedItem.RolesToItem {
-				roles = append(roles, roleID)
+				// An empty or blank key stored before sneat-co/backstage#709 cannot
+				// be re-submitted as an Add; the primary transaction already
+				// applied the exact reciprocal command.
+				if strings.TrimSpace(roleID) != "" {
+					roles = append(roles, roleID)
+				}
+			}
+			if len(roles) == 0 {
+				return nil
 			}
 			updates, planErr := resolver.PlanRelatedSubPathUpdate(ctx, tx, RelatedSubPathUpdateRequest{
 				ActorUserID: userID, SpaceID: spaceID, ObjectRef: relatedItemRef, RelatedItemRef: itemRef,
