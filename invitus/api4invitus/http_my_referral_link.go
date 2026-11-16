@@ -40,10 +40,23 @@ type MyReferralLinkResponse struct {
 	Code string `json:"code"`
 }
 
-// RegisterReferralRoutes registers POST /v0/invites/my_referral_link. A host
-// registers it only when the referral mechanism is configured: without it
-// there is no route.
-func RegisterReferralRoutes(handle func(method, path string, handler http.HandlerFunc), mint MintReferralLink) {
+// referralMint, when set, mounts POST /v0/invites/my_referral_link with the
+// other invites routes. nil, the default, mounts nothing.
+var referralMint MintReferralLink
+
+// SetReferralMint configures the my_referral_link route. A host calls it at
+// startup, before routes are registered, only when the referral mechanism is
+// on; nil removes the route.
+func SetReferralMint(mint MintReferralLink) {
+	referralMint = mint
+}
+
+// registerReferralRoute mounts the route when a mint is configured.
+func registerReferralRoute(handle func(method, path string, handler http.HandlerFunc)) {
+	mint := referralMint
+	if mint == nil {
+		return
+	}
 	handle(http.MethodPost, "/v0/invites/my_referral_link", func(w http.ResponseWriter, r *http.Request) {
 		var request MyReferralLinkRequest
 		ctx, err := apicore.VerifyAuthenticatedRequestAndDecodeBody(w, r, verify.DefaultJsonWithAuthRequired, &request)

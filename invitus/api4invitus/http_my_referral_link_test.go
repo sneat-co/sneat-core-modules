@@ -16,9 +16,17 @@ import (
 func referralRoute(t *testing.T, mint MintReferralLink) http.HandlerFunc {
 	t.Helper()
 	routes := map[string]http.HandlerFunc{}
-	RegisterReferralRoutes(func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }, mint)
+	register := func(method, path string, h http.HandlerFunc) { routes[method+" "+path] = h }
+	SetReferralMint(nil)
+	RegisterHttpRoutes(register)
+	if _, ok := routes["POST /v0/invites/my_referral_link"]; ok {
+		t.Fatal("no mint: no route")
+	}
+	SetReferralMint(mint)
+	t.Cleanup(func() { SetReferralMint(nil) })
+	RegisterHttpRoutes(register)
 	h, ok := routes["POST /v0/invites/my_referral_link"]
-	if !ok || len(routes) != 1 {
+	if !ok {
 		t.Fatalf("routes = %v", routes)
 	}
 	prev := apicore.GetAuthTokenFromHttpRequest
