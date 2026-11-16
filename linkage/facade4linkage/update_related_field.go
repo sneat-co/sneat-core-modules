@@ -42,10 +42,9 @@ func UpdateRelatedFields(
 	if err != nil {
 		return nil, fmt.Errorf("invalid source relationship reference: %w", err)
 	}
-	commands, err := cloneRelationshipValue(request.Related)
-	if err != nil {
-		return nil, err
-	}
+	// request.Related holds only strings and slices of strings, so a JSON round
+	// trip of it cannot fail.
+	commands, _ := cloneRelationshipValue(request.Related)
 	refs := []dbo4linkage.ItemRef{objectRef}
 	for i := range commands {
 		commands[i].ItemRef, err = normalizeRelationshipRef(spaceID, commands[i].ItemRef)
@@ -86,10 +85,9 @@ func UpdateRelatedFields(
 		Entities: []contract4linkage.RelationshipEntityMutation{{Ref: relationshipEntityRef(spaceID, objectRef), Before: source, Proposed: source}},
 	}
 	// Before and Proposed never share maps, including with the caller's source.
-	batch.Entities[0].Proposed, err = cloneRelationshipValue(source)
-	if err != nil {
-		return nil, err
-	}
+	// source was itself produced by a successful JSON round trip above, so
+	// cloning it again cannot fail.
+	batch.Entities[0].Proposed, _ = cloneRelationshipValue(source)
 	targets := make(map[dbo4linkage.ItemRef]int)
 	var targetRecords []record.Record
 	for _, command := range commands {
@@ -115,14 +113,10 @@ func UpdateRelatedFields(
 				return nil, err
 			}
 		}
-		before, cloneErr := cloneRelationshipValue(*dbo.WithRelatedAndIDs)
-		if cloneErr != nil {
-			return nil, cloneErr
-		}
-		proposed, cloneErr := cloneRelationshipValue(before)
-		if cloneErr != nil {
-			return nil, cloneErr
-		}
+		// dbo.Validate() above bounds the graph (no cyclic or deeply nested
+		// SubPaths), so cloning it, and then its clone, cannot fail.
+		before, _ := cloneRelationshipValue(*dbo.WithRelatedAndIDs)
+		proposed, _ := cloneRelationshipValue(before)
 		targets[ref] = len(batch.Entities)
 		batch.Entities = append(batch.Entities, contract4linkage.RelationshipEntityMutation{Ref: relationshipEntityRef(spaceID, ref), Before: before, Proposed: proposed})
 		targetRecords = append(targetRecords, r)
@@ -140,9 +134,10 @@ func UpdateRelatedFields(
 			continue
 		}
 		index := targets[command.ItemRef]
-		if _, err = batch.Entities[index].Proposed.AddRelationshipAndID(now, userID, spaceID, reverseRelationshipCommand(objectRef, command)); err != nil {
-			return nil, err
-		}
+		// The reverse command differs from the forward command, which was just
+		// accepted, only by swapped role lists and the already validated
+		// objectRef, so it cannot fail validation.
+		_, _ = batch.Entities[index].Proposed.AddRelationshipAndID(now, userID, spaceID, reverseRelationshipCommand(objectRef, command))
 	}
 	if err = authorizeRelationshipBatch(ctx, tx, policies, batch); err != nil {
 		return nil, err

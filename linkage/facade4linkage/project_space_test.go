@@ -18,6 +18,9 @@ import (
 type projectSpaceTestAdapter struct {
 	endpoints map[contract4linkage.RelationshipEntityRef]contract4linkage.ProjectSpaceEndpoint
 	writes    int
+	// failUpdateAt, when > 0, makes the Nth UpdateProjectSpaceEndpoint call fail.
+	failUpdateAt int
+	updateCalls  int
 }
 
 func (a *projectSpaceTestAdapter) LoadProjectSpaceEndpoint(_ context.Context, _ dal.ReadTransaction, r contract4linkage.RelationshipEntityRef) (contract4linkage.ProjectSpaceEndpoint, error) {
@@ -28,6 +31,10 @@ func (a *projectSpaceTestAdapter) LoadProjectSpaceEndpoint(_ context.Context, _ 
 	return e, nil
 }
 func (a *projectSpaceTestAdapter) UpdateProjectSpaceEndpoint(_ context.Context, _ dal.ReadwriteTransaction, e contract4linkage.ProjectSpaceEndpoint, version int64, g contract4linkage.WithRelatedAndIDs) error {
+	a.updateCalls++
+	if a.failUpdateAt > 0 && a.updateCalls == a.failUpdateAt {
+		return errProjectSpaceUpdate
+	}
 	if a.endpoints[e.Ref].Version != version {
 		return ErrProjectSpaceConflict
 	}
@@ -37,18 +44,25 @@ func (a *projectSpaceTestAdapter) UpdateProjectSpaceEndpoint(_ context.Context, 
 	a.writes++
 	return nil
 }
+
+var errProjectSpaceUpdate = errors.New("injected endpoint update failure")
+
 func projectSpaceFixture() (*projectSpaceTestAdapter, contract4linkage.ProjectSpaceCommand) {
-	p := contract4linkage.RelationshipEntityRef{SpaceID: "owning", ItemRef: coretypes.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: "project"}}
-	s := RootSpaceRelationshipRef("target")
+	return projectSpaceFixtureFor("project", "target")
+}
+
+func projectSpaceFixtureFor(itemID string, spaceID coretypes.SpaceID) (*projectSpaceTestAdapter, contract4linkage.ProjectSpaceCommand) {
+	p := contract4linkage.RelationshipEntityRef{SpaceID: "owning", ItemRef: coretypes.ItemRef{ExtID: "datatug", Collection: "projects", ItemID: itemID}}
+	s := RootSpaceRelationshipRef(spaceID)
 	a := &projectSpaceTestAdapter{endpoints: map[contract4linkage.RelationshipEntityRef]contract4linkage.ProjectSpaceEndpoint{}}
 	for _, r := range []contract4linkage.RelationshipEntityRef{p, s} {
 		path := fmt.Sprintf("spaces/%s/ext/%s/%s/%s", r.SpaceID, r.ItemRef.ExtID, r.ItemRef.Collection, r.ItemRef.ItemID)
 		if r == s {
-			path = "spaces/target/ext/linkage"
+			path = fmt.Sprintf("spaces/%s/ext/linkage", spaceID)
 		}
 		a.endpoints[r] = contract4linkage.ProjectSpaceEndpoint{Ref: r, RecordPath: path, Linkage: dbo4linkage.WithRelatedAndIDs{WithRelatedIDs: dbo4linkage.WithRelatedIDs{RelatedIDs: []string{"-"}}}}
 	}
-	return a, contract4linkage.ProjectSpaceCommand{Project: p, SpaceID: "target", Roles: []string{"viewer", "owner", "viewer"}}
+	return a, contract4linkage.ProjectSpaceCommand{Project: p, SpaceID: spaceID, Roles: []string{"viewer", "owner", "viewer"}}
 }
 func runProjectSpace(t *testing.T, v ProjectSpaceFacade, c contract4linkage.ProjectSpaceCommand) error {
 	t.Helper()
