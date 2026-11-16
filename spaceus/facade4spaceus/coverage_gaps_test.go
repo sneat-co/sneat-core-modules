@@ -171,17 +171,14 @@ func TestCreateSpaceReturnsExistingDefaultSpaceOnlyWhenGateMatches(t *testing.T)
 
 func TestSpaceIDWithRandomSuffixFallsBackToRandomIDWhenNothingValidRemains(t *testing.T) {
 	// No prefix of "ab" joined to "!" is a valid Space ID, nor is "!" alone.
-	got, err := spaceIDWithRandomSuffix("ab", "!")
-	require.NoError(t, err)
+	got := spaceIDWithRandomSuffix("ab", "!")
 	require.NoError(t, coretypes.ValidateSpaceID(got))
 	require.Len(t, got, 5)
 
-	kept, err := spaceIDWithRandomSuffix("ab", "_x")
-	require.NoError(t, err)
+	kept := spaceIDWithRandomSuffix("ab", "_x")
 	require.Equal(t, coretypes.SpaceID("ab_x"), kept)
 
-	trimmed, err := spaceIDWithRandomSuffix(strings.Repeat("a", 1500), "_x")
-	require.NoError(t, err)
+	trimmed := spaceIDWithRandomSuffix(strings.Repeat("a", 1500), "_x")
 	require.NoError(t, coretypes.ValidateSpaceID(trimmed))
 	require.True(t, strings.HasSuffix(string(trimmed), "_x"))
 }
