@@ -82,3 +82,28 @@ func TestAuthorityProductHTTPRejectsMiswiringAndUnverifiedContexts(t *testing.T)
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 	require.NotContains(t, w.Body.String(), "owned-private-native-error")
 }
+
+type fixedAdmission struct{ id string }
+
+func (a fixedAdmission) AuthorityID() string                                { return a.id }
+func (fixedAdmission) InviteGate() string                                   { return "" }
+func (fixedAdmission) VerifyCurrent(context.Context, dal.ReadSession) error { return nil }
+
+func TestAuthorityProductHTTPAdmitsVerifiedNativeContext(t *testing.T) {
+	store, err := dal4oauth.NewAuthorityProductStore(sneatcoretesting.NewMemoryDB(), failedBrowserAuthority{}, time.Now)
+	require.NoError(t, err)
+	service, err := facade4oauth.NewAuthorityProductService(store, facade4oauth.ProductConfig{Config: facade4oauth.Config{PublicOrigin: "https://auth.sneat.co", Pepper: []byte("0123456789abcdef0123456789abcdef")}, FirebaseProject: "sneat-eur3-1"})
+	require.NoError(t, err)
+	cleaned := false
+	port := failedBrowserAuthority{
+		ctx:     contract4authority.WithAdmission(context.Background(), fixedAdmission{id: "authority-1"}),
+		cleanup: func() { cleaned = true },
+	}
+	h, err := NewAuthorityProductHandler(service, port, testFirebaseWebConfig())
+	require.NoError(t, err)
+	w := productProtocolRequest(h, http.MethodPost, "/oauth/device/decision", "application/json", "owned.fixture.token", strings.NewReader("{}"))
+	// Admission passed (not 401); the body then fails decision validation.
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "decision must be approve or deny")
+	require.True(t, cleaned, "cleanup must run once the admitted request ends")
+}
