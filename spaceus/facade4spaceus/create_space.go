@@ -251,7 +251,7 @@ func createSpaceTxWithCreatorRoles(
 	params.UserUpdates = append(params.UserUpdates, updateUserWithSpaceBrief(params.User, spaceID, userSpaceContactID, params.Space.Data.SpaceBrief, roles)...)
 
 	if err = params.User.Data.Validate(); err != nil {
-		err = fmt.Errorf("user record is not valid after adding new space info: %v", err)
+		err = dbo4userus.InvalidRecordError("user record is not valid after adding new space info", params.User.ID, err)
 		return
 	}
 	params.User.Record.MarkAsChanged()
@@ -290,11 +290,7 @@ func validateIdempotentSpaceReplay(
 		space.Data.Type != request.Type ||
 		space.Data.GroupKind != request.GroupKind ||
 		space.Data.Title != request.Title {
-		return fmt.Errorf(
-			"%w: requestID %q was already used for a different space creation request",
-			facade.ErrBadRequest,
-			request.RequestID,
-		)
+		return NewCreateSpaceRequestIDReusedError(request.RequestID)
 	}
 	if !space.Data.HasUserID(user.ID) {
 		return fmt.Errorf(

@@ -33,11 +33,21 @@ func carbonEmulator(t *testing.T) (ensureDefaultSpacesSetup, string) {
 	client, err := firestore.NewClient(baseCtx, project, option.WithoutAuthentication())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
-	db := strictUpdateDB{DB: dalgo2firestore.NewDatabase("(default)", client)}
+	db := strictUpdateDB{DB: dalgo2firestore.NewDatabase("(default)", client), writes: new(writeLog)}
 	run := strings.ReplaceAll(uuid.NewString(), "-", "")[:10] + "-"
 	return func(t *testing.T, userID string) (facade.ContextWithUser, dal.DB) {
 		return facade.NewContextWithUserID(facade.WithSneatDB(baseCtx, db), userID), db
 	}, run
+}
+
+func TestCarbonFirestoreB2(t *testing.T) {
+	s, run := carbonEmulator(t)
+	runCarbonB2(t, "b2-"+run, s)
+}
+
+func TestCarbonFirestoreM3Resolver(t *testing.T) {
+	s, run := carbonEmulator(t)
+	runCarbonM3Resolver(t, "m3r-"+run, s)
 }
 
 func TestCarbonFirestoreM3(t *testing.T) {
@@ -63,4 +73,9 @@ func TestCarbonFirestoreM6Concurrent(t *testing.T) {
 func TestCarbonFirestoreMinor7(t *testing.T) {
 	s, run := carbonEmulator(t)
 	runCarbonMinor7(t, "m7-"+run, s)
+}
+
+func TestCarbonFirestoreGender(t *testing.T) {
+	s, run := carbonEmulator(t)
+	runCarbonGender(t, "gender-"+run, s)
 }

@@ -32,46 +32,60 @@ func hasAllDefaultSpaces(user *dbo4userus.UserDbo) bool {
 	return true
 }
 
-// existingUserNeedsDefaultSpaces reports whether init should ensure default Spaces for an existing user.
-// It refuses the records ResolvePersonalSpace refuses, so init never builds on them:
-//   - a tombstone left by an account merge (MergedIntoUserID is set);
-//   - a user who is not active (archived, deleted);
+// refuseInit logs that init refuses the user and why. It logs at warning level with a fixed message, the
+// user ID and a reason code: no Space ID and no error text, which could carry another user's Space ID or
+// name.
+func refuseInit(ctx context.Context, userID, reason string) {
+	logus.Warningf(ctx, "init refused: userID=%s reason=%s", userID, reason)
+}
+
+// existingUserInitRefused reports whether init refuses an existing account outright, whatever the app and
+// the Space policy: a tombstone left by an account merge (MergedIntoUserID is set) or a user who is not
+// active (archived, deleted). It only reads the loaded user, so the caller asks it before staging any
+// write and a refused init writes nothing (issues #390, #399).
+func existingUserInitRefused(ctx context.Context, user dbo4userus.UserEntry) bool {
+	if user.Data.MergedIntoUserID != "" {
+		refuseInit(ctx, user.ID, "merge_tombstone")
+		return true
+	}
+	if user.Data.Status != dbmodels.StatusActive {
+		refuseInit(ctx, user.ID, "user_not_active")
+		return true
+	}
+	return false
+}
+
+// personalSpaceAnomaly reports whether an existing, active account (see existingUserInitRefused) has a
+// personal brief ResolvePersonalSpace refuses:
 //   - more than one personal brief;
 //   - a personal brief that fails VerifyPersonalSpaceOwner: a Space someone else owns, a deleted Space, a
 //     non-active Space, or a brief of an invalid type.
 //
-// A user with a personal brief is never given a second personal Space anyway, because
-// createDefaultUserSpacesTx creates only the missing types. So the last two refusals only withhold the
-// family Space. The ownership check reads only when a personal brief exists and the family Space is missing.
-// Each refusal is logged at warning level with a fixed message, the user ID and a reason code: no Space
-// ID and no error text, which could carry another user's Space ID or name.
-func existingUserNeedsDefaultSpaces(ctx context.Context, tx dal.ReadwriteTransaction, user dbo4userus.UserEntry) (bool, error) {
-	if hasAllDefaultSpaces(user.Data) {
-		return false, nil
-	}
-	refuse := func(reason string) (bool, error) {
-		logus.Warningf(ctx, "init withholds default Spaces: userID=%s reason=%s", user.ID, reason)
-		return false, nil
-	}
-	if user.Data.MergedIntoUserID != "" {
-		return refuse("merge_tombstone")
-	}
-	if user.Data.Status != dbmodels.StatusActive {
-		return refuse("user_not_active")
+// Such an anomaly only stops init from creating default Spaces, so no Space is built on the record. It
+// never refuses the init: the account's names, timezone and registration are its own, and refusing them
+// would block them forever with no repair path. The caller asks on every init of an existing account,
+// whatever the app and the Space policy, so the outcome is the same on every path. It only reads, and it
+// logs each anomaly at warning level with a fixed message, the user ID and the anomaly kind: no Space ID
+// and no error text, which could carry another user's Space ID or name. A failure to read the ownership
+// (not a refusal) is an error, so the transaction can retry.
+func personalSpaceAnomaly(ctx context.Context, tx dal.ReadwriteTransaction, user dbo4userus.UserEntry) (anomalous bool, err error) {
+	anomaly := func(kind string) (bool, error) {
+		logus.Warningf(ctx, "init creates no default Spaces: userID=%s anomaly=%s", user.ID, kind)
+		return true, nil
 	}
 	personal := user.Data.GetSpaceBriefsByType(coretypes.SpaceTypePersonal)
 	if len(personal) > 1 {
-		return refuse("multiple_personal_briefs")
+		return anomaly("multiple_personal_briefs")
 	}
 	for id := range personal {
-		if err := verifyPersonalSpaceOwner(ctx, tx, user.ID, coretypes.SpaceID(id)); err != nil {
+		if err = verifyPersonalSpaceOwner(ctx, tx, user.ID, coretypes.SpaceID(id)); err != nil {
 			if errors.Is(err, facade.ErrUnauthorized) {
-				return refuse("personal_space_ownership_refused")
+				return anomaly("personal_space_ownership_refused")
 			}
 			return false, fmt.Errorf("failed to verify the personal Space owner: %w", err)
 		}
 	}
-	return true, nil
+	return false, nil
 }
 
 var verifyPersonalSpaceOwner = facade4spaceus.VerifyPersonalSpaceOwner

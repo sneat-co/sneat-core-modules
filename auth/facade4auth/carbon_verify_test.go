@@ -6,13 +6,18 @@ package facade4auth
 //   - M5c: init that creates no Spaces still sends a valid update list.
 //   - M6: an unmodeled user field survives init with init data, and concurrent inits converge.
 //   - Minor 7: the refusal warning carries no Space ID.
+//   - B2 (issues #390, #399): a refused init (merge tombstone, not active) writes nothing at all, whatever
+//     the app and Space policy; a personal-Space anomaly only stops default Spaces, on every path.
+//   - M3b (issue #390): ResolvePersonalSpace commits no Space for a non-active user.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -34,13 +39,23 @@ import (
 	"github.com/strongo/strongoapp/person"
 )
 
-// carbonMemorySetup runs a case on a fresh strict memory DB.
+// carbonMemorySetup runs a case on a fresh strict memory DB that logs its writes.
 func carbonMemorySetup(t *testing.T, userID string) (facade.ContextWithUser, dal.DB) {
 	fixtureCtx, memoryDB, _ := personalResolverFixture(t)
 	// personalResolverFixture installs its own one-user auth stub; restore the per-UID one.
 	carbonAuth(t)
-	db := strictUpdateDB{DB: memoryDB}
+	db := strictUpdateDB{DB: memoryDB, writes: new(writeLog)}
 	return facade.NewContextWithUserID(facade.WithSneatDB(fixtureCtx, db), userID), db
+}
+
+// carbonWrites returns the write log of a DB built by a carbon setup.
+func carbonWrites(t *testing.T, db dal.DB) *writeLog {
+	t.Helper()
+	strict, ok := db.(strictUpdateDB)
+	if !ok || strict.writes == nil {
+		t.Fatalf("db %T does not log its writes", db)
+	}
+	return strict.writes
 }
 
 func carbonAuth(t *testing.T) {
@@ -103,6 +118,427 @@ func carbonRawUser(t *testing.T, ctx context.Context, db dal.DB, userID string) 
 		t.Fatal(err)
 	}
 	return raw
+}
+
+// ---- B2: a refused init writes nothing (issues #390, #399) -----------------------------------------
+
+// carbonInitCall is one way to init an existing user: an app and a Space policy.
+type carbonInitCall struct {
+	name string
+	run  func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error
+}
+
+// carbonInitCalls are the inits a refused account must refuse, whatever the app and the Space policy:
+// an app with default Spaces, AskStage (no default Spaces), default Spaces not requested, no app.
+var carbonInitCalls = []carbonInitCall{
+	{"datatug_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsForApp(ctx, req, true, "datatug")
+		return err
+	}},
+	{"askstage", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsForApp(ctx, req, true, "askstage")
+		return err
+	}},
+	{"askstage_from_client", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsFromClient(ctx, req, true, "askstage")
+		return err
+	}},
+	{"datatug_no_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsForApp(ctx, req, false, "datatug")
+		return err
+	}},
+	{"no_app_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecords(ctx, req, true)
+		return err
+	}},
+	{"no_app_no_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecords(ctx, req, false)
+		return err
+	}},
+}
+
+// carbonRefusal is a record an init refuses, and the inits that refuse it.
+type carbonRefusal struct {
+	name string
+	// withDefaultSpaces: the user already has a family and a personal Space. A merge leaves both on the
+	// tombstone, so this is the normal tombstone.
+	withDefaultSpaces bool
+	prepare           func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser)
+	calls             []carbonInitCall
+}
+
+// carbonRefusals: a merge tombstone and a user who is not active are refused by every init (#399), with
+// or without default Spaces.
+func carbonRefusals() []carbonRefusal {
+	status := func(value string) func(*testing.T, facade.ContextWithUser, dal.DB, facade.ContextWithUser) {
+		return func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, _ facade.ContextWithUser) {
+			carbonRawUpdate(t, ctx, db, ctx.User().GetUserID(), update.ByFieldName("status", value))
+		}
+	}
+	mergedAway := func(t *testing.T, ctx facade.ContextWithUser, db dal.DB, _ facade.ContextWithUser) {
+		carbonRawUpdate(t, ctx, db, ctx.User().GetUserID(), update.ByFieldName("mergedIntoUserID", "survivor-user"))
+	}
+	var refusals []carbonRefusal
+	for _, withSpaces := range []bool{false, true} {
+		suffix := "_no_spaces"
+		if withSpaces {
+			suffix = "_with_default_spaces"
+		}
+		refusals = append(refusals,
+			carbonRefusal{"merged_away" + suffix, withSpaces, mergedAway, carbonInitCalls},
+			carbonRefusal{"archived" + suffix, withSpaces, status(dbmodels.StatusArchived), carbonInitCalls},
+			carbonRefusal{"deleted" + suffix, withSpaces, status(dbmodels.StatusDeleted), carbonInitCalls},
+		)
+	}
+	return refusals
+}
+
+// carbonLinkUnownedPersonal links a personal Space the owner created onto the user, as a member.
+func carbonLinkUnownedPersonal(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser) {
+	t.Helper()
+	p, err := facade4spaceus.CreateSpace(owner, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carbonLinkSpace(t, ctx, db, ctx.User().GetUserID(), p.Space, const4contactus.SpaceMemberRoleMember)
+}
+
+// carbonLinkSecondPersonal links the owner's personal Space onto the user as a second personal brief.
+func carbonLinkSecondPersonal(t *testing.T, ctx facade.ContextWithUser, db dal.DB, owner facade.ContextWithUser) {
+	t.Helper()
+	p, err := facade4spaceus.CreateSpace(owner, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypePersonal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	carbonLinkSpace(t, ctx, db, ctx.User().GetUserID(), p.Space, const4contactus.SpaceMemberRoleOwner)
+}
+
+// runCarbonB2 runs every refused init (see carbonRefusals) with names and a timezone. Each must succeed,
+// as before, and write nothing: no names, timezone, title or timestamp, no Space, no registration marker
+// or outbox row, and no registration hook call.
+func runCarbonB2(t *testing.T, prefix string, setup ensureDefaultSpacesSetup) {
+	carbonAuth(t)
+	var hookCalls atomic.Int32
+	SetRegistrationRecordedHook(func(context.Context) { hookCalls.Add(1) })
+	t.Cleanup(func() { SetRegistrationRecordedHook(nil) })
+	for _, refusal := range carbonRefusals() {
+		for _, call := range refusal.calls {
+			name := refusal.name + "/" + call.name
+			t.Run(name, func(t *testing.T) {
+				userID := prefix + strings.ReplaceAll(name, "/", "-")
+				ctx, db := setup(t, userID)
+				owner := facade.NewContextWithUserID(facade.WithSneatDB(ctx, db), userID+"-owner")
+				carbonSignUp(t, owner, false)
+				carbonSignUp(t, ctx, refusal.withDefaultSpaces)
+				if refusal.withDefaultSpaces && !hasAllDefaultSpaces(carbonUser(t, ctx, db, userID).Data) {
+					t.Fatal("fixture: the user must have both default Spaces")
+				}
+				refusal.prepare(t, ctx, db, owner)
+				before := carbonRawUser(t, ctx, db, userID)
+
+				writes := carbonWrites(t, db)
+				// Positive control: the fixture wrote through this log, so an empty log below is a real zero.
+				if len(writes.written()) == 0 {
+					t.Fatal("write log recorded none of the fixture's writes: it is not connected")
+				}
+				writes.reset()
+				hookCalls.Store(0)
+				req := carbonRequest(userID)
+				req.Names = person.NameFields{FirstName: "New", LastName: "Name"}
+				req.IanaTimezone = "Europe/Dublin"
+				if err := call.run(ctx, req); err != nil {
+					t.Fatalf("refused init must succeed without Spaces, as before: %v", err)
+				}
+				written := writes.written()
+				t.Logf("refused init %s: %d document write(s)", name, len(written))
+				if len(written) != 0 {
+					t.Errorf("refused init wrote %d record(s), want none: %v", len(written), written)
+				}
+				if n := hookCalls.Load(); n != 0 {
+					t.Errorf("refused init called the registration hook %d time(s)", n)
+				}
+				if after := carbonRawUser(t, ctx, db, userID); fmt.Sprint(before) != fmt.Sprint(after) {
+					t.Errorf("refused init changed the user record:\nbefore %v\nafter  %v", before, after)
+				}
+			})
+		}
+	}
+	runCarbonPersonalAnomalies(t, prefix, setup, &hookCalls)
+}
+
+func carbonUser(t *testing.T, ctx context.Context, db dal.DB, userID string) dbo4userus.UserEntry {
+	t.Helper()
+	user, err := dal4userus.GetUserByID(ctx, db, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return user
+}
+
+func TestCarbonB2RefusedInitWritesNothing(t *testing.T) {
+	runCarbonB2(t, "b2-", carbonMemorySetup)
+}
+
+// ---- R3/R4: a personal-Space anomaly only stops default Spaces (issues #390, #399) ----------------
+
+// runCarbonPersonalAnomalies: an active account with more than one personal brief (R3) or a personal
+// brief whose ownership does not verify (R4) gets no default Space on any init, with or without a family
+// Space, and the rest of the init proceeds as for any active account: the user record gets the names and
+// timezone, and an init with an app writes its registration marker and outbox row and calls the hook.
+// Every path writes the same kinds of documents and never a Space.
+func runCarbonPersonalAnomalies(t *testing.T, prefix string, setup ensureDefaultSpacesSetup, hookCalls *atomic.Int32) {
+	type anomaly struct {
+		name string
+		// family: the user already has a family Space.
+		family bool
+		// ownPersonal: the user also has an own personal Space before the anomaly is added.
+		ownPersonal bool
+		link        func(*testing.T, facade.ContextWithUser, dal.DB, facade.ContextWithUser)
+		// kind is the anomaly the warning names.
+		kind string
+	}
+	anomalies := []anomaly{
+		{"duplicate_personal_no_family", false, true, carbonLinkSecondPersonal, "multiple_personal_briefs"},
+		{"duplicate_personal_with_family", true, true, carbonLinkSecondPersonal, "multiple_personal_briefs"},
+		{"unowned_personal_no_family", false, false, carbonLinkUnownedPersonal, "personal_space_ownership_refused"},
+		{"unowned_personal_with_family", true, false, carbonLinkUnownedPersonal, "personal_space_ownership_refused"},
+	}
+	for _, a := range anomalies {
+		for _, call := range carbonInitCalls {
+			name := "anomaly/" + a.name + "/" + call.name
+			t.Run(name, func(t *testing.T) {
+				userID := prefix + strings.ReplaceAll(name, "/", "-")
+				ctx, db := setup(t, userID)
+				owner := facade.NewContextWithUserID(facade.WithSneatDB(ctx, db), userID+"-owner")
+				carbonSignUp(t, owner, false)
+				carbonSignUp(t, ctx, false)
+				var types []coretypes.SpaceType
+				if a.family {
+					types = append(types, coretypes.SpaceTypeFamily)
+				}
+				if a.ownPersonal {
+					types = append(types, coretypes.SpaceTypePersonal)
+				}
+				for _, spaceType := range types {
+					if _, err := facade4spaceus.CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{Type: spaceType}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				a.link(t, ctx, db, owner)
+				before := carbonRawUser(t, ctx, db, userID)
+				spacesBefore, err := userSpaceRecords(ctx, db, userID)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				writes := carbonWrites(t, db)
+				if len(writes.written()) == 0 {
+					t.Fatal("write log recorded none of the fixture's writes: it is not connected")
+				}
+				writes.reset()
+				hookCalls.Store(0)
+				req := carbonRequest(userID)
+				req.Names = person.NameFields{FirstName: "New", LastName: "Name"}
+				req.IanaTimezone = "Europe/Dublin"
+				logs := carbonCaptureLogs()
+				if err = call.run(ctx, req); err != nil {
+					t.Fatalf("init of an active account with a personal-Space anomaly must succeed: %v", err)
+				}
+				carbonCheckAnomalyLog(t, logs(), userID, a.kind, carbonUser(t, ctx, db, userID).Data)
+
+				written := writes.written()
+				t.Logf("anomaly init %s: %d document write(s): %v", name, len(written), written)
+				withApp := !strings.HasPrefix(call.name, "no_app")
+				want := []string{"user"}
+				if withApp {
+					want = []string{"marker", "outbox", "user"}
+				}
+				var kinds []string
+				for _, key := range written {
+					switch {
+					case key == "users/"+userID:
+						kinds = append(kinds, "user")
+					case strings.Contains(key, "user_app_registration_markers/"):
+						kinds = append(kinds, "marker")
+					case strings.Contains(key, "user_app_registration_outbox/"):
+						kinds = append(kinds, "outbox")
+					default:
+						kinds = append(kinds, "unexpected:"+key)
+					}
+				}
+				slices.Sort(kinds)
+				if !slices.Equal(kinds, want) {
+					t.Errorf("init wrote %v, want exactly %v and no Space", kinds, want)
+				}
+				wantHook := int32(0)
+				if withApp {
+					wantHook = 1
+				}
+				if n := hookCalls.Load(); n != wantHook {
+					t.Errorf("registration hook calls = %d, want %d", n, wantHook)
+				}
+				after := carbonRawUser(t, ctx, db, userID)
+				for _, field := range []string{"spaces", "spaceIDs"} {
+					if fmt.Sprint(before[field]) != fmt.Sprint(after[field]) {
+						t.Errorf("init changed %q of a user with a personal-Space anomaly", field)
+					}
+				}
+				if err = checkInitData(carbonUser(t, ctx, db, userID).Data, req.Names, req.IanaTimezone); err != nil {
+					t.Errorf("init data not applied: %v", err)
+				}
+				spacesAfter, err := userSpaceRecords(ctx, db, userID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(spacesAfter) != len(spacesBefore) {
+					t.Errorf("init created %d Space(s) for a user with a personal-Space anomaly", len(spacesAfter)-len(spacesBefore))
+				}
+			})
+		}
+	}
+}
+
+// The write log sees every write the code under test can make, including a direct write on the
+// context's Sneat DB reached through dal.As, which production DBs support.
+func TestStrictUpdateDBLogsDirectWrites(t *testing.T) {
+	ctx, db := carbonMemorySetup(t, "direct-writes")
+	writes := carbonWrites(t, db)
+	sneatDB, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, ok := dal.As[dal.WriteSession](sneatDB)
+	if !ok {
+		t.Fatal("the context's Sneat DB has no direct write session")
+	}
+	key := func(id string) *record.Key { return record.NewKeyWithID("strict_direct_writes", id) }
+	data := func() any { return &map[string]any{"v": 1} }
+	rec := func(id string) record.Record { return record.NewRecordWithData(key(id), data()) }
+	steps := []struct {
+		name  string
+		run   func() error
+		wantN int
+	}{
+		{"Set", func() error { return ws.Set(ctx, rec("a")) }, 1},
+		{"SetMulti", func() error { return ws.SetMulti(ctx, []record.Record{rec("b"), rec("c")}) }, 2},
+		{"Insert", func() error { return ws.Insert(ctx, rec("d")) }, 1},
+		{"InsertMulti", func() error { return ws.InsertMulti(ctx, []record.Record{rec("e"), rec("f")}) }, 2},
+		{"Update", func() error { return ws.Update(ctx, key("a"), []update.Update{update.ByFieldName("v", 2)}) }, 1},
+		{"UpdateRecord", func() error { return ws.UpdateRecord(ctx, rec("b"), []update.Update{update.ByFieldName("v", 2)}) }, 1},
+		{"UpdateMulti", func() error {
+			return ws.UpdateMulti(ctx, []*record.Key{key("c"), key("d")}, []update.Update{update.ByFieldName("v", 2)})
+		}, 2},
+		{"Delete", func() error { return ws.Delete(ctx, key("a")) }, 1},
+		{"DeleteMulti", func() error { return ws.DeleteMulti(ctx, []*record.Key{key("b"), key("c")}) }, 2},
+	}
+	for _, step := range steps {
+		writes.reset()
+		if err := step.run(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if n := len(writes.written()); n != step.wantN {
+			t.Errorf("%s: logged %d write(s), want %d", step.name, n, step.wantN)
+		}
+	}
+	// A dotted field name is refused on the direct path too, before it is logged.
+	writes.reset()
+	dotted := []update.Update{dottedFieldName{}}
+	for name, run := range map[string]func() error{
+		"Update":       func() error { return ws.Update(ctx, key("d"), dotted) },
+		"UpdateRecord": func() error { return ws.UpdateRecord(ctx, rec("d"), dotted) },
+		"UpdateMulti":  func() error { return ws.UpdateMulti(ctx, []*record.Key{key("d")}, dotted) },
+	} {
+		if err := run(); err == nil {
+			t.Errorf("direct %s accepted a dotted field name", name)
+		}
+	}
+	if n := len(writes.written()); n != 0 {
+		t.Errorf("refused updates logged %d write(s)", n)
+	}
+}
+
+// A DB with no direct write session makes every direct write an error, never a silent pass.
+func TestStrictUpdateDBWithoutWriteSessionFails(t *testing.T) {
+	d := strictUpdateDB{DB: readOnlyDB{}, writes: new(writeLog)}
+	k := record.NewKeyWithID("strict_direct_writes", "x")
+	r := record.NewRecordWithData(k, &map[string]any{})
+	ctx := context.Background()
+	for name, err := range map[string]error{
+		"Set":          d.Set(ctx, r),
+		"SetMulti":     d.SetMulti(ctx, []record.Record{r}),
+		"Insert":       d.Insert(ctx, r),
+		"InsertMulti":  d.InsertMulti(ctx, []record.Record{r}),
+		"Update":       d.Update(ctx, k, nil),
+		"UpdateRecord": d.UpdateRecord(ctx, r, nil),
+		"UpdateMulti":  d.UpdateMulti(ctx, []*record.Key{k}, nil),
+		"Delete":       d.Delete(ctx, k),
+		"DeleteMulti":  d.DeleteMulti(ctx, []*record.Key{k}),
+	} {
+		if err == nil {
+			t.Errorf("%s on a DB without a write session succeeded", name)
+		}
+	}
+	if n := len(d.writes.written()); n != 0 {
+		t.Errorf("failed direct writes logged %d write(s)", n)
+	}
+}
+
+// readOnlyDB is a dal.DB with no direct write session.
+type readOnlyDB struct{ dal.DB }
+
+// An unknown app is an error even for a refused account: input is validated before state.
+func TestRefusedInitWithUnknownAppIsAnError(t *testing.T) {
+	carbonAuth(t)
+	userID := "b2-unknown-app"
+	ctx, db := carbonMemorySetup(t, userID)
+	carbonSignUp(t, ctx, false)
+	carbonRawUpdate(t, ctx, db, userID, update.ByFieldName("mergedIntoUserID", "survivor-user"))
+	userInfo, _ := sneatauth.GetUserInfo(ctx, userID)
+	err := dal4userus.RunUserWorker(ctx, false, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams) error {
+		params := CreateUserWorkerParams{UserWorkerParams: p}
+		return CreateUserRecordsTxWorkerForApp(ctx, tx, userInfo, carbonRequest(userID), &params, true, "unknown-app")
+	})
+	if !errors.Is(err, ErrUnknownRegistrationApp) {
+		t.Fatalf("err = %v, want ErrUnknownRegistrationApp", err)
+	}
+}
+
+// ---- M3b: the resolver commits no Space for a non-active user (issue #390) ------------------------
+
+// runCarbonM3Resolver: ResolvePersonalSpace for a non-active user with no personal brief refuses with
+// the usual unavailable-account error and writes nothing. It used to commit a personal Space and only
+// then refuse in the post-commit ownership check.
+func runCarbonM3Resolver(t *testing.T, prefix string, setup ensureDefaultSpacesSetup) {
+	carbonAuth(t)
+	userID := prefix + "resolver"
+	ctx, db := setup(t, userID)
+	carbonSignUp(t, ctx, false)
+	carbonRawUpdate(t, ctx, db, userID, update.ByFieldName("status", dbmodels.StatusArchived))
+	writes := carbonWrites(t, db)
+	if len(writes.written()) == 0 {
+		t.Fatal("write log recorded none of the fixture's writes: it is not connected")
+	}
+	writes.reset()
+	_, err := ResolvePersonalSpace(ctx, nil)
+	if !errors.Is(err, facade.ErrUnauthorized) {
+		t.Errorf("resolver err = %v, want the unavailable personal account error", err)
+	}
+	written := writes.written()
+	t.Logf("refused resolver: %d document write(s)", len(written))
+	if len(written) != 0 {
+		t.Errorf("resolver refused a non-active user but wrote %d record(s): %v", len(written), written)
+	}
+	created, err := userSpaceRecords(ctx, db, userID)
+	if err != nil {
+		t.Fatalf("query the user's Spaces: %v", err)
+	}
+	if len(created) != 0 {
+		t.Errorf("resolver left %d committed Space(s) for a non-active user", len(created))
+	}
+}
+
+func TestCarbonM3ResolverCommitsSpaceForNonActiveUser(t *testing.T) {
+	runCarbonM3Resolver(t, "m3-", carbonMemorySetup)
 }
 
 // ---- M3: non-active user must not be given default Spaces -----------------------------------------
@@ -264,7 +700,6 @@ var carbonSink = &carbonLogSink{}
 var carbonSinkOnce sync.Once
 
 func runCarbonMinor7(t *testing.T, prefix string, setup ensureDefaultSpacesSetup) {
-	carbonSinkOnce.Do(func() { logus.AddLogEntryHandler(carbonSink) })
 	carbonAuth(t)
 	userID := prefix + "unowned-log"
 	ctx, db := setup(t, userID)
@@ -276,21 +711,60 @@ func runCarbonMinor7(t *testing.T, prefix string, setup ensureDefaultSpacesSetup
 		t.Fatal(err)
 	}
 	carbonLinkSpace(t, ctx, db, userID, p.Space, const4contactus.SpaceMemberRoleMember)
+	logs := carbonCaptureLogs()
+	carbonSignUp(t, ctx, true)
+	lines := logs()
+	for _, line := range lines {
+		if strings.Contains(line, string(p.Space.ID)) {
+			t.Errorf("log line carries the other user's personal Space ID %q: %s", p.Space.ID, line)
+		}
+	}
+	carbonCheckAnomalyLog(t, lines, userID, "personal_space_ownership_refused", carbonUser(t, ctx, db, userID).Data)
+}
+
+// carbonCaptureLogs starts capturing log lines and returns a function that reports the lines logged
+// since. Tests in this package run one at a time, so the shared sink sees only the test's own lines.
+func carbonCaptureLogs() func() []string {
+	carbonSinkOnce.Do(func() { logus.AddLogEntryHandler(carbonSink) })
 	carbonSink.mu.Lock()
 	carbonSink.lines = nil
 	carbonSink.mu.Unlock()
-	carbonSignUp(t, ctx, true)
-	carbonSink.mu.Lock()
-	defer carbonSink.mu.Unlock()
-	// The refusal must be logged, as the fixed message with the user ID and reason code only.
-	want := "init withholds default Spaces: userID=" + userID + " reason=personal_space_ownership_refused"
-	if !slices.Contains(carbonSink.lines, want) {
-		t.Errorf("refusal line %q not logged; lines: %q", want, carbonSink.lines)
+	return func() []string {
+		carbonSink.mu.Lock()
+		defer carbonSink.mu.Unlock()
+		return slices.Clone(carbonSink.lines)
 	}
-	for _, line := range carbonSink.lines {
-		for _, leak := range []string{string(p.Space.ID), "ownership is unavailable", "unauthorized"} {
-			if strings.Contains(line, leak) {
-				t.Errorf("log line carries %q (a Space ID or raw error text): %s", leak, line)
+}
+
+// carbonCheckAnomalyLog asserts that the init logged exactly one personal-Space anomaly warning, naming
+// the user and the anomaly kind, and that no logged line carries a Space ID, a Space title or the user's
+// email.
+func carbonCheckAnomalyLog(t *testing.T, lines []string, userID, kind string, user *dbo4userus.UserDbo) {
+	t.Helper()
+	var anomalyLines []string
+	for _, line := range lines {
+		if strings.Contains(line, "anomaly=") {
+			anomalyLines = append(anomalyLines, line)
+		}
+	}
+	if len(anomalyLines) != 1 {
+		t.Fatalf("anomaly warnings = %d, want exactly 1: %q", len(anomalyLines), anomalyLines)
+	}
+	line := anomalyLines[0]
+	if !strings.Contains(line, "anomaly="+kind) || !strings.Contains(line, "userID="+userID) {
+		t.Errorf("anomaly warning %q, want anomaly=%s and userID=%s", line, kind, userID)
+	}
+	secrets := []string{userID + "@example.test"}
+	for id, brief := range user.Spaces {
+		secrets = append(secrets, id)
+		if brief != nil && brief.Title != "" {
+			secrets = append(secrets, brief.Title)
+		}
+	}
+	for _, line := range lines {
+		for _, secret := range secrets {
+			if strings.Contains(line, secret) {
+				t.Errorf("log line %q carries %q (a Space ID, a Space title or the email)", line, secret)
 			}
 		}
 	}

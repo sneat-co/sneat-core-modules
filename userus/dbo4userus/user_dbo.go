@@ -264,7 +264,8 @@ func (v *UserDbo) validateSpaces() error {
 				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces[%s]", spaceID), "brief is nil")
 			}
 			if err := space.Validate(); err != nil {
-				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces[%s]{title=%s}", spaceID, space.Title), err.Error())
+				// No Space title: it is user content and the error can reach logs (issue #394).
+				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("spaces[%s]", spaceID), err.Error())
 			}
 		}
 	}

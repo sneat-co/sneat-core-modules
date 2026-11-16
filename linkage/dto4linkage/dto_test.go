@@ -7,6 +7,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/strongo/validation"
 )
 
 func TestHierarchyAttachmentCommand_Validate(t *testing.T) {
@@ -189,7 +190,7 @@ func TestUpdateRelatedFieldRequest_Validate(t *testing.T) {
 }
 
 func TestUpdateItemRequest_Validate(t *testing.T) {
-	req := UpdateItemRequest{}
+	req := UpdateItemRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "space_1"}}
 	// Invalid ItemRef
 	if err := req.Validate(); err == nil {
 		t.Fatal("expected error on invalid ItemRef")
@@ -208,8 +209,18 @@ func TestUpdateItemRequest_Validate(t *testing.T) {
 		t.Fatal("expected error on invalid related command")
 	}
 
-	// Valid
+	// Missing or malformed spaceID is a 400, not a 500 from NewSpaceKey
 	req.Related = nil
+	for _, spaceID := range []coretypes.SpaceID{"", "bad-space"} {
+		req.SpaceID = spaceID
+		// apicore.DecodeRequestBody answers any Validate() failure with 400.
+		if err := req.Validate(); !validation.IsValidationError(err) {
+			t.Fatalf("spaceID=%q: expected a validation error, got: %v", spaceID, err)
+		}
+	}
+
+	// Valid
+	req.SpaceID = "space_1"
 	if err := req.Validate(); err != nil {
 		t.Fatalf("expected valid, got: %v", err)
 	}
