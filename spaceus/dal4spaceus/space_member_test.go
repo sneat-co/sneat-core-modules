@@ -194,9 +194,9 @@ func TestDeleteSpaceItem_NilWorkerRequiresMembership(t *testing.T) {
 	require.False(t, itemExists())
 }
 
-// The runner loads the Space in the transaction; the delete worker must not
-// read it a second time.
-func TestDeleteSpaceItem_ReadsTheSpaceOnce(t *testing.T) {
+// The runner loads the Space and module entry in the transaction; the delete
+// worker must not read either a second time.
+func TestDeleteSpaceItem_ReadsEachRecordOnce(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	seedAuthzTestSpace(t, db, "s_del_once", coretypes.SpaceTypeSystem, []string{"member"})
 	itemKey := dbo4spaceus.NewSpaceModuleItemKey("s_del_once", "mod1", "items", "victim")
@@ -219,5 +219,6 @@ func TestDeleteSpaceItem_ReadsTheSpaceOnce(t *testing.T) {
 	}
 	require.Equal(t, 1, count[spaceKey], "the Space key must be read exactly once; reads: %v", reads)
 	require.Equal(t, 1, count[itemKey.String()], "reads: %v", reads)
+	require.Equal(t, 1, count[moduleRecord.Key().String()], "reads: %v", reads)
 	require.Len(t, count, 3, "only the Space, module and item keys are read; reads: %v", reads)
 }
