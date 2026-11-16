@@ -3,6 +3,7 @@ package referral4invitus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,87 @@ func TestEndToEnd_MintThenFixPoint(t *testing.T) {
 	if err = db.Get(ctx, record.NewRecordWithData(ProductRecordKey("creator", "askstage"), &rec)); err != nil || rec.Fixed == nil || rec.Fixed.ReferrerID != "rR" {
 		t.Fatalf("stored %+v, %v", rec, err)
 	}
+}
+
+func TestEndToEnd_ReverseReferralDoesNotChangeFirstFix(t *testing.T) {
+	ctx, db := protectedDB(t)
+	store := NewStore()
+	cfg := config(store)
+	const product = "askstage"
+	mint, err := NewMint(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fix, err := NewFixPoint(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mintCode := func(userID string) string {
+		t.Helper()
+		code, err := mint(facade.NewContextWithUserID(ctx, userID), product, testClient)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	alexCode, blairCode := mintCode("alex"), mintCode("blair")
+	alexJoin := joinCandidate("casey", t0.Add(-time.Minute))
+	blairJoin := joinCandidate("drew", t0.Add(-time.Minute))
+	err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if err := store.WriteTx(ctx, tx, "alex", product, Record{Candidates: []Candidate{alexJoin}}); err != nil {
+			return err
+		}
+		return store.WriteTx(ctx, tx, "blair", product, Record{Candidates: []Candidate{blairJoin}})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	applyFix := func(userID, code string, at time.Time, wantWrite bool) {
+		t.Helper()
+		err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			write, err := fix(ctx, tx, product, userID, ReferralCodes{{Code: code, Source: "x", At: at}}, at)
+			if err != nil {
+				return err
+			}
+			if (write != nil) != wantWrite {
+				t.Fatalf("%s at %s: expected writer present = %v", userID, at, wantWrite)
+			}
+			if write == nil {
+				return nil
+			}
+			return write(ctx, tx)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertRecord := func(userID string, at time.Time, fixed Candidate, candidates ...Candidate) {
+		t.Helper()
+		var got Record
+		if err := db.Get(ctx, record.NewRecordWithData(ProductRecordKey(userID, product), &got)); err != nil {
+			t.Fatal(err)
+		}
+		if !got.FixedAt.Equal(at) || got.Fixed == nil || *got.Fixed != fixed || !slices.Equal(got.Candidates, candidates) {
+			t.Fatalf("%s: got fixedAt=%s fixed=%+v candidates=%+v; want %s %+v %+v", userID, got.FixedAt, got.Fixed, got.Candidates, at, fixed, candidates)
+		}
+	}
+
+	// Blair's newer code wins Alex's first fix. Blair later presents Alex's
+	// code, but Blair's older, unrelated join candidate is still eligible.
+	alexFixed := Candidate{Kind: CandidateReferral, Code: blairCode, ReferrerID: "blair", Source: "x", At: t0}
+	applyFix("alex", blairCode, t0, true)
+	assertRecord("alex", t0, alexFixed, alexJoin, alexFixed)
+	blairFixedAt := t0.Add(time.Minute)
+	applyFix("blair", alexCode, blairFixedAt, true)
+	assertRecord("alex", t0, alexFixed, alexJoin, alexFixed)
+	assertRecord("blair", blairFixedAt, blairJoin, blairJoin)
+
+	applyFix("alex", blairCode, t0.Add(2*time.Minute), false)
+	applyFix("blair", alexCode, t0.Add(2*time.Minute), false)
+	assertRecord("alex", t0, alexFixed, alexJoin, alexFixed)
+	assertRecord("blair", blairFixedAt, blairJoin, blairJoin)
 }
 
 func testClient() dbmodels.RemoteClientInfo {
