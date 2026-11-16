@@ -120,3 +120,16 @@ func TestExtensionInitRouteBindsTheApp(t *testing.T) {
 		})
 	}
 }
+
+// ExtensionForApp binds one app host; an empty or unknown ID must fail startup, never fall back to the
+// unbound route (where the body's appId is ignored and AskStage users would get default Spaces).
+func TestExtensionForAppRefusesEmptyAndUnknownAppIDs(t *testing.T) {
+	for _, appID := range []string{"", "not-a-catalog-app"} {
+		t.Run("app_"+appID, func(t *testing.T) {
+			config, err := ExtensionForApp(appID)
+			if err == nil || config != nil {
+				t.Fatalf("ExtensionForApp(%q) = (%v, %v), want an error and no config", appID, config, err)
+			}
+		})
+	}
+}

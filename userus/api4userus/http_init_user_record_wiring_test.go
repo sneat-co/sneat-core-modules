@@ -9,11 +9,14 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/facade4auth"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/dto4auth"
 	"github.com/sneat-co/sneat-go-core/extension"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
+	"github.com/strongo/strongoapp/person"
 )
 
 const initUserRecordRoute = "POST /v0/users/init_user_record"
@@ -51,7 +54,14 @@ func stubInitFacade(t *testing.T) *initFacadeCall {
 	got := &initFacadeCall{}
 	createUserRecordsFromClient = func(_ facade.ContextWithUser, _ dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (facade4auth.CreateUserWorkerParams, error) {
 		*got = initFacadeCall{called: true, defaultSpaces: isCreateDefaultSpaces, registrationID: appID}
-		return facade4auth.CreateUserWorkerParams{UserWorkerParams: &dal4userus.UserWorkerParams{User: dbo4userus.NewUserEntry("u1")}}, nil
+		user := dbo4userus.NewUserEntry("u1")
+		user.Data.Type = briefs4contactus.ContactTypePerson
+		user.Data.Status = "active"
+		user.Data.Gender = "male"
+		user.Data.AgeGroup = "adult"
+		user.Data.Names = &person.NameFields{FirstName: "Alice"}
+		user.Data.Created = dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}}
+		return facade4auth.CreateUserWorkerParams{UserWorkerParams: &dal4userus.UserWorkerParams{User: user}}, nil
 	}
 	return got
 }
@@ -82,8 +92,11 @@ func TestInitUserRecordRouteCompositionBindsTheApp(t *testing.T) {
 			handler := registeredInitHandler(t, tc.compose)
 			// The body names other apps: the binding (or its absence) must win over every one of them.
 			for _, body := range []string{`{}`, `{"appId":"askstage"}`, `{"appId":"datatug"}`} {
-				// The stub's empty user fails response validation; only what reached the facade matters here.
-				postInit(handler, body)
+				*got = initFacadeCall{}
+				res := postInit(handler, body)
+				if res.Code != http.StatusOK {
+					t.Errorf("body %s: status %d: %s", body, res.Code, res.Body.String())
+				}
 				if !got.called || got.registrationID != tc.wantApp || got.defaultSpaces != tc.wantDefaultSpaces {
 					t.Errorf("body %s: facade got app=%q defaultSpaces=%v, want app=%q defaultSpaces=%v",
 						body, got.registrationID, got.defaultSpaces, tc.wantApp, tc.wantDefaultSpaces)

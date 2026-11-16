@@ -751,10 +751,11 @@ func carbonCheckAnomalyLog(t *testing.T, lines []string, userID, kind string, us
 		t.Fatalf("anomaly warnings = %d, want exactly 1: %q", len(anomalyLines), anomalyLines)
 	}
 	line := anomalyLines[0]
-	if !strings.Contains(line, "anomaly="+kind) || !strings.Contains(line, "userID="+userID) {
-		t.Errorf("anomaly warning %q, want anomaly=%s and userID=%s", line, kind, userID)
+	if want := "init creates no default Spaces: userID=" + userID + " anomaly=" + kind; line != want {
+		t.Errorf("anomaly warning %q, want exactly %q", line, want)
 	}
-	secrets := []string{userID + "@example.test"}
+	// Raw error text from the ownership check must never reach the log either.
+	secrets := []string{userID + "@example.test", "ownership is unavailable", "unauthorized"}
 	for id, brief := range user.Spaces {
 		secrets = append(secrets, id)
 		if brief != nil && brief.Title != "" {
@@ -764,7 +765,7 @@ func carbonCheckAnomalyLog(t *testing.T, lines []string, userID, kind string, us
 	for _, line := range lines {
 		for _, secret := range secrets {
 			if strings.Contains(line, secret) {
-				t.Errorf("log line %q carries %q (a Space ID, a Space title or the email)", line, secret)
+				t.Errorf("log line %q carries %q (a Space ID, a Space title, the email or raw error text)", line, secret)
 			}
 		}
 	}
