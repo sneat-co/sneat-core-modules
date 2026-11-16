@@ -29,51 +29,61 @@ func (v RelationshipItemRolesCommand) Validate() error {
 	if err := v.Add.Validate(); err != nil {
 		return validation.NewErrBadRequestFieldValue("add", err.Error())
 	}
-	if err := v.Remove.Validate(); err != nil {
+	if err := v.Remove.validateRemove(); err != nil {
 		return validation.NewErrBadRequestFieldValue("remove", err.Error())
 	}
 	if v.Add != nil && v.Remove != nil {
 		for _, role := range v.Add.RolesOfItem {
 			if slices.Contains(v.Remove.RolesOfItem, role) {
-				return validation.NewErrBadRequestFieldValue("add.rolesOfItem", "cannot add and remove the same role:"+role)
+				return validation.NewErrBadRequestFieldValue("add.rolesOfItem", "cannot add and remove the same role")
 			}
 		}
 		for _, role := range v.Add.RolesToItem {
 			if slices.Contains(v.Remove.RolesToItem, role) {
-				return validation.NewErrBadRequestFieldValue("remove.rolesToItem", "cannot add and remove the same role: "+role)
+				return validation.NewErrBadRequestFieldValue("add.rolesToItem", "cannot add and remove the same role")
 			}
 		}
 	}
 	return nil
 }
+
+// Validate checks roles that will be ADDED. An empty or blank role ID would be
+// stored as a key the record's own validation refuses (sneat-co/backstage#709).
 func (v *RolesCommand) Validate() error {
+	return v.validate(true)
+}
+
+// validateRemove checks roles that will be REMOVED. Removing can only delete a
+// key that is already stored, so the role IDs are not checked: a request that
+// names an empty or blank key written before #709 is not refused here.
+// Duplicates are refused.
+func (v *RolesCommand) validateRemove() error {
+	return v.validate(false)
+}
+
+func (v *RolesCommand) validate(adding bool) error {
 	if v == nil {
 		return nil
 	}
-	validateRelationIDs := func(field string, relations []string) error {
-		for i, s := range relations {
-			if strings.TrimSpace(s) != s {
-				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("%s[%d]", field, i),
-					"must not have leading or trailing spaces")
-			}
-			if slices.Contains(relations[:i], s) {
-				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("%s[%d]", field, i),
-					"duplicate relationship role value: "+s)
-			}
-		}
-		return nil
-	}
 	if v.RolesToItem == nil && v.RolesOfItem == nil {
-		return validation.NewErrRecordIsMissingRequiredField("rolesOfItem|rolesToItem")
+		return validation.NewErrRequestIsMissingRequiredField("rolesOfItem|rolesToItem")
 	}
-	if v.RolesOfItem != nil {
-		if err := validateRelationIDs("rolesOfItem", v.RolesOfItem); err != nil {
-			return err
+	if err := validateRoleIDs("rolesOfItem", v.RolesOfItem, adding); err != nil {
+		return err
+	}
+	return validateRoleIDs("rolesToItem", v.RolesToItem, adding)
+}
+
+func validateRoleIDs(field string, roles []RelationshipRoleID, adding bool) error {
+	for i, role := range roles {
+		if adding && strings.TrimSpace(role) == "" {
+			return validation.NewErrBadRequestFieldValue(fmt.Sprintf("%s[%d]", field, i), "must not be empty or blank")
 		}
-	}
-	if v.RolesToItem != nil {
-		if err := validateRelationIDs("rolesToItem", v.RolesToItem); err != nil {
-			return err
+		if adding && strings.TrimSpace(role) != role {
+			return validation.NewErrBadRequestFieldValue(fmt.Sprintf("%s[%d]", field, i), "must not have leading or trailing spaces")
+		}
+		if slices.Contains(roles[:i], role) {
+			return validation.NewErrBadRequestFieldValue(fmt.Sprintf("%s[%d]", field, i), "duplicate relationship role value")
 		}
 	}
 	return nil

@@ -146,10 +146,15 @@ func authorizeSpaceAccess(space dbo4spaceus.SpaceEntry, userID string) error {
 // UserIDs, so a non-member gets one fixed answer whether the Space exists or
 // not.
 //
-// Unlike authorizeSpaceAccess, it refuses a caller without a user ID first,
-// before any read, whatever the Space type.
+// Unlike authorizeSpaceAccess, it refuses a caller without a user ID (empty
+// or blank) first, before any read, whatever the Space type.
+//
+// It has no nil or zero-value guards on purpose: every caller gets its params
+// from NewSpaceWorkerParams inside the transaction callback (RunSpaceWorkerTx)
+// and passes that transaction, so no real caller can hand it a nil receiver,
+// a nil transaction or an unset Space record.
 func (v *SpaceWorkerParams) AuthorizeSpaceAccess(ctx context.Context, tx dal.ReadTransaction) error {
-	if v.UserID() == "" {
+	if strings.TrimSpace(v.UserID()) == "" {
 		return fmt.Errorf("%w: authentication is required", facade.ErrUnauthorized)
 	}
 	if err := v.loadSpaceRecord(ctx, tx); err != nil {
