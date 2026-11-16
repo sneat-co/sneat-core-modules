@@ -3,6 +3,7 @@ package referral4invitus
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,7 @@ func referral(productID, referrerID string) dbo4invitus.InviteDbo {
 	return dbo4invitus.InviteDbo{
 		InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypeMass, Channel: "link"},
 		Status:     dbo4invitus.InviteStatusSent,
+		FromUserID: referrerID,
 		TargetType: dbo4invitus.TargetTypeReferral,
 		TargetIDs:  []string{productID, referrerID},
 	}
@@ -66,6 +68,9 @@ func readerWith(referrers ...string) *fakeReader {
 // fakeStore keeps one record and counts calls.
 type fakeStore struct {
 	rec             Record
+	reverse         map[string]Record
+	reverseReadErr  map[string]error
+	readUsers       []string
 	readErr, wrErr  error
 	reads, writes   int
 	userID, product string
@@ -73,6 +78,13 @@ type fakeStore struct {
 
 func (s *fakeStore) ReadTx(_ context.Context, _ dal.ReadSession, userID, productID string) (Record, error) {
 	s.reads++
+	s.readUsers = append(s.readUsers, userID)
+	if err := s.reverseReadErr[userID]; err != nil {
+		return Record{}, err
+	}
+	if rec, ok := s.reverse[userID]; ok {
+		return rec, nil
+	}
 	return s.rec, s.readErr
 }
 
@@ -136,7 +148,7 @@ func TestFixPoint_LastValidCodeIsFixedWithAllCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := readerWith("rA", "rB")
-	codes := ReferralCodes{codeOf("rA", t0), codeOf("rB", t0.Add(time.Minute))}
+	codes := ReferralCodes{codeOf("rA", t0.Add(-time.Minute)), codeOf("rB", t0)}
 	write, err := fix(context.Background(), f, "askstage", "creator", codes, t0)
 	if err != nil || write == nil {
 		t.Fatalf("want a writer, got %v", err)
@@ -149,6 +161,120 @@ func TestFixPoint_LastValidCodeIsFixedWithAllCandidates(t *testing.T) {
 	}
 	if len(store.rec.Candidates) != 3 || f.reads != 2 {
 		t.Fatalf("all candidates kept, one read per code: %d candidates, %d reads", len(store.rec.Candidates), f.reads)
+	}
+}
+
+func TestFixPoint_ValidObservationsSurviveOtherEntries(t *testing.T) {
+	reader := readerWith("rA", "rB", "rFuture", "rBadSource")
+	store := &fakeStore{}
+	latest := codeOf("rA", t0)
+	latest.Source = "new-source"
+	codes := ReferralCodes{
+		{Code: "invalid", At: t0},
+		codeOf("rA", t0),
+		codeOf("rB", t0),
+		codeOf("rFuture", t0.Add(time.Second)),
+		{Code: codeOf("rBadSource", t0).Code, Source: "Invalid Source", At: t0},
+		latest,
+		codeOf("rA", t0.Add(-time.Second)),
+	}
+	ctx := context.Background()
+	write, err := mustFix(store)(ctx, reader, "askstage", "creator", codes, t0)
+	if err != nil || write == nil {
+		t.Fatalf("want a writer, got %v", err)
+	}
+	if err = write(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(store.rec.Candidates) != 2 || reader.reads != 2 || store.rec.Candidates[0].ReferrerID != "rB" {
+		t.Fatalf("expected one read per selected observation and stable candidate order: %+v, reads=%d", store.rec.Candidates, reader.reads)
+	}
+	if fixed := store.rec.Fixed; fixed == nil || fixed.ReferrerID != "rA" || fixed.Source != latest.Source {
+		t.Fatalf("expected the newest admissible observation with input order for ties, got %+v", fixed)
+	}
+}
+
+func TestFixPoint_RejectsOversizedListWithoutClosing(t *testing.T) {
+	store := &fakeStore{}
+	reader := readerWith("rA")
+	codes := make(ReferralCodes, MaxReferralCodes+1)
+	write, err := mustFix(store)(context.Background(), reader, "askstage", "creator", codes, t0)
+	if err == nil || write != nil || store.reads != 0 || reader.reads != 0 {
+		t.Fatalf("want a refusal before any read or write, got %+v (writer=%v, store reads=%d, invite reads=%d)", err, write != nil, store.reads, reader.reads)
+	}
+}
+
+func TestFixPoint_ExcludesMutualCandidates(t *testing.T) {
+	ctx := context.Background()
+	store := &fakeStore{
+		rec: Record{Candidates: []Candidate{joinCandidate("rMutual", t0)}},
+		reverse: map[string]Record{
+			"rMutual": {FixedAt: t0, Fixed: new(joinCandidate("creator", t0))},
+		},
+	}
+	reader := readerWith("rMutual", "rOther")
+	codes := ReferralCodes{codeOf("rOther", t0.Add(-time.Minute)), codeOf("rMutual", t0)}
+	write, err := mustFix(store)(ctx, reader, "askstage", "creator", codes, t0)
+	if err != nil || write == nil {
+		t.Fatalf("want a writer, got %v", err)
+	}
+	if err := write(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if store.rec.Fixed == nil || store.rec.Fixed.ReferrerID != "rOther" || len(store.rec.Candidates) != 1 {
+		t.Fatalf("only the unrelated candidate may qualify: %+v", store.rec)
+	}
+	if !slices.Equal(store.readUsers, []string{"creator", "rMutual", "rOther"}) {
+		t.Fatalf("expected one reverse read per referrer, got %v", store.readUsers)
+	}
+}
+
+func TestFixPoint_ReverseLookupFailureLeavesAttributionOpen(t *testing.T) {
+	want := errors.New("read failure")
+	store := &fakeStore{reverseReadErr: map[string]error{"rA": want}}
+	codes := ReferralCodes{codeOf("rA", t0)}
+	write, err := mustFix(store)(context.Background(), readerWith("rA"), "askstage", "creator", codes, t0)
+	if !errors.Is(err, want) || write != nil || store.writes != 0 {
+		t.Fatalf("expected read failure and no prepared write: %v, writer=%v, writes=%d", err, write != nil, store.writes)
+	}
+}
+
+func TestNewEligibleFixPoint_RequiresProductEligibility(t *testing.T) {
+	store := &fakeStore{}
+	if _, err := NewEligibleFixPoint(config(store), nil); err == nil {
+		t.Fatal("the eligibility port is required")
+	}
+	wantErr := errors.New("product history unavailable")
+	for _, tc := range []struct {
+		name     string
+		eligible bool
+		err      error
+	}{
+		{name: "first eligible fix point", eligible: true},
+		{name: "prior product event"},
+		{name: "unknown product history", err: wantErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := readerWith("rA")
+			calls := 0
+			fix, err := NewEligibleFixPoint(config(store), func(_ context.Context, tx dal.ReadSession, productID, userID string) (bool, error) {
+				calls++
+				if tx != reader || productID != "askstage" || userID != "creator" {
+					t.Fatal("the eligibility port needs the original transaction and subject")
+				}
+				return tc.eligible, tc.err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			write, err := fix(context.Background(), reader, "askstage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+			if calls != 1 || !errors.Is(err, tc.err) || (write != nil) != tc.eligible {
+				t.Fatalf("unexpected result: %v, writer=%v, eligibility checks=%d", err, write != nil, calls)
+			}
+			if !tc.eligible && reader.reads != 0 {
+				t.Fatal("candidate reads require product eligibility")
+			}
+		})
 	}
 }
 
@@ -200,9 +326,13 @@ func TestFixPoint_Failures(t *testing.T) {
 		t.Error("a failed write must fail")
 	}
 	bad := &fakeStore{rec: Record{Candidates: []Candidate{{Kind: "x", ReferrerID: "r", At: t0}}}}
-	write, _ = mustFix(bad)(context.Background(), readerWith("rA"), "askstage", "c", valid, t0)
-	if err := write(context.Background(), nil); err == nil || bad.writes != 0 {
+	write, err := mustFix(bad)(context.Background(), readerWith("rA"), "askstage", "c", valid, t0)
+	if err == nil || write != nil || bad.writes != 0 {
 		t.Error("an invalid record must never be written")
+	}
+	write = writer(bad, "c", "askstage", bad.rec)
+	if err := write(context.Background(), nil); err == nil || bad.writes != 0 {
+		t.Error("the writer must still validate the record it writes")
 	}
 }
 
@@ -227,6 +357,7 @@ func TestResolveCodes_SkipsInvalidCodes(t *testing.T) {
 		add("rCM", func(v *dbo4invitus.InviteDbo) { v.TargetType = dbo4invitus.TargetTypeCMReferral }),
 		add("rShort", func(v *dbo4invitus.InviteDbo) { v.TargetIDs = v.TargetIDs[:1] }),
 		add("rOther", func(v *dbo4invitus.InviteDbo) { v.TargetIDs[0] = "committedme" }),
+		add("rCreator", func(v *dbo4invitus.InviteDbo) { v.FromUserID = "other" }),
 		add("rLive", func(v *dbo4invitus.InviteDbo) { v.Expires = t0.Add(time.Hour) }),
 	}
 	got, err := resolveCodes(context.Background(), f, testKey, "askstage", "creator", codes, t0)

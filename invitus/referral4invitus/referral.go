@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -104,14 +105,36 @@ func InviteID(key []byte, productID, referrerUserID string) string {
 // that fixes the last valid candidate, or nil when there is nothing to write.
 type FixPoint = func(ctx context.Context, tx dal.ReadSession, productID, userID string, codes ReferralCodes, now time.Time) (Writer, error)
 
-// NewFixPoint builds the product fix point over cfg. The first call for a
-// person closes the record for good (FixedAt), with the last valid candidate
-// or none: a later fix point never attributes.
-//
-// Cost with a Store: 1 read of the person's record; at the first fix point
-// also 1 read per presented code (at most 10) and 1 write. After that, later
-// calls read the record only.
+// NewFixPoint builds a fix point for a product that already checks eligibility
+// in its transaction. Use NewEligibleFixPoint to supply that check as a port.
 func NewFixPoint(cfg Config) (FixPoint, error) {
+	return newFixPoint(cfg, nil)
+}
+
+// FixPointEligibility reads product-owned facts in the caller's transaction.
+// A true answer requires proof this is the account's first-ever fix point
+// and the account has no prior qualifying purchase in the product. The
+// product must account for prior events even if referral attribution failed
+// or was off when they happened. A check that cannot prove eligibility
+// returns false or an error.
+type FixPointEligibility func(ctx context.Context, tx dal.ReadSession, productID, userID string) (bool, error)
+
+// NewEligibleFixPoint requires an eligibility check. Before wiring a product,
+// verify its check uses history that survives deletion and serializes with
+// concurrent events. Neither a missing referral record nor a missing current
+// show establishes eligibility.
+func NewEligibleFixPoint(cfg Config, eligible FixPointEligibility) (FixPoint, error) {
+	if eligible == nil {
+		return nil, errors.New("referral fix point needs a product eligibility check")
+	}
+	return newFixPoint(cfg, eligible)
+}
+
+// newFixPoint closes the record for good at the first eligible call. It reads
+// the person's record, at most MaxReferralCodes invites and at most
+// MaxCandidates + MaxReferralCodes reverse referral records. An already
+// closed record needs only its own read.
+func newFixPoint(cfg Config, eligible FixPointEligibility) (FixPoint, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -119,20 +142,57 @@ func NewFixPoint(cfg Config) (FixPoint, error) {
 		if cfg.Store == nil || !cfg.hasProduct(productID) {
 			return nil, nil
 		}
-		if codes.Validate() != nil {
-			codes = nil // codes no valid client sends count for nothing
+		if err := codes.validateCount(); err != nil {
+			return nil, err
 		}
 		rec, err := cfg.Store.ReadTx(ctx, tx, userID, productID)
 		if err != nil || !rec.FixedAt.IsZero() {
 			return nil, err // fixed once, for good
 		}
+		if eligible != nil {
+			ok, err := eligible(ctx, tx, productID, userID)
+			if err != nil || !ok {
+				return nil, err
+			}
+		}
+		if err := rec.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid stored referral record: %w", err)
+		}
 		presented, err := resolveCodes(ctx, tx, cfg.IDKey, productID, userID, codes, now)
 		if err != nil {
 			return nil, err
 		}
-		all := withCandidates(rec.Candidates, presented...)
+		all, err := withoutMutualReferrals(ctx, tx, cfg.Store, productID, userID, slices.Concat(rec.Candidates, presented))
+		if err != nil {
+			return nil, err
+		}
+		all = withCandidates(nil, all...)
 		return writer(cfg.Store, userID, productID, Record{FixedAt: now, Fixed: lastValid(all), Candidates: all}), nil
 	}, nil
+}
+
+// withoutMutualReferrals reads the reverse relation through the same
+// transaction that will fix this one, so a serializable transaction cannot
+// commit both directions. candidates is a bounded copy private to this fix.
+func withoutMutualReferrals(ctx context.Context, tx dal.ReadSession, store Store, productID, userID string, candidates []Candidate) ([]Candidate, error) {
+	allowed := make(map[string]bool, len(candidates))
+	kept := candidates[:0]
+	for _, candidate := range candidates {
+		referrer := candidate.ReferrerID
+		ok, checked := allowed[referrer]
+		if !checked {
+			reverse, err := store.ReadTx(ctx, tx, referrer, productID)
+			if err != nil {
+				return nil, fmt.Errorf("failed to read possible mutual referral: %w", err)
+			}
+			ok = reverse.Fixed == nil || reverse.Fixed.ReferrerID != userID
+			allowed[referrer] = ok
+		}
+		if ok {
+			kept = append(kept, candidate)
+		}
+	}
+	return kept, nil
 }
 
 // JoinPorts are the product facts the join-invite hook needs. Both are
@@ -184,12 +244,24 @@ func writer(store Store, userID, productID string, rec Record) Writer {
 	}
 }
 
-// resolveCodes reads each presented code (one read per code) and returns the
-// valid ones as candidates. Invalid codes are skipped, never an error; an
-// error is a failed read.
+// resolveCodes keeps one observation per well-formed code at or before the
+// server time. A later observation wins for that code, and input order breaks
+// equal-time ties. Invalid observations trigger no reads and affect no others.
 func resolveCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID, userID string, codes ReferralCodes, now time.Time) ([]Candidate, error) {
+	selected := make(map[string]int, len(codes))
+	for i, code := range codes {
+		if code.Validate() != nil || code.At.After(now) {
+			continue
+		}
+		if previous, ok := selected[code.Code]; !ok || !code.At.Before(codes[previous].At) {
+			selected[code.Code] = i
+		}
+	}
 	var out []Candidate
-	for _, code := range codes {
+	for i, code := range codes {
+		if index, ok := selected[code.Code]; !ok || index != i {
+			continue
+		}
 		invite := facade4invitus.NewMassInviteEntry(code.Code)
 		if err := tx.Get(ctx, invite.Record); err != nil {
 			if record.IsNotFound(err) {
@@ -213,7 +285,8 @@ func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, us
 		return "", false
 	}
 	referrerID := invite.TargetIDs[1]
-	if referrerID == userID || !hmac.Equal([]byte(InviteID(key, productID, referrerID)), []byte(code)) {
+	if referrerID == "" || referrerID != invite.FromUserID || referrerID == userID ||
+		!hmac.Equal([]byte(InviteID(key, productID, referrerID)), []byte(code)) {
 		return "", false
 	}
 	switch invite.Status {

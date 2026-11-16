@@ -60,8 +60,8 @@ type ReferralCodes []ReferralCode
 
 // Validate enforces at most MaxReferralCodes valid, distinct codes.
 func (v ReferralCodes) Validate() error {
-	if len(v) > MaxReferralCodes {
-		return validation.NewErrBadRequestFieldValue("referralCodes", fmt.Sprintf("at most %d codes", MaxReferralCodes))
+	if err := v.validateCount(); err != nil {
+		return err
 	}
 	seen := make(map[string]struct{}, len(v))
 	for i, code := range v {
@@ -72,6 +72,13 @@ func (v ReferralCodes) Validate() error {
 			return validation.NewErrBadRequestFieldValue(fmt.Sprintf("referralCodes[%d]", i), "duplicate code")
 		}
 		seen[code.Code] = struct{}{}
+	}
+	return nil
+}
+
+func (v ReferralCodes) validateCount() error {
+	if len(v) > MaxReferralCodes {
+		return validation.NewErrBadRequestFieldValue("referralCodes", fmt.Sprintf("at most %d codes", MaxReferralCodes))
 	}
 	return nil
 }

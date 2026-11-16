@@ -263,6 +263,9 @@ func (v InviteDbo) validateReferral() error {
 	if len(v.TargetIDs) != ReferralTargetIDsCount {
 		return validation.NewErrBadRecordFieldValue("targetIDs", "a referral invite needs exactly [productID, referrerUserID]")
 	}
+	if v.TargetIDs[1] != v.FromUserID {
+		return validation.NewErrBadRecordFieldValue("targetIDs", "the referrer must be the invite's creator")
+	}
 	if v.SpaceID != "" {
 		return validation.NewErrBadRecordFieldValue("spaceID", "a referral invite is spaceless")
 	}

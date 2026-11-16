@@ -42,6 +42,7 @@ func TestInviteDbo_Validate_ReferralRefusals(t *testing.T) {
 		{"with pin", "pin", func() InviteDbo { v := referralInvite(); v.Pin = "1234"; return v }},
 		{"one target", "targetIDs", func() InviteDbo { v := referralInvite(); v.TargetIDs = []string{"u1"}; return v }},
 		{"three targets", "targetIDs", func() InviteDbo { v := referralInvite(); v.TargetIDs = []string{"askstage", "u1", "x"}; return v }},
+		{"referrer differs from creator", "targetIDs", func() InviteDbo { v := referralInvite(); v.TargetIDs[1] = "u2"; return v }},
 		{"in a space", "spaceID", func() InviteDbo { v := referralInvite(); v.SpaceID, v.Roles = "s1", []string{"member"}; return v }},
 		{"personal", "type", personal},
 	} {
