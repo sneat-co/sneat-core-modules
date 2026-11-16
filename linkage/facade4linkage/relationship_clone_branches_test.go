@@ -56,7 +56,7 @@ func TestUpdateRelatedFieldsRefusesASourceGraphThatCannotBeDetached(t *testing.T
 			dto4linkage.UpdateRelatedFieldRequest{Related: branchLink(branchRef("target"))}, item, func([]update.Update) { callbacks++ })
 		return err
 	})
-	require.ErrorContains(t, err, "encountered a cycle")
+	require.ErrorContains(t, err, `invalid nested relationship at "/loop"`)
 	require.Nil(t, updates)
 	require.Zero(t, callbacks)
 }
@@ -96,4 +96,31 @@ func TestUpdateRelatedItemsWithLatestRelationshipsRefusesAProtectedRelatedComman
 	err := UpdateRelatedItemsWithLatestRelationships(facade.NewContextWithUserID(context.Background(), "actor"), request, dbo4linkage.WithRelatedAndIDs{})
 	require.ErrorIs(t, err, facade.ErrUnauthorized)
 	require.ErrorContains(t, err, "protected relationship follow-up is unavailable")
+}
+
+func TestCloneRelationshipCommandsIsDeepAndKeepsNilAndEmpty(t *testing.T) {
+	require.Nil(t, cloneRelationshipCommands(nil))
+	empty := cloneRelationshipCommands([]dbo4linkage.RelationshipItemRolesCommand{})
+	require.NotNil(t, empty)
+	require.Empty(t, empty)
+
+	original := []dbo4linkage.RelationshipItemRolesCommand{{
+		ItemRef: dbo4linkage.NewItemRefSameSpace("contactus", "contacts", "c1"),
+		Add:     &dbo4linkage.RolesCommand{RolesOfItem: []string{"a"}},
+	}}
+	cloned := cloneRelationshipCommands(original)
+	require.Equal(t, original, cloned)
+	cloned[0].ItemRef.ItemID = "changed"
+	cloned[0].Add.RolesOfItem[0] = "changed"
+	cloned[0] = dbo4linkage.RelationshipItemRolesCommand{}
+	require.Equal(t, "c1", original[0].ItemRef.ItemID)
+	require.Equal(t, []string{"a"}, original[0].Add.RolesOfItem)
+}
+
+func TestRequireNoNestedSubPathsAcceptsOneLevelAndNilEntries(t *testing.T) {
+	require.NoError(t, requireNoNestedSubPaths(nil))
+	require.NoError(t, requireNoNestedSubPaths(dbo4linkage.RelatedModules{"m": {"c": {
+		"nilitem": nil,
+		"ok":      {SubPaths: map[string]*dbo4linkage.RelatedItem{"/a": {}, "/nil": nil}},
+	}}}))
 }
