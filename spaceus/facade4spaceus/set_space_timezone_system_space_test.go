@@ -135,7 +135,8 @@ func TestSetSpaceTimezone_SystemSpaceNonMemberIsRefusedWithoutWrites(t *testing.
 
 	counting, err := setTimezoneAs(t, db, tzOutsider)
 
-	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.ErrorIs(t, err, dal4spaceus.ErrNotSpaceMember)
+	require.Same(t, dal4spaceus.ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	require.Zero(t, counting.writes)
 	require.Nil(t, storedTimezone(t, db), "the system Space must be unchanged")
 }
@@ -207,6 +208,7 @@ func TestSetSpaceTimezone_RetryAfterEvictionReturnsZeroSpace(t *testing.T) {
 
 	space, err := SetSpaceTimezone(ctx, tzSpaceID, loc)
 
-	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.ErrorIs(t, err, dal4spaceus.ErrNotSpaceMember)
+	require.Same(t, dal4spaceus.ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	require.Equal(t, dbo4spaceus.SpaceEntry{}, space, "a refused call must not return attempt 1's Space")
 }

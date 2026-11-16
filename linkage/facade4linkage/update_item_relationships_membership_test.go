@@ -539,7 +539,8 @@ func TestUpdateRelatedAndIDsOfSpaceItem_SystemSpaceRequiresMembership(t *testing
 	}
 
 	counting, err := run(membershipOutsider)
-	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.ErrorIs(t, err, dal4spaceus.ErrNotSpaceMember)
+	require.Same(t, dal4spaceus.ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	require.Zero(t, counting.writes)
 	sourceKey := dbo4spaceus.NewSpaceModuleItemKey(membershipSpaceID, "m1", "c1", "source").String()
 	require.NotContains(t, counting.reads, sourceKey, "the item must not be read for a non-member")

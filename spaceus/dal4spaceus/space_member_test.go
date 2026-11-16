@@ -43,6 +43,7 @@ func TestSpaceWorkerParams_RequireSpaceMember(t *testing.T) {
 		t.Run(string(spaceID)+"/non_member_is_refused", func(t *testing.T) {
 			_, err := runRequireSpaceMember(t, db, spaceID, "outsider")
 			require.ErrorIs(t, err, ErrNotSpaceMember)
+			require.Same(t, ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 		})
 	}
 
@@ -56,17 +57,20 @@ func TestSpaceWorkerParams_RequireSpaceMember(t *testing.T) {
 	t.Run("padded_id_is_refused", func(t *testing.T) {
 		_, err := runRequireSpaceMember(t, db, "s_family", " member ")
 		require.ErrorIs(t, err, ErrNotSpaceMember)
+		require.Same(t, ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	})
 
 	t.Run("missing_space_gets_the_same_answer", func(t *testing.T) {
 		_, err := runRequireSpaceMember(t, db, "s_no_such_space", "outsider")
 		require.ErrorIs(t, err, ErrNotSpaceMember)
+		require.Same(t, ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	})
 
 	// One sentinel: the ordinary-Space refusal IS ErrNotSpaceMember.
 	t.Run("authorizeSpaceAccess_returns_the_sentinel", func(t *testing.T) {
 		_, err := runAuthorizeSpaceAccess(t, db, "s_family", "outsider")
 		require.ErrorIs(t, err, ErrNotSpaceMember)
+		require.Same(t, ErrNotSpaceMember, err, "the refusal must come back unwrapped")
 	})
 
 	for name, userID := range map[string]string{"empty": "", "blank": "  \t "} {
@@ -143,6 +147,13 @@ func (t readRecordingTx) Get(ctx context.Context, r record.Record) error {
 	return t.ReadwriteTransaction.Get(ctx, r)
 }
 
+func (t readRecordingTx) GetMulti(ctx context.Context, records []record.Record) error {
+	for _, r := range records {
+		*t.reads = append(*t.reads, r.Key().String())
+	}
+	return t.ReadwriteTransaction.GetMulti(ctx, records)
+}
+
 // Carbon review F2.1 on sneat-co/sneat-core-modules#413: with no worker, no
 // owning extension authorizes the delete, and a system Space admits any
 // signed-in user, so DeleteSpaceItem let a non-member delete its items.
@@ -173,6 +184,8 @@ func TestDeleteSpaceItem_NilWorkerRequiresMembership(t *testing.T) {
 	}
 
 	require.ErrorIs(t, deleteAs("outsider"), ErrNotSpaceMember)
+
+	require.Same(t, ErrNotSpaceMember, deleteAs("outsider"), "the refusal must come back unwrapped")
 	require.NotContains(t, reads, itemKey.String(), "the item record must not be read for an outsider")
 	require.True(t, itemExists(), "a non-member must not delete the item")
 

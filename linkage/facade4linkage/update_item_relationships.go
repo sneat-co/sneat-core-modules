@@ -16,10 +16,6 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
-// errNotSpaceMember matches the answer dal4spaceus gives a non-member, so a
-// system Space cannot be told apart from any other Space by its refusal.
-var errNotSpaceMember = fmt.Errorf("%w: user is not a member of the space", facade.ErrUnauthorized)
-
 func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.UpdateItemRequest) (item record.DataWithID[string, *dbo4linkage.WithRelatedAndIDsAndUserID], err error) {
 	// This source loader is Space-bound; unlike reciprocal targets it cannot
 	// resolve an explicit spaceless source. Never report a different namespace
@@ -52,7 +48,7 @@ func UpdateItemRelationships(ctx facade.ContextWithUser, request dto4linkage.Upd
 			// route has no owning extension, so it requires real membership
 			// for every Space type, with the same answer as above.
 			if !slices.Contains(params.Space.Data.UserIDs, params.UserID()) {
-				return errNotSpaceMember
+				return dal4spaceus.ErrNotSpaceMember
 			}
 			txItem, err = txUpdateItemRelationships(ctx, tx, params, request)
 			return err
