@@ -188,11 +188,6 @@ type writeRoute struct {
 	// writes err.Error() as the body for a 401, "HandleError" wraps it in a
 	// JSON envelope that names the rendering function.
 	surface string
-	// spaceWorker marks a route run by RunSpaceWorkerWithUserContext, which
-	// reads the Space only inside the transaction. update_related runs through
-	// RunModuleSpaceWorkerWithUserCtx, whose shared pre-transaction read
-	// answers a MISSING Space with a not-found error (out of scope here).
-	spaceWorker bool
 	// written reports whether the route's write landed in the store.
 	written func(t *testing.T, db dal.DB) bool
 }
@@ -216,11 +211,10 @@ func refusalMessage(t *testing.T, route writeRoute, w *httptest.ResponseRecorder
 func writeRoutes() []writeRoute {
 	return []writeRoute{
 		{
-			name:        "add_metric",
-			handler:     httpPostAddMetric,
-			surface:     "ReturnJSON",
-			spaceWorker: true,
-			url:         "/v0/space/add_metric?id=" + string(writeRouteSpaceID),
+			name:    "add_metric",
+			handler: httpPostAddMetric,
+			surface: "ReturnJSON",
+			url:     "/v0/space/add_metric?id=" + string(writeRouteSpaceID),
 			body: facade4spaceus.AddSpaceMetricRequest{
 				SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: writeRouteSpaceID},
 				Metric:       dbo4spaceus.SpaceMetric{Title: "Added", Mode: "space", Type: "int"},
@@ -230,11 +224,10 @@ func writeRoutes() []writeRoute {
 			},
 		},
 		{
-			name:        "remove_metrics",
-			handler:     httpPostRemoveMetrics,
-			surface:     "HandleError",
-			spaceWorker: true,
-			url:         "/v0/space/remove_metrics",
+			name:    "remove_metrics",
+			handler: httpPostRemoveMetrics,
+			surface: "HandleError",
+			url:     "/v0/space/remove_metrics",
 			body: dto4spaceus.SpaceMetricsRequest{
 				SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: writeRouteSpaceID},
 				Metrics:      []string{"existing"},
@@ -358,9 +351,8 @@ func TestSpaceWriteRoutes_PersonalSpaceAndBlankUserAreRefused(t *testing.T) {
 }
 
 // One fixed refusal. Every route refuses with the ErrNotSpaceMember text, for
-// a system Space, a family Space and (where the runner reads the Space only in
-// the transaction) a Space that does not exist. Routes that share a rendering
-// surface answer with the same bytes.
+// a system Space, a family Space and a Space that does not exist (#416). Routes
+// that share a rendering surface answer with the same bytes.
 func TestSpaceWriteRoutes_RefusalIsByteIdentical(t *testing.T) {
 	bodies := map[string][]string{} // surface -> raw bodies
 	labels := map[string][]string{}
@@ -377,16 +369,10 @@ func TestSpaceWriteRoutes_RefusalIsByteIdentical(t *testing.T) {
 		}
 	}
 	for _, route := range writeRoutes() {
-		if !route.spaceWorker {
-			// update_related is skipped for a MISSING Space: its runner reads the
-			// Space before the transaction and answers not-found (HTTP 500), not
-			// this refusal. Tracked as Carbon F1 on sneat-co/sneat-core-modules#412.
-			continue
-		}
 		w, _ := callWriteRoute(t, sneatcoretesting.NewMemoryDB(), route, writeRouteOutsider)
 		record(route, "missing/"+route.name, w)
 	}
-	require.Len(t, bodies["ReturnJSON"], 5, "add_metric x3 + update_related x2")
+	require.Len(t, bodies["ReturnJSON"], 6, "add_metric x3 + update_related x3")
 	require.Len(t, bodies["HandleError"], 3, "remove_metrics x3")
 	for surface, answers := range bodies {
 		for i := range answers {

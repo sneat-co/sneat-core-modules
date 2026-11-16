@@ -136,6 +136,16 @@ func authorizeSpaceAccess(space dbo4spaceus.SpaceEntry, userID string) error {
 	return nil
 }
 
+// refuseAnonymous refuses a caller without a user ID (empty or blank). Every
+// caller (AuthorizeSpaceAccess, RunModuleSpaceWorkerWithUserCtx) calls it
+// before its first read.
+func refuseAnonymous(userID string) error {
+	if strings.TrimSpace(userID) == "" {
+		return fmt.Errorf("%w: authentication is required", facade.ErrUnauthorized)
+	}
+	return nil
+}
+
 // AuthorizeSpaceAccess loads Space.Record transactionally (once per attempt,
 // see loadSpaceRecord) and applies the same membership rule that
 // RunModuleSpaceWorkerTx and RunSpaceItemWorker apply up front. A worker
@@ -154,8 +164,8 @@ func authorizeSpaceAccess(space dbo4spaceus.SpaceEntry, userID string) error {
 // and passes that transaction, so no real caller can hand it a nil receiver,
 // a nil transaction or an unset Space record.
 func (v *SpaceWorkerParams) AuthorizeSpaceAccess(ctx context.Context, tx dal.ReadTransaction) error {
-	if strings.TrimSpace(v.UserID()) == "" {
-		return fmt.Errorf("%w: authentication is required", facade.ErrUnauthorized)
+	if err := refuseAnonymous(v.UserID()); err != nil {
+		return err
 	}
 	if err := v.loadSpaceRecord(ctx, tx); err != nil {
 		return err
