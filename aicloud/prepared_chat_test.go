@@ -306,3 +306,17 @@ func TestAnthropicGuardedUnsupportedFeatureRefusesBeforeSend(t *testing.T) {
 		t.Fatalf("unsupported feature prepared or sent: err=%v sends=%d", err, sends.Load())
 	}
 }
+
+func TestPrepareGuardedChatRefusesRouteWithoutProviderIdentity(t *testing.T) {
+	returned := &fakePreparedUpstream{namedUpstream: &namedUpstream{name: "fake"}}
+	router := mustTable(t, TableConfig{Providers: map[string]ai.LLMProvider{"provider": returned},
+		Models: []ModelSpec{{ID: "selected", Provider: "provider", Class: ClassFast}}, DefaultModel: "selected"})
+	// The route resolves (an upstream exists under the empty name) yet names no
+	// provider, so only the identity check can refuse it.
+	router.table.byID["selected"] = ModelSpec{ID: "selected", Provider: ""}
+	router.table.providers[""] = returned
+	call, err := router.PrepareGuardedChat(ai.ChatRequest{Product: "datatug", MaxTokens: 10})
+	if call != nil || err == nil || !strings.Contains(err.Error(), "provider identity is missing") {
+		t.Fatalf("call=%v err=%v, want the provider identity refusal", call, err)
+	}
+}
