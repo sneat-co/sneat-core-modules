@@ -78,15 +78,24 @@ type WalletItem struct {
 	// CashOut is the monotonic gross total withdrawn to an external destination for
 	// this currency. Incremented ONLY by WithdrawFromUserWallet, never decremented.
 	// The withdrawal invariant is CashOut ≤ CashIn (enforced fail-closed at withdraw).
-	CashOut         int             `json:"cashOut,omitempty" firestore:"cashOut,omitempty"`
+	CashOut int `json:"cashOut,omitempty" firestore:"cashOut,omitempty"`
+	// Held is the sum of this currency's earnings still in their hold. It is not
+	// part of Balance: held money is neither spendable nor withdrawable
+	// (owner, 2026-11-16: a held amount per currency plus one record per earning).
+	Held int `json:"held,omitempty" firestore:"held,omitempty"`
+	// EarnedIn is the monotonic total of released earnings for this currency.
+	// Like CashIn it is never decremented; together they are the withdrawal
+	// ceiling: CashOut ≤ CashIn + EarnedIn (owner, 2026-11-16, "Top-ups +
+	// released"). Internal credits (bonuses, winnings, promotions) raise neither.
+	EarnedIn        int             `json:"earnedIn,omitempty" firestore:"earnedIn,omitempty"`
 	LastTransaction LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
 }
 
 // WithdrawableCents is the amount still withdrawable for this currency: paid-in
-// cash not yet withdrawn (CashIn − CashOut), floored at zero. The actual withdraw
-// is further capped by the spendable Balance.
+// cash and released earnings not yet withdrawn (CashIn + EarnedIn − CashOut),
+// floored at zero. The actual withdraw is further capped by the spendable Balance.
 func (v WalletItem) WithdrawableCents() int {
-	if w := v.CashIn - v.CashOut; w > 0 {
+	if w := v.CashIn + v.EarnedIn - v.CashOut; w > 0 {
 		return w
 	}
 	return 0
@@ -101,6 +110,12 @@ func (v *WalletItem) Validate() error {
 	}
 	if v.CashOut < 0 {
 		return validation.NewErrBadRequestFieldValue("cashOut", "must be positive or zero")
+	}
+	if v.Held < 0 {
+		return validation.NewErrBadRequestFieldValue("held", "must be positive or zero")
+	}
+	if v.EarnedIn < 0 {
+		return validation.NewErrBadRequestFieldValue("earnedIn", "must be positive or zero")
 	}
 	return v.LastTransaction.Validate()
 }

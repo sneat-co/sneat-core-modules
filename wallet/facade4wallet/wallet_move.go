@@ -21,9 +21,9 @@ import (
 var ErrInsufficientFunds = errors.New("insufficient wallet balance")
 
 // ErrWithdrawalExceedsPaidIn is returned by WithdrawFromUserWallet when the
-// withdrawal would push cumulative cash-out above cumulative cash-in for the
-// currency — i.e. the user would withdraw more than they actually paid in
-// (float-integrity / AML). Fail-closed.
+// withdrawal would push cumulative cash-out above cumulative cash-in plus
+// released earnings for the currency — i.e. the user would withdraw more than
+// they paid in and earned (float-integrity / AML). Fail-closed.
 var ErrWithdrawalExceedsPaidIn = errors.New("withdrawal exceeds paid-in cash for this currency")
 
 // moveKind is the direction/semantics of a wallet move.
@@ -180,8 +180,10 @@ func walletMoveTxWorker(
 		if walletItem.Balance < req.Amount {
 			return 0, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
 		}
-		if walletItem.CashOut+req.Amount > walletItem.CashIn {
-			return 0, fmt.Errorf("%w: cashIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.CashOut, req.Amount, req.Currency)
+		// Ceiling: top-ups + released earnings (owner, 2026-11-16). With no
+		// released earnings (EarnedIn 0) this is the former CashOut ≤ CashIn.
+		if walletItem.CashOut+req.Amount > walletItem.CashIn+walletItem.EarnedIn {
+			return 0, fmt.Errorf("%w: cashIn=%d earnedIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.EarnedIn, walletItem.CashOut, req.Amount, req.Currency)
 		}
 		walletItem.Balance -= req.Amount
 		walletItem.CashOut += req.Amount
