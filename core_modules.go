@@ -21,15 +21,7 @@ const OperatorUIDsConfigEnv = "SNEAT_OPERATOR_UIDS"
 // contactusext.Extension() themselves at the application composition root. Including it here
 // would force core-modules to import the contactus module and re-create a module cycle.
 func CoreExtensions() []extension.Config {
-	configs, err := CoreExtensionsWithOptions(CoreExtensionsOptions{
-		OperatorUIDs: os.Getenv(OperatorUIDsConfigEnv),
-	})
-	if err != nil {
-		// An invalid composition must stop startup without exposing configuration
-		// values such as operator UIDs in panic output.
-		panic("sneat-core-modules: core extension configuration unavailable")
-	}
-	return configs
+	return coreExtensions(os.Getenv(OperatorUIDsConfigEnv))
 }
 
 // CoreExtensionsOptions contains deployment configuration for shared modules.
@@ -40,11 +32,15 @@ type CoreExtensionsOptions struct {
 
 // CoreExtensionsWithOptions returns the core extensions with host-supplied
 // operator identities. Each core route set, including userus, is composed once.
+//
+// The error result is always nil: core extensions bind no registration app ID,
+// which is the only configuration that can be refused. It is kept so the
+// exported signature stays stable for importers.
 func CoreExtensionsWithOptions(options CoreExtensionsOptions) ([]extension.Config, error) {
-	users, err := userus.ExtensionWithOptions("", options.OperatorUIDs)
-	if err != nil {
-		return nil, err
-	}
+	return coreExtensions(options.OperatorUIDs), nil
+}
+
+func coreExtensions(operatorUIDs string) []extension.Config {
 	RegisterCoreSpaceDataCleanup()
 	return []extension.Config{
 		auth.Extension(),
@@ -52,6 +48,6 @@ func CoreExtensionsWithOptions(options CoreExtensionsOptions) ([]extension.Confi
 		invitus.Extension(),
 		linkage.Extension(),
 		spaceus.Extension(),
-		users,
-	}, nil
+		userus.ExtensionWithOperatorUIDs(operatorUIDs),
+	}
 }

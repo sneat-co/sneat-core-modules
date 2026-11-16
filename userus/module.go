@@ -9,12 +9,16 @@ import (
 	"github.com/sneat-co/sneat-go-core/extension"
 )
 
+// Extension returns the shared user module with no trusted registration app
+// and deny-all operator access.
 func Extension() extension.Config {
-	config, err := ExtensionWithOptions("", "")
-	if err != nil {
-		panic(err)
-	}
-	return config
+	return newExtension("", "")
+}
+
+// ExtensionWithOperatorUIDs is ExtensionWithOptions for an unbound app: it has
+// no registration app ID to validate, so it cannot fail.
+func ExtensionWithOperatorUIDs(operatorUIDsConfig string) extension.Config {
+	return newExtension("", operatorUIDsConfig)
 }
 
 // ExtensionWithOptions configures trusted registration and operator access
@@ -25,19 +29,26 @@ func ExtensionWithOptions(appID, operatorUIDsConfig string) (extension.Config, e
 			return nil, fmt.Errorf("unknown trusted registration app %q", appID)
 		}
 	}
+	return newExtension(appID, operatorUIDsConfig), nil
+}
+
+// newExtension builds the module for an appID that is empty or already
+// validated against the registration catalog.
+func newExtension(appID, operatorUIDsConfig string) extension.Config {
 	return extension.NewExtension(const4userus.ExtensionID,
 		extension.RegisterRoutes(func(handle extension.HTTPHandleFunc) {
-			if err := api4userus.RegisterHttpRoutesWithOptions(handle, appID, operatorUIDsConfig); err != nil {
-				panic(err)
-			}
+			api4userus.RegisterHttpRoutesForValidatedApp(handle, appID, operatorUIDsConfig)
 		}),
 		extension.RegisterDelays(delays4userus.InitDelays4userus),
-	), nil
+	)
 }
 
 // ExtensionForApp creates the shared user module with a server-selected app
 // identity for one-time registration events. Each app host must bind its own
 // stable ID; invalid or absent IDs cannot silently classify registrations.
 func ExtensionForApp(appID string) (extension.Config, error) {
+	if _, ok := const4userus.LookupRegistrationApp(appID); !ok {
+		return nil, fmt.Errorf("unknown trusted registration app %q", appID)
+	}
 	return ExtensionWithOptions(appID, "")
 }

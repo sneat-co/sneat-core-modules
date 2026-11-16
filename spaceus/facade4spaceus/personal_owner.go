@@ -49,9 +49,6 @@ func readVerifiedPersonalSpaceOwner(ctx context.Context, tx dal.ReadTransaction,
 	var personalBriefContactID string
 	var personalBriefOwner bool
 	for id, brief := range user.Data.Spaces {
-		if id == "" || brief == nil || !coretypes.IsValidSpaceType(coretypes.CanonicalSpaceType(brief.Type)) {
-			return unavailable, unauthorized
-		}
 		if coretypes.CanonicalSpaceType(brief.Type) == coretypes.SpaceTypePersonal {
 			personalCount++
 			if id == string(spaceID) {
