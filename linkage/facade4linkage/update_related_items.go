@@ -15,7 +15,17 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
+// UpdateRelatedItemsWithLatestRelationships is kept exported for callers
+// outside this module; it delegates to the unexported implementation.
 func UpdateRelatedItemsWithLatestRelationships(
+	ctx facade.ContextWithUser,
+	request dto4linkage.UpdateItemRequest,
+	itemData dbo4linkage.WithRelatedAndIDs,
+) error {
+	return updateRelatedItemsWithLatestRelationships(ctx, request, itemData)
+}
+
+func updateRelatedItemsWithLatestRelationships(
 	ctx facade.ContextWithUser,
 	request dto4linkage.UpdateItemRequest,
 	itemData dbo4linkage.WithRelatedAndIDs,

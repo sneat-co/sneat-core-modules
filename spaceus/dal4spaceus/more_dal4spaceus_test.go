@@ -573,7 +573,8 @@ func TestSpaceItemWorker(t *testing.T) {
 	txSpaceUpdErr.EXPECT().Get(gomock.Any(), itemParams.SpaceItem.Record).Return(record.ErrRecordNotFound).Times(1)
 	txSpaceUpdErr.EXPECT().Get(gomock.Any(), itemParams.SpaceModuleEntry.Record).Return(nil).Times(1)
 	itemParams.SpaceUpdates = []update.Update{update.ByFieldName("f", "v")}
-	itemParams.Space.Data = &dbo4spaceus.SpaceDbo{} // invalid space -> TxUpdateSpace fails
+	itemParams.Space.Data = &dbo4spaceus.SpaceDbo{}   // invalid space -> TxUpdateSpace fails
+	itemParams.Space.Data.UserIDs = []string{"user1"} // still a member: nil worker requires it
 	err = deleteSpaceItemTxWorker(ctx, txSpaceUpdErr, itemParams, adapter, nil)
 	assert.Error(t, err)
 	itemParams.SpaceUpdates = nil

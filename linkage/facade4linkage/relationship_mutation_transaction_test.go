@@ -151,7 +151,7 @@ func TestRelationshipProtectedSubpathSingleEdgeAndRepairFailClosed(t *testing.T)
 	_, err := UpdateRelatedItemTx(f.ctx, nil, time.Now().UTC(), "actor", "space1", f.contacts[0], linkContact(f.project, "reader"))
 	require.ErrorIs(t, err, facade.ErrUnauthorized)
 	ctx := facade.NewContextWithUserID(f.ctx, "actor")
-	err = UpdateRelatedItemsWithLatestRelationships(ctx, dto4linkage.UpdateItemRequest{ItemRef: f.contacts[0], UpdateRelatedFieldRequest: dto4linkage.UpdateRelatedFieldRequest{Related: []dbo4linkage.RelationshipItemRolesCommand{linkContact(f.project, "reader")}}}, dbo4linkage.WithRelatedAndIDs{})
+	err = updateRelatedItemsWithLatestRelationships(ctx, dto4linkage.UpdateItemRequest{ItemRef: f.contacts[0], UpdateRelatedFieldRequest: dto4linkage.UpdateRelatedFieldRequest{Related: []dbo4linkage.RelationshipItemRolesCommand{linkContact(f.project, "reader")}}}, dbo4linkage.WithRelatedAndIDs{})
 	require.ErrorIs(t, err, facade.ErrUnauthorized)
 }
 

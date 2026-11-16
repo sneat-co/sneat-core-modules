@@ -113,11 +113,12 @@ func DeleteSpaceItem[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 	briefsAdapter BriefsAdapter[ModuleDbo],
 	worker func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *SpaceItemWorkerParams[ModuleDbo, ItemDbo]) (err error),
 ) (err error) {
-	return RunSpaceItemWorker(ctx, request, moduleID, moduleData, spaceItemCollection, spaceItemDbo,
+	err = RunSpaceItemWorker(ctx, request, moduleID, moduleData, spaceItemCollection, spaceItemDbo,
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, spaceItemWorkerParams *SpaceItemWorkerParams[ModuleDbo, ItemDbo]) (err error) {
 			return deleteSpaceItemTxWorker[ModuleDbo](ctx, tx, spaceItemWorkerParams, briefsAdapter, worker)
 		},
 	)
+	return AsSpaceMemberRefusal(err)
 }
 
 func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
@@ -127,6 +128,13 @@ func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 	briefsAdapter BriefsAdapter[ModuleDbo],
 	worker func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *SpaceItemWorkerParams[ModuleDbo, ItemDbo]) error,
 ) (err error) {
+	if worker == nil {
+		// No owning extension authorizes this delete, and a system Space admits
+		// any signed-in user, so only a real member may delete.
+		if err = params.RequireSpaceMember(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if err = tx.Get(ctx, params.Space.Record); err != nil {
 		return
 	}

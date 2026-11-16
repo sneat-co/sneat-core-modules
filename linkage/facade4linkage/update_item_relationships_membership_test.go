@@ -3,6 +3,7 @@ package facade4linkage
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/linkage/dbo4linkage"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -513,6 +515,62 @@ func TestUpdateItemRelationships_AnonymousCallerIsRefusedBeforeAnyRead(t *testin
 	require.Zero(t, counting.writes)
 	require.Empty(t, loadMembershipItem(t, db, "source").Related)
 }
+
+// Issue sneat-co/sneat-core-modules#410: the generic update_related route on
+// an UNPROTECTED collection let a signed-in non-member write records of a
+// system Space; it now requires real membership, with the fixed refusal.
+func TestUpdateRelatedAndIDsOfSpaceItem_SystemSpaceRequiresMembership(t *testing.T) {
+	registerSystemRelatedFactory()
+	db := newMembershipFixtureOfType(t, coretypes.SpaceTypeSystem)
+	request := dto4linkage.UpdateRelatedRequest{
+		SpaceItemRequest:    dto4spaceus.SpaceItemRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: membershipSpaceID}, ID: "source"},
+		ModuleCollectionRef: coretypes.ModuleCollectionRef{ModuleID: "m1", Collection: "c1"},
+		UpdateRelatedFieldRequest: dto4linkage.UpdateRelatedFieldRequest{
+			Related: []dbo4linkage.RelationshipItemRolesCommand{{
+				ItemRef: dbo4linkage.NewItemRefSameSpace("m1", "c1", "target"),
+				Add:     &dbo4linkage.RolesCommand{RolesOfItem: []dbo4linkage.RelationshipRoleID{dbo4linkage.RelationshipRoleParent}},
+			}},
+		},
+	}
+	run := func(userID string) (*countingDB, error) {
+		counting := &countingDB{DB: db}
+		ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), counting), facade.NewUserContext(userID))
+		return counting, UpdateRelatedAndIDsOfSpaceItem(ctx, request)
+	}
+
+	counting, err := run(membershipOutsider)
+	require.Equal(t, dal4spaceus.ErrNotSpaceMember, err)
+	require.Zero(t, counting.writes)
+	sourceKey := dbo4spaceus.NewSpaceModuleItemKey(membershipSpaceID, "m1", "c1", "source").String()
+	require.NotContains(t, counting.reads, sourceKey, "the item must not be read for a non-member")
+	require.Empty(t, loadMembershipItem(t, db, "source").Related)
+
+	counting, err = run(membershipMemberID)
+	require.NoError(t, err)
+	require.NotZero(t, counting.writes)
+	require.NotNil(t, loadMembershipItem(t, db, "source").Related["m1"]["c1"]["target"])
+}
+
+// systemRelatedItemDbo is an item of an unprotected collection with no
+// owning-extension validation.
+type systemRelatedItemDbo struct {
+	dbo4linkage.WithRelatedAndIDs
+}
+
+func (v *systemRelatedItemDbo) Validate() error { return nil }
+
+func (v *systemRelatedItemDbo) RelatedAndIDs() *dbo4linkage.WithRelatedAndIDs {
+	return &v.WithRelatedAndIDs
+}
+
+var registerSystemRelatedFactory = sync.OnceFunc(func() {
+	RegisterDboFactory("m1", "c1", NewDboFactory(
+		func() SpaceItemDboWithRelatedAndIDs {
+			return new(systemRelatedItemDbo)
+		},
+		func() dal4spaceus.SpaceModuleDbo { return new(fakeSpaceModuleDbo) },
+	))
+})
 
 // M3a: a REAL retry. One transaction call whose callback runs twice; the
 // member is evicted between attempts. Attempt 2 must be refused, return a
