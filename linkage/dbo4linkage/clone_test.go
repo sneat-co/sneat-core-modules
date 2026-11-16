@@ -148,3 +148,15 @@ func TestRelatedItemCloneTerminatesOnACycleAndKeepsSharedPointersApart(t *testin
 	nested := &RelatedItem{SubPaths: map[string]*RelatedItem{"/a": {SubPaths: map[string]*RelatedItem{"/b": {Note: "deep"}}}}}
 	require.Equal(t, jsonRoundTrip(t, nested), nested.Clone())
 }
+
+// A JSON round trip coerces bytes that are not valid UTF-8 to U+FFFD; the typed
+// copy keeps them. Pinned as a known property: production callers only hold
+// strings decoded by encoding/json or read from Firestore, both valid UTF-8.
+func TestCloneKeepsInvalidUTF8Bytes(t *testing.T) {
+	const bad = "a\xffb"
+	graph := WithRelatedAndIDs{WithRelated: WithRelated{Related: RelatedModules{
+		"m": {"c": {"i": &RelatedItem{Note: bad}}},
+	}}}
+	require.Equal(t, bad, graph.Clone().Related["m"]["c"]["i"].Note)
+	require.Equal(t, "a�b", jsonRoundTrip(t, graph).Related["m"]["c"]["i"].Note)
+}

@@ -5,6 +5,12 @@ package dbo4linkage
 // the JSON round trip they replace: an empty map or slice that the JSON tags
 // mark `omitempty` becomes nil, a nil nested map, slice or pointer stays nil,
 // and a nested map that is empty but not nil stays empty and non-nil.
+//
+// One known difference: a JSON round trip replaces bytes that are not valid
+// UTF-8 with U+FFFD, a typed copy keeps them. Callers only pass strings that
+// encoding/json decoded from a request or that were read from Firestore, both
+// already valid UTF-8, so the difference is unreachable (see
+// TestCloneKeepsInvalidUTF8Bytes).
 
 // Clone returns a deep copy of the commands of v.
 func (v *RolesCommand) Clone() *RolesCommand {

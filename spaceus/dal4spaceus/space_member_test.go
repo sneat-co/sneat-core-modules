@@ -224,7 +224,11 @@ func TestDeleteSpaceItem_ReadsEachRecordOnce(t *testing.T) {
 }
 
 // A module entry that was never written must still refuse the delete with a
-// not-found error (the removed second read used to), and write nothing.
+// not-found error, and write nothing. The removed tx.Get did the same in
+// production: dalgo2firestore's single Get returns the Firestore NotFound
+// status as a dal not-found error (only GetMulti, which the runner uses,
+// tolerates a missing document). The in-memory database behaves alike: its
+// GetMulti tolerates not-found and its Get returns it.
 func TestDeleteSpaceItem_MissingModuleEntryIsRefused(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	seedAuthzTestSpace(t, db, "s_del_nomod", coretypes.SpaceTypeSystem, []string{"member"})
@@ -273,8 +277,9 @@ func (d vanishingSpaceDB) RunReadwriteTransaction(ctx context.Context, f dal.RWT
 }
 
 // A Space that is gone by the time the transaction loads it must refuse the
-// delete inside the transaction, as the removed tx.Get of the Space did, even
-// when an owning extension's worker is set.
+// delete inside the transaction, as the removed tx.Get of the Space did (in
+// production too: see the module-entry test above), even when an owning
+// extension's worker is set.
 func TestDeleteSpaceItem_SpaceMissingInTransactionIsRefused(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	seedAuthzTestSpace(t, db, "s_del_nospace", coretypes.SpaceTypeFamily, []string{"member"})

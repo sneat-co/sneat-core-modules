@@ -137,10 +137,15 @@ func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 		}
 	}
 	// The runner loads the Space and the module entry together in this
-	// transaction. Record.Error() and Exists() are only meaningful once a record
-	// was loaded (Exists panics otherwise), so refuse params that were never
-	// loaded instead of panicking, then refuse a Space or module entry that the
-	// transactional load did not find, as the two reads they replaced did.
+	// transaction (GetMulti, which marks a missing document not-found without
+	// returning an error). The two tx.Get calls this replaced returned a
+	// not-found error for a missing document in production too (the
+	// dalgo2firestore single Get surfaces the Firestore NotFound status), so the
+	// refusals below keep the behaviour of the code they replaced.
+	// Record.Error() and Exists() are only meaningful once a record was loaded
+	// (Exists panics otherwise). DeleteSpaceItem is the only caller of this
+	// function and always goes through that load, so the guard below cannot fire
+	// for it; it turns a future misuse into an error instead of a panic.
 	if !params.spaceRecordLoaded || !params.spaceModuleRecordLoaded {
 		return errors.New("space and module records must be loaded in the transaction before deleting a space item")
 	}
