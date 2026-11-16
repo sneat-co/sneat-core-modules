@@ -10,7 +10,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/facade4auth"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
-	"github.com/sneat-co/sneat-core-modules/userus/dto4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
@@ -45,7 +44,7 @@ func TestHttpInitUserRecord(t *testing.T) {
 	origCreate := createUserRecordsFromClient
 	defer func() { createUserRecordsFromClient = origCreate }()
 
-	createUserRecordsFromClient = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string, _ dto4userus.ReferralCodes) (facade4auth.CreateUserWorkerParams, error) {
+	createUserRecordsFromClient = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (facade4auth.CreateUserWorkerParams, error) {
 		return facade4auth.CreateUserWorkerParams{}, errors.New("create error")
 	}
 	w = httptest.NewRecorder()
@@ -53,7 +52,7 @@ func TestHttpInitUserRecord(t *testing.T) {
 	httpInitUserRecord(w, r)
 
 	// 4. Success with names
-	createUserRecordsFromClient = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string, _ dto4userus.ReferralCodes) (facade4auth.CreateUserWorkerParams, error) {
+	createUserRecordsFromClient = func(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (facade4auth.CreateUserWorkerParams, error) {
 		user := dbo4userus.NewUserEntry("u1")
 		user.Data.Type = briefs4contactus.ContactTypePerson
 		user.Data.Status = "active"

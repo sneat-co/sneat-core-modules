@@ -79,6 +79,14 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 	if err = validateClaimable(*invite.Data, userID, now, r.Operation); err != nil {
 		return err
 	}
+	// A first acceptance may make the inviter the person's referrer. Read
+	// now, before any write; the candidate is written after the invite.
+	var writeReferral JoinInviteReferralWriter
+	if r.Operation == InviteClaimOperationAccept && !slices.Contains(invite.Data.AcceptedByUserIDs, userID) && invite.Data.Status != dbo4invitus.InviteStatusAccepted {
+		if writeReferral, err = prepareJoinInviteReferral(ctx, tx, *invite.Data, userID, now); err != nil {
+			return err
+		}
+	}
 	if invite.Data.Type == dbo4invitus.InviteTypeMass {
 		if invite.Data.Status == dbo4invitus.InviteStatusSending {
 			invite.Data.Status = dbo4invitus.InviteStatusSent
@@ -137,7 +145,7 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 			return
 		}
 	}
-	return
+	return runJoinInviteReferral(ctx, tx, writeReferral)
 }
 
 // ErrInviteLimitReached is returned when a mass invite with a Limit has been

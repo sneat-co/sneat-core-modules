@@ -9,7 +9,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/facade4auth"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
-	"github.com/sneat-co/sneat-core-modules/userus/dto4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
@@ -40,7 +39,6 @@ type initFacadeCall struct {
 	called         bool
 	defaultSpaces  bool
 	registrationID string
-	referralCodes  dto4userus.ReferralCodes
 }
 
 // stubInitFacade records what the handler asks the facade for, without a database.
@@ -54,8 +52,8 @@ func stubInitFacade(t *testing.T) *initFacadeCall {
 		return facade.NewContextWithUserID(r.Context(), "u1"), nil
 	}
 	got := &initFacadeCall{}
-	createUserRecordsFromClient = func(_ facade.ContextWithUser, _ dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string, codes dto4userus.ReferralCodes) (facade4auth.CreateUserWorkerParams, error) {
-		*got = initFacadeCall{called: true, defaultSpaces: isCreateDefaultSpaces, registrationID: appID, referralCodes: codes}
+	createUserRecordsFromClient = func(_ facade.ContextWithUser, _ dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (facade4auth.CreateUserWorkerParams, error) {
+		*got = initFacadeCall{called: true, defaultSpaces: isCreateDefaultSpaces, registrationID: appID}
 		user := dbo4userus.NewUserEntry("u1")
 		user.Data.Type = briefs4contactus.ContactTypePerson
 		user.Data.Status = "active"
@@ -124,25 +122,5 @@ func TestInitUserRecordUnknownBodyAppIDIsBadRequest(t *testing.T) {
 				t.Errorf("400 body does not name the appId field: %s", res.Body.String())
 			}
 		})
-	}
-}
-
-// The presented referral codes reach the facade as decoded; invalid ones fail
-// the request before any facade call.
-func TestInitUserRecordPassesReferralCodes(t *testing.T) {
-	got := stubInitFacade(t)
-	handler := registeredInitHandler(t, func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesForApp(h, "askstage") })
-	code := "mi_" + strings.Repeat("a", 32)
-	res := postInit(handler, `{"referralCodes":[{"code":"`+code+`","source":"x","at":"2026-11-18T09:00:00Z"}]}`)
-	if res.Code != http.StatusOK {
-		t.Fatalf("status %d: %s", res.Code, res.Body.String())
-	}
-	if len(got.referralCodes) != 1 || got.referralCodes[0].Code != code || got.referralCodes[0].Source != "x" {
-		t.Fatalf("facade got referral codes %+v", got.referralCodes)
-	}
-	*got = initFacadeCall{}
-	res = postInit(handler, `{"referralCodes":[{"code":"mi_short","at":"2026-11-18T09:00:00Z"}]}`)
-	if res.Code != http.StatusBadRequest || got.called {
-		t.Fatalf("an invalid code: status %d, facade called %v", res.Code, got.called)
 	}
 }

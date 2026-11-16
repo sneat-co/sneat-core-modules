@@ -11,7 +11,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/userus/const4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
-	"github.com/sneat-co/sneat-core-modules/userus/dto4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/dto4auth"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -26,7 +25,7 @@ import (
 
 // CreateUserRecords sets user title
 func CreateUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool) (params CreateUserWorkerParams, err error) {
-	return createUserRecords(ctx, userToCreate, isCreateDefaultSpaces, "", false, nil)
+	return createUserRecords(ctx, userToCreate, isCreateDefaultSpaces, "", false)
 }
 
 // CreateUserRecordsForApp records a first-registration event for the trusted
@@ -36,7 +35,7 @@ func CreateUserRecordsForApp(ctx facade.ContextWithUser, userToCreate dto4auth.D
 	if _, ok := LookupRegistrationApp(appID); !ok {
 		return params, fmt.Errorf("%w: %q", ErrUnknownRegistrationApp, appID)
 	}
-	return createUserRecords(ctx, userToCreate, isCreateDefaultSpaces, appID, false, nil)
+	return createUserRecords(ctx, userToCreate, isCreateDefaultSpaces, appID, false)
 }
 
 // CreateUserRecordsFromClient is for userToCreate built from an untrusted client request body.
@@ -44,26 +43,15 @@ func CreateUserRecordsForApp(ctx facade.ContextWithUser, userToCreate dto4auth.D
 // token backs it (see trustedClientClaims), otherwise it is dropped and derived from the token.
 // A non-empty appID is handled as in CreateUserRecordsForApp.
 func CreateUserRecordsFromClient(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string) (params CreateUserWorkerParams, err error) {
-	return CreateUserRecordsFromClientWithReferrals(ctx, userToCreate, isCreateDefaultSpaces, appID, nil)
-}
-
-// CreateUserRecordsFromClientWithReferrals is CreateUserRecordsFromClient plus
-// the public referral codes the client presented. The codes are validated and
-// reach the registration referral hook, if one is installed, only on the first
-// registration in the bound app.
-func CreateUserRecordsFromClientWithReferrals(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string, referralCodes dto4userus.ReferralCodes) (params CreateUserWorkerParams, err error) {
 	if appID != "" {
 		if _, ok := LookupRegistrationApp(appID); !ok {
 			return params, fmt.Errorf("%w: %q", ErrUnknownRegistrationApp, appID)
 		}
 	}
-	if err = referralCodes.Validate(); err != nil {
-		return params, fmt.Errorf("%w: %v", facade.ErrBadRequest, err)
-	}
-	return createUserRecords(ctx, userToCreate, isCreateDefaultSpaces, appID, true, referralCodes)
+	return createUserRecords(ctx, userToCreate, isCreateDefaultSpaces, appID, true)
 }
 
-func createUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string, fromClient bool, referralCodes dto4userus.ReferralCodes) (params CreateUserWorkerParams, err error) {
+func createUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToCreateUser, isCreateDefaultSpaces bool, appID string, fromClient bool) (params CreateUserWorkerParams, err error) {
 	if err = validateUserToCreate(userToCreate); err != nil {
 		err = fmt.Errorf("%w: %v", facade.ErrBadRequest, err)
 		return
@@ -82,7 +70,6 @@ func createUserRecords(ctx facade.ContextWithUser, userToCreate dto4auth.DataToC
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, userWorkerParams *dal4userus.UserWorkerParams) (err error) {
 			params = CreateUserWorkerParams{
 				UserWorkerParams: userWorkerParams,
-				ReferralCodes:    referralCodes,
 			}
 			if err = CreateUserRecordsTxWorkerForApp(ctx, tx, userInfo, userToCreate, &params, isCreateDefaultSpaces, appID); err != nil {
 				return
@@ -170,13 +157,6 @@ func CreateUserRecordsTxWorkerForApp(
 		isCreateDefaultSpaces = isCreateDefaultSpaces && !anomalous && !hasAllDefaultSpaces(params.User.Data)
 	}
 
-	// Referral codes are read here, before anything below stages or writes:
-	// Firestore refuses a read after a write in one transaction.
-	var writeReferral RegistrationReferralWriter
-	if writeReferral, err = prepareRegistrationReferral(ctx, tx, params.User.ID, appID, params.ReferralCodes); err != nil {
-		return fmt.Errorf("failed to prepare referral credit: %w", err)
-	}
-
 	if err = createOrUpdateUserRecord(userInfo, userToCreate, params); err != nil {
 		return
 	}
@@ -192,14 +172,8 @@ func CreateUserRecordsTxWorkerForApp(
 		if userID == "" {
 			return fmt.Errorf("registration event has no verified user ID")
 		}
-		var created bool
-		if created, _, err = recordRegistrationTx(ctx, tx, userID, appID, isNewUser, time.Now()); err != nil {
+		if _, _, err = recordRegistrationTx(ctx, tx, userID, appID, isNewUser, time.Now()); err != nil {
 			return fmt.Errorf("failed to record app registration: %w", err)
-		}
-		if created && writeReferral != nil {
-			if err = writeReferral(ctx, tx); err != nil {
-				return fmt.Errorf("failed to credit referral: %w", err)
-			}
 		}
 	}
 

@@ -15,7 +15,7 @@ import (
 
 // createUserRecordsFromClient initializes the user from an untrusted client body.
 // Tests replace it to cover the handler's error and success paths.
-var createUserRecordsFromClient = facade4auth.CreateUserRecordsFromClientWithReferrals
+var createUserRecordsFromClient = facade4auth.CreateUserRecordsFromClient
 
 // httpInitUserRecord sets user title
 func httpInitUserRecord(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +65,7 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 		// The bound app ID also selects the sign-up policy: an app marked NoDefaultSpaces (AskStage) gets no default
 		// Spaces (the facade enforces it as well); every other caller, the unbound route included, gets them.
 		isCreateDefaultSpaces := const4userus.CreatesDefaultSpacesOnSignUp(registrationAppID)
-		params, err := createUserRecordsFromClient(ctx, userToCreate, isCreateDefaultSpaces, registrationAppID, request.ReferralCodes)
+		params, err := createUserRecordsFromClient(ctx, userToCreate, isCreateDefaultSpaces, registrationAppID)
 		if err != nil {
 			apicore.ReturnError(ctx, w, r, err)
 			return

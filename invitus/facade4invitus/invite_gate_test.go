@@ -2,6 +2,7 @@ package facade4invitus
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -248,6 +249,56 @@ func TestClaimPersonalInviteGate(t *testing.T) {
 		response, err := ClaimPersonalInviteWithOptions(ctx, newRequest(InviteClaimOperationDecline), AllowGate(testInviteGate))
 		require.NoError(t, err)
 		assert.Equal(t, dbo4invitus.InviteStatusDeclined, response.Invite.Data.Status)
+	})
+
+	// Join-invite referral (owner, 2026-11-16): accepting a personal (team)
+	// invite tells the referral hook before any write, and runs its writer
+	// after the claim's writes. Declining tells it nothing.
+	t.Run("an accepted personal invite reaches the referral hook", func(t *testing.T) {
+		var writes, prepared, written int
+		var writesAtPrepare, writesAtWrite int
+		SetJoinInviteReferralHook(func(_ context.Context, _ dal.ReadSession, invite dbo4invitus.InviteDbo, userID string, _ time.Time) (JoinInviteReferralWriter, error) {
+			prepared++
+			writesAtPrepare = writes
+			assert.Equal(t, inviterUID, invite.FromUserID)
+			assert.Equal(t, claimantUID, userID)
+			return func(context.Context, dal.ReadwriteTransaction) error { written++; writesAtWrite = writes; return nil }, nil
+		})
+		t.Cleanup(func() { SetJoinInviteReferralHook(nil) })
+		register(t, succeedingTx(t, &writes, true), newSession("", ""))
+		_, err := ClaimPersonalInvite(ctx, newRequest(InviteClaimOperationAccept))
+		require.NoError(t, err)
+		assert.Equal(t, 1, prepared)
+		assert.Equal(t, 1, written)
+		assert.Zero(t, writesAtPrepare, "the hook reads before any write")
+		assert.Equal(t, writes, writesAtWrite, "the candidate is written after the claim's writes")
+
+		prepared = 0
+		register(t, succeedingTx(t, &writes, false), newSession("", ""))
+		_, err = ClaimPersonalInvite(ctx, newRequest(InviteClaimOperationDecline))
+		require.NoError(t, err)
+		assert.Zero(t, prepared, "a decline is not a referral")
+	})
+
+	t.Run("a failing referral hook or writer fails the personal claim", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			hook       JoinInviteReferralHook
+			membership bool // the write case gets as far as the membership event
+		}{
+			"prepare": {func(context.Context, dal.ReadSession, dbo4invitus.InviteDbo, string, time.Time) (JoinInviteReferralWriter, error) {
+				return nil, errors.New("read failed")
+			}, false},
+			"write": {func(context.Context, dal.ReadSession, dbo4invitus.InviteDbo, string, time.Time) (JoinInviteReferralWriter, error) {
+				return func(context.Context, dal.ReadwriteTransaction) error { return errors.New("write failed") }, nil
+			}, true},
+		} {
+			SetJoinInviteReferralHook(tc.hook)
+			var writes int
+			register(t, succeedingTx(t, &writes, tc.membership), newSession("", ""))
+			_, err := ClaimPersonalInvite(ctx, newRequest(InviteClaimOperationAccept))
+			assert.Error(t, err, name)
+		}
+		SetJoinInviteReferralHook(nil)
 	})
 }
 

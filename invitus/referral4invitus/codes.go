@@ -1,4 +1,4 @@
-package dto4userus
+package referral4invitus
 
 import (
 	"fmt"
@@ -8,27 +8,29 @@ import (
 	"github.com/strongo/validation"
 )
 
-// Limits of the referral codes a client presents at registration (backstage
-// spec videoroomius-referrals). The browser keeps at most MaxReferralCodes
-// public referral codes; it never keeps a join invite or any security code, so
-// a code here carries no PIN.
+// Limits of the referral codes a client presents at the product's fix point
+// (AskStage: the first "New show"). The browser keeps at most MaxReferralCodes
+// public referral codes and never a join invite or any security code, so a
+// code here carries no PIN.
 const (
-	// MaxReferralCodes is the most codes one registration may present.
+	// MaxReferralCodes is the most codes one request may present.
 	MaxReferralCodes = 10
 	// ReferralCodeLength is the length of a reserved mass invite ID:
 	// "mi_" + 32 URL-safe base64 characters (24 bytes).
 	ReferralCodeLength = 35
-	// MaxReferralSourceLength is the longest channel tag, e.g. "whatsapp".
-	MaxReferralSourceLength = 32
+	// MaxSourceLength is the longest channel tag, e.g. "whatsapp".
+	MaxSourceLength = 32
 )
 
 var (
-	referralCodePattern   = regexp.MustCompile(`^mi_[A-Za-z0-9_-]{32}$`)
-	referralSourcePattern = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+	referralCodePattern = regexp.MustCompile(`^mi_[A-Za-z0-9_-]{32}$`)
+	sourcePattern       = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 )
 
-// ReferralCode is one public referral code the visitor opened before signing
-// up, with the channel it came through and when it was opened.
+func validSource(source string) bool { return source == "" || sourcePattern.MatchString(source) }
+
+// ReferralCode is one public referral code the person opened, with the
+// channel it came through and when it was opened.
 type ReferralCode struct {
 	Code   string    `json:"code"`
 	Source string    `json:"source,omitempty"`
@@ -44,8 +46,8 @@ func (v ReferralCode) Validate() error {
 	if len(v.Code) != ReferralCodeLength || !referralCodePattern.MatchString(v.Code) {
 		return validation.NewErrBadRequestFieldValue("code", "is not a referral code")
 	}
-	if v.Source != "" && !referralSourcePattern.MatchString(v.Source) {
-		return validation.NewErrBadRequestFieldValue("source", fmt.Sprintf("must be 1-%d characters of [a-z0-9_-]", MaxReferralSourceLength))
+	if !validSource(v.Source) {
+		return validation.NewErrBadRequestFieldValue("source", fmt.Sprintf("must be 1-%d characters of [a-z0-9_-]", MaxSourceLength))
 	}
 	if v.At.IsZero() {
 		return validation.NewErrRequestIsMissingRequiredField("at")
