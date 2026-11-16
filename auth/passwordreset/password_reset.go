@@ -259,14 +259,14 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if s.trustedClientIP != nil {
 		if clientIP := s.trustedClientIP(r); clientIP != "" {
 			if allowed, limiterErr := s.limiter.Allow(r.Context(), ipKey(clientIP)); limiterErr != nil || !allowed {
-				s.observe(r.Context(), limitOutcome(allowed, limiterErr))
+				s.observe(r.Context(), refusalOutcome(limiterErr))
 				writeAccepted(w)
 				return
 			}
 		}
 	}
 	if allowed, limiterErr := s.limiter.Allow(r.Context(), emailKey(email)); limiterErr != nil || !allowed {
-		s.observe(r.Context(), limitOutcome(allowed, limiterErr))
+		s.observe(r.Context(), refusalOutcome(limiterErr))
 		writeAccepted(w)
 		return
 	}
@@ -309,14 +309,14 @@ func (s *Service) observe(ctx context.Context, outcome Outcome) {
 	}
 }
 
-func limitOutcome(allowed bool, err error) Outcome {
+// refusalOutcome classifies a request the limiter refused: either the limiter
+// failed (err != nil) or it denied the key. Callers reach it only in those
+// cases, so there is no accepted outcome to return.
+func refusalOutcome(err error) Outcome {
 	if err != nil {
 		return OutcomeRateLimitError
 	}
-	if !allowed {
-		return OutcomeRateLimited
-	}
-	return OutcomeAccepted
+	return OutcomeRateLimited
 }
 
 func writeAccepted(w http.ResponseWriter) {

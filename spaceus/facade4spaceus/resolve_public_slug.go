@@ -69,8 +69,5 @@ func ResolvePublicSlug(ctx context.Context, getter dal.ReadSession, namespace sl
 	if resolved.Space.Data.PublicSlug.Scope != namespace {
 		return resolved, fmt.Errorf("%w: public slug scope mismatch", facade.ErrBadRequest)
 	}
-	if err := validatePublicSlugOwner(namespace, resolved.Space.Data); err != nil {
-		return resolved, err
-	}
 	return resolved, nil
 }

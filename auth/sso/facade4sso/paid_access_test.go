@@ -229,6 +229,7 @@ func TestPaidAccessConfigurationModes(t *testing.T) {
 		{"required test", PaidAccessOptions{Enforcement: PaidAccessRequired, Authority: &paidAuthority{}, Mode: serviceaccess.ModeTest}, true},
 		{"unarmed with authority", PaidAccessOptions{Authority: &paidAuthority{}}, false},
 		{"unknown enforcement", PaidAccessOptions{Enforcement: 255}, false},
+		{"required struct-valued authority", PaidAccessOptions{Enforcement: PaidAccessRequired, Authority: valueAuthority{}, Mode: serviceaccess.ModeLive}, true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -569,3 +570,47 @@ func TestCallbackCompletionRechecksAfterPersistenceAndAudit(t *testing.T) {
 var _ serviceaccess.Authority = (*paidAuthority)(nil)
 var _ SAMLFactory = paidSAMLFactory{}
 var _ oidc4sso.Factory = paidOIDCFactory{}
+
+type valueAuthority struct{}
+
+func (valueAuthority) ReadServiceAccess(context.Context, serviceaccess.Scope) (serviceaccess.Evidence, error) {
+	return serviceaccess.Evidence{}, nil
+}
+
+func TestPaidAccessUnknownEvidenceStatusIsUnavailable(t *testing.T) {
+	f, authority, _ := newPaidFixture(t, const4sso.ProtocolOIDC)
+	authority.evidence.Status = serviceaccess.Status("foreign")
+	if err := f.service.requirePaidAccess(context.Background(), "space_acme"); !errors.Is(err, ErrAccessUnavailable) {
+		t.Fatalf("unknown evidence status: %v", err)
+	}
+}
+
+// flippingStore reports the Space configuration as disabled from the second
+// GetConfig call on, as if it were disabled between discovery and start.
+type flippingStore struct {
+	Store
+	calls int
+}
+
+func (s *flippingStore) GetConfig(ctx context.Context, spaceID string) (dbo4sso.Config, error) {
+	config, err := s.Store.GetConfig(ctx, spaceID)
+	s.calls++
+	if s.calls > 1 {
+		config.Status = const4sso.StatusDisabled
+	}
+	return config, err
+}
+
+func TestStartLoginRejectsConfigDisabledAfterDiscovery(t *testing.T) {
+	f := newFixture(t)
+	f.save(t, "uid-owner", "space_acme", "acme.test")
+	f.activate(t, "uid-owner", "space_acme")
+	store := &flippingStore{Store: f.service.options.Store}
+	f.service.options.Store = store
+	if _, err := f.service.StartLogin(context.Background(), "alice@acme.test"); !errors.Is(err, ErrInvalidFlow) {
+		t.Fatalf("login against disabled config: %v", err)
+	}
+	if store.calls < 2 {
+		t.Fatalf("config re-read %d times", store.calls)
+	}
+}

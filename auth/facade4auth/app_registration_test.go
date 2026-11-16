@@ -2,6 +2,7 @@ package facade4auth
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -147,4 +148,98 @@ func protectedRegistrationDB(t *testing.T) dal.DB {
 		t.Fatal(e)
 	}
 	return db
+}
+
+type markerReadFailTx struct {
+	dal.ReadwriteTransaction
+	err error
+}
+
+func (tx markerReadFailTx) Get(context.Context, record.Record) error { return tx.err }
+
+func TestRegistrationAppsMatchesClosedCatalog(t *testing.T) {
+	apps := RegistrationApps()
+	if len(apps) == 0 {
+		t.Fatal("empty registration catalog")
+	}
+	for _, app := range apps {
+		found, ok := LookupRegistrationApp(app.ID)
+		if !ok || found != app {
+			t.Errorf("catalog app %q not resolvable: %+v %v", app.ID, found, ok)
+		}
+	}
+}
+
+func TestRecordUserAppRegistrationRequiresTransactionAndUser(t *testing.T) {
+	db := protectedRegistrationDB(t)
+	ctx := context.Background()
+	if created, event, err := RecordUserAppRegistrationTx(ctx, nil, "user-1", "sneat", time.Now()); err == nil || created || event != (UserAppRegistration{}) {
+		t.Fatalf("nil transaction accepted: %v %+v %v", created, event, err)
+	}
+	err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		created, event, err := RecordUserAppRegistrationTx(ctx, tx, "  ", "sneat", time.Now())
+		if err == nil || created || event != (UserAppRegistration{}) {
+			t.Errorf("blank user accepted: %v %+v %v", created, event, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	markerID, _ := RegistrationMarkerID("  ", "sneat")
+	if markerID != "" {
+		t.Fatal("marker ID derived for blank user")
+	}
+}
+
+func TestRecordUserAppRegistrationDefaultsZeroTimeToNowUTC(t *testing.T) {
+	db := protectedRegistrationDB(t)
+	before := time.Now().UTC()
+	var event UserAppRegistration
+	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		var created bool
+		var err error
+		created, event, err = RecordUserAppRegistrationTx(ctx, tx, "zero-time-user", "sneat", time.Time{})
+		if err == nil && !created {
+			t.Error("registration not created")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.CreatedAt.Before(before) || event.CreatedAt.After(time.Now().UTC()) || event.CreatedAt.Location() != time.UTC {
+		t.Fatalf("zero time not replaced by current UTC time: %v", event.CreatedAt)
+	}
+}
+
+func TestRecordUserAppRegistrationReportsMarkerReadFailureWithoutWrites(t *testing.T) {
+	db := protectedRegistrationDB(t)
+	readErr := errors.New("marker read exploded")
+	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		created, event, err := RecordUserAppRegistrationTx(ctx, markerReadFailTx{ReadwriteTransaction: tx, err: readErr}, "user-1", "sneat", time.Now())
+		if !errors.Is(err, readErr) || created || event != (UserAppRegistration{}) {
+			t.Errorf("read failure not surfaced: %v %+v %v", created, event, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _ := RegistrationMarkerID("user-1", "sneat")
+	if err = db.Get(context.Background(), record.NewRecord(RegistrationMarkerKey(id))); !record.IsNotFound(err) {
+		t.Fatalf("failed registration wrote a marker: %v", err)
+	}
+}
+
+func TestRegistrationMarkerIDRefusesBlankUserAndUnknownApp(t *testing.T) {
+	if id, err := RegistrationMarkerID(" ", "sneat"); err == nil || id != "" {
+		t.Fatalf("blank user: %q %v", id, err)
+	}
+	if id, err := RegistrationMarkerID("user-1", "free-form"); !errors.Is(err, ErrUnknownRegistrationApp) || id != "" {
+		t.Fatalf("unknown app: %q %v", id, err)
+	}
+	if id, err := RegistrationMarkerID("user-1", "sneat"); err != nil || len(id) != 64 {
+		t.Fatalf("known pair: %q %v", id, err)
+	}
 }

@@ -35,9 +35,16 @@ func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, appID, opera
 			return fmt.Errorf("unknown trusted registration app %q", appID)
 		}
 	}
+	RegisterHttpRoutesForValidatedApp(handle, appID, operatorUIDsConfig)
+	return nil
+}
+
+// RegisterHttpRoutesForValidatedApp is RegisterHttpRoutesWithOptions for an
+// appID the caller has already checked: it is empty or a registration catalog
+// app (const4userus.LookupRegistrationApp), so it cannot fail.
+func RegisterHttpRoutesForValidatedApp(handle extension.HTTPHandleFunc, appID, operatorUIDsConfig string) {
 	registerUserRoutes(handle, appID)
 	RegisterOperatorCustomerProfileRoute(handle, operatorUIDsConfig)
-	return nil
 }
 
 func registerUserRoutes(handle extension.HTTPHandleFunc, appID string) {

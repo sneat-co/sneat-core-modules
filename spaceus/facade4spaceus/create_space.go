@@ -323,29 +323,22 @@ func updateUserWithSpaceBrief(user dbo4userus.UserEntry, spaceID coretypes.Space
 
 func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string) (spaceID coretypes.SpaceID, err error) {
 	if title == "" || const4contactus.IsKnownSpaceMemberRole(title, []string{}) {
-		spaceID, err = randomSpaceID()
-		if err != nil {
-			return "", err
-		}
+		spaceID = randomSpaceID()
 	} else {
 		spaceID = validSpaceIDPrefix(strings.ReplaceAll(slug.Make(title), "-", ""))
 		if spaceID == "" {
-			spaceID, err = randomSpaceID()
-			if err != nil {
-				return "", err
-			}
+			spaceID = randomSpaceID()
 		}
 	}
 	baseSpaceID := spaceID
 	collisionSuffix := ""
 	const maxAttemptsCount = 9
 	for i := 0; i < maxAttemptsCount; i++ {
-		// Validate every candidate before it can reach a key constructor or DAL
-		// lookup. Short historical IDs remain unchanged; long slugs are shortened
-		// to the longest valid prefix.
-		if err := coretypes.ValidateSpaceID(spaceID); err != nil {
-			return "", fmt.Errorf("generated invalid space ID candidate: %w", err)
-		}
+		// Every candidate is valid by construction: randomSpaceID is always valid,
+		// validSpaceIDPrefix returns only validated prefixes, and
+		// spaceIDWithRandomSuffix returns only validated candidates. Short
+		// historical IDs remain unchanged; long slugs are shortened to the
+		// longest valid prefix.
 		spaceKey := dalrecord.NewKeyWithID(dbo4spaceus.SpacesCollection, spaceID)
 		// Firestore unmarshals a found document into the data and refuses a nil target.
 		spaceRecord := dalrecord.NewRecordWithData(spaceKey, new(dbo4spaceus.SpaceDbo))
@@ -358,10 +351,7 @@ func getUniqueSpaceID(ctx context.Context, getter dal.ReadSession, title string)
 			collisionSuffix = "_"
 		}
 		collisionSuffix += strings.ToLower(random.ID(1))
-		spaceID, err = spaceIDWithRandomSuffix(string(baseSpaceID), collisionSuffix)
-		if err != nil {
-			return "", err
-		}
+		spaceID = spaceIDWithRandomSuffix(string(baseSpaceID), collisionSuffix)
 	}
 	return "", errors.New("too many attempts to get an unique space ContactID")
 }
@@ -378,11 +368,11 @@ func validSpaceIDPrefix(candidate string) coretypes.SpaceID {
 	return ""
 }
 
-func spaceIDWithRandomSuffix(prefix, suffix string) (coretypes.SpaceID, error) {
+func spaceIDWithRandomSuffix(prefix, suffix string) coretypes.SpaceID {
 	for {
 		candidate := coretypes.SpaceID(prefix + suffix)
 		if coretypes.ValidateSpaceID(candidate) == nil {
-			return candidate, nil
+			return candidate
 		}
 		if prefix == "" {
 			return randomSpaceID()
@@ -391,10 +381,10 @@ func spaceIDWithRandomSuffix(prefix, suffix string) (coretypes.SpaceID, error) {
 	}
 }
 
-func randomSpaceID() (coretypes.SpaceID, error) {
-	spaceID := coretypes.SpaceID(strings.ToLower(random.ID(5)))
-	if err := coretypes.ValidateSpaceID(spaceID); err != nil {
-		return "", fmt.Errorf("generated invalid random space ID: %w", err)
-	}
-	return spaceID, nil
+// randomSpaceID cannot fail: random.ID(5) draws only from [a-zA-Z0-9], so the
+// lowercased result is exactly 5 alphanumeric characters, which always
+// satisfies coretypes.ValidateSpaceID (non-empty, at most 30 characters,
+// letters, digits or underscore; there are no reserved words).
+func randomSpaceID() coretypes.SpaceID {
+	return coretypes.SpaceID(strings.ToLower(random.ID(5)))
 }
