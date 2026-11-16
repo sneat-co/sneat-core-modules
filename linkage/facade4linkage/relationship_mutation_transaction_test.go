@@ -41,7 +41,7 @@ func TestRelationshipRepeatedTargetCanonicalIdentityAndDelegatedRoles(t *testing
 			if reverse {
 				source = f.contacts[4]
 				for i := range commands {
-					commands[i] = reverseRelationshipCommand(f.project, commands[i])
+					commands[i] = dbo4linkage.ReverseRelationshipCommand(f.project, commands[i])
 				}
 			}
 			commands[1].ItemRef.ItemID += "@space1"
@@ -266,7 +266,7 @@ func TestGenericRelationshipFacadeChecksBothDirectionsInOwningTransaction(t *tes
 	_, err := UpdateItemRelationships(ctx, request)
 	require.NoError(t, err, "complete protected mutation must not run a separate denied follow-up")
 	request.ItemRef = f.contacts[1]
-	request.Related = []dbo4linkage.RelationshipItemRolesCommand{reverseRelationshipCommand(f.project, linkContact(f.contacts[1], "reader"))}
+	request.Related = []dbo4linkage.RelationshipItemRolesCommand{dbo4linkage.ReverseRelationshipCommand(f.project, linkContact(f.contacts[1], "reader"))}
 	_, err = UpdateItemRelationships(ctx, request)
 	require.ErrorContains(t, err, "cap refused")
 	require.Equal(t, 2, policyCalls)

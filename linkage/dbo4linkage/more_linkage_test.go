@@ -183,9 +183,9 @@ func TestRelatedSubpathsBranches(t *testing.T) {
 		ItemRef: ref,
 		Remove:  &RolesCommand{RolesOfItem: []RelationshipRoleID{"nonexistent"}},
 	}
-	updates, err := v.processSubPathCommand(time.Now(), "user1", noChangesCmd, false)
-	if err != nil || updates != nil {
-		t.Fatalf("expected nil, nil for no-change command, got updates=%v err=%v", updates, err)
+	updates := v.applySubPathCommand(time.Now(), "user1", noChangesCmd, false)
+	if updates != nil {
+		t.Fatalf("expected nil for no-change command, got updates=%v", updates)
 	}
 
 	// 2. Add subpath item
@@ -193,9 +193,9 @@ func TestRelatedSubpathsBranches(t *testing.T) {
 		ItemRef: ref,
 		Add:     &RolesCommand{RolesOfItem: []RelationshipRoleID{"source"}},
 	}
-	updates, err = v.processSubPathCommand(time.Now(), "user1", addCmd, false)
-	if err != nil || len(updates) == 0 {
-		t.Fatalf("expected updates for adding subpath, got updates=%v err=%v", updates, err)
+	updates = v.applySubPathCommand(time.Now(), "user1", addCmd, false)
+	if len(updates) == 0 {
+		t.Fatalf("expected updates for adding subpath, got updates=%v", updates)
 	}
 
 	// 3. Remove that subpath role, leading to child == nil
@@ -203,9 +203,9 @@ func TestRelatedSubpathsBranches(t *testing.T) {
 		ItemRef: ref,
 		Remove:  &RolesCommand{RolesOfItem: []RelationshipRoleID{"source"}},
 	}
-	updates, err = v.processSubPathCommand(time.Now(), "user1", remCmd, false)
-	if err != nil || len(updates) == 0 {
-		t.Fatalf("expected updates for removing subpath role, got updates=%v err=%v", updates, err)
+	updates = v.applySubPathCommand(time.Now(), "user1", remCmd, false)
+	if len(updates) == 0 {
+		t.Fatalf("expected updates for removing subpath role, got updates=%v", updates)
 	}
 }
 

@@ -71,6 +71,16 @@ func TestUpdateRelatedFieldsRefusesACommandThatLosesItsRolesWhenDetached(t *test
 	require.ErrorContains(t, result.err, "rolesOfItem|rolesToItem")
 }
 
+func TestUpdateRelatedFieldsRefusesAnEmbeddedCommandThatLosesItsRolesWhenDetached(t *testing.T) {
+	db := newBranchDB(t, "space1", map[dbo4linkage.ItemRef]dbo4linkage.WithRelatedAndIDs{})
+	embedded := branchRef("target")
+	embedded.SubPath = "/items/@id=one"
+	command := dbo4linkage.RelationshipItemRolesCommand{ItemRef: embedded, Add: &dbo4linkage.RolesCommand{RolesOfItem: []string{}}}
+	result := runBranch(facade.NewContextWithUserID(context.Background(), "actor"), db, "space1", branchRef("source"), []dbo4linkage.RelationshipItemRolesCommand{command})
+	requireAborted(t, result)
+	require.ErrorContains(t, result.err, "rolesOfItem|rolesToItem")
+}
+
 func TestUpdateRelatedItemsWithLatestRelationshipsRefusesAProtectedSourceItem(t *testing.T) {
 	protected := coretypes.ModuleCollectionRef{ModuleID: "cover100s", Collection: "items"}
 	require.NoError(t, RegisterProtectedRelationshipCollection(protected))

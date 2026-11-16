@@ -287,6 +287,54 @@ func (v *WithRelatedAndIDs) AddRelationshipAndID(
 	return
 }
 
+// ReverseRelationshipCommand returns the command that records the same edge on
+// the other endpoint: ItemRef becomes sourceRef and every role list is swapped.
+func ReverseRelationshipCommand(sourceRef ItemRef, command RelationshipItemRolesCommand) RelationshipItemRolesCommand {
+	reversed := RelationshipItemRolesCommand{ItemRef: sourceRef}
+	if command.Add != nil {
+		reversed.Add = &RolesCommand{RolesOfItem: command.Add.RolesToItem, RolesToItem: command.Add.RolesOfItem}
+	}
+	if command.Remove != nil {
+		reversed.Remove = &RolesCommand{RolesOfItem: command.Remove.RolesToItem, RolesToItem: command.Remove.RolesOfItem}
+	}
+	return reversed
+}
+
+// AddReciprocalRelationshipAndID validates command (and sourceRef, the item
+// that owns v) ONCE, then applies command to v and its reverse to target. The
+// reverse of a valid command is valid (see TestReverseCommandValidity), so
+// only the single validation can fail and nothing is applied when it does.
+func (v *WithRelatedAndIDs) AddReciprocalRelationshipAndID(
+	now time.Time,
+	userID string,
+	spaceID coretypes.SpaceID,
+	sourceRef ItemRef,
+	target *WithRelatedAndIDs,
+	command RelationshipItemRolesCommand,
+) (
+	updates, targetUpdates []update.Update, err error,
+) {
+	if err = command.Validate(); err != nil {
+		return nil, nil, err
+	}
+	if err = sourceRef.Validate(); err != nil {
+		return nil, nil, validation.NewErrBadRequestFieldValue("sourceRef", err.Error())
+	}
+	updates = v.applyRelationshipAndID(now, userID, spaceID, command)
+	targetUpdates = target.applyRelationshipAndID(now, userID, spaceID, ReverseRelationshipCommand(sourceRef, command))
+	return updates, targetUpdates, nil
+}
+
+func (v *WithRelatedAndIDs) applyRelationshipAndID(
+	now time.Time,
+	userID string,
+	spaceID coretypes.SpaceID,
+	command RelationshipItemRolesCommand,
+) []update.Update {
+	updates := v.applyRelatedCommand(now, userID, command, true)
+	return append(updates, UpdateRelatedIDs(spaceID, &v.WithRelated, &v.WithRelatedIDs)...)
+}
+
 // ApplyDirectedRelationshipAndID applies exactly the supplied directed roles
 // and refreshes relatedIDs. It intentionally does not infer role opposites:
 // callers that need both directions must persist each endpoint themselves.

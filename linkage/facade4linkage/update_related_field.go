@@ -116,10 +116,10 @@ func UpdateRelatedFields(
 		targetRecords = append(targetRecords, r)
 	}
 	for _, command := range commands {
-		if _, err = batch.Entities[0].Proposed.AddRelationshipAndID(now, userID, spaceID, command); err != nil {
-			return nil, err
-		}
 		if command.ItemRef.SubPath != "" {
+			if _, err = batch.Entities[0].Proposed.AddRelationshipAndID(now, userID, spaceID, command); err != nil {
+				return nil, err
+			}
 			updates, planErr := UpdateRelatedItemTx(ctx, tx, now, userID, spaceID, objectRef, command)
 			if planErr != nil {
 				return nil, planErr
@@ -127,8 +127,9 @@ func UpdateRelatedFields(
 			recordsUpdates = append(recordsUpdates, updates...)
 			continue
 		}
-		index := targets[command.ItemRef]
-		if _, err = batch.Entities[index].Proposed.AddRelationshipAndID(now, userID, spaceID, reverseRelationshipCommand(objectRef, command)); err != nil {
+		// One validation covers the forward command and its reverse.
+		target := &batch.Entities[targets[command.ItemRef]].Proposed
+		if _, _, err = batch.Entities[0].Proposed.AddReciprocalRelationshipAndID(now, userID, spaceID, objectRef, target, command); err != nil {
 			return nil, err
 		}
 	}
