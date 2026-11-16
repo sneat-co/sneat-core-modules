@@ -46,10 +46,10 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 			return
 		}
 		request.RemoteClient = apicore.GetRemoteClientInfo(r)
+		// App identity comes only from the host-bound route (RegisterHttpRoutesForApp / ExtensionForApp), never
+		// from the body (B1a, ruling A). On the unbound route appID is "" whatever the body's appId says, so a
+		// client can neither choose the Space policy nor write an app's registration marker and outbox event.
 		registrationAppID := appID
-		if registrationAppID == "" {
-			registrationAppID = request.AppID
-		}
 		userToCreate := dto4auth.DataToCreateUser{
 			AuthAccount:     authAccountHint(request),
 			Email:           request.Email,
@@ -62,8 +62,8 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 			userToCreate.Names = *request.Names
 		}
 		// The body is an untrusted claim about the email and the account: the facade keeps only what the verified token backs.
-		// The app ID also selects the sign-up policy: an app marked NoDefaultSpaces (AskStage) gets no default Spaces
-		// (the facade enforces it as well); every other caller gets them as before.
+		// The bound app ID also selects the sign-up policy: an app marked NoDefaultSpaces (AskStage) gets no default
+		// Spaces (the facade enforces it as well); every other caller, the unbound route included, gets them.
 		isCreateDefaultSpaces := const4userus.CreatesDefaultSpacesOnSignUp(registrationAppID)
 		params, err := createUserRecordsFromClient(ctx, userToCreate, isCreateDefaultSpaces, registrationAppID)
 		if err != nil {

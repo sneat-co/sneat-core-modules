@@ -39,5 +39,8 @@ func ExtensionWithOptions(appID, operatorUIDsConfig string) (extension.Config, e
 // identity for one-time registration events. Each app host must bind its own
 // stable ID; invalid or absent IDs cannot silently classify registrations.
 func ExtensionForApp(appID string) (extension.Config, error) {
+	if _, ok := const4userus.LookupRegistrationApp(appID); !ok {
+		return nil, fmt.Errorf("unknown trusted registration app %q", appID)
+	}
 	return ExtensionWithOptions(appID, "")
 }
