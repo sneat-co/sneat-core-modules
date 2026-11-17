@@ -329,7 +329,7 @@ func TestSpaceWriteRoutes_FamilySpaceUnchanged(t *testing.T) {
 }
 
 // A personal Space is refused to a non-member like any other, and a blank
-// user ID (whitespace only) never writes, on every route.
+// user ID (whitespace only) is refused without writes, on every route.
 func TestSpaceWriteRoutes_PersonalSpaceAndBlankUserAreRefused(t *testing.T) {
 	for _, route := range writeRoutes() {
 		t.Run(route.name+"/personal", func(t *testing.T) {
@@ -348,10 +348,9 @@ func TestSpaceWriteRoutes_PersonalSpaceAndBlankUserAreRefused(t *testing.T) {
 		t.Run(route.name+"/blank_user", func(t *testing.T) {
 			db := newWriteRouteFixture(t, coretypes.SpaceTypeSystem)
 
-			// sneat-go-core's apicore refuses a blank token UID by panicking
-			// (facade.NewUserContext) before any route code runs; the facade-level
-			// refusal is TestSpaceWorkerParams_RequireSpaceMember/blank_*.
-			require.Panics(t, func() { callWriteRoute(t, db, route, "  \t ") })
+			w, counting := callWriteRoute(t, db, route, "  \t ")
+			require.Equal(t, http.StatusUnauthorized, w.Code, "body: %s", w.Body.String())
+			require.Zero(t, counting.writes)
 			require.False(t, route.written(t, db))
 		})
 	}
