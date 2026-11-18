@@ -29,7 +29,8 @@ var serviceWithdrawalID = regexp.MustCompile("^wd_[0-9a-f]{64}$")
 
 // ApplyServiceWithdrawalTx joins Paymentus's source and operation transaction.
 // The caller verifies the source and provider evidence before requesting an effect.
-// An identical previously committed phase is a successful no-op.
+// A replay succeeds only while that phase is still current. A completed or
+// released hold cannot authorize another dispatch.
 func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, operationID, currency string, amountMinor int64, movement ServiceWithdrawalMovement) error {
 	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" || tx == nil {
 		return errors.New("service withdrawal requires a payer and a transaction")
@@ -61,6 +62,16 @@ func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransa
 			phases[phase] = true
 		}
 		if phases[movement] {
+			switch movement {
+			case ReserveServiceWithdrawal:
+				if phases[ReleaseServiceWithdrawal] || phases[BookServiceWithdrawal] {
+					return errors.New("service withdrawal reserve has already ended")
+				}
+			case BookServiceWithdrawal:
+				if phases[ReverseServiceWithdrawal] {
+					return errors.New("service withdrawal booking has already been reversed")
+				}
+			}
 			return nil
 		}
 		w, exists := p.User.Data.Wallet[currency]

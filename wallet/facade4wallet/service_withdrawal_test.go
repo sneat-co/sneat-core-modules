@@ -108,11 +108,17 @@ func TestServiceOriginalPaymentWithdrawal(t *testing.T) {
 		t.Fatal("unbooked reversal")
 	}
 	phaseOK(op, BookServiceWithdrawal)
+	if err := apply(op, "EUR", 1800, ReserveServiceWithdrawal, ""); err == nil {
+		t.Fatal("accepted reserve after booking")
+	}
 	checkWallet(dbo4wallet.WalletItem{CashOut: 1800, ServiceNetOutMinor: 1800})
 	if err := apply(op, "EUR", 1800, ReleaseServiceWithdrawal, ""); err == nil {
 		t.Fatal("released booked outflow")
 	}
 	phaseOK(op, ReverseServiceWithdrawal)
+	if err := apply(op, "EUR", 1800, BookServiceWithdrawal, ""); err == nil {
+		t.Fatal("accepted book after reversal")
+	}
 	checkWallet(dbo4wallet.WalletItem{Balance: 1800, CashIn: 1800, CashOut: 1800})
 	if _, err := WithdrawFromUserWallet(ctx, WalletMoveRequest{Currency: "EUR", Amount: 1, IdempotencyKey: "topup"}); !errors.Is(err, ErrWithdrawalExceedsPaidIn) {
 		t.Fatal(err)
@@ -120,6 +126,9 @@ func TestServiceOriginalPaymentWithdrawal(t *testing.T) {
 	second := "wd_" + strings.Repeat("b", 64)
 	phaseOK(second, ReserveServiceWithdrawal)
 	phaseOK(second, ReleaseServiceWithdrawal)
+	if err := apply(second, "EUR", 1800, ReserveServiceWithdrawal, ""); err == nil {
+		t.Fatal("accepted reserve after release")
+	}
 	if err := apply(second, "EUR", 1800, BookServiceWithdrawal, ""); err == nil {
 		t.Fatal("book after release")
 	}
