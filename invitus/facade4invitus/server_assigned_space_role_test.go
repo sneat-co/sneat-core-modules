@@ -36,4 +36,6 @@ func TestPreservedServerRoles(t *testing.T) {
 	require.ErrorIs(t, CheckPreservedServerRoles("projection", []string{role}, nil), facade.ErrForbidden)
 	require.NoError(t, CheckPreservedServerRoles("projection", []string{"member", role}, []string{role, "spectator"}))
 	require.NoError(t, CheckPreservedServerRoles("elsewhere", nil, []string{role}))
+	require.ErrorIs(t, CheckPreservedServerRoles("projection", []string{role}, []string{role, role}), facade.ErrForbidden)
+	require.ErrorIs(t, CheckPreservedServerRoles("projection", []string{role, role}, []string{role}), facade.ErrForbidden)
 }

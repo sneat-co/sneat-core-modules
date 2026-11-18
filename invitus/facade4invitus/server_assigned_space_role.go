@@ -2,6 +2,7 @@ package facade4invitus
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sync"
@@ -49,15 +50,17 @@ func CheckClientAssignedSpaceRoles(spaceID coretypes.SpaceID, roles ...string) e
 // CheckPreservedServerRoles permits an ordinary update to copy its role
 // projection only when the write preserves each reserved role.
 func CheckPreservedServerRoles(spaceID coretypes.SpaceID, before, after []string) error {
-	for _, role := range before {
-		if IsServerAssignedSpaceRole(spaceID, role) && !slices.Contains(after, role) {
-			return fmt.Errorf("%w: reserved Space role projection changed", facade.ErrForbidden)
+	counts := func(roles []string) map[string]int {
+		reserved := map[string]int{}
+		for _, role := range roles {
+			if IsServerAssignedSpaceRole(spaceID, role) {
+				reserved[role]++
+			}
 		}
+		return reserved
 	}
-	for _, role := range after {
-		if IsServerAssignedSpaceRole(spaceID, role) && !slices.Contains(before, role) {
-			return fmt.Errorf("%w: reserved Space role projection changed", facade.ErrForbidden)
-		}
+	if !maps.Equal(counts(before), counts(after)) {
+		return fmt.Errorf("%w: reserved Space role projection changed", facade.ErrForbidden)
 	}
 	return nil
 }
