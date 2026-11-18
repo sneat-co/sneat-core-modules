@@ -170,9 +170,16 @@ func ClaimPersonalInviteWithOptions(
 					// granted one -- not merely what the invite says it grants. An
 					// invite granting nothing still confers `owner` when it points
 					// at a contact that already carries `owner`.
+					targetRoles := claimTargetContactRoles(session, response.Invite.Data.ToSpaceContactID)
+					if err = CheckClientAssignedSpaceRoles(request.SpaceID, grantedRole); err != nil {
+						return err
+					}
+					if err = CheckClientAssignedSpaceRoles(request.SpaceID, targetRoles...); err != nil {
+						return err
+					}
 					if err = validateClaimedRoleSetStillGrantable(
 						session, response.Invite.Data.FromUserID,
-						claimTargetContactRoles(session, response.Invite.Data.ToSpaceContactID),
+						targetRoles,
 						grantedRole); err != nil {
 						return err
 					}
