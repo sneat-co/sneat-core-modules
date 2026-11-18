@@ -21,10 +21,8 @@ import (
 // when the wallet balance for the currency is below the requested amount.
 var ErrInsufficientFunds = errors.New("insufficient wallet balance")
 
-// ErrWithdrawalExceedsPaidIn is returned by WithdrawFromUserWallet when the
-// withdrawal would push cumulative cash-out above cumulative cash-in for the
-// currency — i.e. the user would withdraw more than they actually paid in
-// (float-integrity / AML). Fail-closed.
+// ErrWithdrawalExceedsPaidIn means the top-up withdrawal exceeds available
+// paid-in headroom or the resulting gross outflow cannot be represented.
 var ErrWithdrawalExceedsPaidIn = errors.New("withdrawal exceeds paid-in cash for this currency")
 
 // moveKind is the direction/semantics of a wallet move.
@@ -131,10 +129,7 @@ func CreditUserWalletTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 // resolved before this call) is the host's concern.
 func WithdrawFromUserWallet(ctx facade.ContextWithUser, req WalletMoveRequest) (balance int, err error) {
 	if dbo4wallet.IsGameCurrency(req.Currency) {
-		// A game currency (e.g. coins) is non-cashable. This is already implied
-		// (it never accrues CashIn, so the CashOut ≤ CashIn invariant would fail),
-		// but reject it explicitly so the boundary is obvious and cannot be
-		// bypassed by any future CashIn write.
+		// Game currencies cannot be withdrawn through payment rails.
 		return 0, fmt.Errorf("%w: cannot withdraw %s", dbo4wallet.ErrGameCurrencyNotAllowed, req.Currency)
 	}
 	return applyWalletMove(ctx, req, moveWithdraw, nil)
@@ -200,7 +195,7 @@ func walletMoveTxWorker(
 		if walletItem.Balance < req.Amount {
 			return 0, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
 		}
-		if walletItem.CashOut+req.Amount > walletItem.CashIn {
+		if req.Amount > walletItem.WithdrawableCents() || walletItem.CashOut > math.MaxInt-req.Amount {
 			return 0, fmt.Errorf("%w: cashIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.CashOut, req.Amount, req.Currency)
 		}
 		walletItem.Balance -= req.Amount
