@@ -1,0 +1,146 @@
+package facade4wallet
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
+	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
+	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
+	"github.com/sneat-co/sneat-go-core/facade"
+)
+
+// ServiceWithdrawalMovement is an effect of a Paymentus-authorized original-payment withdrawal.
+type ServiceWithdrawalMovement string
+
+const (
+	ReserveServiceWithdrawal ServiceWithdrawalMovement = "reserve"
+	BookServiceWithdrawal    ServiceWithdrawalMovement = "book"
+	ReleaseServiceWithdrawal ServiceWithdrawalMovement = "release"
+	ReverseServiceWithdrawal ServiceWithdrawalMovement = "reverse"
+)
+
+var serviceWithdrawalID = regexp.MustCompile("^wd_[0-9a-f]{64}$")
+
+// ApplyServiceWithdrawalTx joins Paymentus's source and operation transaction.
+// The caller verifies the source and provider evidence before requesting an effect.
+// A replay succeeds only while that phase is still current. A completed or
+// released hold cannot authorize another dispatch.
+func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, operationID, currency string, amountMinor int64, movement ServiceWithdrawalMovement) error {
+	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" || tx == nil {
+		return errors.New("service withdrawal requires a payer and a transaction")
+	}
+	if !serviceWithdrawalID.MatchString(operationID) || amountMinor <= 0 || amountMinor > math.MaxInt || (currency != dbo4wallet.EUR && currency != dbo4wallet.USD) {
+		return errors.New("invalid service withdrawal identity, currency or amount")
+	}
+	switch movement {
+	case ReserveServiceWithdrawal, BookServiceWithdrawal, ReleaseServiceWithdrawal, ReverseServiceWithdrawal:
+	default:
+		return errors.New("unknown service withdrawal movement")
+	}
+	return dal4userus.RunUserWorkerTx(ctx, tx, ctx.User(), true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams) error {
+		amount := int(amountMinor)
+		phases := make(map[ServiceWithdrawalMovement]bool)
+		for _, phase := range []ServiceWithdrawalMovement{ReserveServiceWithdrawal, BookServiceWithdrawal, ReleaseServiceWithdrawal, ReverseServiceWithdrawal} {
+			marker := new(walletMoveIdempotencyDbo)
+			key := newWalletIdempotencyKey(p.User.ID, operationID+"."+string(phase))
+			err := tx.Get(ctx, record.NewRecordWithData(key, marker))
+			if record.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("read service withdrawal receipt: %w", err)
+			}
+			if marker.Kind != "service-withdrawal-"+string(phase) || marker.Operation != operationID || marker.Currency != currency || marker.Amount != amount {
+				return errors.New("service withdrawal receipt binding differs")
+			}
+			phases[phase] = true
+		}
+		if phases[movement] {
+			switch movement {
+			case ReserveServiceWithdrawal:
+				if phases[ReleaseServiceWithdrawal] || phases[BookServiceWithdrawal] {
+					return errors.New("service withdrawal reserve has already ended")
+				}
+			case BookServiceWithdrawal:
+				if phases[ReverseServiceWithdrawal] {
+					return errors.New("service withdrawal booking has already been reversed")
+				}
+			}
+			return nil
+		}
+		w, exists := p.User.Data.Wallet[currency]
+		if !exists {
+			return ErrInsufficientFunds
+		}
+		if err := applyServiceWithdrawalMovement(&w, amount, movement, phases); err != nil {
+			return err
+		}
+		kind := "service-withdrawal-" + string(movement)
+		if movement != BookServiceWithdrawal {
+			// Booking records cash outflow against the earlier debit. Only actual
+			// changes in spendable balance belong in the debit/credit journal.
+			entry := &dbo4wallet.WalletTransactionDbo{
+				Operation: kind + "." + operationID,
+				Currency:  currency,
+				Balance:   w.Balance,
+				Amount:    amount,
+				Type:      dbo4wallet.TransactionTypeCredit,
+			}
+			if movement == ReserveServiceWithdrawal {
+				entry.Amount = -amount
+				entry.Type = dbo4wallet.TransactionTypeDebit
+			}
+			entry.CreatedAt = p.Started
+			if err := tx.Insert(ctx, dal4wallet.NewTransactionEntry(p.User.ID, dal4wallet.NewTransactionID(p.Started), entry).Record); err != nil {
+				return err
+			}
+		}
+		marker := &walletMoveIdempotencyDbo{Kind: kind, Operation: operationID, Currency: currency, Amount: amount}
+		marker.CreatedAt = p.Started
+		if err := tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey(p.User.ID, operationID+"."+string(movement)), marker)); err != nil {
+			return err
+		}
+		p.User.Data.Wallet[currency] = w
+		p.UserUpdates = append(p.UserUpdates, update.ByFieldPath([]string{"wallet", currency}, w))
+		p.User.Record.MarkAsChanged()
+		return nil
+	})
+}
+
+func applyServiceWithdrawalMovement(w *dbo4wallet.WalletItem, amount int, movement ServiceWithdrawalMovement, phases map[ServiceWithdrawalMovement]bool) error {
+	if movement != ReserveServiceWithdrawal && !phases[ReserveServiceWithdrawal] {
+		return errors.New("service withdrawal has no matching reserve")
+	}
+	switch movement {
+	case ReserveServiceWithdrawal:
+		if w.Balance < amount {
+			return ErrInsufficientFunds
+		}
+		w.Balance -= amount
+	case BookServiceWithdrawal:
+		if phases[ReleaseServiceWithdrawal] || w.CashOut > math.MaxInt-amount {
+			return errors.New("cannot book service withdrawal")
+		}
+		w.CashOut += amount
+		w.ServiceNetOutMinor += amount
+	case ReleaseServiceWithdrawal:
+		if phases[BookServiceWithdrawal] || w.Balance > math.MaxInt-amount {
+			return errors.New("cannot release service withdrawal")
+		}
+		w.Balance += amount
+	case ReverseServiceWithdrawal:
+		if !phases[BookServiceWithdrawal] || w.ServiceNetOutMinor < amount || w.CashIn > math.MaxInt-amount || w.Balance > math.MaxInt-amount {
+			return errors.New("cannot reverse service withdrawal")
+		}
+		w.ServiceNetOutMinor -= amount
+		w.CashIn += amount
+		w.Balance += amount
+	}
+	return nil
+}

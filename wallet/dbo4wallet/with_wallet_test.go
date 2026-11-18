@@ -1,6 +1,9 @@
 package dbo4wallet
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestWalletItem_Validate(t *testing.T) {
 	if err := (&WalletItem{Balance: 10, CashIn: 5}).Validate(); err != nil {
@@ -72,5 +75,25 @@ func TestValidateCurrencyCode(t *testing.T) {
 		if err := validateCurrencyCode(bad); err == nil {
 			t.Errorf("%q should be invalid", bad)
 		}
+	}
+}
+
+func TestTopupCeilingAfterServiceRefund(t *testing.T) {
+	for _, tc := range []struct {
+		wallet WalletItem
+		want   int
+	}{
+		{WalletItem{CashIn: 1000, CashOut: 1800, ServiceNetOutMinor: 1800}, 1000},
+		{WalletItem{CashIn: math.MaxInt, CashOut: math.MaxInt, ServiceNetOutMinor: 1800}, 1800},
+		{WalletItem{CashIn: 1000, CashOut: 20}, 980},
+		{WalletItem{CashIn: 1000, ServiceNetOutMinor: 1}, 0},
+	} {
+		if got := tc.wallet.WithdrawableCents(); got != tc.want {
+			t.Fatalf("%+v: %d", tc.wallet, got)
+		}
+	}
+	malformed := WalletItem{ServiceNetOutMinor: -1}
+	if malformed.Validate() == nil {
+		t.Fatal("negative service counter")
 	}
 }
