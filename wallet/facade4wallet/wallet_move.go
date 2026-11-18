@@ -158,20 +158,38 @@ func walletMoveTxWorker(
 	req WalletMoveRequest,
 	kind moveKind,
 ) (balance int, err error) {
-	userID := params.User.ID
-	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
-
-	var exists bool
-	if exists, err = tx.Exists(ctx, idemKey); err != nil {
-		return 0, fmt.Errorf("failed to check wallet idempotency key: %w", err)
+	item, err := writeWalletMove(ctx, tx, params, req, kind)
+	if err != nil {
+		return 0, err
 	}
-	if exists {
-		return 0, fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, req.IdempotencyKey)
-	}
+	stageWalletBalance(params, req.Currency, item)
+	return item.Balance, nil
+}
 
+func stageWalletBalance(params *dal4userus.UserWorkerParams, currency string, item dbo4wallet.WalletItem) {
 	if params.User.Data.Wallet == nil {
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
+	params.User.Data.Wallet[currency] = item
+	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", currency}, item))
+	params.User.Record.MarkAsChanged()
+}
+
+// writeWalletMove inserts the journal entry and its receipt. The caller stages the
+// closing wallet balance once, after all movements in the transaction are known.
+func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams,
+	req WalletMoveRequest, kind moveKind) (dbo4wallet.WalletItem, error) {
+	userID := params.User.ID
+	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
+
+	exists, err := tx.Exists(ctx, idemKey)
+	if err != nil {
+		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to check wallet idempotency key: %w", err)
+	}
+	if exists {
+		return dbo4wallet.WalletItem{}, fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, req.IdempotencyKey)
+	}
+
 	walletItem := params.User.Data.Wallet[req.Currency]
 
 	txnType := dbo4wallet.TransactionTypeCredit
@@ -180,12 +198,12 @@ func walletMoveTxWorker(
 	switch kind {
 	case moveCredit:
 		if walletItem.Balance > math.MaxInt-req.Amount {
-			return 0, errors.New("wallet credit exceeds maximum balance")
+			return dbo4wallet.WalletItem{}, errors.New("wallet credit exceeds maximum balance")
 		}
 		walletItem.Balance += req.Amount
 	case moveSpend:
 		if walletItem.Balance < req.Amount {
-			return 0, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
+			return dbo4wallet.WalletItem{}, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
 		}
 		walletItem.Balance -= req.Amount
 		txnType = dbo4wallet.TransactionTypeDebit
@@ -193,10 +211,10 @@ func walletMoveTxWorker(
 		idemKind = "debit"
 	case moveWithdraw:
 		if walletItem.Balance < req.Amount {
-			return 0, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
+			return dbo4wallet.WalletItem{}, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
 		}
 		if req.Amount > walletItem.WithdrawableCents() || walletItem.CashOut > math.MaxInt-req.Amount {
-			return 0, fmt.Errorf("%w: cashIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.CashOut, req.Amount, req.Currency)
+			return dbo4wallet.WalletItem{}, fmt.Errorf("%w: cashIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.CashOut, req.Amount, req.Currency)
 		}
 		walletItem.Balance -= req.Amount
 		walletItem.CashOut += req.Amount
@@ -204,10 +222,6 @@ func walletMoveTxWorker(
 		txnAmount = -req.Amount
 		idemKind = "withdraw"
 	}
-
-	params.User.Data.Wallet[req.Currency] = walletItem
-	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", req.Currency}, walletItem))
-	params.User.Record.MarkAsChanged()
 
 	txnDbo := &dbo4wallet.WalletTransactionDbo{
 		Type:      txnType,
@@ -219,13 +233,13 @@ func walletMoveTxWorker(
 	txnDbo.CreatedAt = params.Started // explicit clock, not derived from the key ID
 	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
 	if err = tx.Insert(ctx, txnEntry.Record); err != nil {
-		return 0, fmt.Errorf("failed to insert wallet transaction: %w", err)
+		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to insert wallet transaction: %w", err)
 	}
 
 	idemDbo := &walletMoveIdempotencyDbo{Kind: idemKind, Operation: req.Operation, Currency: req.Currency, Amount: req.Amount}
 	idemDbo.CreatedAt = params.Started
 	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idemDbo)); err != nil {
-		return 0, fmt.Errorf("failed to record wallet idempotency key: %w", err)
+		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to record wallet idempotency key: %w", err)
 	}
-	return walletItem.Balance, nil
+	return walletItem, nil
 }
