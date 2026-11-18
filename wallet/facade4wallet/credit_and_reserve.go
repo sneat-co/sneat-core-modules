@@ -6,9 +6,14 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
+	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
+
+// ErrCombinedReturnConflict means a credit or withdrawal already exists. Only the
+// matching Paymentus operation and purchase receipt can authorize recovery.
+var ErrCombinedReturnConflict = errors.New("combined return conflicts with an existing credit or withdrawal")
 
 // CreditAndReserveServiceWithdrawalTx credits a purchase return and holds that
 // exact amount for the authorized card withdrawal. Paymentus verifies the payer,
@@ -31,12 +36,18 @@ func CreditAndReserveServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.Read
 			return err
 		}
 		if len(phases) != 0 {
-			return ErrAlreadyProcessed
+			return ErrCombinedReturnConflict
 		}
-		credited, err := writeWalletMove(ctx, tx, p, credit, moveCredit)
+		// Both entries share an instant. Firestore orders equal timestamps by
+		// document ID, so the reserve follows its credit in journal order.
+		journalID := dal4wallet.NewTransactionID(p.Started)
+		credited, err := writeWalletMove(ctx, tx, p, credit, moveCredit, journalID+"-0")
+		if errors.Is(err, ErrAlreadyProcessed) {
+			return ErrCombinedReturnConflict
+		}
 		if err != nil {
 			return err
 		}
-		return writeServiceWithdrawal(ctx, tx, p, withdrawalID, credit.Currency, credit.Amount, ReserveServiceWithdrawal, phases, credited)
+		return writeServiceWithdrawal(ctx, tx, p, withdrawalID, credit.Currency, credit.Amount, ReserveServiceWithdrawal, phases, credited, journalID+"-1")
 	})
 }

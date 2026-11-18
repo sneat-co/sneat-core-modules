@@ -158,7 +158,7 @@ func walletMoveTxWorker(
 	req WalletMoveRequest,
 	kind moveKind,
 ) (balance int, err error) {
-	item, err := writeWalletMove(ctx, tx, params, req, kind)
+	item, err := writeWalletMove(ctx, tx, params, req, kind, dal4wallet.NewTransactionID(params.Started))
 	if err != nil {
 		return 0, err
 	}
@@ -178,7 +178,7 @@ func stageWalletBalance(params *dal4userus.UserWorkerParams, currency string, it
 // writeWalletMove inserts the journal entry and its receipt. The caller stages the
 // closing wallet balance once, after all movements in the transaction are known.
 func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams,
-	req WalletMoveRequest, kind moveKind) (dbo4wallet.WalletItem, error) {
+	req WalletMoveRequest, kind moveKind, journalID string) (dbo4wallet.WalletItem, error) {
 	userID := params.User.ID
 	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
 
@@ -231,7 +231,7 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		Balance:   walletItem.Balance,
 	}
 	txnDbo.CreatedAt = params.Started // explicit clock, not derived from the key ID
-	txnEntry := dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txnDbo)
+	txnEntry := dal4wallet.NewTransactionEntry(userID, journalID, txnDbo)
 	if err = tx.Insert(ctx, txnEntry.Record); err != nil {
 		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to insert wallet transaction: %w", err)
 	}

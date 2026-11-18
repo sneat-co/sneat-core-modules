@@ -23,5 +23,5 @@ func TestCombinedReturnPhysicalFirestore(t *testing.T) {
 	client, err := firestore.NewClient(t.Context(), project, option.WithoutAuthentication())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
-	exerciseCombinedReturn(t, dalgo2firestore.NewDatabase("(default)", client))
+	exerciseCombinedReturn(t, dalgo2firestore.NewDatabase("(default)", client), true)
 }

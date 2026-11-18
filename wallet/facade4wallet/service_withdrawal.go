@@ -65,7 +65,7 @@ func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransa
 		if !exists {
 			return ErrInsufficientFunds
 		}
-		return writeServiceWithdrawal(ctx, tx, p, operationID, currency, amount, movement, phases, w)
+		return writeServiceWithdrawal(ctx, tx, p, operationID, currency, amount, movement, phases, w, dal4wallet.NewTransactionID(p.Started))
 	})
 }
 
@@ -90,7 +90,7 @@ func readServiceWithdrawalPhases(ctx facade.ContextWithUser, tx dal.ReadwriteTra
 }
 
 func writeServiceWithdrawal(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams,
-	operationID, currency string, amount int, movement ServiceWithdrawalMovement, phases map[ServiceWithdrawalMovement]bool, w dbo4wallet.WalletItem) error {
+	operationID, currency string, amount int, movement ServiceWithdrawalMovement, phases map[ServiceWithdrawalMovement]bool, w dbo4wallet.WalletItem, journalID string) error {
 	if err := applyServiceWithdrawalMovement(&w, amount, movement, phases); err != nil {
 		return err
 	}
@@ -110,7 +110,7 @@ func writeServiceWithdrawal(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 			entry.Type = dbo4wallet.TransactionTypeDebit
 		}
 		entry.CreatedAt = p.Started
-		if err := tx.Insert(ctx, dal4wallet.NewTransactionEntry(p.User.ID, dal4wallet.NewTransactionID(p.Started), entry).Record); err != nil {
+		if err := tx.Insert(ctx, dal4wallet.NewTransactionEntry(p.User.ID, journalID, entry).Record); err != nil {
 			return err
 		}
 	}
