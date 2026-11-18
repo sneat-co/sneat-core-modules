@@ -8,7 +8,6 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
-	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
@@ -45,21 +44,9 @@ func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransa
 	}
 	return dal4userus.RunUserWorkerTx(ctx, tx, ctx.User(), true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams) error {
 		amount := int(amountMinor)
-		phases := make(map[ServiceWithdrawalMovement]bool)
-		for _, phase := range []ServiceWithdrawalMovement{ReserveServiceWithdrawal, BookServiceWithdrawal, ReleaseServiceWithdrawal, ReverseServiceWithdrawal} {
-			marker := new(walletMoveIdempotencyDbo)
-			key := newWalletIdempotencyKey(p.User.ID, operationID+"."+string(phase))
-			err := tx.Get(ctx, record.NewRecordWithData(key, marker))
-			if record.IsNotFound(err) {
-				continue
-			}
-			if err != nil {
-				return fmt.Errorf("read service withdrawal receipt: %w", err)
-			}
-			if marker.Kind != "service-withdrawal-"+string(phase) || marker.Operation != operationID || marker.Currency != currency || marker.Amount != amount {
-				return errors.New("service withdrawal receipt binding differs")
-			}
-			phases[phase] = true
+		phases, err := readServiceWithdrawalPhases(ctx, tx, p.User.ID, operationID, currency, amount)
+		if err != nil {
+			return err
 		}
 		if phases[movement] {
 			switch movement {
@@ -78,39 +65,62 @@ func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransa
 		if !exists {
 			return ErrInsufficientFunds
 		}
-		if err := applyServiceWithdrawalMovement(&w, amount, movement, phases); err != nil {
-			return err
-		}
-		kind := "service-withdrawal-" + string(movement)
-		if movement != BookServiceWithdrawal {
-			// Booking records cash outflow against the earlier debit. Only actual
-			// changes in spendable balance belong in the debit/credit journal.
-			entry := &dbo4wallet.WalletTransactionDbo{
-				Operation: kind + "." + operationID,
-				Currency:  currency,
-				Balance:   w.Balance,
-				Amount:    amount,
-				Type:      dbo4wallet.TransactionTypeCredit,
-			}
-			if movement == ReserveServiceWithdrawal {
-				entry.Amount = -amount
-				entry.Type = dbo4wallet.TransactionTypeDebit
-			}
-			entry.CreatedAt = p.Started
-			if err := tx.Insert(ctx, dal4wallet.NewTransactionEntry(p.User.ID, dal4wallet.NewTransactionID(p.Started), entry).Record); err != nil {
-				return err
-			}
-		}
-		marker := &walletMoveIdempotencyDbo{Kind: kind, Operation: operationID, Currency: currency, Amount: amount}
-		marker.CreatedAt = p.Started
-		if err := tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey(p.User.ID, operationID+"."+string(movement)), marker)); err != nil {
-			return err
-		}
-		p.User.Data.Wallet[currency] = w
-		p.UserUpdates = append(p.UserUpdates, update.ByFieldPath([]string{"wallet", currency}, w))
-		p.User.Record.MarkAsChanged()
-		return nil
+		return writeServiceWithdrawal(ctx, tx, p, operationID, currency, amount, movement, phases, w, dal4wallet.NewTransactionID(p.Started))
 	})
+}
+
+func readServiceWithdrawalPhases(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, userID, operationID, currency string, amount int) (map[ServiceWithdrawalMovement]bool, error) {
+	phases := make(map[ServiceWithdrawalMovement]bool)
+	for _, phase := range []ServiceWithdrawalMovement{ReserveServiceWithdrawal, BookServiceWithdrawal, ReleaseServiceWithdrawal, ReverseServiceWithdrawal} {
+		marker := new(walletMoveIdempotencyDbo)
+		key := newWalletIdempotencyKey(userID, operationID+"."+string(phase))
+		err := tx.Get(ctx, record.NewRecordWithData(key, marker))
+		if record.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read service withdrawal receipt: %w", err)
+		}
+		if marker.Kind != "service-withdrawal-"+string(phase) || marker.Operation != operationID || marker.Currency != currency || marker.Amount != amount {
+			return nil, errors.New("service withdrawal receipt binding differs")
+		}
+		phases[phase] = true
+	}
+	return phases, nil
+}
+
+func writeServiceWithdrawal(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams,
+	operationID, currency string, amount int, movement ServiceWithdrawalMovement, phases map[ServiceWithdrawalMovement]bool, w dbo4wallet.WalletItem, journalID string) error {
+	if err := applyServiceWithdrawalMovement(&w, amount, movement, phases); err != nil {
+		return err
+	}
+	kind := "service-withdrawal-" + string(movement)
+	if movement != BookServiceWithdrawal {
+		// Booking records cash outflow against the earlier debit. Only actual
+		// changes in spendable balance belong in the debit/credit journal.
+		entry := &dbo4wallet.WalletTransactionDbo{
+			Operation: kind + "." + operationID,
+			Currency:  currency,
+			Balance:   w.Balance,
+			Amount:    amount,
+			Type:      dbo4wallet.TransactionTypeCredit,
+		}
+		if movement == ReserveServiceWithdrawal {
+			entry.Amount = -amount
+			entry.Type = dbo4wallet.TransactionTypeDebit
+		}
+		entry.CreatedAt = p.Started
+		if err := tx.Insert(ctx, dal4wallet.NewTransactionEntry(p.User.ID, journalID, entry).Record); err != nil {
+			return err
+		}
+	}
+	marker := &walletMoveIdempotencyDbo{Kind: kind, Operation: operationID, Currency: currency, Amount: amount}
+	marker.CreatedAt = p.Started
+	if err := tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey(p.User.ID, operationID+"."+string(movement)), marker)); err != nil {
+		return err
+	}
+	stageWalletBalance(p, currency, w)
+	return nil
 }
 
 func applyServiceWithdrawalMovement(w *dbo4wallet.WalletItem, amount int, movement ServiceWithdrawalMovement, phases map[ServiceWithdrawalMovement]bool) error {
