@@ -108,7 +108,7 @@ type FixPoint = func(ctx context.Context, tx dal.ReadSession, productID, userID 
 // NewFixPoint builds a fix point for a product that already checks eligibility
 // in its transaction. Use NewEligibleFixPoint to supply that check as a port.
 func NewFixPoint(cfg Config) (FixPoint, error) {
-	return newFixPoint(cfg, nil)
+	return newFixPoint(cfg, nil, false)
 }
 
 // FixPointEligibility reads product-owned facts in the caller's transaction.
@@ -127,14 +127,14 @@ func NewEligibleFixPoint(cfg Config, eligible FixPointEligibility) (FixPoint, er
 	if eligible == nil {
 		return nil, errors.New("referral fix point needs a product eligibility check")
 	}
-	return newFixPoint(cfg, eligible)
+	return newFixPoint(cfg, eligible, false)
 }
 
 // newFixPoint closes the record for good at the first eligible call. It reads
 // the person's record, at most MaxReferralCodes invites and at most
 // MaxCandidates + MaxReferralCodes reverse referral records. An already
 // closed record needs only its own read.
-func newFixPoint(cfg Config, eligible FixPointEligibility) (FixPoint, error) {
+func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (FixPoint, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -162,7 +162,15 @@ func newFixPoint(cfg Config, eligible FixPointEligibility) (FixPoint, error) {
 		if err != nil {
 			return nil, err
 		}
-		all, err := withoutMutualReferrals(ctx, tx, cfg.Store, productID, userID, slices.Concat(rec.Candidates, presented))
+		candidates := slices.Concat(rec.Candidates, presented)
+		if accountCodes {
+			candidates, _ = mergeAccountCodes(rec.Candidates, presented, now)
+			candidates, err = cfg.stillEligibleCodes(ctx, tx, productID, userID, candidates, now)
+			if err != nil {
+				return nil, err
+			}
+		}
+		all, err := withoutMutualReferrals(ctx, tx, cfg.Store, productID, userID, candidates)
 		if err != nil {
 			return nil, err
 		}
