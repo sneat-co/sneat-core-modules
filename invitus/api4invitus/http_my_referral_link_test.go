@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"firebase.google.com/go/v4/auth"
+
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -32,7 +34,7 @@ func referralRoute(t *testing.T, mint MintReferralLink) http.HandlerFunc {
 	prev := apicore.GetAuthTokenFromHttpRequest
 	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = prev })
 	apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
-		return &sneatauth.Token{UID: "u1"}, nil
+		return &sneatauth.Token{UID: "u1", Original: &auth.Token{UID: "u1", Firebase: auth.FirebaseInfo{SignInProvider: "password"}}}, nil
 	}
 	return h
 }
@@ -73,5 +75,47 @@ func TestMyReferralLink_Refusals(t *testing.T) {
 	}
 	if rr := postReferral(h, `{"productID":"askstage"}`); rr.Code != http.StatusForbidden || !called {
 		t.Errorf("a mint refusal: status %d", rr.Code)
+	}
+}
+
+func TestMyReferralLinkRequiresPersonalFirebaseAccount(t *testing.T) {
+	called := false
+	h := referralRoute(t, func(facade.ContextWithUser, string, func() dbmodels.RemoteClientInfo) (string, error) {
+		called = true
+		return "mi_private", nil
+	})
+	for _, tc := range []struct {
+		name     string
+		original any
+		allowed  bool
+	}{
+		{"anonymous Firebase", &auth.Token{UID: "u1", Firebase: auth.FirebaseInfo{SignInProvider: "anonymous"}}, false},
+		{"missing provider", &auth.Token{UID: "u1"}, false},
+		{"different account", &auth.Token{UID: "other", Firebase: auth.FirebaseInfo{SignInProvider: "password"}}, false},
+		{"unsupported original", "ordinary uid alone", false},
+		{"no original", nil, false},
+		{"typed nil", (*auth.Token)(nil), false},
+		{"federated account", &auth.Token{UID: "u1", Firebase: auth.FirebaseInfo{SignInProvider: "google.com"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called = false
+			apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
+				return &sneatauth.Token{UID: "u1", Original: tc.original}, nil
+			}
+			rr := postReferral(h, `{"productID":"askstage"}`)
+			want := http.StatusForbidden
+			if tc.allowed {
+				want = http.StatusOK
+			}
+			if rr.Code != want || called != tc.allowed {
+				t.Fatalf("status=%d, mint=%v", rr.Code, called)
+			}
+		})
+	}
+}
+
+func TestFullReferralSignInRequiresVerifiedUID(t *testing.T) {
+	if FullReferralSignIn(nil) || FullReferralSignIn(&sneatauth.Token{}) {
+		t.Fatal("absent signed identity accepted")
 	}
 }
