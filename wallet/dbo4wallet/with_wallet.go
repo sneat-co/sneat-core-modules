@@ -68,28 +68,21 @@ func (v LastTransaction) Validate() error {
 
 type WalletItem struct {
 	Balance int `json:"balance" firestore:"balance"`
-	// CashIn is the monotonic gross total of REAL payment-provider top-ups for this
-	// currency. It is credited ONLY by TopupUserWallet (external money paid in) —
-	// never by internal credits (stake refunds, winnings, bonuses) — and is never
-	// decremented. It is the ceiling for withdrawals: cumulative withdrawn (CashOut)
-	// may never exceed CashIn (withdrawal float-integrity / AML, per user+currency).
-	// Kept separate from Balance, which also reflects internal spend/credit.
+	// Gross provider inflows include top-ups and matched external reversals.
 	CashIn int `json:"cashIn,omitempty" firestore:"cashIn,omitempty"`
-	// CashOut is the monotonic gross total withdrawn to an external destination for
-	// this currency. Incremented ONLY by WithdrawFromUserWallet, never decremented.
-	// The withdrawal invariant is CashOut ≤ CashIn (enforced fail-closed at withdraw).
-	CashOut         int             `json:"cashOut,omitempty" firestore:"cashOut,omitempty"`
-	LastTransaction LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
+	// Gross provider outflows include top-up withdrawals and service-payment refunds.
+	CashOut int `json:"cashOut,omitempty" firestore:"cashOut,omitempty"`
+	// ServiceNetOutMinor tracks service-backed outflows net of their matched reversals.
+	ServiceNetOutMinor int             `json:"serviceNetOutMinor,omitempty" firestore:"serviceNetOutMinor,omitempty"`
+	LastTransaction    LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
 }
 
-// WithdrawableCents is the amount still withdrawable for this currency: paid-in
-// cash not yet withdrawn (CashIn − CashOut), floored at zero. The actual withdraw
-// is further capped by the spendable Balance.
+// WithdrawableCents returns the remaining top-up withdrawal capacity, before the balance cap.
 func (v WalletItem) WithdrawableCents() int {
-	if w := v.CashIn - v.CashOut; w > 0 {
-		return w
+	if v.CashIn < 0 || v.ServiceNetOutMinor < 0 || v.ServiceNetOutMinor > v.CashOut {
+		return 0
 	}
-	return 0
+	return max(0, v.CashIn-(v.CashOut-v.ServiceNetOutMinor))
 }
 
 func (v *WalletItem) Validate() error {
@@ -101,6 +94,9 @@ func (v *WalletItem) Validate() error {
 	}
 	if v.CashOut < 0 {
 		return validation.NewErrBadRequestFieldValue("cashOut", "must be positive or zero")
+	}
+	if v.ServiceNetOutMinor < 0 || v.ServiceNetOutMinor > v.CashOut {
+		return validation.NewErrBadRequestFieldValue("serviceNetOutMinor", "must be between zero and gross cash out")
 	}
 	return v.LastTransaction.Validate()
 }
