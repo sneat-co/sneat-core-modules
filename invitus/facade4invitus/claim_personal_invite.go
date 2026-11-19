@@ -142,6 +142,14 @@ func ClaimPersonalInviteWithOptions(
 
 			var oldInviteStatus = response.Invite.Data.Status
 			var newInviteStatus dbo4invitus.InviteStatus
+			// A first acceptance may make the inviter the person's referrer.
+			// Read now, before any write; the candidate is written last.
+			var writeReferral JoinInviteReferralWriter
+			if request.Operation == InviteClaimOperationAccept && oldInviteStatus != dbo4invitus.InviteStatusAccepted {
+				if writeReferral, err = prepareJoinInviteReferral(ctx, tx, *response.Invite.Data, uid, now); err != nil {
+					return err
+				}
+			}
 			switch request.Operation {
 			case InviteClaimOperationAccept:
 				if newInviteStatus = dbo4invitus.InviteStatusAccepted; oldInviteStatus != newInviteStatus {
@@ -209,6 +217,9 @@ func ClaimPersonalInviteWithOptions(
 				if err = updateInviteStatus(ctx, tx, uid, now, response.Invite, newInviteStatus); err != nil {
 					return fmt.Errorf("failed to update invite record: %w", err)
 				}
+			}
+			if err = runJoinInviteReferral(ctx, tx, writeReferral); err != nil {
+				return fmt.Errorf("failed to record referral candidate: %w", err)
 			}
 			return err
 		})

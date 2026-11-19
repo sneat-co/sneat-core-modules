@@ -56,7 +56,16 @@ func ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite Invit
 	return service.ClaimInvite(ctx, r)
 }
 
+// ErrReferralInviteNotClaimable refuses the generic claim of a referral code.
+// A referral invite has no PIN (an empty PIN would otherwise match an empty
+// request PIN) and grants nothing; it is credited only at registration, and
+// nothing is ever written to the invite per person.
+var ErrReferralInviteNotClaimable = fmt.Errorf("%w: a referral code is not claimable", facade.ErrBadRequest)
+
 func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (err error) {
+	if invite.Data.TargetType == dbo4invitus.TargetTypeReferral {
+		return ErrReferralInviteNotClaimable
+	}
 	if !invitePinMatches(invite.Data.Pin, r.Pin) {
 		return ErrInvitePinDoesNotMatch
 	}
@@ -69,6 +78,14 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 	}
 	if err = validateClaimable(*invite.Data, userID, now, r.Operation); err != nil {
 		return err
+	}
+	// A first acceptance may make the inviter the person's referrer. Read
+	// now, before any write; the candidate is written after the invite.
+	var writeReferral JoinInviteReferralWriter
+	if r.Operation == InviteClaimOperationAccept && !slices.Contains(invite.Data.AcceptedByUserIDs, userID) && invite.Data.Status != dbo4invitus.InviteStatusAccepted {
+		if writeReferral, err = prepareJoinInviteReferral(ctx, tx, *invite.Data, userID, now); err != nil {
+			return err
+		}
 	}
 	if invite.Data.Type == dbo4invitus.InviteTypeMass {
 		if invite.Data.Status == dbo4invitus.InviteStatusSending {
@@ -128,7 +145,7 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 			return
 		}
 	}
-	return
+	return runJoinInviteReferral(ctx, tx, writeReferral)
 }
 
 // ErrInviteLimitReached is returned when a mass invite with a Limit has been

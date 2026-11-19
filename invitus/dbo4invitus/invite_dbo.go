@@ -24,6 +24,16 @@ const (
 	TargetTypeCMVoucher  = "cm_voucher"  // TargetIDs = [voucherID, codeGeneration]
 )
 
+// TargetTypeReferral is the product-neutral referral code shared by every
+// product of a referral program (backstage spec videoroomius-referrals).
+// TargetIDs = [productID, referrerUserID]. A referral invite is a public code
+// that grants nothing, so unlike every other invite it carries NO PIN: Validate
+// refuses one. It is a mass invite minted only in process with a reserved ID.
+const TargetTypeReferral = "referral"
+
+// ReferralTargetIDsCount is the exact number of TargetIDs of a referral invite.
+const ReferralTargetIDsCount = 2
+
 // IsProductOwnedTargetType reports whether only the owning product may mint
 // invites of this target type: they are written exclusively through the
 // in-process facade4invitus.CreateMassInviteWithID with a reserved ID, never
@@ -31,7 +41,7 @@ const (
 // target IDs and the PIN).
 func IsProductOwnedTargetType(targetType string) bool {
 	switch targetType {
-	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher:
+	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral:
 		return true
 	}
 	return false
@@ -144,7 +154,8 @@ func (v InviteDbo) Validate() error {
 	}
 	switch v.TargetType {
 	case "", "tracker", "user", "commitment", // known values
-		TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher: // CommittedMe (commitius) invites
+		TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, // CommittedMe (commitius) invites
+		TargetTypeReferral: // product-neutral referral code
 	default:
 		return validation.NewErrBadRecordFieldValue("targetType", "unknown value: "+v.TargetType)
 	}
@@ -231,8 +242,32 @@ func (v InviteDbo) Validate() error {
 			return validation.NewErrRecordIsMissingRequiredField("address")
 		}
 	}
+	if v.TargetType == TargetTypeReferral {
+		return v.validateReferral()
+	}
 	if v.Pin == "" {
 		return validation.NewErrRecordIsMissingRequiredField("pin")
+	}
+	return nil
+}
+
+// validateReferral checks what only a referral invite must satisfy: a public,
+// PIN-less, spaceless mass invite naming exactly [productID, referrerUserID].
+func (v InviteDbo) validateReferral() error {
+	if v.Type != InviteTypeMass {
+		return validation.NewErrBadRecordFieldValue("type", "a referral invite must be a mass invite")
+	}
+	if v.Pin != "" {
+		return validation.NewErrBadRecordFieldValue("pin", "a referral invite is a public code and must not have a PIN")
+	}
+	if len(v.TargetIDs) != ReferralTargetIDsCount {
+		return validation.NewErrBadRecordFieldValue("targetIDs", "a referral invite needs exactly [productID, referrerUserID]")
+	}
+	if v.TargetIDs[1] != v.FromUserID {
+		return validation.NewErrBadRecordFieldValue("targetIDs", "the referrer must be the invite's creator")
+	}
+	if v.SpaceID != "" {
+		return validation.NewErrBadRecordFieldValue("spaceID", "a referral invite is spaceless")
 	}
 	return nil
 }
