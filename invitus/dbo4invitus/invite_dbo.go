@@ -34,6 +34,17 @@ const TargetTypeReferral = "referral"
 // ReferralTargetIDsCount is the exact number of TargetIDs of a referral invite.
 const ReferralTargetIDsCount = 2
 
+// TargetTypeAskStageGuest is AskStage's single-use link inviting one guest to
+// one show. TargetIDs = [spaceID, showID, inviterUserID]. It is a spaceless
+// mass invite with Limit 1 minted only in process with a reserved ID: the
+// Space is named in TargetIDs, never bound, so a claim never confers Space
+// membership. AskStage owns every rule about what a claim grants.
+const TargetTypeAskStageGuest = "askstage_guest"
+
+// AskStageGuestTargetIDsCount is the exact number of TargetIDs of an AskStage
+// guest invite.
+const AskStageGuestTargetIDsCount = 3
+
 // IsProductOwnedTargetType reports whether only the owning product may mint
 // invites of this target type: they are written exclusively through the
 // in-process facade4invitus.CreateMassInviteWithID with a reserved ID, never
@@ -41,7 +52,7 @@ const ReferralTargetIDsCount = 2
 // target IDs and the PIN).
 func IsProductOwnedTargetType(targetType string) bool {
 	switch targetType {
-	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral:
+	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral, TargetTypeAskStageGuest:
 		return true
 	}
 	return false
@@ -155,7 +166,8 @@ func (v InviteDbo) Validate() error {
 	switch v.TargetType {
 	case "", "tracker", "user", "commitment", // known values
 		TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, // CommittedMe (commitius) invites
-		TargetTypeReferral: // product-neutral referral code
+		TargetTypeReferral,      // product-neutral referral code
+		TargetTypeAskStageGuest: // AskStage show guest
 	default:
 		return validation.NewErrBadRecordFieldValue("targetType", "unknown value: "+v.TargetType)
 	}
@@ -247,6 +259,36 @@ func (v InviteDbo) Validate() error {
 	}
 	if v.Pin == "" {
 		return validation.NewErrRecordIsMissingRequiredField("pin")
+	}
+	if v.TargetType == TargetTypeAskStageGuest {
+		return v.validateAskStageGuest()
+	}
+	return nil
+}
+
+// validateAskStageGuest checks what only an AskStage guest invite must
+// satisfy: a single-use, spaceless mass invite naming exactly
+// [spaceID, showID, inviterUserID], minted by that inviter.
+func (v InviteDbo) validateAskStageGuest() error {
+	if v.Type != InviteTypeMass {
+		return validation.NewErrBadRecordFieldValue("type", "an AskStage guest invite must be a mass invite")
+	}
+	if v.Limit != 1 {
+		return validation.NewErrBadRecordFieldValue("limit", "an AskStage guest invite is single use (limit 1)")
+	}
+	if len(v.TargetIDs) != AskStageGuestTargetIDsCount {
+		return validation.NewErrBadRecordFieldValue("targetIDs", "an AskStage guest invite needs exactly [spaceID, showID, inviterUserID]")
+	}
+	if v.TargetIDs[2] != v.FromUserID {
+		return validation.NewErrBadRecordFieldValue("targetIDs", "the inviter must be the invite's creator")
+	}
+	// The Space is named in TargetIDs only: a bound Space (SpaceID, and so
+	// Space, which requires SpaceID) would let a claim confer membership.
+	if v.SpaceID != "" {
+		return validation.NewErrBadRecordFieldValue("spaceID", "an AskStage guest invite is spaceless")
+	}
+	if len(v.Roles) > 0 || v.MemberRole != "" {
+		return validation.NewErrBadRecordFieldValue("roles", "an AskStage guest invite grants no Space role")
 	}
 	return nil
 }
