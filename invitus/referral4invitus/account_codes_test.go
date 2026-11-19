@@ -109,3 +109,21 @@ func TestAccountCaptureRefusesUnknownAuthority(t *testing.T) {
 	require.Error(t, err)
 	require.Nil(t, w)
 }
+
+func TestAccountLateDeviceSyncDoesNotChangeWinningVisit(t *testing.T) {
+	ctx := t.Context()
+	st := &fakeStore{}
+	cfg := config(st)
+	eligible := func(context.Context, dal.ReadSession, string, string) (bool, error) { return true, nil }
+	cap, _ := NewAccountCodes(cfg, eligible)
+	fix, _ := NewAccountFixPoint(cfg, eligible)
+	rd := readerWith("earlier", "later")
+	put := func(w Writer, e error) { t.Helper(); require.NoError(t, e); require.NoError(t, w(ctx, nil)) }
+	put(cap(ctx, rd, "askstage", "buyer", ReferralCodes{codeOf("later", t0.Add(-time.Hour))}, t0))
+	put(cap(ctx, rd, "askstage", "buyer", ReferralCodes{codeOf("earlier", t0.Add(-2*time.Hour))}, t0.Add(time.Hour)))
+	put(fix(ctx, rd, "askstage", "buyer", nil, t0.Add(2*time.Hour)))
+	got, _, e := cfg.FixedCodeRecording(ctx, rd, "askstage", "buyer")
+	require.NoError(t, e)
+	require.Equal(t, "later", got.ReferrerID)
+	require.Equal(t, t0, *got.RecordedAt)
+}

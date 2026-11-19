@@ -175,11 +175,7 @@ func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (F
 			return nil, err
 		}
 		all = withCandidates(nil, all...)
-		fixed := lastValid(all)
-		if accountCodes && len(all) > 0 {
-			fixed = &all[len(all)-1]
-		}
-		return writer(cfg.Store, userID, productID, Record{FixedAt: now, Fixed: fixed, Candidates: all}), nil
+		return writer(cfg.Store, userID, productID, Record{FixedAt: now, Fixed: lastValid(all), Candidates: all}), nil
 	}, nil
 }
 
