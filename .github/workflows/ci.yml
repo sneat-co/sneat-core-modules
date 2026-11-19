@@ -16,6 +16,7 @@ on:
       - '**'
     paths:
       - 'README.md'
+      - 'firebase/policy.json'
       - '.github/workflows/**.yml'
       - '**/go.*'
       - '**/*.go'

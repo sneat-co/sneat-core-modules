@@ -1,0 +1,13 @@
+{
+  "extension": "wallet",
+  "serverOnlyCollections": {
+    "user": [
+      "creditPurchases",
+      "creditReservations",
+      "invoiceAdmissions",
+      "walletIdempotencyKeys",
+      "walletTopupChargeKeys"
+    ]
+  },
+  "indexes": []
+}
