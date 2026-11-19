@@ -28,6 +28,9 @@ type Candidate struct {
 	ReferrerID string    `json:"referrerID" firestore:"referrerID"`
 	Source     string    `json:"source,omitempty" firestore:"source,omitempty"`
 	At         time.Time `json:"at" firestore:"at"`
+	// RecordedAt is the first server observation of this validated public code on this account.
+	// Legacy device timestamps cannot establish it.
+	RecordedAt *time.Time `json:"recordedAt,omitempty" firestore:"recordedAt,omitempty"`
 }
 
 // Validate checks one candidate.
