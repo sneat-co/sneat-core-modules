@@ -14,6 +14,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/extension"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/sneatauth"
 )
 
 const OperatorCustomerProfileRoute = "/v0/users/operator_customer_profile"
@@ -31,19 +32,22 @@ type OperatorCustomerProfile struct {
 }
 
 // RegisterOperatorCustomerProfileRoute registers the server-authorized
-// account profile endpoint. Empty or malformed UID configuration registers a
-// route that denies every request, so a missing host secret cannot expose
-// customer details.
+// account profile endpoint. Only the platform admin may call it: the caller's
+// verified auth token must pass sneatauth.IsPlatformAdmin (verified
+// alex@sneat.co email, Google sign-in).
+//
+// Deprecated parameter: operatorUIDsConfig is ignored. The UID allow-list
+// (SNEAT_OPERATOR_UIDS) was replaced by the shared admin rule on 2026-11-20;
+// the parameter stays only so existing callers compile.
 func RegisterOperatorCustomerProfileRoute(handle extension.HTTPHandleFunc, operatorUIDsConfig string) {
-	allowlist, configured := parseOperatorUIDAllowlist(operatorUIDsConfig)
+	_ = operatorUIDsConfig
 	handle(http.MethodGet, OperatorCustomerProfileRoute, func(w http.ResponseWriter, r *http.Request) {
 		ctx, err := apicore.VerifyRequestAndCreateUserContext(w, r, verify.NoContentAuthRequired)
 		if err != nil {
 			return
 		}
-		callerUID := ctx.User().GetUserID()
-		if !configured || !allowlist[callerUID] {
-			apicore.ReturnError(ctx, w, r, fmt.Errorf("%w: operator access is not configured", facade.ErrForbidden))
+		if !sneatauth.IsPlatformAdmin(sneatauth.AuthTokenFromContext(ctx)) {
+			apicore.ReturnError(ctx, w, r, fmt.Errorf("%w: platform admin only", facade.ErrForbidden))
 			return
 		}
 		targetUID := strings.TrimSpace(r.URL.Query().Get("userID"))
@@ -62,22 +66,6 @@ func RegisterOperatorCustomerProfileRoute(handle extension.HTTPHandleFunc, opera
 		}
 		apicore.ReturnJSON(ctx, w, r, http.StatusOK, nil, profile)
 	})
-}
-
-func parseOperatorUIDAllowlist(value string) (map[string]bool, bool) {
-	if strings.TrimSpace(value) == "" {
-		return nil, false
-	}
-	ids := strings.Split(value, ",")
-	allowlist := make(map[string]bool, len(ids))
-	for _, raw := range ids {
-		id := strings.TrimSpace(raw)
-		if !validOperatorUID(id) || allowlist[id] {
-			return nil, false
-		}
-		allowlist[id] = true
-	}
-	return allowlist, len(allowlist) > 0
 }
 
 func validOperatorUID(uid string) bool { return operatorUIDPattern.MatchString(uid) }

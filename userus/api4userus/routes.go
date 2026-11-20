@@ -26,9 +26,9 @@ func RegisterHttpRoutesForApp(handle extension.HTTPHandleFunc, appID string) err
 	return nil
 }
 
-// RegisterHttpRoutesWithOptions binds optional trusted app and operator
-// allowlist configuration in one composition call. Empty operator config is
-// deliberately fail-closed.
+// RegisterHttpRoutesWithOptions binds the optional trusted app in one
+// composition call. operatorUIDsConfig is deprecated and ignored: operator
+// access is the shared admin rule (see RegisterOperatorCustomerProfileRoute).
 func RegisterHttpRoutesWithOptions(handle extension.HTTPHandleFunc, appID, operatorUIDsConfig string) error {
 	if appID != "" {
 		if _, ok := const4userus.LookupRegistrationApp(appID); !ok {

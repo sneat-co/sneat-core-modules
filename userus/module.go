@@ -17,12 +17,16 @@ func Extension() extension.Config {
 
 // ExtensionWithOperatorUIDs is ExtensionWithOptions for an unbound app: it has
 // no registration app ID to validate, so it cannot fail.
+//
+// Deprecated: operatorUIDsConfig is ignored; operator access is the shared
+// admin rule sneatauth.IsPlatformAdmin. Use Extension.
 func ExtensionWithOperatorUIDs(operatorUIDsConfig string) extension.Config {
 	return newExtension("", operatorUIDsConfig)
 }
 
-// ExtensionWithOptions configures trusted registration and operator access
-// identities for this host. Missing operatorUIDsConfig remains deny-all.
+// ExtensionWithOptions configures the trusted registration app for this
+// host. operatorUIDsConfig is deprecated and ignored: operator access is the
+// shared admin rule sneatauth.IsPlatformAdmin.
 func ExtensionWithOptions(appID, operatorUIDsConfig string) (extension.Config, error) {
 	if appID != "" {
 		if _, ok := const4userus.LookupRegistrationApp(appID); !ok {
