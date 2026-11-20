@@ -33,7 +33,7 @@ func TestAdminListDiscounts(t *testing.T) {
 		ids[i] = d.ID
 	}
 	assert.Equal(t, []string{code2, code1, voucher}, ids, "newest first across vouchers and codes")
-	assert.Equal(t, "u-dan", list[0].Invite.FromUserID)
+	assert.Equal(t, "u-dan", list[0].Data.FromUserID)
 
 	cut, err := e.svc.AdminListDiscounts(e.ctx, askstage, 2)
 	require.NoError(t, err)

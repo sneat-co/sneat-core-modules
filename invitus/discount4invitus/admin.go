@@ -20,12 +20,6 @@ import (
 // MaxAdminListLimit caps the admin lists.
 const MaxAdminListLimit = 200
 
-// AdminDiscount is one voucher or discount code of a product.
-type AdminDiscount struct {
-	ID     string                `json:"id"`
-	Invite dbo4invitus.InviteDbo `json:"invite"`
-}
-
 func checkAdminLimit(limit int) error {
 	if limit < 1 || limit > MaxAdminListLimit {
 		return ErrBadAdminLimit
@@ -37,7 +31,7 @@ func checkAdminLimit(limit int) error {
 // codes, newest first: one query per target type on targetType ordered by
 // createdAt descending (a composite index on invites: targetType ASC,
 // createdAt DESC), at most limit rows of each, merged and cut to limit.
-func (s *Service) AdminListDiscounts(ctx context.Context, productID string, limit int) ([]AdminDiscount, error) {
+func (s *Service) AdminListDiscounts(ctx context.Context, productID string, limit int) ([]facade4invitus.InviteEntry, error) {
 	types, err := productTypes(productID)
 	if err != nil {
 		return nil, err
@@ -49,7 +43,7 @@ func (s *Service) AdminListDiscounts(ctx context.Context, productID string, limi
 	if err != nil {
 		return nil, err
 	}
-	var out []AdminDiscount
+	var out []facade4invitus.InviteEntry
 	for _, targetType := range []string{types.voucher, types.code} {
 		q := dal.From(facade4invitus.NewInvitesRef()).NewQuery().
 			WhereField("targetType", dal.Equal, targetType).
@@ -63,10 +57,10 @@ func (s *Service) AdminListDiscounts(ctx context.Context, productID string, limi
 			return nil, err
 		}
 		for _, r := range records {
-			out = append(out, AdminDiscount{ID: r.Key().ID.(string), Invite: *r.Data().(*dbo4invitus.InviteDbo)})
+			out = append(out, facade4invitus.NewInviteEntryWithDbo(r.Key().ID.(string), r.Data().(*dbo4invitus.InviteDbo)))
 		}
 	}
-	slices.SortStableFunc(out, func(a, b AdminDiscount) int { return b.Invite.CreatedAt.Compare(a.Invite.CreatedAt) })
+	slices.SortStableFunc(out, func(a, b facade4invitus.InviteEntry) int { return b.Data.CreatedAt.Compare(a.Data.CreatedAt) })
 	if len(out) > limit {
 		out = out[:limit]
 	}
