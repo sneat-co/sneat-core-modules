@@ -83,7 +83,7 @@ func operatorRequest(t *testing.T, db dal.DB, target string) *httptest.ResponseR
 	previous := apicore.GetAuthTokenFromHttpRequest
 	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = previous })
 	apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
-		return &sneatauth.Token{UID: "operator-uid"}, nil
+		return &sneatauth.Token{UID: "operator-uid", Email: sneatauth.PlatformAdminEmail, EmailVerified: true, SignInProvider: sneatauth.SignInProviderGoogle}, nil
 	}
 	var handler http.HandlerFunc
 	RegisterOperatorCustomerProfileRoute(extension.HTTPHandleFunc(func(_, _ string, h http.HandlerFunc) { handler = h }), "operator-uid")

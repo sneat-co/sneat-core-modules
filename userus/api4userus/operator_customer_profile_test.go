@@ -26,18 +26,6 @@ import (
 	"github.com/strongo/strongoapp/with"
 )
 
-func TestParseOperatorUIDAllowlistFailsClosed(t *testing.T) {
-	for _, input := range []string{"", " , ", "operator-1,", "operator-1,operator-1", "bad uid", "../operator"} {
-		if got, enabled := parseOperatorUIDAllowlist(input); enabled || len(got) != 0 {
-			t.Errorf("parseOperatorUIDAllowlist(%q) = (%v, %v), want disabled", input, got, enabled)
-		}
-	}
-	got, enabled := parseOperatorUIDAllowlist("operator-1,operator_2")
-	if !enabled || len(got) != 2 || !got["operator-1"] || !got["operator_2"] {
-		t.Fatalf("valid allowlist = (%v, %v)", got, enabled)
-	}
-}
-
 func TestRegistrationAndOperatorRoutesAreOptInCompositionAndCatalogBound(t *testing.T) {
 	registered := map[string]bool{}
 	handle := extension.HTTPHandleFunc(func(method, path string, handler http.HandlerFunc) {
@@ -131,7 +119,7 @@ func TestReadOperatorCustomerProfileReturnsOnlyProjectionAndRegisteredApps(t *te
 	}
 }
 
-func TestOperatorCustomerProfileHandlerEnforcesAuthenticationAndUIDAllowlist(t *testing.T) {
+func TestOperatorCustomerProfileHandlerEnforcesPlatformAdminRule(t *testing.T) {
 	previousAuth := apicore.GetAuthTokenFromHttpRequest
 	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = previousAuth })
 	db, protectErr := firestorepolicy.ProtectRootCollections(sneatcoretesting.NewMemoryDB())
@@ -178,13 +166,10 @@ func TestOperatorCustomerProfileHandlerEnforcesAuthenticationAndUIDAllowlist(t *
 		}, config)
 		return handler
 	}
-	request := func(handler http.HandlerFunc, callerUID, target string, authenticated bool) *httptest.ResponseRecorder {
+	request := func(handler http.HandlerFunc, caller *sneatauth.Token, target string) *httptest.ResponseRecorder {
 		t.Helper()
 		apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
-			if !authenticated {
-				return nil, nil
-			}
-			return &sneatauth.Token{UID: callerUID}, nil
+			return caller, nil
 		}
 		req := httptest.NewRequest(http.MethodGet, OperatorCustomerProfileRoute+"?userID="+target, nil)
 		req = req.WithContext(facade.WithSneatDB(req.Context(), db))
@@ -192,25 +177,40 @@ func TestOperatorCustomerProfileHandlerEnforcesAuthenticationAndUIDAllowlist(t *
 		handler(res, req)
 		return res
 	}
-	allowlisted := handlerFor(operatorUID)
-	if res := request(allowlisted, "", targetUID, false); res.Code != http.StatusUnauthorized {
+	admin := func(mutate func(*sneatauth.Token)) *sneatauth.Token {
+		token := &sneatauth.Token{UID: operatorUID, Email: sneatauth.PlatformAdminEmail, EmailVerified: true, SignInProvider: sneatauth.SignInProviderGoogle}
+		if mutate != nil {
+			mutate(token)
+		}
+		return token
+	}
+	// The UID argument is ignored: listing the caller's UID grants nothing.
+	handler := handlerFor(operatorUID)
+	if res := request(handler, nil, targetUID); res.Code != http.StatusUnauthorized {
 		t.Errorf("anonymous request status = %d, want %d", res.Code, http.StatusUnauthorized)
 	}
-	for _, target := range []string{targetUID, operatorUID} {
-		if res := request(allowlisted, targetUID, target, true); res.Code != http.StatusForbidden {
-			t.Errorf("non-operator self/other request target=%q status=%d, want %d", target, res.Code, http.StatusForbidden)
+	for name, caller := range map[string]*sneatauth.Token{
+		"customer self":          {UID: targetUID, Email: "customer@example.test", EmailVerified: true, SignInProvider: sneatauth.SignInProviderGoogle},
+		"retired allow-list UID": {UID: operatorUID},
+		"unverified admin email": admin(func(t *sneatauth.Token) { t.EmailVerified = false }),
+		"password sign-in":       admin(func(t *sneatauth.Token) { t.SignInProvider = "password" }),
+		"microsoft sign-in":      admin(func(t *sneatauth.Token) { t.SignInProvider = "microsoft.com" }),
+		"former gmail admin":     admin(func(t *sneatauth.Token) { t.Email = "alexander.trakhimenok@gmail.com" }),
+	} {
+		for _, target := range []string{targetUID, operatorUID} {
+			if res := request(handler, caller, target); res.Code != http.StatusForbidden {
+				t.Errorf("%s target=%q status=%d, want %d", name, target, res.Code, http.StatusForbidden)
+			}
 		}
 	}
-	for _, invalidConfig := range []string{"", "operator-uid,", "operator-uid,operator-uid"} {
-		if res := request(handlerFor(invalidConfig), operatorUID, targetUID, true); res.Code != http.StatusForbidden {
-			t.Errorf("invalid config %q allowed profile request: status=%d", invalidConfig, res.Code)
-		}
-	}
-	if res := request(allowlisted, operatorUID, "missing-customer", true); res.Code != http.StatusNotFound {
+	if res := request(handler, admin(nil), "missing-customer"); res.Code != http.StatusNotFound {
 		t.Errorf("authorized missing target status = %d, want %d", res.Code, http.StatusNotFound)
 	}
-	res := request(allowlisted, operatorUID, targetUID, true)
+	if res := request(handler, admin(nil), "bad%20uid"); res.Code != http.StatusBadRequest {
+		t.Errorf("authorized malformed target status = %d, want %d", res.Code, http.StatusBadRequest)
+	}
+	res := request(handlerFor(""), admin(nil), targetUID)
 	if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "Customer Example") || !strings.Contains(res.Body.String(), "DataTug.app") {
-		t.Errorf("authorized operator response status=%d body=%s", res.Code, res.Body.String())
+		t.Errorf("platform admin response status=%d body=%s", res.Code, res.Body.String())
 	}
 }
