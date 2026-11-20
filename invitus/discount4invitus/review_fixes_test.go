@@ -45,6 +45,17 @@ func TestReserve_ExpiryBounds(t *testing.T) {
 		_, err := e.reserve("u-bob", voucher, c)
 		assert.ErrorIs(t, err, ErrClaimMismatch, name)
 	}
+	// A hosted pack holds at least its order's CreatedAt + 24h (the Stripe
+	// session lifetime), and the order is created after the reserve: up to
+	// MaxReservationHold (26h) is accepted.
+	for name, hold := range map[string]time.Duration{"pack": 24*time.Hour + time.Minute, "max": MaxReservationHold} {
+		c := claimFor(kindVoucher, voucher, "u-ann", "u-"+name, "ch-"+name, t0)
+		c.ExpiresAt = t0.Add(hold)
+		_, err := e.reserve(c.PayerUserID, voucher, c)
+		require.NoError(t, err, name)
+		_, err = e.release(c.PayerUserID, voucher, c, t0)
+		require.NoError(t, err, name)
+	}
 	// Eligibility is judged at the service clock, not at a stale ReservedAt.
 	e.now = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 	stale := claimFor(kindVoucher, voucher, "u-ann", "u-bob", "ch1", t0)

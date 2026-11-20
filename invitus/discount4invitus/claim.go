@@ -41,7 +41,7 @@ type FirstDiscountState struct {
 }
 
 // MaxReservationHold is the longest a reserved claim may hold a discount.
-const MaxReservationHold = 24 * time.Hour
+const MaxReservationHold = 26 * time.Hour
 
 // ReferrerUserID is the voucher's inviter or the code's creator, "" when
 // there is no invite.
