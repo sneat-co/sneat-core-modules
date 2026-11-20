@@ -288,6 +288,9 @@ func resolveCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID
 // product whose ID is the stable ID of its own targets, unless it is the
 // user's own code.
 func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, userID string, now time.Time) (string, bool) {
+	if dbo4invitus.DiscountTargetProduct(invite.TargetType) != "" {
+		return validDiscountReferral(invite, code, productID, userID, now)
+	}
 	if invite.Type != dbo4invitus.InviteTypeMass || invite.TargetType != dbo4invitus.TargetTypeReferral ||
 		len(invite.TargetIDs) != dbo4invitus.ReferralTargetIDsCount || invite.TargetIDs[0] != productID {
 		return "", false
@@ -295,6 +298,30 @@ func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, us
 	referrerID := invite.TargetIDs[1]
 	if referrerID == "" || referrerID != invite.FromUserID || referrerID == userID ||
 		!hmac.Equal([]byte(InviteID(key, productID, referrerID)), []byte(code)) {
+		return "", false
+	}
+	switch invite.Status {
+	case dbo4invitus.InviteStatusRevoked, dbo4invitus.InviteStatusExpired:
+		return "", false
+	}
+	if !invite.Expires.IsZero() && !now.Before(invite.Expires) {
+		return "", false
+	}
+	return referrerID, true
+}
+
+// validDiscountReferral reports the inviter of a voucher, or the creator of
+// a discount code, of this product presented as a referral code. Its ID was
+// written in process only (the target types are product-owned), so the
+// record's existence under that ID proves it. A revoked or expired one, or
+// the person's own, is not a candidate.
+func validDiscountReferral(invite dbo4invitus.InviteDbo, code, productID, userID string, now time.Time) (string, bool) {
+	if invite.Type != dbo4invitus.InviteTypeMass || dbo4invitus.DiscountTargetProduct(invite.TargetType) != productID ||
+		len(invite.TargetIDs) != dbo4invitus.DiscountTargetIDsCount || !dbo4invitus.IsDiscountInviteID(code) {
+		return "", false
+	}
+	referrerID := invite.TargetIDs[0]
+	if referrerID == "" || referrerID != invite.FromUserID || referrerID == userID {
 		return "", false
 	}
 	switch invite.Status {

@@ -1,0 +1,150 @@
+package referral4invitus
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	testVoucherID = "V7K2QX9MPA"
+	testCodeID    = "ASK7QX2P"
+)
+
+func discountInvite(targetType, owner, second string) dbo4invitus.InviteDbo {
+	return dbo4invitus.InviteDbo{
+		InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypeMass, Channel: "link"},
+		Status:     dbo4invitus.InviteStatusPending,
+		FromUserID: owner,
+		TargetType: targetType,
+		TargetIDs:  []string{owner, second},
+	}
+}
+
+func TestReferralCode_AcceptsDiscountIDs(t *testing.T) {
+	for _, code := range []string{testVoucherID, testCodeID} {
+		require.NoError(t, ReferralCode{Code: code, At: t0}.Validate())
+	}
+	require.Error(t, ReferralCode{Code: "ask7qx2p", At: t0}.Validate())
+}
+
+func TestFixPoint_DiscountInvitesResolveToTheirOwners(t *testing.T) {
+	voucher := discountInvite(dbo4invitus.TargetTypeAskStageVoucher, "u-ann", "2026-11")
+	voucher.Expires = t0.Add(time.Hour)
+	code := discountInvite(dbo4invitus.TargetTypeAskStageDiscountCode, "u-cara", "youtube")
+	reader := &fakeReader{invites: map[string]dbo4invitus.InviteDbo{testVoucherID: voucher, testCodeID: code}}
+	store := &fakeStore{}
+	ctx := context.Background()
+	codes := ReferralCodes{{Code: testVoucherID, At: t0.Add(-time.Minute)}, {Code: testCodeID, Source: "youtube", At: t0}}
+	write, err := mustFix(store)(ctx, reader, "askstage", "u-bob", codes, t0)
+	require.NoError(t, err)
+	require.NotNil(t, write)
+	require.NoError(t, write(ctx, nil))
+	require.Len(t, store.rec.Candidates, 2)
+	require.Equal(t, "u-ann", store.rec.Candidates[0].ReferrerID)
+	require.Equal(t, "u-cara", store.rec.Fixed.ReferrerID)
+}
+
+func TestValidDiscountReferral_Refusals(t *testing.T) {
+	base := func() dbo4invitus.InviteDbo {
+		v := discountInvite(dbo4invitus.TargetTypeAskStageVoucher, "u-ann", "2026-11")
+		v.Expires = t0.Add(time.Hour)
+		return v
+	}
+	id, ok := validReferral(base(), testKey, testVoucherID, "askstage", "u-bob", t0)
+	require.True(t, ok)
+	require.Equal(t, "u-ann", id)
+	cases := map[string]struct {
+		mutate  func(*dbo4invitus.InviteDbo)
+		code    string
+		product string
+		user    string
+		now     time.Time
+	}{
+		"personal":      {mutate: func(v *dbo4invitus.InviteDbo) { v.Type = dbo4invitus.InviteTypePersonal }},
+		"other product": {product: "committedme"},
+		"one target":    {mutate: func(v *dbo4invitus.InviteDbo) { v.TargetIDs = v.TargetIDs[:1] }},
+		"bad code":      {code: InviteID(testKey, "askstage", "u-ann")},
+		"empty owner":   {mutate: func(v *dbo4invitus.InviteDbo) { v.TargetIDs[0], v.FromUserID = "", "" }},
+		"owner mismatch": {mutate: func(v *dbo4invitus.InviteDbo) {
+			v.FromUserID = "u-eve"
+		}},
+		"own":     {user: "u-ann"},
+		"revoked": {mutate: func(v *dbo4invitus.InviteDbo) { v.Status = dbo4invitus.InviteStatusRevoked }},
+		"expired status": {mutate: func(v *dbo4invitus.InviteDbo) {
+			v.Status = dbo4invitus.InviteStatusExpired
+		}},
+		"past expires": {now: t0.Add(time.Hour)},
+	}
+	for name, c := range cases {
+		v := base()
+		if c.mutate != nil {
+			c.mutate(&v)
+		}
+		code, product, user, now := testVoucherID, "askstage", "u-bob", t0
+		if c.code != "" {
+			code = c.code
+		}
+		if c.product != "" {
+			product = c.product
+		}
+		if c.user != "" {
+			user = c.user
+		}
+		if !c.now.IsZero() {
+			now = c.now
+		}
+		if _, ok := validReferral(v, testKey, code, product, user, now); ok {
+			t.Errorf("%s: expected no candidate", name)
+		}
+	}
+	// A used (accepted) voucher still names its inviter as the referrer.
+	used := base()
+	used.Status = dbo4invitus.InviteStatusAccepted
+	_, ok = validReferral(used, testKey, testVoucherID, "askstage", "u-bob", t0)
+	require.True(t, ok)
+}
+
+func TestFixedCodeRecording_DiscountCodeCandidate(t *testing.T) {
+	ctx := t.Context()
+	st := &fakeStore{}
+	cfg := config(st)
+	eligible := func(context.Context, dal.ReadSession, string, string) (bool, error) { return true, nil }
+	capture, err := NewAccountCodes(cfg, eligible)
+	require.NoError(t, err)
+	fix, err := NewAccountFixPoint(cfg, eligible)
+	require.NoError(t, err)
+	reader := &fakeReader{invites: map[string]dbo4invitus.InviteDbo{
+		testCodeID: discountInvite(dbo4invitus.TargetTypeAskStageDiscountCode, "u-cara", "youtube"),
+	}}
+	codes := ReferralCodes{{Code: testCodeID, Source: "youtube", At: t0}}
+	w, err := capture(ctx, reader, "askstage", "u-bob", codes, t0)
+	require.NoError(t, err)
+	require.NoError(t, w(ctx, nil))
+	w, err = fix(ctx, reader, "askstage", "u-bob", codes, t0.Add(time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, w(ctx, nil))
+	got, _, err := cfg.FixedCodeRecording(ctx, reader, "askstage", "u-bob")
+	require.NoError(t, err)
+	require.Equal(t, "u-cara", got.ReferrerID)
+}
+
+func TestRecord_Validate_DiscountFields(t *testing.T) {
+	at := t0
+	claim := dbo4invitus.DiscountClaim{
+		Kind: dbo4invitus.DiscountKindCode, CodeID: testCodeID, ReferrerUserID: "u-cara", PayerUserID: "u-bob",
+		Channel: dbo4invitus.DiscountChannel{Platform: "youtube", ChannelID: "UCbob"}, SpaceID: "sp1",
+		AmountOffMinor: 1000, ListMinor: 2900, PaidMinor: 1900, Units: 1,
+		Rail: dbo4invitus.DiscountRailDirect, ChargeRef: "ch1", Status: dbo4invitus.DiscountClaimReserved,
+		ReservedAt: t0, ExpiresAt: t0.Add(time.Hour),
+	}
+	require.NoError(t, Record{DiscountClaim: &claim, FirstPurchaseAt: &at}.Validate())
+	bad := claim
+	bad.Units = 0
+	require.ErrorContains(t, Record{DiscountClaim: &bad}.Validate(), "discountClaim")
+	require.ErrorContains(t, Record{FirstPurchaseAt: &time.Time{}}.Validate(), "firstPurchaseAt")
+}

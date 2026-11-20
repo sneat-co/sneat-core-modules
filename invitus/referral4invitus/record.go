@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 )
 
 // Candidate kinds.
@@ -63,6 +65,11 @@ type Record struct {
 	FixedAt    time.Time   `json:"fixedAt,omitempty" firestore:"fixedAt,omitempty"`
 	Fixed      *Candidate  `json:"fixed,omitempty" firestore:"fixed,omitempty"`
 	Candidates []Candidate `json:"candidates,omitempty" firestore:"candidates,omitempty"`
+
+	// DiscountClaim is the person's one first-purchase discount ever (D3).
+	DiscountClaim *dbo4invitus.DiscountClaim `json:"discountClaim,omitempty" firestore:"discountClaim,omitempty"`
+	// FirstPurchaseAt is set once, when the first eligible purchase settles.
+	FirstPurchaseAt *time.Time `json:"firstPurchaseAt,omitempty" firestore:"firstPurchaseAt,omitempty"`
 }
 
 // Validate enforces the bounded list and valid entries.
@@ -82,6 +89,14 @@ func (r Record) Validate() error {
 		if err := r.Fixed.Validate(); err != nil {
 			return fmt.Errorf("fixed: %w", err)
 		}
+	}
+	if r.DiscountClaim != nil {
+		if err := r.DiscountClaim.Validate(); err != nil {
+			return fmt.Errorf("discountClaim: %w", err)
+		}
+	}
+	if r.FirstPurchaseAt != nil && r.FirstPurchaseAt.IsZero() {
+		return errors.New("firstPurchaseAt must not be zero")
 	}
 	return nil
 }
