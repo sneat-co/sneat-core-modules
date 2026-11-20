@@ -316,8 +316,9 @@ func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, us
 // validDiscountReferral reports the inviter of a voucher, or the creator of
 // a discount code, of this product presented as a referral code. Its ID was
 // written in process only (the target types are product-owned), so the
-// record's existence under that ID proves it. A revoked or expired one, or
-// the person's own, is not a candidate.
+// record's existence under that ID proves it. A revoked or expired one, a
+// used voucher presented by anyone but its payer, or the person's own, is
+// not a candidate.
 func validDiscountReferral(invite dbo4invitus.InviteDbo, code, productID, userID string, now time.Time) (string, bool) {
 	voucher := invite.TargetType == dbo4invitus.TargetTypeAskStageVoucher
 	if voucher && !dbo4invitus.IsVoucherID(code) || !voucher && !dbo4invitus.IsDiscountCodeID(code) ||
@@ -329,15 +330,16 @@ func validDiscountReferral(invite dbo4invitus.InviteDbo, code, productID, userID
 	if referrerID == "" || referrerID != invite.FromUserID || referrerID == userID {
 		return "", false
 	}
-	// Allowlist: a live code or voucher, or a voucher already used, which
-	// keeps naming its inviter after its expiry: it was used in time.
+	// Allowlist: a live code or voucher; or a used voucher, for its payer
+	// only, who keeps it as a referral past its expiry: it was used in time.
+	// A spent gift is never a public referral link.
 	if voucher && invite.Status == dbo4invitus.InviteStatusAccepted {
-		return referrerID, true
-	}
-	if !dbo4invitus.IsPendingLikeInviteStatus(invite.Status) {
+		if slices.Contains(invite.AcceptedByUserIDs, userID) {
+			return referrerID, true
+		}
 		return "", false
 	}
-	if !invite.Expires.IsZero() && !now.Before(invite.Expires) {
+	if !dbo4invitus.IsPendingLikeInviteStatus(invite.Status) || invite.DiscountExpired(now) {
 		return "", false
 	}
 	return referrerID, true

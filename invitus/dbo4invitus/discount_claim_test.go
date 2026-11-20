@@ -81,6 +81,18 @@ func TestDiscountClaim_Validate(t *testing.T) {
 	}
 }
 
+func TestInviteDbo_DiscountExpired(t *testing.T) {
+	voucher := InviteDbo{TargetType: TargetTypeAskStageVoucher}
+	code := InviteDbo{TargetType: TargetTypeAskStageDiscountCode}
+	if !voucher.DiscountExpired(claimT0) || code.DiscountExpired(claimT0) {
+		t.Error("a zero expiry: voucher expired, code not")
+	}
+	voucher.Expires = claimT0
+	if voucher.DiscountExpired(claimT0.Add(-time.Second)) || !voucher.DiscountExpired(claimT0) {
+		t.Error("expired from Expires on")
+	}
+}
+
 func TestIsDiscountProduct(t *testing.T) {
 	if !IsDiscountProduct(AskStageProductID) || IsDiscountProduct("committedme") {
 		t.Error("only askstage has discounts")

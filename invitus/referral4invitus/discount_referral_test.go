@@ -107,11 +107,17 @@ func TestValidDiscountReferral_Refusals(t *testing.T) {
 	}
 	// A used (accepted) voucher still names its inviter as the referrer.
 	used := base()
-	used.Status = dbo4invitus.InviteStatusAccepted
+	used.Status, used.AcceptedByUserIDs = dbo4invitus.InviteStatusAccepted, []string{"u-bob"}
 	_, ok = validReferral(used, testKey, testVoucherID, "askstage", "u-bob", t0)
 	require.True(t, ok)
 	_, ok = validReferral(used, testKey, testVoucherID, "askstage", "u-bob", t0.Add(48*time.Hour))
-	require.True(t, ok, "a used voucher keeps naming its inviter after its expiry")
+	require.True(t, ok, "a used voucher keeps naming its inviter to its payer after its expiry")
+	_, ok = validReferral(used, testKey, testVoucherID, "askstage", "u-dan", t0)
+	require.False(t, ok, "a spent gift is not a referral link for anyone else")
+	noExpiry := base()
+	noExpiry.Expires = time.Time{}
+	_, ok = validReferral(noExpiry, testKey, testVoucherID, "askstage", "u-bob", t0)
+	require.False(t, ok, "a voucher without an expiry is invalid")
 }
 
 func TestFixPoint_KeepsDiscountFields(t *testing.T) {

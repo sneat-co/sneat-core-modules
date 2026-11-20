@@ -184,6 +184,16 @@ func (v DiscountClaim) Validate() error {
 	return nil
 }
 
+// DiscountExpired reports whether a discount invite is past its expiry at
+// now. A voucher without an expiry is invalid, so it counts as expired; a
+// code has no expiry unless one is set.
+func (v InviteDbo) DiscountExpired(now time.Time) bool {
+	if v.Expires.IsZero() {
+		return v.TargetType == TargetTypeAskStageVoucher
+	}
+	return !now.Before(v.Expires)
+}
+
 // validateDiscountInvite checks what both discount invite types share: a
 // PIN-less, spaceless mass invite naming its creator first, granting no role.
 func (v InviteDbo) validateDiscountInvite() error {

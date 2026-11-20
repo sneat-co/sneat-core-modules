@@ -196,3 +196,25 @@ func TestEnqueueCodeCount_NilState(t *testing.T) {
 	e.svc.EnqueueCodeCount(e.ctx, nil)
 	assert.Empty(t, e.enqueued)
 }
+
+func TestReserve_RetryWithInvalidClaimIsRefused(t *testing.T) {
+	e := newEnv(t)
+	voucher := e.mintVoucher("u-ann")
+	c := claimFor(kindVoucher, voucher, "u-ann", "u-bob", "ch1", t0)
+	_, err := e.reserve("u-bob", voucher, c)
+	require.NoError(t, err)
+	invalid := c
+	invalid.ConsumedAt = &t0 // a reserved claim has no consumedAt
+	_, err = e.reserve("u-bob", voucher, invalid)
+	assert.ErrorIs(t, err, ErrClaimMismatch)
+}
+
+func TestVoucherWithoutExpiry_IsExpiredEverywhere(t *testing.T) {
+	st := FirstDiscountState{Kind: kindVoucher, PayerUserID: "u-bob",
+		Invite: &dbo4invitus.InviteDbo{FromUserID: "u-ann", Status: dbo4invitus.InviteStatusPending, TargetType: dbo4invitus.TargetTypeAskStageVoucher}}
+	assert.ErrorIs(t, st.Check(t0), ErrDiscountExpired)
+	code := st
+	code.Kind = kindCode
+	code.Invite = &dbo4invitus.InviteDbo{FromUserID: "u-ann", Status: dbo4invitus.InviteStatusPending, TargetType: dbo4invitus.TargetTypeAskStageDiscountCode}
+	assert.NoError(t, code.Check(t0), "a code has no expiry")
+}

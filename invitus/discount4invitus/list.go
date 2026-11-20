@@ -77,7 +77,7 @@ func (s *Service) listDiscounts(ctx context.Context, productID, userID string) (
 		switch {
 		case v.Status == dbo4invitus.InviteStatusAccepted || v.DiscountClaim.IsLive(now):
 			out.Voucher.State = VoucherUsed
-		case !dbo4invitus.IsPendingLikeInviteStatus(v.Status) || !now.Before(v.Expires):
+		case !dbo4invitus.IsPendingLikeInviteStatus(v.Status) || v.DiscountExpired(now):
 			out.Voucher.State = VoucherRevoked // revoked, expired or otherwise unusable
 		default:
 			out.Voucher.State = VoucherLeft
