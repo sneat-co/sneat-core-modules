@@ -79,7 +79,7 @@ func TestValidDiscountReferral_Refusals(t *testing.T) {
 		"expired status": {mutate: func(v *dbo4invitus.InviteDbo) {
 			v.Status = dbo4invitus.InviteStatusExpired
 		}},
-		"past expires":           {now: t0.Add(time.Hour)},
+		"past expires":           {now: t0.Add(time.Hour + time.Second)},
 		"declined":               {mutate: func(v *dbo4invitus.InviteDbo) { v.Status = dbo4invitus.InviteStatusDeclined }},
 		"code-shaped voucher ID": {code: testCodeID},
 	}

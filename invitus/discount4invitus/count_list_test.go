@@ -40,14 +40,17 @@ func TestCountCodeClaims_BatchesAndBudget(t *testing.T) {
 	e.seedCodeClaims(code, 2*CountBatchSize+1)
 	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
 	assert.Equal(t, 2*CountBatchSize+1, e.invite(code).ReservedCount, "loops while batches are full")
-	assert.Empty(t, e.enqueued)
+	exp := "invitus-count-" + code + "-exp-20261120-1032|32m0s" // holds expire at 10:30, +2 min
+	assert.Equal(t, []string{exp, exp, exp}, e.enqueued, "one expiry count per batch, deduplicated by key")
+	e.enqueued = nil
 
 	// Past the budget a full batch enqueues a continuation and stops.
 	code2 := e.createCode("u-cara", "x")
 	e.seedCodeClaims(code2, CountBatchSize+1)
 	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code2, 0))
 	assert.Equal(t, CountBatchSize, e.invite(code2).ReservedCount)
-	assert.Len(t, e.enqueued, 1)
+	assert.Equal(t, []string{"invitus-count-" + code2 + "-exp-20261120-1032|32m0s", "invitus-count-" + code2 + "-20261120-1000|1m5s"}, e.enqueued,
+		"the batch's expiry count, then the continuation")
 }
 
 func TestCountCodeClaims_ClampsAndErrors(t *testing.T) {

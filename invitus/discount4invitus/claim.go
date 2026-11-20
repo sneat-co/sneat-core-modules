@@ -35,9 +35,6 @@ type FirstDiscountState struct {
 	// countDue is set when a write changed CodeClaim: EnqueueCodeCount then
 	// enqueues the counting task after the caller's transaction commits.
 	countDue bool
-	// consumedNow is set when ConsumeFirstDiscount consumed the claim on this
-	// state, i.e. in this transaction: FixReferrerFromDiscount requires it.
-	consumedNow bool
 	// referrerFixedToPayer is set when the invite creator's own referral
 	// record has the payer fixed as their referrer.
 	referrerFixedToPayer bool
@@ -119,6 +116,11 @@ func (s *Service) readState(ctx context.Context, tx dal.ReadSession, productID, 
 		}
 		return nil, fmt.Errorf("failed to read discount invite: %w", err)
 	}
+	if invite.Data.TargetType == types.voucher || invite.Data.TargetType == types.code {
+		if err = invite.Data.Validate(); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidDiscountInvite, err)
+		}
+	}
 	st.Invite = invite.Data
 	switch invite.Data.TargetType {
 	case types.voucher:
@@ -172,7 +174,7 @@ func (st *FirstDiscountState) Check(now time.Time) error {
 	if invite.DiscountExpired(now) {
 		return ErrDiscountExpired
 	}
-	if st.Kind == dbo4invitus.DiscountKindVoucher && (invite.Status != dbo4invitus.InviteStatusPending || invite.DiscountClaim.IsLive(now)) {
+	if st.Kind == dbo4invitus.DiscountKindVoucher && (invite.Status == dbo4invitus.InviteStatusAccepted || invite.DiscountClaim.IsLive(now)) {
 		return ErrVoucherUsed
 	}
 	if !dbo4invitus.IsPendingLikeInviteStatus(invite.Status) {
@@ -218,6 +220,10 @@ func sameClaim(a, b dbo4invitus.DiscountClaim) bool {
 	return norm(a) == norm(b)
 }
 
+func releasedCharge(stored *dbo4invitus.DiscountClaim, claim dbo4invitus.DiscountClaim) bool {
+	return sameCharge(stored, claim) && stored.Status == dbo4invitus.DiscountClaimReleased
+}
+
 // claimOf is the claim object of a code claim, nil for none.
 func claimOf(c *dbo4invitus.CodeClaim) *dbo4invitus.DiscountClaim {
 	if c == nil {
@@ -239,6 +245,9 @@ func (s *Service) ReserveFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 		return ErrPeekedState
 	}
 	now := s.now()
+	if st.Kind != "" && st.writable(claim) == nil && (releasedCharge(st.User.DiscountClaim, claim) || releasedCharge(st.target(), claim)) {
+		return ErrClaimReleased // a released hold is final; a paid settlement consumes it directly
+	}
 	if stored := st.User.DiscountClaim; st.Kind != "" && st.writable(claim) == nil && sameCharge(stored, claim) &&
 		stored.Status == dbo4invitus.DiscountClaimReserved && stored.IsLive(now) {
 		if target := st.target(); sameCharge(target, claim) && target.Status == stored.Status {
@@ -280,12 +289,16 @@ func (s *Service) ReserveFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 	return writeCodeClaim(ctx, tx, st)
 }
 
-// ConsumeFirstDiscount marks the charge's reserved claim consumed at `at`,
-// on the payer's record (which also sets firstPurchaseAt once) and on the
-// voucher, which becomes accepted by the payer, or the payer's code claim.
-// A reserved claim past its expiresAt is still consumed: the payment was
-// verified. Only claim's Kind, CodeID and ChargeRef are used. Consuming again
-// is a no-op.
+// ConsumeFirstDiscount marks the charge's claim consumed at `at`, on the
+// payer's record (which also sets firstPurchaseAt once) and on the voucher,
+// which becomes accepted by the payer, or the payer's code claim. It is the
+// one call for a verified paid settlement: a claim that is reserved (even
+// past its expiresAt) or already released is consumed, as long as both copies
+// still hold this charge of this payer; otherwise no other claim may be
+// overwritten, so it refuses (ErrClaimNotFound when the payer's record holds
+// another claim, ErrDiscountClaimTaken when the voucher or code claim does,
+// ErrClaimConsumed when only one copy is consumed). Only claim's Kind,
+// CodeID, PayerUserID and ChargeRef are used. Consuming again is a no-op.
 func (s *Service) ConsumeFirstDiscount(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, claim dbo4invitus.DiscountClaim, at time.Time) error {
 	if err := st.writable(claim); err != nil {
 		return err
@@ -298,19 +311,24 @@ func (s *Service) ConsumeFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 	// before another purchase settled was paid for at the discounted price,
 	// so it is consumed (AskStage relies on this). One discount per user
 	// still holds.
-	if stored.Status == dbo4invitus.DiscountClaimReleased {
-		return ErrClaimReleased
-	}
 	voucher := st.Kind == dbo4invitus.DiscountKindVoucher
 	target := st.target()
 	if !sameCharge(target, claim) {
-		return ErrDiscountClaimTaken
+		return ErrDiscountClaimTaken // another payer's or another charge's
 	}
 	if stored.Status == dbo4invitus.DiscountClaimConsumed {
+		if target.Status != dbo4invitus.DiscountClaimConsumed {
+			return ErrClaimConsumed // the copies disagree: never consume twice
+		}
 		return nil
 	}
+	if target.Status == dbo4invitus.DiscountClaimConsumed {
+		return ErrClaimConsumed
+	}
+	// A released hold (reserved or released here, the charge's own on both
+	// copies, so no other claim holds the payer, voucher or code) is
+	// consumed by a verified payment: the payer paid the discounted price.
 	consume(stored, at)
-	st.consumedNow = true
 	if st.User.FirstPurchaseAt == nil {
 		st.User.FirstPurchaseAt = &at
 	}
@@ -332,7 +350,7 @@ func (s *Service) ConsumeFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 }
 
 func consume(c *dbo4invitus.DiscountClaim, at time.Time) {
-	c.Status, c.ConsumedAt = dbo4invitus.DiscountClaimConsumed, &at
+	c.Status, c.ConsumedAt, c.ReleasedAt = dbo4invitus.DiscountClaimConsumed, &at, nil
 }
 
 // ReleaseFirstDiscount releases the charge's reserved claim at `at` (an
@@ -382,10 +400,11 @@ func (s *Service) ReleaseFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 // FixReferrerFromDiscount fixes the payer's referrer from the discount used
 // in their first paid purchase, when no referrer is fixed yet: for a buyer
 // whose first purchase is a pack, whose first show was a demo (the fix point
-// fixed none), or who never reached a fix point. It acts only after
-// ConsumeFirstDiscount consumed this claim on st, in the same transaction;
-// otherwise it returns ErrClaimNotConsumed, including on a replayed
-// settlement, where Consume was a no-op: a host treats that as benign. It
+// fixed none), or who never reached a fix point. It acts once the payer's
+// claim of this charge is consumed (after ConsumeFirstDiscount in this
+// transaction, or on a replayed settlement where Consume was a no-op), and
+// is idempotent: a replay applies the same never-overwrite rule. It returns
+// ErrClaimNotConsumed for a claim of this charge that is not consumed, and
 // refuses a claim without a referrer (ErrClaimMismatch). A claim naming the
 // payer (Validate refuses one) and an already fixed referrer are kept as
 // they are (no-op). A
@@ -398,7 +417,7 @@ func (s *Service) FixReferrerFromDiscount(ctx context.Context, tx dal.ReadwriteT
 		return err
 	}
 	stored := st.User.DiscountClaim
-	if !st.consumedNow || !sameCharge(stored, claim) {
+	if !sameCharge(stored, claim) || stored.Status != dbo4invitus.DiscountClaimConsumed {
 		return ErrClaimNotConsumed
 	}
 	switch stored.ReferrerUserID {

@@ -47,3 +47,27 @@ func TestCounterContribution(t *testing.T) {
 		}
 	}
 }
+
+func TestCodeClaim_CountingStatusAndExpiredHold(t *testing.T) {
+	c := CodeClaim{DiscountClaim: validClaim(DiscountKindCode)}
+	if c.CountingStatus(claimT0) != DiscountClaimReserved || c.CountingStatus(c.ExpiresAt) != CountedExpired {
+		t.Error("a reserved claim counts as expired from its expiresAt")
+	}
+	at := claimT0
+	c.Counted, c.CountedStatus, c.CountedAt = true, CountedExpired, &at
+	if err := c.Validate(); err != nil {
+		t.Errorf("a counted expired hold is valid: %v", err)
+	}
+	consumed := c
+	consumed.Status, consumed.ConsumedAt = DiscountClaimConsumed, &at
+	if err := consumed.Validate(); err == nil {
+		t.Error("a counted claim whose status moved on is not counted")
+	}
+	consumed.Counted = false
+	if err := consumed.Validate(); err != nil {
+		t.Errorf("an uncounted consume from expired is valid: %v", err)
+	}
+	if r, a := CounterContribution(CountedExpired); r != 0 || a != 0 {
+		t.Error("an expired hold adds nothing")
+	}
+}

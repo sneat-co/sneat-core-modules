@@ -185,7 +185,7 @@ func TestList_VoucherPastItsExpiryIsNotLeft(t *testing.T) {
 	e := newEnv(t)
 	voucher := e.mintVoucher("u-ann")
 	inv := *e.invite(voucher)
-	inv.Expires = t0
+	inv.Expires = t0.Add(-time.Second)
 	e.seed(voucher, inv)
 	got, err := e.svc.ListAskStageDiscounts(e.ctx, "u-ann")
 	require.NoError(t, err)
@@ -275,7 +275,7 @@ func TestFixReferrerFromDiscount(t *testing.T) {
 		require.NoError(t, e.settle("u-fay", code, c))
 		assert.Equal(t, "u-joe", e.userRecord("u-fay").Fixed.ReferrerID)
 	})
-	t.Run("not consumed in this transaction: refused", func(t *testing.T) {
+	t.Run("not consumed: refused; a replay is idempotent", func(t *testing.T) {
 		c := claimFor(kindCode, code, "u-cara", "u-gil", "ch4", t0)
 		_, err := e.reserve("u-gil", code, c)
 		require.NoError(t, err)
@@ -291,11 +291,11 @@ func TestFixReferrerFromDiscount(t *testing.T) {
 			}
 			return fix(ctx, tx, st)
 		})
-		assert.ErrorIs(t, err, ErrClaimNotConsumed, "consumed in an earlier transaction")
+		assert.NoError(t, err, "a replayed settlement succeeds")
+		assert.Equal(t, "u-cara", e.userRecord("u-gil").Fixed.ReferrerID, "and keeps the first fix")
 		other := c
 		other.ChargeRef = "ch-other"
 		_, err = e.step("u-gil", code, func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
-			st.consumedNow = true
 			return e.svc.FixReferrerFromDiscount(ctx, tx, st, other, t0)
 		})
 		assert.ErrorIs(t, err, ErrClaimNotConsumed, "another charge")
@@ -303,7 +303,8 @@ func TestFixReferrerFromDiscount(t *testing.T) {
 	t.Run("self, empty referrer, mismatch, peeked", func(t *testing.T) {
 		self := claimFor(kindCode, code, "u-cara", "u-hal", "ch5", t0)
 		stored := self
-		st := &FirstDiscountState{Kind: kindCode, CodeID: code, PayerUserID: "u-hal", consumedNow: true}
+		st := &FirstDiscountState{Kind: kindCode, CodeID: code, PayerUserID: "u-hal"}
+		stored.Status, stored.ConsumedAt = dbo4invitus.DiscountClaimConsumed, &t0
 		st.User.DiscountClaim = &stored
 		stored.ReferrerUserID = "u-hal"
 		assert.NoError(t, e.svc.FixReferrerFromDiscount(e.ctx, nil, st, self, t0), "a self referral is dropped")
@@ -409,4 +410,135 @@ func TestSameCharge_ComparesPayer(t *testing.T) {
 	b.PayerUserID = "u-y"
 	assert.True(t, sameCharge(&a, a))
 	assert.False(t, sameCharge(&a, b), "the same chargeRef of another payer is another charge")
+}
+
+func TestCountCodeClaims_ExpiredHolds(t *testing.T) {
+	e := newEnv(t)
+	code := e.createCode("u-cara", "youtube")
+	bob := claimFor(kindCode, code, "u-cara", "u-bob", "ch1", t0) // expires 10:30
+	dan := claimFor(kindCode, code, "u-cara", "u-dan", "ch2", t0)
+	eve := claimFor(kindCode, code, "u-cara", "u-eve", "ch3", t0)
+	for _, c := range []dbo4invitus.DiscountClaim{bob, dan, eve} {
+		_, err := e.reserve(c.PayerUserID, code, c)
+		require.NoError(t, err)
+	}
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
+	assert.Equal(t, 3, e.invite(code).ReservedCount)
+
+	// The expiry count drops the abandoned holds.
+	e.now = t0.Add(32 * time.Minute)
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
+	inv := e.invite(code)
+	assert.Zero(t, inv.ReservedCount)
+	c := e.codeClaim(code, "u-bob")
+	assert.Equal(t, dbo4invitus.CountedExpired, c.CountedStatus)
+	assert.True(t, c.Counted)
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
+	assert.Zero(t, e.invite(code).ReservedCount, "counting again changes nothing")
+
+	// From expired: a late paid settlement adds an acceptance; a release adds nothing.
+	_, err := e.consume("u-bob", code, bob, e.now)
+	require.NoError(t, err)
+	_, err = e.release("u-dan", code, dan, e.now)
+	require.NoError(t, err)
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
+	inv = e.invite(code)
+	assert.Zero(t, inv.ReservedCount)
+	assert.Equal(t, 1, inv.AcceptedCount)
+
+	// A hold first counted after its expiry never adds to reservedCount.
+	fay := claimFor(kindCode, code, "u-cara", "u-fay", "ch4", e.now)
+	_, err = e.reserve("u-fay", code, fay)
+	require.NoError(t, err)
+	e.now = e.now.Add(time.Hour)
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
+	assert.Zero(t, e.invite(code).ReservedCount)
+	assert.Equal(t, dbo4invitus.CountedExpired, e.codeClaim(code, "u-fay").CountedStatus)
+}
+
+func TestCountCodeClaims_ExpiryPassErrorsAndLiveBatch(t *testing.T) {
+	e := newEnv(t)
+	code := e.createCode("u-cara", "youtube")
+	e.seedCodeClaims(code, CountBatchSize) // live holds, expiring at 10:30
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
+	// A full expiry batch of live holds changes nothing and stops.
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
+	assert.Equal(t, CountBatchSize, e.invite(code).ReservedCount)
+	e.enqErr = errBoom
+	e.seedCodeClaims(code, 1) // re-arms u-000 as uncounted
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour), "a failed expiry enqueue is logged only")
+	e.svc.enqueue = nil
+	e.svc.enqueueExpiries(e.ctx, code, map[string]time.Time{"k": t0})
+}
+
+func TestConsume_ReleasedHoldByPaidSettlement(t *testing.T) {
+	e := newEnv(t)
+	voucher := e.mintVoucher("u-ann")
+	bob := claimFor(kindVoucher, voucher, "u-ann", "u-bob", "ch1", t0)
+	_, err := e.reserve("u-bob", voucher, bob)
+	require.NoError(t, err)
+	_, err = e.release("u-bob", voucher, bob, t0)
+	require.NoError(t, err)
+	_, err = e.consume("u-bob", voucher, bob, t0.Add(time.Minute))
+	require.NoError(t, err, "a verified payment consumes its released hold")
+	inv := e.invite(voucher)
+	assert.Equal(t, dbo4invitus.InviteStatusAccepted, inv.Status)
+	assert.Equal(t, dbo4invitus.DiscountClaimConsumed, inv.DiscountClaim.Status)
+	assert.Nil(t, inv.DiscountClaim.ReleasedAt)
+
+	// Released, then taken by another payer: refused.
+	v2 := e.svc.VoucherID(askstage, "u-ann", "2026-12")
+	e.now = time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	require.Equal(t, v2, e.mintVoucher("u-ann"))
+	cal := claimFor(kindVoucher, v2, "u-ann", "u-cal", "ch2", e.now)
+	_, err = e.reserve("u-cal", v2, cal)
+	require.NoError(t, err)
+	_, err = e.release("u-cal", v2, cal, e.now)
+	require.NoError(t, err)
+	_, err = e.reserve("u-dee", v2, claimFor(kindVoucher, v2, "u-ann", "u-dee", "ch3", e.now))
+	require.NoError(t, err)
+	_, err = e.consume("u-cal", v2, cal, e.now)
+	assert.ErrorIs(t, err, ErrDiscountClaimTaken)
+
+	// Copies that disagree are never consumed twice.
+	st := &FirstDiscountState{Kind: kindVoucher, CodeID: v2, PayerUserID: "u-cal"}
+	consumed := cal
+	consumed.Status, consumed.ConsumedAt = dbo4invitus.DiscountClaimConsumed, &e.now
+	reserved := cal
+	st.User.DiscountClaim, st.Invite = &consumed, &dbo4invitus.InviteDbo{DiscountClaim: &reserved}
+	assert.ErrorIs(t, e.svc.ConsumeFirstDiscount(e.ctx, nil, st, cal, e.now), ErrClaimConsumed)
+	st.User.DiscountClaim, st.Invite.DiscountClaim = &reserved, &consumed
+	assert.ErrorIs(t, e.svc.ConsumeFirstDiscount(e.ctx, nil, st, cal, e.now), ErrClaimConsumed)
+}
+
+// invalidInviteReader serves one stored invite for every invite key and
+// nothing else, the way a hand-written or migrated doc could look.
+type invalidInviteReader struct {
+	dal.ReadSession
+	invite dbo4invitus.InviteDbo
+}
+
+func (r invalidInviteReader) Get(_ context.Context, rec record.Record) error {
+	if data, ok := rec.Data().(*dbo4invitus.InviteDbo); ok {
+		*data = r.invite
+		return nil
+	}
+	return record.ErrRecordNotFound
+}
+
+func TestReadFirstDiscountTx_InvalidInvite(t *testing.T) {
+	e := newEnv(t)
+	code := e.createCode("u-cara", "youtube")
+	bad := *e.invite(code)
+	bad.TargetIDs = []string{"u-cara"} // no source
+	_, err := e.svc.readState(e.ctx, invalidInviteReader{invite: bad}, askstage, "u-bob", code)
+	assert.ErrorIs(t, err, ErrInvalidDiscountInvite, "refused before any use, never a panic")
+}
+
+func TestCheck_VoucherPendingLikeStatusIsEligible(t *testing.T) {
+	st := FirstDiscountState{Kind: kindVoucher, PayerUserID: "u-bob", Invite: &dbo4invitus.InviteDbo{
+		FromUserID: "u-ann", Status: dbo4invitus.InviteStatusSent, TargetType: dbo4invitus.TargetTypeAskStageVoucher, Expires: t0.Add(time.Hour)}}
+	assert.NoError(t, st.Check(t0), "sent is pending-like, as for codes and the listing")
+	st.Invite.Expires = t0
+	assert.NoError(t, st.Check(t0), "the voucher's last instant is usable")
 }

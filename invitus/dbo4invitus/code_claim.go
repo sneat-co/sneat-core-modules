@@ -11,6 +11,11 @@ import (
 // ext/invitus/invites/{codeID}/claims/{payerUserID}.
 const CodeClaimsCollection = "claims"
 
+// CountedExpired is the countedStatus of a reserved claim the counting task
+// found past its expiresAt: it no longer adds to reservedCount. A later
+// consume or release (the claim's status changes) is counted from it.
+const CountedExpired = "expired"
+
 // CodeClaim is one use of a discount code: the shared claim object plus what
 // the counting task has already added to the code's counters. A checkout
 // writes it with Counted false on create and on every status change; only
@@ -35,7 +40,7 @@ func (v CodeClaim) Validate() error {
 		return err
 	}
 	switch v.CountedStatus {
-	case "", DiscountClaimReserved, DiscountClaimConsumed, DiscountClaimReleased:
+	case "", DiscountClaimReserved, DiscountClaimConsumed, DiscountClaimReleased, CountedExpired:
 	default:
 		return validation.NewErrBadRecordFieldValue("countedStatus", "unknown value")
 	}
@@ -45,14 +50,25 @@ func (v CodeClaim) Validate() error {
 	if v.CountedAt != nil && v.CountedAt.IsZero() {
 		return validation.NewErrBadRecordFieldValue("countedAt", "must not be zero")
 	}
-	if v.Counted && (v.CountedStatus != v.Status || v.CountedAt == nil) {
-		return validation.NewErrBadRecordFieldValue("counted", "a counted claim has countedStatus == status and countedAt")
+	expiredHold := v.CountedStatus == CountedExpired && v.Status == DiscountClaimReserved
+	if v.Counted && (v.CountedStatus != v.Status && !expiredHold || v.CountedAt == nil) {
+		return validation.NewErrBadRecordFieldValue("counted", "a counted claim has countedStatus == status (or expired for a reserved one) and countedAt")
 	}
 	return nil
 }
 
+// CountingStatus is the status a claim counts as at now: a reserved claim
+// past its expiresAt counts as CountedExpired.
+func (v CodeClaim) CountingStatus(now time.Time) string {
+	if v.Status == DiscountClaimReserved && !v.IsLive(now) {
+		return CountedExpired
+	}
+	return v.Status
+}
+
 // CounterContribution is what a claim in status adds to a code's
-// (reservedCount, acceptedCount): reserved (1, 0), consumed (0, 1), else none.
+// (reservedCount, acceptedCount): reserved (1, 0), consumed (0, 1), else
+// none (released, expired, "").
 func CounterContribution(status string) (reserved, accepted int) {
 	switch status {
 	case DiscountClaimReserved:

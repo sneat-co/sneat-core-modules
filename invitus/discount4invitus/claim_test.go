@@ -111,8 +111,8 @@ func TestVoucher_ReleaseThenReuse(t *testing.T) {
 	assert.Equal(t, dbo4invitus.DiscountClaimReleased, e.userRecord("u-bob").DiscountClaim.Status)
 	_, err = e.release("u-bob", voucher, claim, at)
 	assert.NoError(t, err, "releasing again is a no-op")
-	_, err = e.consume("u-bob", voucher, claim, at)
-	assert.ErrorIs(t, err, ErrClaimReleased)
+	_, err = e.reserve("u-bob", voucher, claimFor(kindVoucher, voucher, "u-ann", "u-bob", "ch1", at))
+	assert.ErrorIs(t, err, ErrClaimReleased, "a released hold is not re-armed")
 
 	// The released voucher is free for another payer.
 	dan := claimFor(kindVoucher, voucher, "u-ann", "u-dan", "ch2", at)
@@ -221,7 +221,7 @@ func TestCheck_Refusals(t *testing.T) {
 		}()}, ErrDiscountExpired},
 		"past expires": {FirstDiscountState{Kind: kindVoucher, PayerUserID: "u-bob", Invite: func() *dbo4invitus.InviteDbo {
 			v := voucherInvite()
-			v.Expires = t0
+			v.Expires = t0.Add(-time.Second)
 			return v
 		}()}, ErrDiscountExpired},
 		"voucher accepted": {FirstDiscountState{Kind: kindVoucher, PayerUserID: "u-bob", Invite: func() *dbo4invitus.InviteDbo {

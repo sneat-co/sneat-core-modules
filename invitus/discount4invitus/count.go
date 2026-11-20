@@ -87,76 +87,151 @@ func isCodeType(targetType string) bool {
 	return false
 }
 
-// CountCodeClaims adds the uncounted claims of code codeID to its counters.
-// Each transaction reads at most CountBatchSize claims with counted == false
-// (the automatic single-field index) and the code doc, applies each claim's
-// change from countedStatus to status, writes the counters and marks those
-// claims counted. It loops while a batch comes back full, and past budget it
-// enqueues a continuation. A counted claim is never counted again, and a
-// concurrent run conflicts on the same docs, so Firestore retries it and the
-// retry finds them counted.
+// CountExpiryMargin is how long after a reserved claim's expiresAt the
+// counting task runs again to drop it from reservedCount.
+const CountExpiryMargin = 2 * time.Minute
+
+// CountExpiryTaskKey is the idempotency key of the counting task that drops
+// a code's holds expiring in the UTC minute of eta. Its "-exp-" part keeps it
+// apart from CountTaskKey, so a claim-triggered task of that minute is not
+// mistaken for it.
+func CountExpiryTaskKey(codeID string, eta time.Time) string {
+	return "invitus-count-" + codeID + "-exp-" + eta.UTC().Format("20060102-1504")
+}
+
+type countPass int
+
+const (
+	passUncounted   countPass = iota // claims with counted == false
+	passExpiredHold                  // counted reservations past their expiresAt
+)
+
+type batchResult struct {
+	full, changed bool
+	expiries      map[string]time.Time // key -> ETA of the expiry counts to enqueue
+}
+
+// CountCodeClaims updates the counters of code codeID in two passes, each a
+// loop of transactions reading at most CountBatchSize claims through an
+// automatic single-field index, plus the code doc:
+//   - uncounted claims (counted == false): it applies each claim's change
+//     from countedStatus to the status it counts as now, and marks it
+//     counted. A reserved claim past its expiresAt counts as
+//     dbo4invitus.CountedExpired (adding nothing); a live one also has an
+//     expiry count enqueued (CountExpiryTaskKey) for expiresAt +
+//     CountExpiryMargin, after the commit.
+//   - expired holds (countedStatus == "reserved"): a reservation counted
+//     while live and now past its expiresAt moves to CountedExpired,
+//     leaving reservedCount.
+//
+// A pass loops while a batch comes back full and changed something; past
+// budget it enqueues a continuation. A counted claim is never counted again
+// at the same status, and a concurrent run conflicts on the same docs, so
+// Firestore retries it and the retry finds them counted. An expired-hold
+// batch full of live reservations stops the pass: those holds expire within
+// MaxReservationHold, and their own expiry counts run then.
 func (s *Service) CountCodeClaims(ctx context.Context, db dal.DB, codeID string, budget time.Duration) error {
 	if !dbo4invitus.IsDiscountCodeID(codeID) {
 		return ErrDiscountNotFound
 	}
 	start := s.now()
-	for {
-		full := false
-		err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-			var err error
-			full, err = s.countBatch(ctx, tx, codeID)
-			return err
-		})
-		if err != nil || !full {
-			return err
+	for _, pass := range []countPass{passUncounted, passExpiredHold} {
+		for {
+			var res batchResult
+			err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				var err error
+				res, err = s.countBatch(ctx, tx, codeID, pass)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			s.enqueueExpiries(ctx, codeID, res.expiries)
+			if !res.full || !res.changed {
+				break
+			}
+			if s.now().Sub(start) >= budget {
+				return s.enqueueCount(ctx, codeID)
+			}
 		}
-		if s.now().Sub(start) >= budget {
-			return s.enqueueCount(ctx, codeID)
+	}
+	return nil
+}
+
+// enqueueExpiries enqueues the expiry counts after the commit; a failure is
+// logged, as for EnqueueCodeCount.
+func (s *Service) enqueueExpiries(ctx context.Context, codeID string, expiries map[string]time.Time) {
+	if s.enqueue == nil {
+		return
+	}
+	for key, eta := range expiries {
+		if err := s.enqueue(ctx, codeID, key, max(eta.Sub(s.now()), 0)); err != nil {
+			logus.Errorf(ctx, "invitus: failed to enqueue the expiry count of discount code %s: %v", codeID, err)
 		}
 	}
 }
 
-func (s *Service) countBatch(ctx context.Context, tx dal.ReadwriteTransaction, codeID string) (full bool, err error) {
+func (s *Service) countBatch(ctx context.Context, tx dal.ReadwriteTransaction, codeID string, pass countPass) (res batchResult, err error) {
 	code := facade4invitus.NewMassInviteEntry(codeID)
 	if err = tx.Get(ctx, code.Record); err != nil {
 		if record.IsNotFound(err) {
-			return false, ErrDiscountNotFound
+			return res, ErrDiscountNotFound
 		}
-		return false, err
+		return res, err
 	}
 	if !isCodeType(code.Data.TargetType) {
-		return false, ErrWrongTargetType
+		return res, ErrWrongTargetType
+	}
+	field, value := "counted", any(false)
+	if pass == passExpiredHold {
+		field, value = "countedStatus", any(dbo4invitus.DiscountClaimReserved)
 	}
 	claims := dal.NewCollectionRef(dbo4invitus.CodeClaimsCollection, "c", facade4invitus.NewInviteKey(codeID))
 	q := dal.From(claims).NewQuery().
-		WhereField("counted", dal.Equal, false).
+		WhereField(field, dal.Equal, value).
 		Limit(CountBatchSize).
 		SelectIntoRecord(func() record.Record {
 			return record.NewRecordWithData(record.NewIncompleteKey(dbo4invitus.CodeClaimsCollection, reflect.String, facade4invitus.NewInviteKey(codeID)), new(dbo4invitus.CodeClaim))
 		})
 	records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, q, tx)
 	if err != nil {
-		return false, fmt.Errorf("failed to read uncounted code claims: %w", err)
+		return res, fmt.Errorf("failed to read code claims to count: %w", err)
 	}
-	if len(records) == 0 {
-		return false, nil
-	}
+	res.full = len(records) == CountBatchSize
 	now := s.now().UTC().Truncate(time.Microsecond)
 	invite := code.Data
 	for _, r := range records {
 		c := r.Data().(*dbo4invitus.CodeClaim)
-		reserved, accepted := dbo4invitus.CounterContribution(c.Status)
+		status := c.CountingStatus(now)
+		if pass == passExpiredHold && (!c.Counted || status != dbo4invitus.CountedExpired) {
+			continue // live, or left to the uncounted pass
+		}
+		reserved, accepted := dbo4invitus.CounterContribution(status)
 		wasReserved, wasAccepted := dbo4invitus.CounterContribution(c.CountedStatus)
 		invite.ReservedCount += reserved - wasReserved
 		invite.AcceptedCount += accepted - wasAccepted
-		c.Counted, c.CountedStatus, c.CountedAt = true, c.Status, &now
+		c.Counted, c.CountedStatus, c.CountedAt = true, status, &now
 		if err = tx.Set(ctx, r); err != nil {
-			return false, err
+			return res, err
 		}
+		res.changed = true
+		if status == dbo4invitus.DiscountClaimReserved {
+			eta := c.ExpiresAt.Add(CountExpiryMargin)
+			if res.expiries == nil {
+				res.expiries = map[string]time.Time{}
+			}
+			// One task per minute, run after the latest hold of that minute.
+			if key := CountExpiryTaskKey(codeID, eta); eta.After(res.expiries[key]) {
+				res.expiries[key] = eta
+			}
+		}
+	}
+	if !res.changed {
+		return res, nil
 	}
 	invite.ReservedCount, invite.AcceptedCount = max(invite.ReservedCount, 0), max(invite.AcceptedCount, 0)
 	if err = tx.Set(ctx, code.Record); err != nil {
-		return false, err
+		return res, err
 	}
-	return len(records) == CountBatchSize, nil
+	return res, nil
 }
