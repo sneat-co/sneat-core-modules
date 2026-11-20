@@ -348,10 +348,13 @@ func TestSpaceWriteRoutes_PersonalSpaceAndBlankUserAreRefused(t *testing.T) {
 		t.Run(route.name+"/blank_user", func(t *testing.T) {
 			db := newWriteRouteFixture(t, coretypes.SpaceTypeSystem)
 
-			// sneat-go-core's apicore refuses a blank token UID by panicking
-			// (facade.NewUserContext) before any route code runs; the facade-level
-			// refusal is TestSpaceWorkerParams_RequireSpaceMember/blank_*.
-			require.Panics(t, func() { callWriteRoute(t, db, route, "  \t ") })
+			// sneat-go-core's apicore refuses a blank token UID with 401 before any
+			// route code runs (it panicked before sneat-go-core a412ab9); the
+			// facade-level refusal is TestSpaceWorkerParams_RequireSpaceMember/blank_*.
+			w, counting := callWriteRoute(t, db, route, "  \t ")
+			require.Equal(t, http.StatusUnauthorized, w.Code, "body: %s", w.Body.String())
+			require.Contains(t, w.Body.String(), "auth token has a blank user ID")
+			require.Zero(t, counting.writes)
 			require.False(t, route.written(t, db))
 		})
 	}

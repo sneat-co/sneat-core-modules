@@ -24,8 +24,8 @@ import (
 )
 
 func TestCoreExtensionsComposesOperatorCustomerRouteOnce(t *testing.T) {
-	const operatorUID = "operator-uid"
-	t.Setenv(OperatorUIDsConfigEnv, operatorUID)
+	// A UID left in the retired allow-list secret grants nothing.
+	t.Setenv(OperatorUIDsConfigEnv, "operator-uid")
 	configs := CoreExtensions()
 
 	db := sneatcoretesting.NewMemoryDB()
@@ -63,13 +63,10 @@ func TestCoreExtensionsComposesOperatorCustomerRouteOnce(t *testing.T) {
 
 	previousAuth := apicore.GetAuthTokenFromHttpRequest
 	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest = previousAuth })
-	request := func(callerUID string, authenticated bool) *httptest.ResponseRecorder {
+	request := func(token *sneatauth.Token) *httptest.ResponseRecorder {
 		t.Helper()
 		apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
-			if !authenticated {
-				return nil, nil
-			}
-			return &sneatauth.Token{UID: callerUID}, nil
+			return token, nil
 		}
 		req := httptest.NewRequest(http.MethodGet, api4userus.OperatorCustomerProfileRoute+"?userID="+customerUID, nil)
 		req = req.WithContext(facade.WithSneatDB(req.Context(), db))
@@ -78,20 +75,23 @@ func TestCoreExtensionsComposesOperatorCustomerRouteOnce(t *testing.T) {
 		return res
 	}
 
-	if got := request(operatorUID, false); got.Code != http.StatusUnauthorized {
-		t.Errorf("anonymous operator request status = %d, want %d", got.Code, http.StatusUnauthorized)
+	admin := &sneatauth.Token{UID: "admin-uid", Email: sneatauth.PlatformAdminEmail, EmailVerified: true, SignInProvider: sneatauth.SignInProviderGoogle}
+	if got := request(nil); got.Code != http.StatusUnauthorized {
+		t.Errorf("anonymous request status = %d, want %d", got.Code, http.StatusUnauthorized)
 	}
-	if got := request("other-user", true); got.Code != http.StatusForbidden {
-		t.Errorf("non-operator request status = %d, want %d", got.Code, http.StatusForbidden)
+	if got := request(&sneatauth.Token{UID: "operator-uid"}); got.Code != http.StatusForbidden {
+		t.Errorf("retired allow-listed UID status = %d, want %d", got.Code, http.StatusForbidden)
 	}
-	if got := request(operatorUID, true); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "Customer Example") {
-		t.Errorf("allowlisted operator response status=%d body=%s", got.Code, got.Body.String())
+	if got := request(admin); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), "Customer Example") {
+		t.Errorf("platform admin response status=%d body=%s", got.Code, got.Body.String())
 	}
 }
 
-func TestCoreExtensionsWithEmptyOperatorConfigurationDeniesProfile(t *testing.T) {
-	t.Setenv(OperatorUIDsConfigEnv, "")
-	configs := CoreExtensions()
+func TestCoreExtensionsWithOptionsIgnoresOperatorUIDs(t *testing.T) {
+	configs, err := CoreExtensionsWithOptions(CoreExtensionsOptions{OperatorUIDs: "operator-uid"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var handler http.HandlerFunc
 	for _, config := range configs {
 		config.Register(extension.NewModuleRegistrationArgs(
@@ -115,6 +115,6 @@ func TestCoreExtensionsWithEmptyOperatorConfigurationDeniesProfile(t *testing.T)
 	res := httptest.NewRecorder()
 	handler(res, req)
 	if res.Code != http.StatusForbidden {
-		t.Fatalf("empty operator configuration status = %d, want %d", res.Code, http.StatusForbidden)
+		t.Fatalf("ignored operator UID status = %d, want %d", res.Code, http.StatusForbidden)
 	}
 }
