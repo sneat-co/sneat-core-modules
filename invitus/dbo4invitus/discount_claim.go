@@ -185,16 +185,20 @@ func (v DiscountClaim) Validate() error {
 }
 
 // DiscountExpired reports whether a discount invite is past its expiry at
-// now. Expires is an exclusive end: a voucher's is the first instant of the
-// month after next, so the whole last second of the next month is usable. A
-// voucher without an expiry is invalid, so it counts as expired; a code has
-// no expiry unless one is set.
+// now, i.e. at or after DiscountEnd. A voucher without an expiry is invalid,
+// so it counts as expired; a code has no expiry unless one is set.
 func (v InviteDbo) DiscountExpired(now time.Time) bool {
 	if v.Expires.IsZero() {
 		return v.TargetType == TargetTypeAskStageVoucher
 	}
-	return !now.Before(v.Expires)
+	return !now.Before(v.DiscountEnd())
 }
+
+// DiscountEnd is the exclusive end of a discount invite: Expires stores the
+// last whole second it is usable in (a November voucher's is
+// 2026-12-31T23:59:59Z, storage r3), so the end is one second later and that
+// whole second is usable.
+func (v InviteDbo) DiscountEnd() time.Time { return v.Expires.Add(time.Second) }
 
 // validateDiscountInvite checks what both discount invite types share: a
 // PIN-less, spaceless mass invite naming its creator first, granting no role.

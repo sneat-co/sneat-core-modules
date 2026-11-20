@@ -278,7 +278,7 @@ func (s *Service) ReserveFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 		return ErrClaimMismatch
 	}
 	if !claim.ExpiresAt.After(now) || claim.ExpiresAt.After(now.Add(MaxReservationHold)) ||
-		!st.Invite.Expires.IsZero() && claim.ExpiresAt.After(st.Invite.Expires) {
+		!st.Invite.Expires.IsZero() && claim.ExpiresAt.After(st.Invite.DiscountEnd()) {
 		return fmt.Errorf("%w: expiresAt must be after now, within %v and not after the discount's expiry", ErrClaimMismatch, MaxReservationHold)
 	}
 	if err := claim.Validate(); err != nil {

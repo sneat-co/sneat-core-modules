@@ -39,7 +39,7 @@ func TestReserve_ExpiryBounds(t *testing.T) {
 	for name, expires := range map[string]time.Time{
 		"already expired":       t0,
 		"beyond the max hold":   t0.Add(MaxReservationHold + time.Second),
-		"after voucher expires": time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC),
+		"after voucher expires": time.Date(2027, 1, 1, 0, 0, 1, 0, time.UTC),
 	} {
 		c := claimFor(kindVoucher, voucher, "u-ann", "u-bob", "ch1", t0.Add(-time.Hour))
 		c.ExpiresAt = expires
@@ -57,12 +57,12 @@ func TestReserve_ExpiryBounds(t *testing.T) {
 		_, err = e.release(c.PayerUserID, voucher, c, t0)
 		require.NoError(t, err, name)
 	}
-	// A hold may end at the voucher's exclusive end, not after it.
+	// A hold may end at the voucher's exclusive end (Expires + 1s), not after it.
 	soon := e.mintVoucherExpiring("u-amy", t0.Add(time.Hour))
 	atEnd := claimFor(kindVoucher, soon, "u-amy", "u-bob", "ch-end", t0)
-	atEnd.ExpiresAt = t0.Add(time.Hour)
+	atEnd.ExpiresAt = t0.Add(time.Hour + time.Second)
 	pastEnd := atEnd
-	pastEnd.ExpiresAt = atEnd.ExpiresAt.Add(time.Second)
+	pastEnd.ExpiresAt = atEnd.ExpiresAt.Add(time.Nanosecond)
 	_, err := e.reserve("u-bob", soon, pastEnd)
 	assert.ErrorIs(t, err, ErrClaimMismatch, "a hold past the voucher's end")
 	_, err = e.reserve("u-bob", soon, atEnd)
@@ -553,9 +553,10 @@ func TestCheck_VoucherPendingLikeStatusIsEligible(t *testing.T) {
 	st := FirstDiscountState{Kind: kindVoucher, PayerUserID: "u-bob", Invite: &dbo4invitus.InviteDbo{
 		FromUserID: "u-ann", Status: dbo4invitus.InviteStatusSent, TargetType: dbo4invitus.TargetTypeAskStageVoucher, Expires: t0.Add(time.Hour)}}
 	assert.NoError(t, st.Check(t0), "sent is pending-like, as for codes and the listing")
-	st.Invite.Expires = t0
-	assert.NoError(t, st.Check(t0.Add(-time.Nanosecond)), "usable up to its exclusive end")
-	assert.ErrorIs(t, st.Check(t0), ErrDiscountExpired, "expired at its exclusive end")
+	st.Invite.Expires = t0 // the last whole usable second
+	assert.NoError(t, st.Check(t0), "its last second is usable")
+	assert.NoError(t, st.Check(t0.Add(time.Second-time.Nanosecond)), "through the whole second")
+	assert.ErrorIs(t, st.Check(t0.Add(time.Second)), ErrDiscountExpired, "expired one second after Expires")
 }
 
 func TestRunFixPoint_RefusesAfterAWriteOrPeek(t *testing.T) {
