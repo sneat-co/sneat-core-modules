@@ -19,9 +19,12 @@ type sharedRecord struct {
 // with the returned context. Use it when the fix point shares a transaction
 // with another writer of that record, such as discount4invitus: two copies
 // read separately would each Set the whole document, and the last write
-// would drop the other's change. With a shared record the fix point reads
-// nothing, decides on rec, and its writer applies its change to rec as it is
-// at write time, so every writer writes every change.
+// would drop the other's change. With a shared record the fix point skips
+// only its read of that record (it still reads invites, eligibility and
+// reverse records, so it must run before any write in the transaction). It
+// decides on rec, and its writer, bound to rec when the fix point ran,
+// applies its change to rec as it is at write time, so every writer writes
+// every change, whatever ctx the writer is called with.
 func WithSharedRecord(ctx context.Context, userID, productID string, rec *Record) context.Context {
 	return context.WithValue(ctx, sharedRecordKey{}, sharedRecord{userID: userID, productID: productID, rec: rec})
 }
@@ -33,10 +36,10 @@ func sharedRecordOf(ctx context.Context, userID, productID string) *Record {
 	return nil
 }
 
-// readRecord reads the shared record when ctx has one for (userID,
-// productID), the stored one otherwise.
-func readRecord(ctx context.Context, store Store, tx dal.ReadSession, userID, productID string) (Record, error) {
-	if shared := sharedRecordOf(ctx, userID, productID); shared != nil {
+// readRecord reads the shared record when there is one, the stored one
+// otherwise.
+func readRecord(ctx context.Context, store Store, tx dal.ReadSession, shared *Record, userID, productID string) (Record, error) {
+	if shared != nil {
 		return *shared, nil
 	}
 	return store.ReadTx(ctx, tx, userID, productID)
@@ -45,9 +48,8 @@ func readRecord(ctx context.Context, store Store, tx dal.ReadSession, userID, pr
 // fixWriter writes the fix point's result. On a shared record it applies the
 // fix to the record as it is at write time, unless a referrer was fixed on
 // it since (a real referrer is never overwritten).
-func fixWriter(store Store, userID, productID string, rec Record, now time.Time, fixed *Candidate, all []Candidate) Writer {
+func fixWriter(store Store, shared *Record, userID, productID string, rec Record, now time.Time, fixed *Candidate, all []Candidate) Writer {
 	return func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		shared := sharedRecordOf(ctx, userID, productID)
 		if shared == nil {
 			rec.FixedAt, rec.Fixed, rec.Candidates = now, fixed, all
 			return writer(store, userID, productID, rec)(ctx, tx)

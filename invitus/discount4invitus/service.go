@@ -120,9 +120,10 @@ func (s *Service) newCodeID() (string, error) {
 // VoucherMonth is the UTC month "YYYY-MM" of t.
 func VoucherMonth(t time.Time) string { return t.UTC().Format("2006-01") }
 
-// VoucherExpires is the last second of the UTC month after t's
-// (November 2026 → 2026-12-31T23:59:59Z).
+// VoucherExpires is the exclusive end of the UTC month after t's: the
+// voucher is usable to the end of next month (November 2026 → expires at
+// 2027-01-01T00:00:00Z, usable through 2026-12-31T23:59:59.999Z).
 func VoucherExpires(t time.Time) time.Time {
 	t = t.UTC()
-	return time.Date(t.Year(), t.Month()+2, 1, 0, 0, 0, 0, time.UTC).Add(-time.Second)
+	return time.Date(t.Year(), t.Month()+2, 1, 0, 0, 0, 0, time.UTC)
 }

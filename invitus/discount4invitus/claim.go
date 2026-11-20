@@ -38,6 +38,9 @@ type FirstDiscountState struct {
 	// referrerFixedToPayer is set when the invite creator's own referral
 	// record has the payer fixed as their referrer.
 	referrerFixedToPayer bool
+	// written is set by this state's first write: a fix point can no longer
+	// run (Firestore refuses a read after a write).
+	written bool
 	// peeked is set by PeekFirstDiscount: a state read outside the writing
 	// transaction can not be written from.
 	peeked bool
@@ -46,12 +49,22 @@ type FirstDiscountState struct {
 // MaxReservationHold is the longest a reserved claim may hold a discount.
 const MaxReservationHold = 26 * time.Hour
 
-// WithSharedRecord returns ctx for a referral4invitus fix point run in the
-// same transaction as this state's writes: the fix point then uses this
-// state's copy of the payer's record (D3) instead of reading its own, so
-// neither whole-record write drops the other's change.
-func (st *FirstDiscountState) WithSharedRecord(ctx context.Context) context.Context {
-	return referral4invitus.WithSharedRecord(ctx, st.PayerUserID, st.ProductID, &st.User)
+// RunFixPoint runs a referral4invitus fix point for the payer in the same
+// transaction as this state's writes, the only safe way to compose the two:
+// it must run before any write (the fix point still reads invites and
+// reverse records) and it shares this state's copy of the payer's record
+// (D3), so neither whole-record write drops the other's change. It refuses
+// with ErrFixPointAfterWrite once this state has written. The returned
+// writer (nil when there is nothing to fix) may run before or after the
+// settlement's writes, with any ctx.
+func (st *FirstDiscountState) RunFixPoint(ctx context.Context, tx dal.ReadSession, fix referral4invitus.FixPoint, codes referral4invitus.ReferralCodes, now time.Time) (referral4invitus.Writer, error) {
+	if st.peeked {
+		return nil, ErrPeekedState
+	}
+	if st.written {
+		return nil, ErrFixPointAfterWrite
+	}
+	return fix(referral4invitus.WithSharedRecord(ctx, st.PayerUserID, st.ProductID, &st.User), tx, st.ProductID, st.PayerUserID, codes, now)
 }
 
 // ReferrerUserID is the voucher's inviter or the code's creator, "" when
@@ -452,10 +465,12 @@ func (s *Service) MarkFirstPurchase(ctx context.Context, tx dal.ReadwriteTransac
 }
 
 func (s *Service) writeUser(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+	st.written = true
 	return s.store.WriteTx(ctx, tx, st.PayerUserID, st.ProductID, st.User)
 }
 
 func writeInvite(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+	st.written = true
 	if err := st.Invite.Validate(); err != nil {
 		return fmt.Errorf("invalid discount invite: %w", err)
 	}
@@ -465,6 +480,7 @@ func writeInvite(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDisc
 // writeCodeClaim stores the payer's code claim as not yet counted: a create
 // and every status change set counted false, and mark the count due.
 func writeCodeClaim(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+	st.written = true
 	c := st.CodeClaim
 	c.Counted = false
 	if err := c.Validate(); err != nil {

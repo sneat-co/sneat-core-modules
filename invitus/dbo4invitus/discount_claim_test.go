@@ -88,8 +88,8 @@ func TestInviteDbo_DiscountExpired(t *testing.T) {
 		t.Error("a zero expiry: voucher expired, code not")
 	}
 	voucher.Expires = claimT0
-	if voucher.DiscountExpired(claimT0) || !voucher.DiscountExpired(claimT0.Add(time.Nanosecond)) {
-		t.Error("Expires is the last usable instant; expired only after it")
+	if voucher.DiscountExpired(claimT0.Add(-time.Nanosecond)) || !voucher.DiscountExpired(claimT0) {
+		t.Error("Expires is an exclusive end")
 	}
 }
 

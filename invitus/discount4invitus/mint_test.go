@@ -36,9 +36,9 @@ func TestVoucherIDAndExpiry(t *testing.T) {
 	assert.NotEqual(t, a, s.VoucherID(askstage, "u-ann", "2026-12"))
 	assert.NotEqual(t, a, s.VoucherID(askstage, "u-bob", "2026-11"))
 	assert.Equal(t, "2026-11", VoucherMonth(t0))
-	assert.Equal(t, time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC), VoucherExpires(t0))
-	assert.Equal(t, time.Date(2027, 1, 31, 23, 59, 59, 0, time.UTC), VoucherExpires(time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)))
-	assert.Equal(t, time.Date(2026, 2, 28, 23, 59, 59, 0, time.UTC), VoucherExpires(time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)))
+	assert.Equal(t, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), VoucherExpires(t0))
+	assert.Equal(t, time.Date(2027, 2, 1, 0, 0, 0, 0, time.UTC), VoucherExpires(time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)))
+	assert.Equal(t, time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC), VoucherExpires(time.Date(2026, 1, 31, 0, 0, 0, 0, time.UTC)))
 }
 
 func TestMintVoucher(t *testing.T) {
@@ -62,7 +62,7 @@ func TestMintVoucher(t *testing.T) {
 	assert.Equal(t, 1, stored.Limit)
 	assert.Empty(t, stored.Pin)
 	assert.Empty(t, stored.SpaceID)
-	assert.Equal(t, time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC), stored.Expires.UTC())
+	assert.Equal(t, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), stored.Expires.UTC())
 	assert.Equal(t, dbo4invitus.InviteStatusPending, stored.Status)
 
 	e.now = t0.Add(24 * time.Hour)

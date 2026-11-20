@@ -5,6 +5,7 @@ package discount4invitus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -181,5 +182,35 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 			require.NoError(t, db.Get(ctx, record.NewRecordWithData(CodeClaimKey(code.ID, p), c)))
 			require.True(t, c.Counted, p)
 		}
+	})
+
+	// The expired-hold pass pages past a full page of live holds with a
+	// DocumentID cursor (no composite index) on real Firestore.
+	t.Run("expired hold behind a full page of live ones", func(t *testing.T) {
+		hal := "hal" + suffix
+		code, err := svc.CreateDiscountCode(user("hal"), askstage, "x", remote)
+		require.NoError(t, err)
+		require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			for i := range CountBatchSize + 1 {
+				payer := fmt.Sprintf("a%03d", i) + suffix
+				expires := now.Add(30 * time.Minute)
+				if i == CountBatchSize {
+					payer, expires = "z"+suffix, now.Add(time.Minute) // sorts last, expires first
+				}
+				c := &dbo4invitus.CodeClaim{DiscountClaim: claimFor(dbo4invitus.DiscountKindCode, code.ID, hal, payer, "ch-"+payer, now)}
+				c.ExpiresAt = expires
+				if err := tx.Set(ctx, record.NewRecordWithData(CodeClaimKey(code.ID, payer), c)); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		require.NoError(t, svc.CountCodeClaims(ctx, db, code.ID, time.Minute))
+		later, err := NewService(Config{IDKey: []byte(strings.Repeat("e", 32)), Now: func() time.Time { return now.Add(3 * time.Minute) }})
+		require.NoError(t, err)
+		require.NoError(t, later.CountCodeClaims(ctx, db, code.ID, time.Minute))
+		got := facade4invitus.NewMassInviteEntry(code.ID)
+		require.NoError(t, db.Get(ctx, got.Record))
+		require.Equal(t, CountBatchSize, got.Data.ReservedCount, "the expired hold after the first page is dropped")
 	})
 }

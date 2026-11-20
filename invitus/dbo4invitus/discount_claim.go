@@ -185,14 +185,15 @@ func (v DiscountClaim) Validate() error {
 }
 
 // DiscountExpired reports whether a discount invite is past its expiry at
-// now. Expires is the last usable instant (a voucher's is the last second of
-// the next month), so it expires only after it. A voucher without an expiry
-// is invalid, so it counts as expired; a code has no expiry unless one is set.
+// now. Expires is an exclusive end: a voucher's is the first instant of the
+// month after next, so the whole last second of the next month is usable. A
+// voucher without an expiry is invalid, so it counts as expired; a code has
+// no expiry unless one is set.
 func (v InviteDbo) DiscountExpired(now time.Time) bool {
 	if v.Expires.IsZero() {
 		return v.TargetType == TargetTypeAskStageVoucher
 	}
-	return now.After(v.Expires)
+	return !now.Before(v.Expires)
 }
 
 // validateDiscountInvite checks what both discount invite types share: a

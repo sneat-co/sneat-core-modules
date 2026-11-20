@@ -57,10 +57,22 @@ func TestReserve_ExpiryBounds(t *testing.T) {
 		_, err = e.release(c.PayerUserID, voucher, c, t0)
 		require.NoError(t, err, name)
 	}
+	// A hold may end at the voucher's exclusive end, not after it.
+	soon := e.mintVoucherExpiring("u-amy", t0.Add(time.Hour))
+	atEnd := claimFor(kindVoucher, soon, "u-amy", "u-bob", "ch-end", t0)
+	atEnd.ExpiresAt = t0.Add(time.Hour)
+	pastEnd := atEnd
+	pastEnd.ExpiresAt = atEnd.ExpiresAt.Add(time.Second)
+	_, err := e.reserve("u-bob", soon, pastEnd)
+	assert.ErrorIs(t, err, ErrClaimMismatch, "a hold past the voucher's end")
+	_, err = e.reserve("u-bob", soon, atEnd)
+	require.NoError(t, err, "a hold up to the voucher's end")
+	_, err = e.release("u-bob", soon, atEnd, t0)
+	require.NoError(t, err)
 	// Eligibility is judged at the service clock, not at a stale ReservedAt.
 	e.now = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-	stale := claimFor(kindVoucher, voucher, "u-ann", "u-bob", "ch1", t0)
-	_, err := e.reserve("u-bob", voucher, stale)
+	stale := claimFor(kindVoucher, voucher, "u-ann", "u-dee", "ch1", t0)
+	_, err = e.reserve("u-dee", voucher, stale)
 	assert.ErrorIs(t, err, ErrDiscountExpired)
 }
 
@@ -372,11 +384,13 @@ func TestSettlementAndFixPoint_ShareOneRecord(t *testing.T) {
 		require.NoError(t, err)
 		at := t0.Add(time.Minute)
 		_, err = e.step("u-bob", code, func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
-			sctx := st.WithSharedRecord(ctx)
-			fix, err := fixPoint(sctx, tx, askstage, "u-bob", nil, at) // fixes "none": no codes
+			fix, err := st.RunFixPoint(ctx, tx, fixPoint, nil, at) // fixes "none": no codes
 			if err != nil {
 				return err
 			}
+			// The host calls the writer with its plain ctx: the shared
+			// record is bound into the writer, not looked up from ctx.
+			sctx := context.Background()
 			settle := func() error {
 				if err := e.svc.ConsumeFirstDiscount(ctx, tx, st, c, at); err != nil {
 					return err
@@ -540,5 +554,73 @@ func TestCheck_VoucherPendingLikeStatusIsEligible(t *testing.T) {
 		FromUserID: "u-ann", Status: dbo4invitus.InviteStatusSent, TargetType: dbo4invitus.TargetTypeAskStageVoucher, Expires: t0.Add(time.Hour)}}
 	assert.NoError(t, st.Check(t0), "sent is pending-like, as for codes and the listing")
 	st.Invite.Expires = t0
-	assert.NoError(t, st.Check(t0), "the voucher's last instant is usable")
+	assert.NoError(t, st.Check(t0.Add(-time.Nanosecond)), "usable up to its exclusive end")
+	assert.ErrorIs(t, st.Check(t0), ErrDiscountExpired, "expired at its exclusive end")
+}
+
+func TestRunFixPoint_RefusesAfterAWriteOrPeek(t *testing.T) {
+	e := newEnv(t)
+	cfg := referral4invitus.Config{IDKey: testKey, Products: []string{askstage}, Store: referral4invitus.NewStore()}
+	fixPoint, err := referral4invitus.NewFixPoint(cfg)
+	require.NoError(t, err)
+	code := e.createCode("u-cara", "youtube")
+	c := claimFor(kindCode, code, "u-cara", "u-bob", "ch1", t0)
+	_, err = e.step("u-bob", code, func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+		if err := e.svc.ReserveFirstDiscount(ctx, tx, st, c); err != nil {
+			return err
+		}
+		_, err := st.RunFixPoint(ctx, tx, fixPoint, nil, t0)
+		assert.ErrorIs(t, err, ErrFixPointAfterWrite)
+		return nil
+	})
+	require.NoError(t, err)
+	// A release that writes only the code claim also counts as a write.
+	_, err = e.step("u-bob", code, func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+		st.User.DiscountClaim = nil // only the code claim is still this charge's
+		if err := e.svc.ReleaseFirstDiscount(ctx, tx, st, c, t0); err != nil {
+			return err
+		}
+		_, err := st.RunFixPoint(ctx, tx, fixPoint, nil, t0)
+		assert.ErrorIs(t, err, ErrFixPointAfterWrite)
+		return nil
+	})
+	require.NoError(t, err)
+	st, err := e.svc.PeekFirstDiscount(e.ctx, askstage, "u-bob", code)
+	require.NoError(t, err)
+	_, err = st.RunFixPoint(e.ctx, nil, fixPoint, nil, t0)
+	assert.ErrorIs(t, err, ErrPeekedState)
+}
+
+func TestCountCodeClaims_ExpiredHoldsBehindAFullPageOfLiveOnes(t *testing.T) {
+	e := newEnv(t)
+	code := e.createCode("u-cara", "youtube")
+	e.seedCodeClaims(code, CountBatchSize) // u-000..u-199, live until 10:30
+	// u-zed sorts after every live hold and expires first.
+	require.NoError(t, e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		c := &dbo4invitus.CodeClaim{DiscountClaim: claimFor(kindCode, code, "u-cara", "u-zed", "ch-zed", t0)}
+		c.ExpiresAt = t0.Add(time.Minute)
+		return tx.Set(ctx, record.NewRecordWithData(CodeClaimKey(code, "u-zed"), c))
+	}))
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
+	assert.Equal(t, CountBatchSize+1, e.invite(code).ReservedCount)
+
+	e.now = t0.Add(3 * time.Minute) // u-zed expired; the 200 before it are live
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, time.Hour))
+	assert.Equal(t, CountBatchSize, e.invite(code).ReservedCount, "paged past the live holds")
+	assert.Equal(t, dbo4invitus.CountedExpired, e.codeClaim(code, "u-zed").CountedStatus)
+
+	// Past the budget the expired-hold pass enqueues a continuation.
+	e.enqueued = nil
+	require.NoError(t, e.svc.CountCodeClaims(e.ctx, e.db, code, 0))
+	assert.Equal(t, []string{"invitus-count-" + code + "-20261120-1003|1m5s"}, e.enqueued)
+}
+
+// mintVoucherExpiring mints uid's voucher and moves its end to expires.
+func (e *env) mintVoucherExpiring(uid string, expires time.Time) string {
+	e.t.Helper()
+	id := e.mintVoucher(uid)
+	inv := *e.invite(id)
+	inv.Expires = expires
+	e.seed(id, inv)
+	return id
 }
