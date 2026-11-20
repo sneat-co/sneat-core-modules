@@ -136,9 +136,15 @@ func (s *Service) ReadFreeShowsTx(ctx context.Context, tx dal.ReadSession, id st
 		return facade4invitus.InviteEntry{}, err
 	}
 	invite := entry.Data
-	switch {
-	case invite.TargetType != dbo4invitus.TargetTypeAskStageFreeShows:
+	if invite.TargetType != dbo4invitus.TargetTypeAskStageFreeShows {
 		return facade4invitus.InviteEntry{}, ErrFreeShowsNotFound
+	}
+	// A stored code that breaks its own rules (no target, a bad status) is
+	// never claimable: callers can then trust TargetIDs[1] to parse.
+	if err := invite.Validate(); err != nil {
+		return facade4invitus.InviteEntry{}, fmt.Errorf("%w: stored code %s: %w", ErrBadFreeShows, id, err)
+	}
+	switch {
 	case invite.Status == dbo4invitus.InviteStatusAccepted:
 		return facade4invitus.InviteEntry{}, ErrFreeShowsClaimed
 	case invite.Status != dbo4invitus.InviteStatusPending || !s.now().Before(invite.Expires):
@@ -150,15 +156,23 @@ func (s *Service) ReadFreeShowsTx(ctx context.Context, tx dal.ReadSession, id st
 // AcceptFreeShowsTx records the one claim of a code ReadFreeShowsTx read in
 // the same transaction: accepted by userID at at.
 func (s *Service) AcceptFreeShowsTx(ctx context.Context, tx dal.ReadwriteTransaction, entry facade4invitus.InviteEntry, userID string, at time.Time) error {
-	if userID == "" || entry.Data == nil || entry.Data.TargetType != dbo4invitus.TargetTypeAskStageFreeShows {
+	if userID == "" || entry.Record == nil || entry.Data == nil || entry.Data.TargetType != dbo4invitus.TargetTypeAskStageFreeShows {
 		return ErrClaimMismatch
 	}
-	invite := entry.Data
-	invite.Status, invite.Claimed = dbo4invitus.InviteStatusAccepted, at.UTC().Truncate(time.Microsecond)
-	invite.AcceptedByUserIDs, invite.AcceptedCount = []string{userID}, 1
-	if err := invite.Validate(); err != nil {
+	switch entry.Data.Status {
+	case dbo4invitus.InviteStatusPending:
+	case dbo4invitus.InviteStatusAccepted:
+		return ErrFreeShowsClaimed
+	default:
+		return ErrFreeShowsClosed
+	}
+	accepted := *entry.Data // validate a copy: a refused claim changes nothing
+	accepted.Status, accepted.Claimed = dbo4invitus.InviteStatusAccepted, at.UTC().Truncate(time.Microsecond)
+	accepted.AcceptedByUserIDs, accepted.AcceptedCount = []string{userID}, 1
+	if err := accepted.Validate(); err != nil {
 		return err
 	}
+	*entry.Data = accepted
 	return tx.Set(ctx, entry.Record)
 }
 
@@ -193,6 +207,9 @@ func (s *Service) AdminRevokeFreeShows(ctx context.Context, productID, id string
 			return ErrFreeShowsClaimed
 		}
 		invite.Status, invite.Revoked = dbo4invitus.InviteStatusRevoked, s.now().UTC().Truncate(time.Microsecond)
+		if err := invite.Validate(); err != nil {
+			return err
+		}
 		return tx.Set(ctx, entry.Record)
 	})
 }

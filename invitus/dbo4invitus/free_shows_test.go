@@ -28,6 +28,11 @@ func TestFreeShows_Valid(t *testing.T) {
 	if err := freeShowsInvite().Validate(); err != nil {
 		t.Fatal(err)
 	}
+	revoked := freeShowsInvite()
+	revoked.Status, revoked.Revoked = InviteStatusRevoked, time.Now()
+	if err := revoked.Validate(); err != nil {
+		t.Fatal(err)
+	}
 	accepted := freeShowsInvite()
 	accepted.Status, accepted.AcceptedByUserIDs, accepted.AcceptedCount, accepted.Claimed = InviteStatusAccepted, []string{"u-ann"}, 1, time.Now()
 	if err := accepted.Validate(); err != nil {
@@ -64,6 +69,16 @@ func TestFreeShows_Refusals(t *testing.T) {
 		{"a discount claim", "discountClaim", mod(func(v *InviteDbo) { v.DiscountClaim = &DiscountClaim{} })},
 		{"accepted without claimant", "status", mod(func(v *InviteDbo) { v.Status = InviteStatusAccepted })},
 		{"claimant while pending", "status", mod(func(v *InviteDbo) { v.AcceptedByUserIDs, v.AcceptedCount, v.Claimed = []string{"u"}, 1, time.Now() })},
+		{"a count while pending", "status", mod(func(v *InviteDbo) { v.AcceptedCount = 2 })},
+		{"empty claimant", "status", mod(func(v *InviteDbo) {
+			v.Status, v.AcceptedByUserIDs, v.AcceptedCount, v.Claimed = InviteStatusAccepted, []string{""}, 1, time.Now()
+		})},
+		{"accepted and revoked", "status", mod(func(v *InviteDbo) {
+			v.Status, v.AcceptedByUserIDs, v.AcceptedCount, v.Claimed, v.Revoked = InviteStatusAccepted, []string{"u"}, 1, time.Now(), time.Now()
+		})},
+		{"revoked without a time", "revoked", mod(func(v *InviteDbo) { v.Status = InviteStatusRevoked })},
+		{"pending with a revocation", "revoked", mod(func(v *InviteDbo) { v.Revoked = time.Now() })},
+		{"declined", "status", mod(func(v *InviteDbo) { v.Status = InviteStatusDeclined })},
 		{"grant on another type", "grantUnits", func() InviteDbo { v := referralInvite(); v.GrantUnits = 1; return v }},
 		{"band on another type", "grantUnits", func() InviteDbo { v := referralInvite(); v.GrantBand = "1"; return v }},
 	} {
@@ -85,7 +100,7 @@ func TestParseFreeShowsTarget(t *testing.T) {
 			t.Errorf("%v: got %v %v", ok, got, parsed)
 		}
 	}
-	for _, bad := range []string{"", "email", "email:Ann@example.com", "email:@x", "email:x@", "email:a b@x", "email:" + strings.Repeat("a", 250) + "@x.io",
+	for _, bad := range []string{"", "email", "email:Ann@example.com", "email:@x", "email:x@", "email:a b@x", "email:a@b@c", "email:" + strings.Repeat("a", 250) + "@x.io",
 		"youtube:", "youtube:UC bob", "twitch:" + strings.Repeat("1", 65), "kick:x"} {
 		if _, parsed := ParseFreeShowsTarget(bad); parsed {
 			t.Errorf("%q must not parse", bad)

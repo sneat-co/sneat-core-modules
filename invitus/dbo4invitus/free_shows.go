@@ -66,7 +66,7 @@ func ParseFreeShowsTarget(s string) (FreeShowsTarget, bool) {
 	switch kind {
 	case FreeShowsTargetEmail:
 		at := strings.IndexByte(value, '@')
-		if at < 1 || at == len(value)-1 || value != strings.ToLower(value) || strings.ContainsAny(value, " \t\r\n") || len(value) > 254 {
+		if at < 1 || strings.Count(value, "@") != 1 || at == len(value)-1 || value != strings.ToLower(value) || strings.ContainsAny(value, " \t\r\n") || len(value) > 254 {
 			return FreeShowsTarget{}, false
 		}
 		return FreeShowsTarget{Kind: kind, Email: value}, true
@@ -113,9 +113,20 @@ func (v InviteDbo) validateFreeShows() error {
 	if v.DiscountClaim != nil || v.ReservedCount != 0 {
 		return validation.NewErrBadRecordFieldValue("discountClaim", "a free-show code carries no discount claim")
 	}
-	accepted := v.Status == InviteStatusAccepted
-	if accepted != (len(v.AcceptedByUserIDs) == 1 && v.AcceptedCount == 1 && !v.Claimed.IsZero()) {
-		return validation.NewErrBadRecordFieldValue("status", "a free-show code is accepted exactly when one person claimed it")
+	switch v.Status {
+	case InviteStatusAccepted:
+		if len(v.AcceptedByUserIDs) != 1 || v.AcceptedByUserIDs[0] == "" || v.AcceptedCount != 1 || v.Claimed.IsZero() || !v.Revoked.IsZero() {
+			return validation.NewErrBadRecordFieldValue("status", "an accepted free-show code has exactly one claimant, a claim time and no revocation")
+		}
+	case InviteStatusPending, InviteStatusRevoked:
+		if len(v.AcceptedByUserIDs) != 0 || v.AcceptedCount != 0 || !v.Claimed.IsZero() {
+			return validation.NewErrBadRecordFieldValue("status", "an unclaimed free-show code has no claimant")
+		}
+		if (v.Status == InviteStatusRevoked) == v.Revoked.IsZero() {
+			return validation.NewErrBadRecordFieldValue("revoked", "a free-show code has a revocation time exactly when it is revoked")
+		}
+	default:
+		return validation.NewErrBadRecordFieldValue("status", "a free-show code is pending, accepted or revoked")
 	}
 	return nil
 }

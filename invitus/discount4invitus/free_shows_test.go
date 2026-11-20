@@ -3,10 +3,12 @@ package discount4invitus
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
 	"github.com/stretchr/testify/assert"
@@ -146,11 +148,34 @@ func TestClaimFreeShows(t *testing.T) {
 	})
 	assert.ErrorIs(t, err, ErrClaimMismatch)
 	err = e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		inv := e.invite(id)
+		inv := e.invite(e.createFreeShows())
 		inv.Limit = 0 // invalid: refused before writing
 		return e.svc.AcceptFreeShowsTx(ctx, tx, facade4invitus.NewMassInviteEntryWithDbo(id, inv), "u-bob", t0)
 	})
 	assert.Error(t, err)
+
+	// A claim of a code that is no longer pending is refused, unchanged.
+	for status, want := range map[dbo4invitus.InviteStatus]error{
+		dbo4invitus.InviteStatusAccepted: ErrFreeShowsClaimed, dbo4invitus.InviteStatusRevoked: ErrFreeShowsClosed,
+	} {
+		err = e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			inv := e.invite(id)
+			inv.Status = status
+			return e.svc.AcceptFreeShowsTx(ctx, tx, facade4invitus.NewMassInviteEntryWithDbo(id, inv), "u-bob", t0)
+		})
+		assert.ErrorIs(t, err, want, status)
+	}
+	err = e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return e.svc.AcceptFreeShowsTx(ctx, tx, facade4invitus.InviteEntry{Data: e.invite(id)}, "u-bob", t0)
+	})
+	assert.ErrorIs(t, err, ErrClaimMismatch, "no record")
+
+	// A stored code that breaks its rules is never claimable nor revocable.
+	broken := e.createFreeShows()
+	e.seedRaw(broken, func(m map[string]any) { m["targetIDs"] = []any{"u-admin"} })
+	_, err = e.readFreeShows(broken)
+	assert.ErrorIs(t, err, ErrBadFreeShows)
+	assert.Error(t, e.svc.AdminRevokeFreeShows(e.ctx, askstage, broken))
 
 	// Expired and revoked codes are closed.
 	late := e.createFreeShows()
@@ -186,4 +211,18 @@ func TestAdminRevokeFreeShows(t *testing.T) {
 		return e.svc.AcceptFreeShowsTx(ctx, tx, entry, "u-ann", t0)
 	}))
 	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, askstage, claimed), ErrFreeShowsClaimed)
+}
+
+// seedRaw rewrites a stored invite with edit applied to its fields, skipping
+// the write-time Validate (an invalid stored record).
+func (e *env) seedRaw(id string, edit func(map[string]any)) {
+	e.t.Helper()
+	raw, err := json.Marshal(e.invite(id))
+	require.NoError(e.t, err)
+	m := map[string]any{}
+	require.NoError(e.t, json.Unmarshal(raw, &m))
+	edit(m)
+	require.NoError(e.t, e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, record.NewRecordWithData(facade4invitus.NewMassInviteEntry(id).Key, m))
+	}))
 }
