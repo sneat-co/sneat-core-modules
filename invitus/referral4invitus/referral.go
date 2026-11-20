@@ -175,7 +175,10 @@ func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (F
 			return nil, err
 		}
 		all = withCandidates(nil, all...)
-		return writer(cfg.Store, userID, productID, Record{FixedAt: now, Fixed: lastValid(all), Candidates: all}), nil
+		// Keep every other field of the record (the discount claim and
+		// first purchase, D3): only the referral fields change.
+		rec.FixedAt, rec.Fixed, rec.Candidates = now, lastValid(all), all
+		return writer(cfg.Store, userID, productID, rec), nil
 	}, nil
 }
 
@@ -316,21 +319,22 @@ func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, us
 // record's existence under that ID proves it. A revoked or expired one, or
 // the person's own, is not a candidate.
 func validDiscountReferral(invite dbo4invitus.InviteDbo, code, productID, userID string, now time.Time) (string, bool) {
-	shapeOK := dbo4invitus.IsDiscountCodeID(code)
-	if invite.TargetType == dbo4invitus.TargetTypeAskStageVoucher {
-		shapeOK = dbo4invitus.IsVoucherID(code)
-	}
-	if invite.Type != dbo4invitus.InviteTypeMass || dbo4invitus.DiscountTargetProduct(invite.TargetType) != productID ||
-		len(invite.TargetIDs) != dbo4invitus.DiscountTargetIDsCount || !shapeOK {
+	voucher := invite.TargetType == dbo4invitus.TargetTypeAskStageVoucher
+	if voucher && !dbo4invitus.IsVoucherID(code) || !voucher && !dbo4invitus.IsDiscountCodeID(code) ||
+		invite.Type != dbo4invitus.InviteTypeMass || dbo4invitus.DiscountTargetProduct(invite.TargetType) != productID ||
+		len(invite.TargetIDs) != dbo4invitus.DiscountTargetIDsCount {
 		return "", false
 	}
 	referrerID := invite.TargetIDs[0]
 	if referrerID == "" || referrerID != invite.FromUserID || referrerID == userID {
 		return "", false
 	}
-	// Allowlist: a live code or voucher, or a voucher already used.
-	if !dbo4invitus.IsPendingLikeInviteStatus(invite.Status) &&
-		(invite.Status != dbo4invitus.InviteStatusAccepted || invite.TargetType != dbo4invitus.TargetTypeAskStageVoucher) {
+	// Allowlist: a live code or voucher, or a voucher already used, which
+	// keeps naming its inviter after its expiry: it was used in time.
+	if voucher && invite.Status == dbo4invitus.InviteStatusAccepted {
+		return referrerID, true
+	}
+	if !dbo4invitus.IsPendingLikeInviteStatus(invite.Status) {
 		return "", false
 	}
 	if !invite.Expires.IsZero() && !now.Before(invite.Expires) {

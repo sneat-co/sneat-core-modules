@@ -81,6 +81,12 @@ func TestDiscountClaim_Validate(t *testing.T) {
 	}
 }
 
+func TestIsDiscountProduct(t *testing.T) {
+	if !IsDiscountProduct(AskStageProductID) || IsDiscountProduct("committedme") {
+		t.Error("only askstage has discounts")
+	}
+}
+
 func TestDiscountClaim_IsLive(t *testing.T) {
 	var nilClaim *DiscountClaim
 	if nilClaim.IsLive(claimT0) {
@@ -150,22 +156,35 @@ func TestInviteDbo_Validate_AskStageVoucher(t *testing.T) {
 	if err := claimed.Validate(); err != nil {
 		t.Fatalf("claimed voucher refused: %v", err)
 	}
+	accepted := claimed
+	consumedClaim := c
+	at := claimT0
+	consumedClaim.Status, consumedClaim.ConsumedAt = DiscountClaimConsumed, &at
+	accepted.Status, accepted.DiscountClaim = InviteStatusAccepted, &consumedClaim
+	if err := accepted.Validate(); err != nil {
+		t.Fatalf("accepted voucher refused: %v", err)
+	}
+	accepted.Status = InviteStatusPending
+	if err := accepted.Validate(); err == nil {
+		t.Error("a consumed claim on a pending voucher must be refused")
+	}
 	cases := map[string]func(*InviteDbo){
 		"personal": func(v *InviteDbo) {
 			v.Type, v.ToSpaceContactID, v.Address, v.Channel = InviteTypePersonal, "space1:c1", "a@b.com", "email"
 			v.To = &InviteTo{InviteContact: InviteContact{ContactID: "c1", Title: "To", Address: "a@b.com", Channel: "email"}}
 		},
-		"pin":               func(v *InviteDbo) { v.Pin = "1234" },
-		"one target":        func(v *InviteDbo) { v.TargetIDs = []string{"u-ann"} },
-		"creator mismatch":  func(v *InviteDbo) { v.TargetIDs = []string{"u-eve", "2026-11"} },
-		"space":             func(v *InviteDbo) { v.SpaceID, v.Roles = "sp1", []string{"guest"} },
-		"role":              func(v *InviteDbo) { v.MemberRole = "member" },
-		"bad month":         func(v *InviteDbo) { v.TargetIDs = []string{"u-ann", "2026-13"} },
-		"limit 0":           func(v *InviteDbo) { v.Limit = 0 },
-		"no expires":        func(v *InviteDbo) { v.Expires = time.Time{} },
-		"reserved count":    func(v *InviteDbo) { v.ReservedCount = 1 },
-		"negative count":    func(v *InviteDbo) { v.AcceptedCount = -1 },
-		"negative reserved": func(v *InviteDbo) { v.ReservedCount = -1 },
+		"pin":                func(v *InviteDbo) { v.Pin = "1234" },
+		"accepted unclaimed": func(v *InviteDbo) { v.Status = InviteStatusAccepted },
+		"one target":         func(v *InviteDbo) { v.TargetIDs = []string{"u-ann"} },
+		"creator mismatch":   func(v *InviteDbo) { v.TargetIDs = []string{"u-eve", "2026-11"} },
+		"space":              func(v *InviteDbo) { v.SpaceID, v.Roles = "sp1", []string{"guest"} },
+		"role":               func(v *InviteDbo) { v.MemberRole = "member" },
+		"bad month":          func(v *InviteDbo) { v.TargetIDs = []string{"u-ann", "2026-13"} },
+		"limit 0":            func(v *InviteDbo) { v.Limit = 0 },
+		"no expires":         func(v *InviteDbo) { v.Expires = time.Time{} },
+		"reserved count":     func(v *InviteDbo) { v.ReservedCount = 1 },
+		"negative count":     func(v *InviteDbo) { v.AcceptedCount = -1 },
+		"negative reserved":  func(v *InviteDbo) { v.ReservedCount = -1 },
 		"claim referrer": func(v *InviteDbo) {
 			c := validClaim(DiscountKindVoucher)
 			c.ReferrerUserID, c.PayerUserID = "u-eve", "u-bob"
@@ -197,8 +216,10 @@ func TestInviteDbo_Validate_AskStageDiscountCode(t *testing.T) {
 		t.Fatalf("valid code refused: %v", err)
 	}
 	cases := map[string]func(*InviteDbo){
-		"bad source": func(v *InviteDbo) { v.TargetIDs = []string{"u-ann", "YouTube"} },
-		"limit":      func(v *InviteDbo) { v.Limit = 1 },
+		"bad source":  func(v *InviteDbo) { v.TargetIDs = []string{"u-ann", "YouTube"} },
+		"limit":       func(v *InviteDbo) { v.Limit = 1 },
+		"accepted":    func(v *InviteDbo) { v.Status = InviteStatusAccepted },
+		"accepted by": func(v *InviteDbo) { v.AcceptedByUserIDs = []string{"u-bob"} },
 		"claim": func(v *InviteDbo) {
 			c := validClaim(DiscountKindCode)
 			v.DiscountClaim = &c

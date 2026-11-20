@@ -55,7 +55,7 @@ func (s *Service) enqueueCount(ctx context.Context, codeID string) error {
 // failure is logged, never returned: the claim stands, and the code's next
 // claim or status change counts it too.
 func (s *Service) EnqueueCodeCount(ctx context.Context, st *FirstDiscountState) {
-	if !st.countDue {
+	if st == nil || !st.countDue {
 		return
 	}
 	if err := s.enqueueCount(ctx, st.CodeID); err != nil {

@@ -110,6 +110,28 @@ func TestValidDiscountReferral_Refusals(t *testing.T) {
 	used.Status = dbo4invitus.InviteStatusAccepted
 	_, ok = validReferral(used, testKey, testVoucherID, "askstage", "u-bob", t0)
 	require.True(t, ok)
+	_, ok = validReferral(used, testKey, testVoucherID, "askstage", "u-bob", t0.Add(48*time.Hour))
+	require.True(t, ok, "a used voucher keeps naming its inviter after its expiry")
+}
+
+func TestFixPoint_KeepsDiscountFields(t *testing.T) {
+	at := t0.Add(-time.Hour)
+	claim := testDiscountClaim()
+	store := &fakeStore{rec: Record{DiscountClaim: &claim, FirstPurchaseAt: &at}}
+	ctx := context.Background()
+	write, err := mustFix(store)(ctx, readerWith("rA"), "askstage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+	require.NoError(t, err)
+	require.NoError(t, write(ctx, nil))
+	require.NotNil(t, store.rec.Fixed)
+	require.NotNil(t, store.rec.DiscountClaim, "the fix point must not wipe D3's claim")
+	require.True(t, store.rec.FirstPurchaseAt.Equal(at))
+}
+
+func TestOwnsCode_DiscountIDsOnlyForDiscountProducts(t *testing.T) {
+	cfg := Config{IDKey: testKey, Products: []string{"askstage", "committedme"}}
+	c := &Candidate{Code: testCodeID, ReferrerID: "u-cara"}
+	require.True(t, cfg.ownsCode("askstage", c))
+	require.False(t, cfg.ownsCode("committedme", c))
 }
 
 func TestFixedCodeRecording_DiscountCodeCandidate(t *testing.T) {
@@ -136,15 +158,19 @@ func TestFixedCodeRecording_DiscountCodeCandidate(t *testing.T) {
 	require.Equal(t, "u-cara", got.ReferrerID)
 }
 
-func TestRecord_Validate_DiscountFields(t *testing.T) {
-	at := t0
-	claim := dbo4invitus.DiscountClaim{
+func testDiscountClaim() dbo4invitus.DiscountClaim {
+	return dbo4invitus.DiscountClaim{
 		Kind: dbo4invitus.DiscountKindCode, CodeID: testCodeID, ReferrerUserID: "u-cara", PayerUserID: "u-bob",
 		Channel: dbo4invitus.DiscountChannel{Platform: "youtube", ChannelID: "UCbob"}, SpaceID: "sp1",
 		AmountOffMinor: 1000, ListMinor: 2900, PaidMinor: 1900, Units: 1,
 		Rail: dbo4invitus.DiscountRailDirect, ChargeRef: "ch1", Status: dbo4invitus.DiscountClaimReserved,
 		ReservedAt: t0, ExpiresAt: t0.Add(time.Hour),
 	}
+}
+
+func TestRecord_Validate_DiscountFields(t *testing.T) {
+	at := t0
+	claim := testDiscountClaim()
 	require.NoError(t, Record{DiscountClaim: &claim, FirstPurchaseAt: &at}.Validate())
 	bad := claim
 	bad.Units = 0

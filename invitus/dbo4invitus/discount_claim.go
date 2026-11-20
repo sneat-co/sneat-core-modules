@@ -57,6 +57,9 @@ func DiscountTargetProduct(targetType string) string {
 	return ""
 }
 
+// IsDiscountProduct reports whether productID owns discount target types.
+func IsDiscountProduct(productID string) bool { return productID == AskStageProductID }
+
 // Discount claim kinds.
 const (
 	DiscountKindVoucher = "voucher"
@@ -218,6 +221,10 @@ func (v InviteDbo) validateVoucher() error {
 	if v.ReservedCount != 0 {
 		return validation.NewErrBadRecordFieldValue("reservedCount", "a voucher keeps its claim, not counters")
 	}
+	consumed := v.DiscountClaim != nil && v.DiscountClaim.Status == DiscountClaimConsumed
+	if (v.Status == InviteStatusAccepted) != consumed {
+		return validation.NewErrBadRecordFieldValue("status", "a voucher is accepted exactly when its claim is consumed")
+	}
 	if v.DiscountClaim != nil {
 		if v.DiscountClaim.Kind != DiscountKindVoucher {
 			return validation.NewErrBadRecordFieldValue("discountClaim.kind", "a voucher's claim is of kind voucher")
@@ -241,6 +248,9 @@ func (v InviteDbo) validateDiscountCode() error {
 	}
 	if v.DiscountClaim != nil {
 		return validation.NewErrBadRecordFieldValue("discountClaim", "a discount code keeps no claim")
+	}
+	if v.Status == InviteStatusAccepted || len(v.AcceptedByUserIDs) > 0 {
+		return validation.NewErrBadRecordFieldValue("status", "a discount code is never accepted: its uses are claims")
 	}
 	return nil
 }

@@ -125,7 +125,7 @@ func (st *FirstDiscountState) Check(now time.Time) error {
 	if st.User.FirstPurchaseAt != nil {
 		return ErrAlreadyPurchased
 	}
-	if st.User.DiscountClaim.IsLive(now) {
+	if st.User.DiscountClaim.IsLive(now) || claimOf(st.CodeClaim).IsLive(now) {
 		return ErrUserDiscountUsed
 	}
 	if st.Invite == nil {
@@ -180,6 +180,18 @@ func (st *FirstDiscountState) writable(claim dbo4invitus.DiscountClaim) error {
 	return nil
 }
 
+// sameClaim compares two claims field by field, times as instants at
+// Firestore's microsecond precision.
+func sameClaim(a, b dbo4invitus.DiscountClaim) bool {
+	norm := func(c dbo4invitus.DiscountClaim) dbo4invitus.DiscountClaim {
+		c.ReservedAt = c.ReservedAt.UTC().Truncate(time.Microsecond)
+		c.ExpiresAt = c.ExpiresAt.UTC().Truncate(time.Microsecond)
+		c.ConsumedAt, c.ReleasedAt = nil, nil // a reserved claim has neither
+		return c
+	}
+	return norm(a) == norm(b)
+}
+
 // claimOf is the claim object of a code claim, nil for none.
 func claimOf(c *dbo4invitus.CodeClaim) *dbo4invitus.DiscountClaim {
 	if c == nil {
@@ -201,8 +213,12 @@ func (s *Service) ReserveFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 		return ErrPeekedState
 	}
 	now := s.now()
-	if stored := st.User.DiscountClaim; st.Kind != "" && st.writable(claim) == nil && sameCharge(stored, claim) && stored.IsLive(now) {
+	if stored := st.User.DiscountClaim; st.Kind != "" && st.writable(claim) == nil && sameCharge(stored, claim) &&
+		stored.Status == dbo4invitus.DiscountClaimReserved && stored.IsLive(now) {
 		if target := st.target(); sameCharge(target, claim) && target.Status == stored.Status {
+			if !sameClaim(*stored, claim) || !sameClaim(*target, claim) {
+				return fmt.Errorf("%w: a retry must carry the reserved claim unchanged", ErrClaimMismatch)
+			}
 			return nil
 		}
 	}

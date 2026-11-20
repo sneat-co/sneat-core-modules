@@ -175,7 +175,9 @@ func TestRevokeDiscount(t *testing.T) {
 	assert.ErrorIs(t, err, errBoom)
 	e.f.set = nil
 	used := *e.invite(voucher)
-	used.Status, used.DiscountClaim = dbo4invitus.InviteStatusAccepted, nil
+	consumed := *used.DiscountClaim
+	consumed.Status, consumed.ConsumedAt = dbo4invitus.DiscountClaimConsumed, &e.now
+	used.Status, used.DiscountClaim = dbo4invitus.InviteStatusAccepted, &consumed
 	e.seed(voucher, used)
 	_, err = e.svc.RevokeDiscount(e.user("u-ann"), askstage, voucher)
 	assert.ErrorIs(t, err, ErrDiscountInUse)

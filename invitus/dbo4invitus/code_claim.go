@@ -39,7 +39,13 @@ func (v CodeClaim) Validate() error {
 	default:
 		return validation.NewErrBadRecordFieldValue("countedStatus", "unknown value")
 	}
-	if v.Counted && (v.CountedStatus != v.Status || v.CountedAt == nil || v.CountedAt.IsZero()) {
+	if v.CountedStatus == DiscountClaimConsumed && v.Status != DiscountClaimConsumed {
+		return validation.NewErrBadRecordFieldValue("status", "a counted consumed claim is final")
+	}
+	if v.CountedAt != nil && v.CountedAt.IsZero() {
+		return validation.NewErrBadRecordFieldValue("countedAt", "must not be zero")
+	}
+	if v.Counted && (v.CountedStatus != v.Status || v.CountedAt == nil) {
 		return validation.NewErrBadRecordFieldValue("counted", "a counted claim has countedStatus == status and countedAt")
 	}
 	return nil

@@ -18,7 +18,7 @@ const (
 	VoucherNone    VoucherState = "none"    // not minted this month
 	VoucherLeft    VoucherState = "left"    // minted, still usable
 	VoucherUsed    VoucherState = "used"    // accepted, or held by a live checkout
-	VoucherRevoked VoucherState = "revoked" // revoked or expired by its creator
+	VoucherRevoked VoucherState = "revoked" // revoked, expired or otherwise unusable
 )
 
 // VoucherSummary is the current month's voucher.
@@ -75,10 +75,10 @@ func (s *Service) listDiscounts(ctx context.Context, productID, userID string) (
 	if v := voucher.Data; err == nil && v.TargetType == types.voucher && v.FromUserID == userID {
 		out.Voucher.ID, out.Voucher.Expires = id, v.Expires
 		switch {
-		case v.Status == dbo4invitus.InviteStatusRevoked || v.Status == dbo4invitus.InviteStatusExpired:
-			out.Voucher.State = VoucherRevoked
 		case v.Status == dbo4invitus.InviteStatusAccepted || v.DiscountClaim.IsLive(now):
 			out.Voucher.State = VoucherUsed
+		case !dbo4invitus.IsPendingLikeInviteStatus(v.Status) || !now.Before(v.Expires):
+			out.Voucher.State = VoucherRevoked // revoked, expired or otherwise unusable
 		default:
 			out.Voucher.State = VoucherLeft
 		}

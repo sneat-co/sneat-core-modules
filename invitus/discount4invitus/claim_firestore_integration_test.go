@@ -14,8 +14,10 @@ import (
 	"cloud.google.com/go/firestore"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
+	"github.com/dal-go/record"
 	"github.com/google/uuid"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/option"
@@ -117,5 +119,54 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 			{payer, b.ID, eve, "ch-b" + suffix},
 		}, dbo4invitus.DiscountKindCode)
 		exactlyOne(t, errs, ErrUserDiscountUsed)
+	})
+
+	// Consume, release and two concurrent counting runs over the real
+	// `counted == false` query and the transactional write-back.
+	t.Run("consume, release, concurrent counts", func(t *testing.T) {
+		gus := "gus" + suffix
+		code, err := svc.CreateDiscountCode(user("gus"), askstage, "x", remote)
+		require.NoError(t, err)
+		run := func(payer string, step func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, c dbo4invitus.DiscountClaim) error) {
+			t.Helper()
+			c := claimFor(dbo4invitus.DiscountKindCode, code.ID, gus, payer, "ch-"+payer, now)
+			require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				st, err := svc.ReadFirstDiscountTx(ctx, tx, askstage, payer, code.ID)
+				if err != nil {
+					return err
+				}
+				return step(ctx, tx, st, c)
+			}))
+		}
+		reserve := func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, c dbo4invitus.DiscountClaim) error {
+			return svc.ReserveFirstDiscount(ctx, tx, st, c)
+		}
+		payers := []string{"p1" + suffix, "p2" + suffix, "p3" + suffix}
+		for _, p := range payers {
+			run(p, reserve)
+		}
+		run(payers[0], func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, c dbo4invitus.DiscountClaim) error {
+			return svc.ConsumeFirstDiscount(ctx, tx, st, c, now)
+		})
+		run(payers[1], func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, c dbo4invitus.DiscountClaim) error {
+			return svc.ReleaseFirstDiscount(ctx, tx, st, c, now)
+		})
+		var counting sync.WaitGroup
+		countErrs := make([]error, 2)
+		for i := range countErrs {
+			counting.Add(1)
+			go func() { defer counting.Done(); countErrs[i] = svc.CountCodeClaims(ctx, db, code.ID, time.Minute) }()
+		}
+		counting.Wait()
+		require.NoError(t, errors.Join(countErrs...))
+		got := facade4invitus.NewMassInviteEntry(code.ID)
+		require.NoError(t, db.Get(ctx, got.Record))
+		require.Equal(t, 1, got.Data.ReservedCount, "p3 still reserved")
+		require.Equal(t, 1, got.Data.AcceptedCount, "p1 consumed; p2 released")
+		for _, p := range payers {
+			c := new(dbo4invitus.CodeClaim)
+			require.NoError(t, db.Get(ctx, record.NewRecordWithData(CodeClaimKey(code.ID, p), c)))
+			require.True(t, c.Counted, p)
+		}
 	})
 }

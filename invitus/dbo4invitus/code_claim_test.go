@@ -25,7 +25,9 @@ func TestCodeClaim_Validate(t *testing.T) {
 		"counted zero time": func(c *CodeClaim) {
 			c.Counted, c.CountedStatus, c.CountedAt = true, DiscountClaimReserved, &time.Time{}
 		},
-		"voucher ID": func(c *CodeClaim) { c.CodeID = "V7K2QX9MPA" },
+		"voucher ID":         func(c *CodeClaim) { c.CodeID = "V7K2QX9MPA" },
+		"consumed regressed": func(c *CodeClaim) { c.CountedStatus = DiscountClaimConsumed },
+		"zero countedAt":     func(c *CodeClaim) { c.CountedAt = &time.Time{} },
 	}
 	for name, mutate := range cases {
 		c := valid

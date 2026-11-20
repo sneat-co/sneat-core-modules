@@ -144,3 +144,44 @@ func TestCountCodeClaims_AllDeltas(t *testing.T) {
 	assert.Zero(t, e.invite(code).ReservedCount)
 	assert.True(t, e.codeClaim(code, "u-4").Counted)
 }
+
+func TestCode_ReserveRetryAndSelfUse(t *testing.T) {
+	e := newEnv(t)
+	code := e.createCode("u-cara", "youtube")
+	c := claimFor(kindCode, code, "u-cara", "u-bob", "ch1", t0)
+	_, err := e.reserve("u-bob", code, c)
+	require.NoError(t, err)
+	_, err = e.reserve("u-bob", code, c)
+	assert.NoError(t, err, "an unchanged retry is a no-op")
+	changed := c
+	changed.SpaceID = "sp-other"
+	_, err = e.reserve("u-bob", code, changed)
+	assert.ErrorIs(t, err, ErrClaimMismatch, "a retry may not change the claim")
+
+	_, err = e.reserve("u-cara", code, claimFor(kindCode, code, "u-cara", "u-cara", "ch2", t0))
+	assert.ErrorIs(t, err, ErrSelfDiscount)
+}
+
+func TestCheck_LiveCodeClaimWithoutUserClaim(t *testing.T) {
+	live := &dbo4invitus.CodeClaim{DiscountClaim: claimFor(kindCode, "ASK7QX2P", "u-cara", "u-bob", "ch1", t0)}
+	st := FirstDiscountState{Kind: kindCode, PayerUserID: "u-bob", CodeClaim: live,
+		Invite: &dbo4invitus.InviteDbo{FromUserID: "u-cara", Status: dbo4invitus.InviteStatusPending}}
+	assert.ErrorIs(t, st.Check(t0), ErrUserDiscountUsed)
+}
+
+func TestList_VoucherPastItsExpiryIsNotLeft(t *testing.T) {
+	e := newEnv(t)
+	voucher := e.mintVoucher("u-ann")
+	inv := *e.invite(voucher)
+	inv.Expires = t0
+	e.seed(voucher, inv)
+	got, err := e.svc.ListAskStageDiscounts(e.ctx, "u-ann")
+	require.NoError(t, err)
+	assert.Equal(t, VoucherRevoked, got.Voucher.State)
+}
+
+func TestEnqueueCodeCount_NilState(t *testing.T) {
+	e := newEnv(t)
+	e.svc.EnqueueCodeCount(e.ctx, nil)
+	assert.Empty(t, e.enqueued)
+}
