@@ -49,6 +49,14 @@ type FirstDiscountState struct {
 // MaxReservationHold is the longest a reserved claim may hold a discount.
 const MaxReservationHold = 26 * time.Hour
 
+// WithSharedRecord returns ctx for a referral4invitus fix point run in the
+// same transaction as this state's writes: the fix point then uses this
+// state's copy of the payer's record (D3) instead of reading its own, so
+// neither whole-record write drops the other's change.
+func (st *FirstDiscountState) WithSharedRecord(ctx context.Context) context.Context {
+	return referral4invitus.WithSharedRecord(ctx, st.PayerUserID, st.ProductID, &st.User)
+}
+
 // ReferrerUserID is the voucher's inviter or the code's creator, "" when
 // there is no invite.
 func (st *FirstDiscountState) ReferrerUserID() string {
@@ -174,7 +182,8 @@ func (st *FirstDiscountState) Check(now time.Time) error {
 }
 
 func sameCharge(stored *dbo4invitus.DiscountClaim, claim dbo4invitus.DiscountClaim) bool {
-	return stored != nil && stored.ChargeRef == claim.ChargeRef && stored.Kind == claim.Kind && stored.CodeID == claim.CodeID
+	return stored != nil && stored.ChargeRef == claim.ChargeRef && stored.Kind == claim.Kind && stored.CodeID == claim.CodeID &&
+		stored.PayerUserID == claim.PayerUserID
 }
 
 // target is the claim stored on the voucher or the payer's code claim.
@@ -285,6 +294,10 @@ func (s *Service) ConsumeFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 	if !sameCharge(stored, claim) {
 		return ErrClaimNotFound
 	}
+	// FirstPurchaseAt is deliberately not checked: a discount reserved
+	// before another purchase settled was paid for at the discounted price,
+	// so it is consumed (AskStage relies on this). One discount per user
+	// still holds.
 	if stored.Status == dbo4invitus.DiscountClaimReleased {
 		return ErrClaimReleased
 	}
@@ -370,9 +383,12 @@ func (s *Service) ReleaseFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 // in their first paid purchase, when no referrer is fixed yet: for a buyer
 // whose first purchase is a pack, whose first show was a demo (the fix point
 // fixed none), or who never reached a fix point. It acts only after
-// ConsumeFirstDiscount consumed this claim on st, in the same transaction,
-// and refuses a claim without a referrer (ErrClaimMismatch) or naming the
-// payer (ErrSelfDiscount). An already fixed referrer is kept (no-op). A
+// ConsumeFirstDiscount consumed this claim on st, in the same transaction;
+// otherwise it returns ErrClaimNotConsumed, including on a replayed
+// settlement, where Consume was a no-op: a host treats that as benign. It
+// refuses a claim without a referrer (ErrClaimMismatch). A claim naming the
+// payer (Validate refuses one) and an already fixed referrer are kept as
+// they are (no-op). A
 // mutual referral (the referrer has the payer fixed as theirs) is a no-op
 // too, as the first-show fix point silently drops such a candidate. It
 // writes only: the referral record is the payer's record (D3) already read,
@@ -389,7 +405,7 @@ func (s *Service) FixReferrerFromDiscount(ctx context.Context, tx dal.ReadwriteT
 	case "":
 		return ErrClaimMismatch
 	case st.PayerUserID:
-		return ErrSelfDiscount
+		return nil // a self referral is dropped, never fixed
 	}
 	source := referral4invitus.DiscountSource
 	if st.Kind == dbo4invitus.DiscountKindCode {

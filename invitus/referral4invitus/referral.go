@@ -103,6 +103,9 @@ func InviteID(key []byte, productID, referrerUserID string) string {
 // FixPoint is called by a product at its fix point, for example AskStage's
 // create_show when it makes a new show. It reads only, and returns the writer
 // that fixes the last valid candidate, or nil when there is nothing to write.
+// In a transaction that also writes the person's record elsewhere (for
+// example a discount4invitus settlement), run it with WithSharedRecord, or
+// the later of the two whole-record writes drops the other's change.
 type FixPoint = func(ctx context.Context, tx dal.ReadSession, productID, userID string, codes ReferralCodes, now time.Time) (Writer, error)
 
 // NewFixPoint builds a fix point for a product that already checks eligibility
@@ -145,7 +148,7 @@ func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (F
 		if err := codes.validateCount(); err != nil {
 			return nil, err
 		}
-		rec, err := cfg.Store.ReadTx(ctx, tx, userID, productID)
+		rec, err := readRecord(ctx, cfg.Store, tx, userID, productID)
 		if err != nil || !rec.FixedAt.IsZero() {
 			return nil, err // fixed once, for good
 		}
@@ -177,8 +180,7 @@ func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (F
 		all = withCandidates(nil, all...)
 		// Keep every other field of the record (the discount claim and
 		// first purchase, D3): only the referral fields change.
-		rec.FixedAt, rec.Fixed, rec.Candidates = now, lastValid(all), all
-		return writer(cfg.Store, userID, productID, rec), nil
+		return fixWriter(cfg.Store, userID, productID, rec, now, lastValid(all), all), nil
 	}, nil
 }
 

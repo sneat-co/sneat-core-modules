@@ -306,7 +306,8 @@ func TestFixReferrerFromDiscount(t *testing.T) {
 		st := &FirstDiscountState{Kind: kindCode, CodeID: code, PayerUserID: "u-hal", consumedNow: true}
 		st.User.DiscountClaim = &stored
 		stored.ReferrerUserID = "u-hal"
-		assert.ErrorIs(t, e.svc.FixReferrerFromDiscount(e.ctx, nil, st, self, t0), ErrSelfDiscount)
+		assert.NoError(t, e.svc.FixReferrerFromDiscount(e.ctx, nil, st, self, t0), "a self referral is dropped")
+		assert.Nil(t, st.User.Fixed)
 		stored.ReferrerUserID = ""
 		assert.ErrorIs(t, e.svc.FixReferrerFromDiscount(e.ctx, nil, st, self, t0), ErrClaimMismatch)
 		assert.ErrorIs(t, e.svc.FixReferrerFromDiscount(e.ctx, nil, st, claimFor(kindVoucher, voucher, "u-ann", "u-hal", "ch5", t0), t0), ErrClaimMismatch)
@@ -356,4 +357,56 @@ func TestFixReferrerFromDiscount_MutualReferralIsDropped(t *testing.T) {
 	e.f.get = failOn("users/u-cara")
 	_, err = e.step("u-eve", code, func(context.Context, dal.ReadwriteTransaction, *FirstDiscountState) error { return nil })
 	assert.ErrorIs(t, err, errBoom)
+}
+
+func TestSettlementAndFixPoint_ShareOneRecord(t *testing.T) {
+	cfg := referral4invitus.Config{IDKey: testKey, Products: []string{askstage}, Store: referral4invitus.NewStore()}
+	fixPoint, err := referral4invitus.NewFixPoint(cfg)
+	require.NoError(t, err)
+	for _, fixPointWritesFirst := range []bool{true, false} {
+		e := newEnv(t)
+		code := e.createCode("u-cara", "youtube")
+		c := claimFor(kindCode, code, "u-cara", "u-bob", "ch1", t0)
+		_, err := e.reserve("u-bob", code, c)
+		require.NoError(t, err)
+		at := t0.Add(time.Minute)
+		_, err = e.step("u-bob", code, func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+			sctx := st.WithSharedRecord(ctx)
+			fix, err := fixPoint(sctx, tx, askstage, "u-bob", nil, at) // fixes "none": no codes
+			if err != nil {
+				return err
+			}
+			settle := func() error {
+				if err := e.svc.ConsumeFirstDiscount(ctx, tx, st, c, at); err != nil {
+					return err
+				}
+				return e.svc.FixReferrerFromDiscount(ctx, tx, st, c, at)
+			}
+			if fixPointWritesFirst {
+				if err := fix(sctx, tx); err != nil {
+					return err
+				}
+				return settle()
+			}
+			if err := settle(); err != nil {
+				return err
+			}
+			return fix(sctx, tx)
+		})
+		require.NoError(t, err)
+		rec := e.userRecord("u-bob")
+		assert.Equal(t, dbo4invitus.DiscountClaimConsumed, rec.DiscountClaim.Status, "first=%v: consume kept", fixPointWritesFirst)
+		assert.NotNil(t, rec.FirstPurchaseAt, "first=%v", fixPointWritesFirst)
+		require.NotNil(t, rec.Fixed, "first=%v", fixPointWritesFirst)
+		assert.Equal(t, "u-cara", rec.Fixed.ReferrerID, "first=%v: referrer kept", fixPointWritesFirst)
+		assert.False(t, rec.FixedAt.IsZero())
+	}
+}
+
+func TestSameCharge_ComparesPayer(t *testing.T) {
+	a := claimFor(kindVoucher, "V7K2QX9MPA", "u-ann", "u-x", "1", t0)
+	b := a
+	b.PayerUserID = "u-y"
+	assert.True(t, sameCharge(&a, a))
+	assert.False(t, sameCharge(&a, b), "the same chargeRef of another payer is another charge")
 }

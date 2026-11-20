@@ -51,7 +51,9 @@ func (s *Service) enqueueCount(ctx context.Context, codeID string) error {
 }
 
 // EnqueueCodeCount enqueues the counting task when a write on st changed
-// the payer's code claim. Call it after the caller's transaction commits. A
+// the payer's code claim. A lost enqueue (a failure here, or a crash after
+// commit) leaves the claim uncounted until the code's next claim or status
+// change runs the count, which counts it too; accepted for the MVP. Call it after the caller's transaction commits. A
 // failure is logged, never returned: the claim stands, and the code's next
 // claim or status change counts it too.
 func (s *Service) EnqueueCodeCount(ctx context.Context, st *FirstDiscountState) {
