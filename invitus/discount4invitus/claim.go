@@ -38,6 +38,9 @@ type FirstDiscountState struct {
 	// consumedNow is set when ConsumeFirstDiscount consumed the claim on this
 	// state, i.e. in this transaction: FixReferrerFromDiscount requires it.
 	consumedNow bool
+	// referrerFixedToPayer is set when the invite creator's own referral
+	// record has the payer fixed as their referrer.
+	referrerFixedToPayer bool
 	// peeked is set by PeekFirstDiscount: a state read outside the writing
 	// transaction can not be written from.
 	peeked bool
@@ -61,11 +64,12 @@ func CodeClaimKey(codeID, payerUserID string) *record.Key {
 }
 
 // ReadFirstDiscountTx reads, in the caller's read-write transaction, the
-// payer's product record and, when codeID is a discount ID, its invite and,
-// for a code, the payer's claim of it. The writes below rely on these reads
+// payer's product record and, when codeID is a discount ID, its invite, the
+// creator's product record (for the mutual-referral check) and, for a code,
+// the payer's claim of it. The writes below rely on these reads
 // being in the same transaction, which is what serialises two checkouts of
 // one voucher or one payer. It refuses nothing a checkout may still decide
-// on: Check reports the refusal. Cost: 1 read, plus 1 for a voucher, 2 for a code.
+// on: Check reports the refusal. Cost: 1 read, plus 2 for a voucher, 3 for a code.
 func (s *Service) ReadFirstDiscountTx(ctx context.Context, tx dal.ReadwriteTransaction, productID, payerUserID, codeID string) (*FirstDiscountState, error) {
 	return s.readState(ctx, tx, productID, payerUserID, codeID)
 }
@@ -119,6 +123,16 @@ func (s *Service) readState(ctx context.Context, tx dal.ReadSession, productID, 
 		} else if !record.IsNotFound(err) {
 			return nil, fmt.Errorf("failed to read discount code claim: %w", err)
 		}
+	}
+	// The referrer's own referral record, so FixReferrerFromDiscount can
+	// refuse a mutual referral without reading after a write, as the
+	// first-show fix point does (withoutMutualReferrals).
+	if referrer := invite.Data.FromUserID; st.Kind != "" && referrer != "" && referrer != payerUserID {
+		reverse, err := s.store.ReadTx(ctx, tx, referrer, productID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read the referrer's referral record: %w", err)
+		}
+		st.referrerFixedToPayer = reverse.Fixed != nil && reverse.Fixed.ReferrerID == payerUserID
 	}
 	return st, nil
 }
@@ -358,8 +372,11 @@ func (s *Service) ReleaseFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 // fixed none), or who never reached a fix point. It acts only after
 // ConsumeFirstDiscount consumed this claim on st, in the same transaction,
 // and refuses a claim without a referrer (ErrClaimMismatch) or naming the
-// payer (ErrSelfDiscount). An already fixed referrer is kept (no-op). It
-// writes only: the referral record is the payer's record (D3) already read.
+// payer (ErrSelfDiscount). An already fixed referrer is kept (no-op). A
+// mutual referral (the referrer has the payer fixed as theirs) is a no-op
+// too, as the first-show fix point silently drops such a candidate. It
+// writes only: the referral record is the payer's record (D3) already read,
+// and the referrer's record was read with it.
 func (s *Service) FixReferrerFromDiscount(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, claim dbo4invitus.DiscountClaim, at time.Time) error {
 	if err := st.writable(claim); err != nil {
 		return err
@@ -378,7 +395,7 @@ func (s *Service) FixReferrerFromDiscount(ctx context.Context, tx dal.ReadwriteT
 	if st.Kind == dbo4invitus.DiscountKindCode {
 		source = st.Invite.TargetIDs[1]
 	}
-	if !st.User.FixFromDiscount(stored.ReferrerUserID, stored.CodeID, source, at) {
+	if st.referrerFixedToPayer || !st.User.FixFromDiscount(stored.ReferrerUserID, stored.CodeID, source, at) {
 		return nil
 	}
 	return s.writeUser(ctx, tx, st)

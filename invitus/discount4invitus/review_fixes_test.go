@@ -328,3 +328,32 @@ func TestFixReferrerFromDiscount(t *testing.T) {
 		assert.ErrorIs(t, err, errBoom)
 	})
 }
+
+func TestFixReferrerFromDiscount_MutualReferralIsDropped(t *testing.T) {
+	e := newEnv(t)
+	code := e.createCode("u-cara", "youtube")
+	// Cara was referred by Bob: Bob using Cara's code must not fix Cara.
+	byBob := referral4invitus.Candidate{Kind: referral4invitus.CandidateJoin, ReferrerID: "u-bob", Source: referral4invitus.JoinSource, At: t0}
+	e.writeUserRecord("u-cara", referral4invitus.Record{FixedAt: t0, Fixed: &byBob})
+	c := claimFor(kindCode, code, "u-cara", "u-bob", "ch1", t0)
+	_, err := e.reserve("u-bob", code, c)
+	require.NoError(t, err)
+	require.NoError(t, e.settle("u-bob", code, c), "a mutual referral is a no-op, not an error")
+	rec := e.userRecord("u-bob")
+	assert.Nil(t, rec.Fixed)
+	assert.Equal(t, dbo4invitus.DiscountClaimConsumed, rec.DiscountClaim.Status, "the consume stands")
+
+	// Another referrer of Cara does not block it.
+	byJoe := byBob
+	byJoe.ReferrerID = "u-joe"
+	e.writeUserRecord("u-cara", referral4invitus.Record{FixedAt: t0, Fixed: &byJoe})
+	d := claimFor(kindCode, code, "u-cara", "u-dan", "ch2", t0)
+	_, err = e.reserve("u-dan", code, d)
+	require.NoError(t, err)
+	require.NoError(t, e.settle("u-dan", code, d))
+	assert.Equal(t, "u-cara", e.userRecord("u-dan").Fixed.ReferrerID)
+
+	e.f.get = failOn("users/u-cara")
+	_, err = e.step("u-eve", code, func(context.Context, dal.ReadwriteTransaction, *FirstDiscountState) error { return nil })
+	assert.ErrorIs(t, err, errBoom)
+}
