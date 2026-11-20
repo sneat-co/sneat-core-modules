@@ -30,5 +30,6 @@ var (
 	ErrClaimNotConsumed      = errors.New("this charge's discount claim is not consumed")
 	ErrInvalidDiscountInvite = fmt.Errorf("%w: the discount invite is invalid", facade.ErrBadRequest)
 	ErrFixPointAfterWrite    = errors.New("run the referral fix point before any discount write in the transaction")
+	ErrBadAdminLimit         = fmt.Errorf("%w: the admin list limit must be between 1 and %d", facade.ErrBadRequest, MaxAdminListLimit)
 	ErrPeekedState           = errors.New("a state from PeekFirstDiscount can not be written; read it in the transaction")
 )

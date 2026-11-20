@@ -38,8 +38,7 @@ func (s *Service) ListInvitesByTargetID(ctx context.Context, targetType, targetI
 	if limit < 1 || limit > MaxListInvitesByTargetIDLimit {
 		return nil, validation.NewErrBadRequestFieldValue("limit", "must be between 1 and 100")
 	}
-	invitesCollection := dal.NewCollectionRef(InvitesCollection, "i", invitesParentKey())
-	q := dal.From(invitesCollection).NewQuery().
+	q := dal.From(NewInvitesRef()).NewQuery().
 		WhereInArrayField("targetIDs", targetID).
 		Limit(limit).
 		SelectIntoRecord(func() dalrecord.Record {
