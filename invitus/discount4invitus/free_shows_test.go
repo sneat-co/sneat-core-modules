@@ -166,6 +166,11 @@ func TestClaimFreeShows(t *testing.T) {
 		assert.ErrorIs(t, err, want, status)
 	}
 	err = e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		inv := e.invite(e.createFreeShows())
+		return e.svc.AcceptFreeShowsTx(ctx, tx, facade4invitus.NewMassInviteEntryWithDbo(id, inv), "u-bob", inv.Expires)
+	})
+	assert.ErrorIs(t, err, ErrFreeShowsClosed, "a claim at or after the expiry")
+	err = e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return e.svc.AcceptFreeShowsTx(ctx, tx, facade4invitus.InviteEntry{Data: e.invite(id)}, "u-bob", t0)
 	})
 	assert.ErrorIs(t, err, ErrClaimMismatch, "no record")
@@ -174,7 +179,9 @@ func TestClaimFreeShows(t *testing.T) {
 	broken := e.createFreeShows()
 	e.seedRaw(broken, func(m map[string]any) { m["targetIDs"] = []any{"u-admin"} })
 	_, err = e.readFreeShows(broken)
-	assert.ErrorIs(t, err, ErrBadFreeShows)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrBadFreeShows, "a stored fault is the server's, not a bad request")
+	assert.Contains(t, err.Error(), "is invalid")
 	assert.Error(t, e.svc.AdminRevokeFreeShows(e.ctx, askstage, broken))
 
 	// Expired and revoked codes are closed.

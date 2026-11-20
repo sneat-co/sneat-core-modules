@@ -142,7 +142,7 @@ func (s *Service) ReadFreeShowsTx(ctx context.Context, tx dal.ReadSession, id st
 	// A stored code that breaks its own rules (no target, a bad status) is
 	// never claimable: callers can then trust TargetIDs[1] to parse.
 	if err := invite.Validate(); err != nil {
-		return facade4invitus.InviteEntry{}, fmt.Errorf("%w: stored code %s: %w", ErrBadFreeShows, id, err)
+		return facade4invitus.InviteEntry{}, fmt.Errorf("invitus: stored free-show code %s is invalid: %w", id, err) // a server fault
 	}
 	switch {
 	case invite.Status == dbo4invitus.InviteStatusAccepted:
@@ -161,6 +161,9 @@ func (s *Service) AcceptFreeShowsTx(ctx context.Context, tx dal.ReadwriteTransac
 	}
 	switch entry.Data.Status {
 	case dbo4invitus.InviteStatusPending:
+		if !at.Before(entry.Data.Expires) {
+			return ErrFreeShowsClosed
+		}
 	case dbo4invitus.InviteStatusAccepted:
 		return ErrFreeShowsClaimed
 	default:

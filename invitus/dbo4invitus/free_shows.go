@@ -118,6 +118,9 @@ func (v InviteDbo) validateFreeShows() error {
 		if len(v.AcceptedByUserIDs) != 1 || v.AcceptedByUserIDs[0] == "" || v.AcceptedCount != 1 || v.Claimed.IsZero() || !v.Revoked.IsZero() {
 			return validation.NewErrBadRecordFieldValue("status", "an accepted free-show code has exactly one claimant, a claim time and no revocation")
 		}
+		if !v.Claimed.Before(v.Expires) {
+			return validation.NewErrBadRecordFieldValue("claimed", "a free-show code is claimed before it expires")
+		}
 	case InviteStatusPending, InviteStatusRevoked:
 		if len(v.AcceptedByUserIDs) != 0 || v.AcceptedCount != 0 || !v.Claimed.IsZero() {
 			return validation.NewErrBadRecordFieldValue("status", "an unclaimed free-show code has no claimant")

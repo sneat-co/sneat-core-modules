@@ -76,6 +76,9 @@ func TestFreeShows_Refusals(t *testing.T) {
 		{"accepted and revoked", "status", mod(func(v *InviteDbo) {
 			v.Status, v.AcceptedByUserIDs, v.AcceptedCount, v.Claimed, v.Revoked = InviteStatusAccepted, []string{"u"}, 1, time.Now(), time.Now()
 		})},
+		{"claimed after the expiry", "claimed", mod(func(v *InviteDbo) {
+			v.Status, v.AcceptedByUserIDs, v.AcceptedCount, v.Claimed = InviteStatusAccepted, []string{"u"}, 1, v.Expires
+		})},
 		{"revoked without a time", "revoked", mod(func(v *InviteDbo) { v.Status = InviteStatusRevoked })},
 		{"pending with a revocation", "revoked", mod(func(v *InviteDbo) { v.Revoked = time.Now() })},
 		{"declined", "status", mod(func(v *InviteDbo) { v.Status = InviteStatusDeclined })},
