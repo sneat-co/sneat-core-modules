@@ -53,7 +53,7 @@ const AskStageGuestTargetIDsCount = 3
 func IsProductOwnedTargetType(targetType string) bool {
 	switch targetType {
 	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral, TargetTypeAskStageGuest,
-		TargetTypeAskStageVoucher, TargetTypeAskStageDiscountCode:
+		TargetTypeAskStageVoucher, TargetTypeAskStageDiscountCode, TargetTypeAskStageFreeShows:
 		return true
 	}
 	return false
@@ -131,6 +131,12 @@ type InviteDbo struct {
 
 	// DiscountClaim is the one claim of an AskStage voucher (D1).
 	DiscountClaim *DiscountClaim `json:"discountClaim,omitempty" firestore:"discountClaim,omitempty"`
+
+	// GrantUnits and GrantBand are an AskStage free-show code's grant (F1):
+	// the number of free shows (1..5) and the audience band ("0".."5") they
+	// cover. Only a free-show code carries them.
+	GrantUnits int    `json:"grantUnits,omitempty" firestore:"grantUnits,omitempty"`
+	GrantBand  string `json:"grantBand,omitempty" firestore:"grantBand,omitempty"`
 }
 
 func (v InviteDbo) IsClaimed() bool {
@@ -176,7 +182,8 @@ func (v InviteDbo) Validate() error {
 		TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, // CommittedMe (commitius) invites
 		TargetTypeReferral,                                        // product-neutral referral code
 		TargetTypeAskStageGuest,                                   // AskStage show guest
-		TargetTypeAskStageVoucher, TargetTypeAskStageDiscountCode: // AskStage first-purchase discounts
+		TargetTypeAskStageVoucher, TargetTypeAskStageDiscountCode, // AskStage first-purchase discounts
+		TargetTypeAskStageFreeShows: // AskStage free-show codes
 	default:
 		return validation.NewErrBadRecordFieldValue("targetType", "unknown value: "+v.TargetType)
 	}
@@ -268,6 +275,12 @@ func (v InviteDbo) Validate() error {
 	}
 	if v.AcceptedCount < 0 {
 		return validation.NewErrBadRecordFieldValue("acceptedCount", "can not be negative")
+	}
+	if v.TargetType == TargetTypeAskStageFreeShows {
+		return v.validateFreeShows()
+	}
+	if v.GrantUnits != 0 || v.GrantBand != "" {
+		return validation.NewErrBadRecordFieldValue("grantUnits", "only a free-show code grants shows")
 	}
 	if DiscountTargetProduct(v.TargetType) != "" {
 		return v.validateDiscountInvite()

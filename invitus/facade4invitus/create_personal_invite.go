@@ -24,6 +24,11 @@ import (
 
 func invitesParentKey() *record.Key { return record.NewKeyWithID("ext", "invitus") }
 
+// NewInvitesRef is the invites collection, ext/invitus/invites.
+func NewInvitesRef() dal.CollectionRef {
+	return dal.NewCollectionRef(InvitesCollection, "i", invitesParentKey())
+}
+
 func NewInviteKey(inviteID string) *record.Key {
 	return record.NewKeyWithParentAndID(invitesParentKey(), InvitesCollection, inviteID)
 }
