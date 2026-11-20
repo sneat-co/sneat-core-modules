@@ -35,6 +35,9 @@ type FirstDiscountState struct {
 	// countDue is set when a write changed CodeClaim: EnqueueCodeCount then
 	// enqueues the counting task after the caller's transaction commits.
 	countDue bool
+	// consumedNow is set when ConsumeFirstDiscount consumed the claim on this
+	// state, i.e. in this transaction: FixReferrerFromDiscount requires it.
+	consumedNow bool
 	// peeked is set by PeekFirstDiscount: a state read outside the writing
 	// transaction can not be written from.
 	peeked bool
@@ -280,6 +283,7 @@ func (s *Service) ConsumeFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 		return nil
 	}
 	consume(stored, at)
+	st.consumedNow = true
 	if st.User.FirstPurchaseAt == nil {
 		st.User.FirstPurchaseAt = &at
 	}
@@ -346,6 +350,38 @@ func (s *Service) ReleaseFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 		return writeCodeClaim(ctx, tx, st)
 	}
 	return writeInvite(ctx, tx, st)
+}
+
+// FixReferrerFromDiscount fixes the payer's referrer from the discount used
+// in their first paid purchase, when no referrer is fixed yet: for a buyer
+// whose first purchase is a pack, whose first show was a demo (the fix point
+// fixed none), or who never reached a fix point. It acts only after
+// ConsumeFirstDiscount consumed this claim on st, in the same transaction,
+// and refuses a claim without a referrer (ErrClaimMismatch) or naming the
+// payer (ErrSelfDiscount). An already fixed referrer is kept (no-op). It
+// writes only: the referral record is the payer's record (D3) already read.
+func (s *Service) FixReferrerFromDiscount(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, claim dbo4invitus.DiscountClaim, at time.Time) error {
+	if err := st.writable(claim); err != nil {
+		return err
+	}
+	stored := st.User.DiscountClaim
+	if !st.consumedNow || !sameCharge(stored, claim) {
+		return ErrClaimNotConsumed
+	}
+	switch stored.ReferrerUserID {
+	case "":
+		return ErrClaimMismatch
+	case st.PayerUserID:
+		return ErrSelfDiscount
+	}
+	source := referral4invitus.DiscountSource
+	if st.Kind == dbo4invitus.DiscountKindCode {
+		source = st.Invite.TargetIDs[1]
+	}
+	if !st.User.FixFromDiscount(stored.ReferrerUserID, stored.CodeID, source, at) {
+		return nil
+	}
+	return s.writeUser(ctx, tx, st)
 }
 
 // MarkFirstPurchase sets the payer's firstPurchaseAt once, when the first

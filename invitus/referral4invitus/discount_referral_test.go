@@ -215,3 +215,31 @@ func TestValidDiscountReferral_CodeRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestRecord_FixFromDiscount(t *testing.T) {
+	at := t0.Add(time.Hour)
+	var empty Record
+	require.True(t, empty.FixFromDiscount("u-cara", testCodeID, "youtube", at))
+	require.Equal(t, "u-cara", empty.Fixed.ReferrerID)
+	require.True(t, empty.FixedAt.Equal(at))
+	require.Len(t, empty.Candidates, 1)
+	require.NoError(t, empty.Validate())
+
+	fixedNone := Record{FixedAt: t0, Candidates: []Candidate{joinCandidate("rJ", t0.Add(-time.Hour))}}
+	require.True(t, fixedNone.FixFromDiscount("u-ann", testVoucherID, DiscountSource, at), "a fix of none is replaced")
+	require.Equal(t, "u-ann", fixedNone.Fixed.ReferrerID)
+	require.True(t, fixedNone.FixedAt.Equal(at))
+	require.Len(t, fixedNone.Candidates, 2)
+
+	withReferrer := Record{FixedAt: t0, Fixed: &Candidate{Kind: CandidateJoin, ReferrerID: "rJ", Source: JoinSource, At: t0}}
+	require.False(t, withReferrer.FixFromDiscount("u-ann", testVoucherID, DiscountSource, at), "a real referrer is kept")
+	require.Equal(t, "rJ", withReferrer.Fixed.ReferrerID)
+	require.Empty(t, withReferrer.Candidates)
+
+	// The fixed discount referral is recognised with its server date.
+	st := &fakeStore{rec: empty}
+	got, fixedAt, err := config(st).FixedCodeRecording(t.Context(), readerWith(), "askstage", "u-bob")
+	require.NoError(t, err)
+	require.Equal(t, "u-cara", got.ReferrerID)
+	require.True(t, fixedAt.Equal(at))
+}

@@ -8,6 +8,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/referral4invitus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -217,4 +218,113 @@ func TestVoucherWithoutExpiry_IsExpiredEverywhere(t *testing.T) {
 	code.Kind = kindCode
 	code.Invite = &dbo4invitus.InviteDbo{FromUserID: "u-ann", Status: dbo4invitus.InviteStatusPending, TargetType: dbo4invitus.TargetTypeAskStageDiscountCode}
 	assert.NoError(t, code.Check(t0), "a code has no expiry")
+}
+
+func (e *env) writeUserRecord(uid string, rec referral4invitus.Record) {
+	e.t.Helper()
+	require.NoError(e.t, e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return referral4invitus.NewStore().WriteTx(ctx, tx, uid, askstage, rec)
+	}))
+}
+
+// settle consumes the claim and fixes the referrer in one transaction.
+func (e *env) settle(payer, codeID string, c dbo4invitus.DiscountClaim) error {
+	_, err := e.step(payer, codeID, func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+		if err := e.svc.ConsumeFirstDiscount(ctx, tx, st, c, t0.Add(time.Minute)); err != nil {
+			return err
+		}
+		return e.svc.FixReferrerFromDiscount(ctx, tx, st, c, t0.Add(time.Minute))
+	})
+	return err
+}
+
+func TestFixReferrerFromDiscount(t *testing.T) {
+	e := newEnv(t)
+	voucher := e.mintVoucher("u-ann")
+	code := e.createCode("u-cara", "youtube")
+
+	t.Run("no record: voucher inviter is fixed", func(t *testing.T) {
+		c := claimFor(kindVoucher, voucher, "u-ann", "u-bob", "ch1", t0)
+		_, err := e.reserve("u-bob", voucher, c)
+		require.NoError(t, err)
+		require.NoError(t, e.settle("u-bob", voucher, c))
+		rec := e.userRecord("u-bob")
+		require.NotNil(t, rec.Fixed)
+		assert.Equal(t, "u-ann", rec.Fixed.ReferrerID)
+		assert.Equal(t, voucher, rec.Fixed.Code)
+		assert.Equal(t, referral4invitus.DiscountSource, rec.Fixed.Source)
+		assert.Equal(t, dbo4invitus.DiscountClaimConsumed, rec.DiscountClaim.Status, "the consume is kept")
+	})
+	t.Run("fixed none: code creator is fixed with its source", func(t *testing.T) {
+		e.writeUserRecord("u-dan", referral4invitus.Record{FixedAt: t0.Add(-time.Hour)})
+		c := claimFor(kindCode, code, "u-cara", "u-dan", "ch2", t0)
+		_, err := e.reserve("u-dan", code, c)
+		require.NoError(t, err)
+		require.NoError(t, e.settle("u-dan", code, c))
+		rec := e.userRecord("u-dan")
+		require.NotNil(t, rec.Fixed)
+		assert.Equal(t, "u-cara", rec.Fixed.ReferrerID)
+		assert.Equal(t, "youtube", rec.Fixed.Source)
+	})
+	t.Run("already fixed: no-op", func(t *testing.T) {
+		fixed := referral4invitus.Candidate{Kind: referral4invitus.CandidateJoin, ReferrerID: "u-joe", Source: referral4invitus.JoinSource, At: t0}
+		e.writeUserRecord("u-fay", referral4invitus.Record{FixedAt: t0, Fixed: &fixed})
+		c := claimFor(kindCode, code, "u-cara", "u-fay", "ch3", t0)
+		_, err := e.reserve("u-fay", code, c)
+		require.NoError(t, err)
+		require.NoError(t, e.settle("u-fay", code, c))
+		assert.Equal(t, "u-joe", e.userRecord("u-fay").Fixed.ReferrerID)
+	})
+	t.Run("not consumed in this transaction: refused", func(t *testing.T) {
+		c := claimFor(kindCode, code, "u-cara", "u-gil", "ch4", t0)
+		_, err := e.reserve("u-gil", code, c)
+		require.NoError(t, err)
+		fix := func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+			return e.svc.FixReferrerFromDiscount(ctx, tx, st, c, t0)
+		}
+		_, err = e.step("u-gil", code, fix)
+		assert.ErrorIs(t, err, ErrClaimNotConsumed, "reserved only")
+		require.NoError(t, e.settle("u-gil", code, c))
+		_, err = e.step("u-gil", code, func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+			if err := e.svc.ConsumeFirstDiscount(ctx, tx, st, c, t0); err != nil { // a no-op: already consumed
+				return err
+			}
+			return fix(ctx, tx, st)
+		})
+		assert.ErrorIs(t, err, ErrClaimNotConsumed, "consumed in an earlier transaction")
+		other := c
+		other.ChargeRef = "ch-other"
+		_, err = e.step("u-gil", code, func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+			st.consumedNow = true
+			return e.svc.FixReferrerFromDiscount(ctx, tx, st, other, t0)
+		})
+		assert.ErrorIs(t, err, ErrClaimNotConsumed, "another charge")
+	})
+	t.Run("self, empty referrer, mismatch, peeked", func(t *testing.T) {
+		self := claimFor(kindCode, code, "u-cara", "u-hal", "ch5", t0)
+		stored := self
+		st := &FirstDiscountState{Kind: kindCode, CodeID: code, PayerUserID: "u-hal", consumedNow: true}
+		st.User.DiscountClaim = &stored
+		stored.ReferrerUserID = "u-hal"
+		assert.ErrorIs(t, e.svc.FixReferrerFromDiscount(e.ctx, nil, st, self, t0), ErrSelfDiscount)
+		stored.ReferrerUserID = ""
+		assert.ErrorIs(t, e.svc.FixReferrerFromDiscount(e.ctx, nil, st, self, t0), ErrClaimMismatch)
+		assert.ErrorIs(t, e.svc.FixReferrerFromDiscount(e.ctx, nil, st, claimFor(kindVoucher, voucher, "u-ann", "u-hal", "ch5", t0), t0), ErrClaimMismatch)
+		st.peeked = true
+		assert.ErrorIs(t, e.svc.FixReferrerFromDiscount(e.ctx, nil, st, self, t0), ErrPeekedState)
+	})
+	t.Run("write failure", func(t *testing.T) {
+		c := claimFor(kindCode, code, "u-cara", "u-ivy", "ch6", t0)
+		_, err := e.reserve("u-ivy", code, c)
+		require.NoError(t, err)
+		_, err = e.step("u-ivy", code, func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState) error {
+			if err := e.svc.ConsumeFirstDiscount(ctx, tx, st, c, t0); err != nil {
+				return err
+			}
+			e.f.set = failOn("users")
+			defer func() { e.f.set = nil }()
+			return e.svc.FixReferrerFromDiscount(ctx, tx, st, c, t0)
+		})
+		assert.ErrorIs(t, err, errBoom)
+	})
 }

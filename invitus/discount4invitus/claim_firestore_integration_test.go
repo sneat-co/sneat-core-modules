@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/referral4invitus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/option"
@@ -146,7 +147,11 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 			run(p, reserve)
 		}
 		run(payers[0], func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, c dbo4invitus.DiscountClaim) error {
-			return svc.ConsumeFirstDiscount(ctx, tx, st, c, now)
+			if err := svc.ConsumeFirstDiscount(ctx, tx, st, c, now); err != nil {
+				return err
+			}
+			// A second write of the payer's record in the same commit.
+			return svc.FixReferrerFromDiscount(ctx, tx, st, c, now)
 		})
 		run(payers[1], func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, c dbo4invitus.DiscountClaim) error {
 			return svc.ReleaseFirstDiscount(ctx, tx, st, c, now)
@@ -163,6 +168,14 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 		require.NoError(t, db.Get(ctx, got.Record))
 		require.Equal(t, 1, got.Data.ReservedCount, "p3 still reserved")
 		require.Equal(t, 1, got.Data.AcceptedCount, "p1 consumed; p2 released")
+		var rec referral4invitus.Record
+		require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			rec, err = referral4invitus.NewStore().ReadTx(ctx, tx, payers[0], askstage)
+			return err
+		}))
+		require.NotNil(t, rec.Fixed)
+		require.Equal(t, gus, rec.Fixed.ReferrerID)
+		require.Equal(t, dbo4invitus.DiscountClaimConsumed, rec.DiscountClaim.Status, "both writes of the record landed")
 		for _, p := range payers {
 			c := new(dbo4invitus.CodeClaim)
 			require.NoError(t, db.Get(ctx, record.NewRecordWithData(CodeClaimKey(code.ID, p), c)))

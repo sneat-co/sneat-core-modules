@@ -101,6 +101,27 @@ func (r Record) Validate() error {
 	return nil
 }
 
+// DiscountSource is the source tag of a referral fixed from a voucher.
+const DiscountSource = "voucher"
+
+// FixFromDiscount fixes referrerID as the person's referrer at `at`, from the
+// discount (voucher or code) used in their first paid purchase, and records
+// it as a referral candidate with the discount's ID and source. It reports
+// false, changing nothing, when a referrer is already fixed: a real referrer
+// is never overwritten. A fix point that fixed none (FixedAt set, Fixed nil),
+// or no fix yet, is replaced.
+func (r *Record) FixFromDiscount(referrerID, code, source string, at time.Time) bool {
+	if r.Fixed != nil {
+		return false
+	}
+	recorded := at
+	c := Candidate{Kind: CandidateReferral, Code: code, ReferrerID: referrerID, Source: source, At: at, RecordedAt: &recorded}
+	r.Candidates = withCandidates(r.Candidates, c)
+	fixed := c
+	r.FixedAt, r.Fixed = at, &fixed
+	return true
+}
+
 // withCandidates appends and keeps the newest MaxCandidates by position.
 func withCandidates(list []Candidate, more ...Candidate) []Candidate {
 	out := append(append([]Candidate(nil), list...), more...)
