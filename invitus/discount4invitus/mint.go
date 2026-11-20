@@ -150,12 +150,16 @@ func (s *Service) RevokeDiscount(ctx facade.ContextWithUser, productID, inviteID
 	if err != nil {
 		return facade4invitus.InviteEntry{}, err
 	}
-	return s.revoke(ctx, productID, inviteID, uid)
+	return s.revoke(ctx, productID, inviteID, uid, false)
 }
 
-// revoke revokes inviteID. ownerUID "" is the platform admin's revoke (no
-// ownership check); any other must be the invite's creator.
-func (s *Service) revoke(ctx context.Context, productID, inviteID, ownerUID string) (facade4invitus.InviteEntry, error) {
+// revoke revokes inviteID: asAdmin is the platform admin's revoke (no
+// ownership check); otherwise ownerUID must be the invite's creator, and an
+// empty ownerUID is refused (fail closed).
+func (s *Service) revoke(ctx context.Context, productID, inviteID, ownerUID string, asAdmin bool) (facade4invitus.InviteEntry, error) {
+	if !asAdmin && ownerUID == "" {
+		return facade4invitus.InviteEntry{}, ErrNotDiscountOwner
+	}
 	types, err := productTypes(productID)
 	if err != nil {
 		return facade4invitus.InviteEntry{}, err
@@ -180,7 +184,7 @@ func (s *Service) revoke(ctx context.Context, productID, inviteID, ownerUID stri
 		if invite.TargetType != types.voucher && invite.TargetType != types.code {
 			return ErrWrongTargetType
 		}
-		if ownerUID != "" && invite.FromUserID != ownerUID {
+		if !asAdmin && invite.FromUserID != ownerUID {
 			return ErrNotDiscountOwner
 		}
 		if invite.Status == dbo4invitus.InviteStatusRevoked {

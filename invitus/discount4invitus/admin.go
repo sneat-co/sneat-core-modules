@@ -67,8 +67,9 @@ func (s *Service) AdminListDiscounts(ctx context.Context, productID string, limi
 	return out, nil
 }
 
-// AdminCodeClaims returns up to limit claims of a discount code (D2c),
-// newest reservation first.
+// AdminCodeClaims returns the newest limit claims of a discount code (D2c),
+// newest reservation first (ordered by reservedAt before the limit; the
+// automatic single-field index serves it).
 func (s *Service) AdminCodeClaims(ctx context.Context, codeID string, limit int) ([]dbo4invitus.CodeClaim, error) {
 	if !dbo4invitus.IsDiscountInviteID(codeID) {
 		return nil, ErrDiscountNotFound
@@ -82,6 +83,7 @@ func (s *Service) AdminCodeClaims(ctx context.Context, codeID string, limit int)
 	}
 	parent := facade4invitus.NewInviteKey(codeID)
 	q := dal.From(dal.NewCollectionRef(dbo4invitus.CodeClaimsCollection, "", parent)).NewQuery().
+		OrderBy(dal.DescendingField("reservedAt")).
 		Limit(limit).
 		SelectIntoRecord(func() record.Record {
 			return record.NewRecordWithData(record.NewIncompleteKey(dbo4invitus.CodeClaimsCollection, reflect.String, parent), new(dbo4invitus.CodeClaim))
@@ -94,7 +96,6 @@ func (s *Service) AdminCodeClaims(ctx context.Context, codeID string, limit int)
 	for i, r := range records {
 		out[i] = *r.Data().(*dbo4invitus.CodeClaim)
 	}
-	slices.SortStableFunc(out, func(a, b dbo4invitus.CodeClaim) int { return b.ReservedAt.Compare(a.ReservedAt) })
 	return out, nil
 }
 
@@ -104,7 +105,7 @@ func (s *Service) AdminCodeClaims(ctx context.Context, codeID string, limit int)
 // voucher that is used or held by a live checkout can not be revoked.
 // Revoking again is a no-op.
 func (s *Service) AdminRevokeDiscount(ctx context.Context, productID, inviteID string) (facade4invitus.InviteEntry, error) {
-	return s.revoke(ctx, productID, inviteID, "")
+	return s.revoke(ctx, productID, inviteID, "", true)
 }
 
 // AdminUserDiscount returns the person's product record (D3): their one

@@ -60,6 +60,11 @@ func TestAdminCodeClaims(t *testing.T) {
 	_, err = e.reserve("u-eve", code, claimFor(kindCode, code, "u-cara", "u-eve", "ch-eve", t0.Add(time.Minute)))
 	require.NoError(t, err)
 
+	one, err := e.svc.AdminCodeClaims(e.ctx, code, 1)
+	require.NoError(t, err)
+	require.Len(t, one, 1)
+	assert.Equal(t, "u-eve", one[0].PayerUserID, "the limit keeps the newest, not the first IDs")
+
 	claims, err := e.svc.AdminCodeClaims(e.ctx, code, 10)
 	require.NoError(t, err)
 	require.Len(t, claims, 2)
@@ -69,6 +74,13 @@ func TestAdminCodeClaims(t *testing.T) {
 	e.f.query = errBoom
 	_, err = e.svc.AdminCodeClaims(e.ctx, code, 10)
 	assert.ErrorIs(t, err, errBoom)
+}
+
+func TestRevokeRefusesAnEmptyOwner(t *testing.T) {
+	e := newEnv(t)
+	code := e.createCode("u-cara", "youtube")
+	_, err := e.svc.revoke(e.ctx, askstage, code, "", false)
+	assert.ErrorIs(t, err, ErrNotDiscountOwner)
 }
 
 func TestAdminRevokeDiscount(t *testing.T) {
