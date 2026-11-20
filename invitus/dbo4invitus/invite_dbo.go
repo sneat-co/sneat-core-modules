@@ -52,7 +52,8 @@ const AskStageGuestTargetIDsCount = 3
 // target IDs and the PIN).
 func IsProductOwnedTargetType(targetType string) bool {
 	switch targetType {
-	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral, TargetTypeAskStageGuest:
+	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral, TargetTypeAskStageGuest,
+		TargetTypeAskStageVoucher, TargetTypeAskStageDiscountCode:
 		return true
 	}
 	return false
@@ -123,6 +124,13 @@ type InviteDbo struct {
 	Limit         int `json:"limit,omitempty" firestore:"limit,omitempty"`
 	AcceptedCount int `json:"acceptedCount,omitempty" firestore:"acceptedCount,omitempty"`
 	DeclinedCount int `json:"declinedCount,omitempty" firestore:"declinedCount,omitempty"`
+
+	// ReservedCount is the number of checkouts holding a reserved claim of
+	// an AskStage discount code (D2). AcceptedCount counts its consumed ones.
+	ReservedCount int `json:"reservedCount,omitempty" firestore:"reservedCount,omitempty"`
+
+	// DiscountClaim is the one claim of an AskStage voucher (D1).
+	DiscountClaim *DiscountClaim `json:"discountClaim,omitempty" firestore:"discountClaim,omitempty"`
 }
 
 func (v InviteDbo) IsClaimed() bool {
@@ -166,8 +174,9 @@ func (v InviteDbo) Validate() error {
 	switch v.TargetType {
 	case "", "tracker", "user", "commitment", // known values
 		TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, // CommittedMe (commitius) invites
-		TargetTypeReferral,      // product-neutral referral code
-		TargetTypeAskStageGuest: // AskStage show guest
+		TargetTypeReferral,                                        // product-neutral referral code
+		TargetTypeAskStageGuest,                                   // AskStage show guest
+		TargetTypeAskStageVoucher, TargetTypeAskStageDiscountCode: // AskStage first-purchase discounts
 	default:
 		return validation.NewErrBadRecordFieldValue("targetType", "unknown value: "+v.TargetType)
 	}
@@ -253,6 +262,18 @@ func (v InviteDbo) Validate() error {
 		if !isSmsWithPhone {
 			return validation.NewErrRecordIsMissingRequiredField("address")
 		}
+	}
+	if v.ReservedCount < 0 {
+		return validation.NewErrBadRecordFieldValue("reservedCount", "can not be negative")
+	}
+	if v.AcceptedCount < 0 {
+		return validation.NewErrBadRecordFieldValue("acceptedCount", "can not be negative")
+	}
+	if DiscountTargetProduct(v.TargetType) != "" {
+		return v.validateDiscountInvite()
+	}
+	if v.DiscountClaim != nil || v.ReservedCount != 0 {
+		return validation.NewErrBadRecordFieldValue("discountClaim", "only a discount invite carries a claim or reservedCount")
 	}
 	if v.TargetType == TargetTypeReferral {
 		return v.validateReferral()

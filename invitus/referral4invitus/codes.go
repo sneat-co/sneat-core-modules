@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/strongo/validation"
 )
 
@@ -16,7 +17,8 @@ const (
 	// MaxReferralCodes is the most codes one request may present.
 	MaxReferralCodes = 10
 	// ReferralCodeLength is the length of a reserved mass invite ID:
-	// "mi_" + 32 URL-safe base64 characters (24 bytes).
+	// "mi_" + 32 URL-safe base64 characters (24 bytes). A discount voucher
+	// or code ID (dbo4invitus.IsDiscountInviteID) is also a referral code.
 	ReferralCodeLength = 35
 	// MaxSourceLength is the longest channel tag, e.g. "whatsapp".
 	MaxSourceLength = 32
@@ -26,6 +28,11 @@ var (
 	referralCodePattern = regexp.MustCompile(`^mi_[A-Za-z0-9_-]{32}$`)
 	sourcePattern       = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 )
+
+// isReferralCode accepts a reserved referral ID or a discount voucher/code ID.
+func isReferralCode(code string) bool {
+	return len(code) == ReferralCodeLength && referralCodePattern.MatchString(code) || dbo4invitus.IsDiscountInviteID(code)
+}
 
 func validSource(source string) bool { return source == "" || sourcePattern.MatchString(source) }
 
@@ -43,7 +50,7 @@ func (v ReferralCode) Validate() error {
 	if v.Code == "" {
 		return validation.NewErrRequestIsMissingRequiredField("code")
 	}
-	if len(v.Code) != ReferralCodeLength || !referralCodePattern.MatchString(v.Code) {
+	if !isReferralCode(v.Code) {
 		return validation.NewErrBadRequestFieldValue("code", "is not a referral code")
 	}
 	if !validSource(v.Source) {

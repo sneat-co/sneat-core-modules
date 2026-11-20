@@ -62,9 +62,18 @@ func ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite Invit
 // nothing is ever written to the invite per person.
 var ErrReferralInviteNotClaimable = fmt.Errorf("%w: a referral code is not claimable", facade.ErrBadRequest)
 
+// ErrDiscountInviteNotClaimable refuses the generic claim of a discount
+// voucher or code: it has no PIN, and only its product's checkout
+// (discount4invitus) may claim it. The code's counters belong to the
+// counting task alone.
+var ErrDiscountInviteNotClaimable = fmt.Errorf("%w: a discount voucher or code is claimed only at checkout", facade.ErrBadRequest)
+
 func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (err error) {
 	if invite.Data.TargetType == dbo4invitus.TargetTypeReferral {
 		return ErrReferralInviteNotClaimable
+	}
+	if dbo4invitus.DiscountTargetProduct(invite.Data.TargetType) != "" {
+		return ErrDiscountInviteNotClaimable
 	}
 	if !invitePinMatches(invite.Data.Pin, r.Pin) {
 		return ErrInvitePinDoesNotMatch

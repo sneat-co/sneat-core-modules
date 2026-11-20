@@ -103,6 +103,10 @@ func InviteID(key []byte, productID, referrerUserID string) string {
 // FixPoint is called by a product at its fix point, for example AskStage's
 // create_show when it makes a new show. It reads only, and returns the writer
 // that fixes the last valid candidate, or nil when there is nothing to write.
+// In a transaction that also writes the person's record elsewhere (for
+// example a discount4invitus settlement), run it with WithSharedRecord
+// before any write (discount4invitus.FirstDiscountState.RunFixPoint does
+// both), or the later of the two whole-record writes drops the other's change.
 type FixPoint = func(ctx context.Context, tx dal.ReadSession, productID, userID string, codes ReferralCodes, now time.Time) (Writer, error)
 
 // NewFixPoint builds a fix point for a product that already checks eligibility
@@ -145,7 +149,8 @@ func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (F
 		if err := codes.validateCount(); err != nil {
 			return nil, err
 		}
-		rec, err := cfg.Store.ReadTx(ctx, tx, userID, productID)
+		shared := sharedRecordOf(ctx, userID, productID) // bound into the writer
+		rec, err := readRecord(ctx, cfg.Store, tx, shared, userID, productID)
 		if err != nil || !rec.FixedAt.IsZero() {
 			return nil, err // fixed once, for good
 		}
@@ -175,7 +180,9 @@ func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (F
 			return nil, err
 		}
 		all = withCandidates(nil, all...)
-		return writer(cfg.Store, userID, productID, Record{FixedAt: now, Fixed: lastValid(all), Candidates: all}), nil
+		// Keep every other field of the record (the discount claim and
+		// first purchase, D3): only the referral fields change.
+		return fixWriter(cfg.Store, shared, userID, productID, rec, now, lastValid(all), all), nil
 	}, nil
 }
 
@@ -288,6 +295,9 @@ func resolveCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID
 // product whose ID is the stable ID of its own targets, unless it is the
 // user's own code.
 func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, userID string, now time.Time) (string, bool) {
+	if dbo4invitus.DiscountTargetProduct(invite.TargetType) != "" {
+		return validDiscountReferral(invite, code, productID, userID, now)
+	}
 	if invite.Type != dbo4invitus.InviteTypeMass || invite.TargetType != dbo4invitus.TargetTypeReferral ||
 		len(invite.TargetIDs) != dbo4invitus.ReferralTargetIDsCount || invite.TargetIDs[0] != productID {
 		return "", false
@@ -302,6 +312,38 @@ func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, us
 		return "", false
 	}
 	if !invite.Expires.IsZero() && !now.Before(invite.Expires) {
+		return "", false
+	}
+	return referrerID, true
+}
+
+// validDiscountReferral reports the inviter of a voucher, or the creator of
+// a discount code, of this product presented as a referral code. Its ID was
+// written in process only (the target types are product-owned), so the
+// record's existence under that ID proves it. A revoked or expired one, a
+// used voucher presented by anyone but its payer, or the person's own, is
+// not a candidate.
+func validDiscountReferral(invite dbo4invitus.InviteDbo, code, productID, userID string, now time.Time) (string, bool) {
+	voucher := invite.TargetType == dbo4invitus.TargetTypeAskStageVoucher
+	if voucher && !dbo4invitus.IsVoucherID(code) || !voucher && !dbo4invitus.IsDiscountCodeID(code) ||
+		invite.Type != dbo4invitus.InviteTypeMass || dbo4invitus.DiscountTargetProduct(invite.TargetType) != productID ||
+		len(invite.TargetIDs) != dbo4invitus.DiscountTargetIDsCount {
+		return "", false
+	}
+	referrerID := invite.TargetIDs[0]
+	if referrerID == "" || referrerID != invite.FromUserID || referrerID == userID {
+		return "", false
+	}
+	// Allowlist: a live code or voucher; or a used voucher, for its payer
+	// only, who keeps it as a referral past its expiry: it was used in time.
+	// A spent gift is never a public referral link.
+	if voucher && invite.Status == dbo4invitus.InviteStatusAccepted {
+		if slices.Contains(invite.AcceptedByUserIDs, userID) {
+			return referrerID, true
+		}
+		return "", false
+	}
+	if !dbo4invitus.IsPendingLikeInviteStatus(invite.Status) || invite.DiscountExpired(now) {
 		return "", false
 	}
 	return referrerID, true

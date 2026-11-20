@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 )
 
 // Candidate kinds.
@@ -63,6 +65,11 @@ type Record struct {
 	FixedAt    time.Time   `json:"fixedAt,omitempty" firestore:"fixedAt,omitempty"`
 	Fixed      *Candidate  `json:"fixed,omitempty" firestore:"fixed,omitempty"`
 	Candidates []Candidate `json:"candidates,omitempty" firestore:"candidates,omitempty"`
+
+	// DiscountClaim is the person's one first-purchase discount ever (D3).
+	DiscountClaim *dbo4invitus.DiscountClaim `json:"discountClaim,omitempty" firestore:"discountClaim,omitempty"`
+	// FirstPurchaseAt is set once, when the first eligible purchase settles.
+	FirstPurchaseAt *time.Time `json:"firstPurchaseAt,omitempty" firestore:"firstPurchaseAt,omitempty"`
 }
 
 // Validate enforces the bounded list and valid entries.
@@ -83,7 +90,36 @@ func (r Record) Validate() error {
 			return fmt.Errorf("fixed: %w", err)
 		}
 	}
+	if r.DiscountClaim != nil {
+		if err := r.DiscountClaim.Validate(); err != nil {
+			return fmt.Errorf("discountClaim: %w", err)
+		}
+	}
+	if r.FirstPurchaseAt != nil && r.FirstPurchaseAt.IsZero() {
+		return errors.New("firstPurchaseAt must not be zero")
+	}
 	return nil
+}
+
+// DiscountSource is the source tag of a referral fixed from a voucher.
+const DiscountSource = "voucher"
+
+// FixFromDiscount fixes referrerID as the person's referrer at `at`, from the
+// discount (voucher or code) used in their first paid purchase, and records
+// it as a referral candidate with the discount's ID and source. It reports
+// false, changing nothing, when a referrer is already fixed: a real referrer
+// is never overwritten. A fix point that fixed none (FixedAt set, Fixed nil),
+// or no fix yet, is replaced.
+func (r *Record) FixFromDiscount(referrerID, code, source string, at time.Time) bool {
+	if r.Fixed != nil {
+		return false
+	}
+	recorded := at
+	c := Candidate{Kind: CandidateReferral, Code: code, ReferrerID: referrerID, Source: source, At: at, RecordedAt: &recorded}
+	r.Candidates = withCandidates(r.Candidates, c)
+	fixed := c
+	r.FixedAt, r.Fixed = at, &fixed
+	return true
 }
 
 // withCandidates appends and keeps the newest MaxCandidates by position.
