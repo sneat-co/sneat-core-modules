@@ -11,6 +11,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/referral4invitus"
+	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 // FirstDiscountState is what ReadFirstDiscountTx read in the caller's
@@ -34,7 +35,13 @@ type FirstDiscountState struct {
 	// countDue is set when a write changed CodeClaim: EnqueueCodeCount then
 	// enqueues the counting task after the caller's transaction commits.
 	countDue bool
+	// peeked is set by PeekFirstDiscount: a state read outside the writing
+	// transaction can not be written from.
+	peeked bool
 }
+
+// MaxReservationHold is the longest a reserved claim may hold a discount.
+const MaxReservationHold = 24 * time.Hour
 
 // ReferrerUserID is the voucher's inviter or the code's creator, "" when
 // there is no invite.
@@ -50,11 +57,32 @@ func CodeClaimKey(codeID, payerUserID string) *record.Key {
 	return record.NewKeyWithParentAndID(facade4invitus.NewInviteKey(codeID), dbo4invitus.CodeClaimsCollection, payerUserID)
 }
 
-// ReadFirstDiscountTx reads, in the caller's transaction, the payer's product
-// record and, when codeID is a discount ID, its invite and, for a code, the
-// payer's claim of it. It refuses nothing a checkout may still decide on:
-// Check reports the refusal. Cost: 1 read, plus 1 for a voucher, 2 for a code.
-func (s *Service) ReadFirstDiscountTx(ctx context.Context, tx dal.ReadSession, productID, payerUserID, codeID string) (*FirstDiscountState, error) {
+// ReadFirstDiscountTx reads, in the caller's read-write transaction, the
+// payer's product record and, when codeID is a discount ID, its invite and,
+// for a code, the payer's claim of it. The writes below rely on these reads
+// being in the same transaction, which is what serialises two checkouts of
+// one voucher or one payer. It refuses nothing a checkout may still decide
+// on: Check reports the refusal. Cost: 1 read, plus 1 for a voucher, 2 for a code.
+func (s *Service) ReadFirstDiscountTx(ctx context.Context, tx dal.ReadwriteTransaction, productID, payerUserID, codeID string) (*FirstDiscountState, error) {
+	return s.readState(ctx, tx, productID, payerUserID, codeID)
+}
+
+// PeekFirstDiscount reads the same state outside any transaction, for a
+// quote: Check it, but every write method refuses it with ErrPeekedState.
+func (s *Service) PeekFirstDiscount(ctx context.Context, productID, payerUserID, codeID string) (*FirstDiscountState, error) {
+	db, err := facade.GetSneatDB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	st, err := s.readState(ctx, db, productID, payerUserID, codeID)
+	if err != nil {
+		return nil, err
+	}
+	st.peeked = true
+	return st, nil
+}
+
+func (s *Service) readState(ctx context.Context, tx dal.ReadSession, productID, payerUserID, codeID string) (*FirstDiscountState, error) {
 	types, err := productTypes(productID)
 	if err != nil {
 		return nil, err
@@ -132,6 +160,26 @@ func sameCharge(stored *dbo4invitus.DiscountClaim, claim dbo4invitus.DiscountCla
 	return stored != nil && stored.ChargeRef == claim.ChargeRef && stored.Kind == claim.Kind && stored.CodeID == claim.CodeID
 }
 
+// target is the claim stored on the voucher or the payer's code claim.
+func (st *FirstDiscountState) target() *dbo4invitus.DiscountClaim {
+	if st.Kind == dbo4invitus.DiscountKindVoucher {
+		return st.Invite.DiscountClaim
+	}
+	return claimOf(st.CodeClaim)
+}
+
+// writable refuses a state read outside the writing transaction, or a claim
+// of another discount than the one read.
+func (st *FirstDiscountState) writable(claim dbo4invitus.DiscountClaim) error {
+	if st.peeked {
+		return ErrPeekedState
+	}
+	if claim.Kind != st.Kind || claim.CodeID != st.CodeID {
+		return ErrClaimMismatch
+	}
+	return nil
+}
+
 // claimOf is the claim object of a code claim, nil for none.
 func claimOf(c *dbo4invitus.CodeClaim) *dbo4invitus.DiscountClaim {
 	if c == nil {
@@ -140,21 +188,34 @@ func claimOf(c *dbo4invitus.CodeClaim) *dbo4invitus.DiscountClaim {
 	return &c.DiscountClaim
 }
 
-// ReserveFirstDiscount writes a reserved claim, at claim.ReservedAt, on the
-// payer's record (D3) and on the voucher (D1) or the payer's code claim (D2c).
-// It refuses with Check's errors, and with ErrClaimMismatch when the claim
-// does not match the state. A retry of the same chargeRef whose claim is
-// already reserved or consumed is a no-op.
+// ReserveFirstDiscount writes a reserved claim on the payer's record (D3)
+// and on the voucher (D1) or the payer's code claim (D2c). Eligibility is
+// checked at the service clock, not at claim.ReservedAt. claim.ExpiresAt must
+// be after now, within MaxReservationHold, and not after the voucher's own
+// expiry. It refuses with Check's errors, and with ErrClaimMismatch when the
+// claim does not match the state. A retry of the same chargeRef is a no-op
+// only while both copies of its claim are still live; an expired one is
+// reserved again from scratch.
 func (s *Service) ReserveFirstDiscount(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, claim dbo4invitus.DiscountClaim) error {
-	if stored := st.User.DiscountClaim; sameCharge(stored, claim) && stored.Status != dbo4invitus.DiscountClaimReleased {
-		return nil
+	if st.peeked {
+		return ErrPeekedState
 	}
-	if err := st.Check(claim.ReservedAt); err != nil {
+	now := s.now()
+	if stored := st.User.DiscountClaim; st.Kind != "" && st.writable(claim) == nil && sameCharge(stored, claim) && stored.IsLive(now) {
+		if target := st.target(); sameCharge(target, claim) && target.Status == stored.Status {
+			return nil
+		}
+	}
+	if err := st.Check(now); err != nil {
 		return err
 	}
-	if claim.Status != dbo4invitus.DiscountClaimReserved || claim.Kind != st.Kind || claim.CodeID != st.CodeID ||
+	if st.writable(claim) != nil || claim.Status != dbo4invitus.DiscountClaimReserved ||
 		claim.PayerUserID != st.PayerUserID || claim.ReferrerUserID != st.ReferrerUserID() {
 		return ErrClaimMismatch
+	}
+	if !claim.ExpiresAt.After(now) || claim.ExpiresAt.After(now.Add(MaxReservationHold)) ||
+		!st.Invite.Expires.IsZero() && claim.ExpiresAt.After(st.Invite.Expires) {
+		return fmt.Errorf("%w: expiresAt must be after now, within %v and not after the discount's expiry", ErrClaimMismatch, MaxReservationHold)
 	}
 	if err := claim.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrClaimMismatch, err)
@@ -184,8 +245,8 @@ func (s *Service) ReserveFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 // verified. Only claim's Kind, CodeID and ChargeRef are used. Consuming again
 // is a no-op.
 func (s *Service) ConsumeFirstDiscount(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, claim dbo4invitus.DiscountClaim, at time.Time) error {
-	if claim.Kind != st.Kind || claim.CodeID != st.CodeID {
-		return ErrClaimMismatch
+	if err := st.writable(claim); err != nil {
+		return err
 	}
 	stored := st.User.DiscountClaim
 	if !sameCharge(stored, claim) {
@@ -195,10 +256,7 @@ func (s *Service) ConsumeFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 		return ErrClaimReleased
 	}
 	voucher := st.Kind == dbo4invitus.DiscountKindVoucher
-	target := claimOf(st.CodeClaim)
-	if voucher {
-		target = st.Invite.DiscountClaim
-	}
+	target := st.target()
 	if !sameCharge(target, claim) {
 		return ErrDiscountClaimTaken
 	}
@@ -217,7 +275,8 @@ func (s *Service) ConsumeFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 		return writeCodeClaim(ctx, tx, st)
 	}
 	invite := st.Invite
-	invite.Status, invite.Claimed = dbo4invitus.InviteStatusAccepted, at
+	// A verified payment wins over a revoke made after its hold expired.
+	invite.Status, invite.Claimed, invite.Revoked = dbo4invitus.InviteStatusAccepted, at, time.Time{}
 	if !slices.Contains(invite.AcceptedByUserIDs, st.PayerUserID) {
 		invite.AcceptedByUserIDs = append(invite.AcceptedByUserIDs, st.PayerUserID)
 	}
@@ -235,14 +294,11 @@ func consume(c *dbo4invitus.DiscountClaim, at time.Time) {
 // claim. A newer claim of another charge is left alone. It refuses with
 // ErrClaimConsumed for a paid claim. Releasing again is a no-op.
 func (s *Service) ReleaseFirstDiscount(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, claim dbo4invitus.DiscountClaim, at time.Time) error {
-	if claim.Kind != st.Kind || claim.CodeID != st.CodeID {
-		return ErrClaimMismatch
+	if err := st.writable(claim); err != nil {
+		return err
 	}
 	userClaim := st.User.DiscountClaim
-	target := claimOf(st.CodeClaim)
-	if st.Kind == dbo4invitus.DiscountKindVoucher {
-		target = st.Invite.DiscountClaim
-	}
+	target := st.target()
 	ours := func(c *dbo4invitus.DiscountClaim) (bool, error) {
 		if !sameCharge(c, claim) || c.Status == dbo4invitus.DiscountClaimReleased {
 			return false, nil
@@ -281,6 +337,9 @@ func (s *Service) ReleaseFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 // sets it for a discounted one). It writes only, so it may follow Consume on
 // the same state; on a state already marked it is a no-op.
 func (s *Service) MarkFirstPurchase(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, at time.Time) error {
+	if st.peeked {
+		return ErrPeekedState
+	}
 	if st.User.FirstPurchaseAt != nil {
 		return nil
 	}

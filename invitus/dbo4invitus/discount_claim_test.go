@@ -10,8 +10,12 @@ import (
 var claimT0 = time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 
 func validClaim(kind string) DiscountClaim {
+	codeID := "V7K2QX9MPA"
+	if kind == DiscountKindCode {
+		codeID = "ASK7QX2P"
+	}
 	return DiscountClaim{
-		Kind: kind, CodeID: "V7K2QX9MPA", ReferrerUserID: "u-ann", PayerUserID: "u-bob",
+		Kind: kind, CodeID: codeID, ReferrerUserID: "u-ann", PayerUserID: "u-bob",
 		Channel: DiscountChannel{Platform: "youtube", ChannelID: "UCbob"}, SpaceID: "sp1",
 		AmountOffMinor: 1500, ListMinor: 2900, PaidMinor: 1400, Units: 1,
 		Rail: DiscountRailDirect, ChargeRef: "ch1", Status: DiscountClaimReserved,
@@ -36,8 +40,16 @@ func TestDiscountClaim_Validate(t *testing.T) {
 		}
 	}
 	cases := map[string]func(*DiscountClaim){
-		"kind":              func(c *DiscountClaim) { c.Kind = "gift" },
-		"no codeID":         func(c *DiscountClaim) { c.CodeID = "" },
+		"kind":               func(c *DiscountClaim) { c.Kind = "gift" },
+		"no codeID":          func(c *DiscountClaim) { c.CodeID = "" },
+		"code ID on voucher": func(c *DiscountClaim) { c.CodeID = "ASK7QX2P" },
+		"no referrer":        func(c *DiscountClaim) { c.ReferrerUserID = "" },
+		"zero consumedAt": func(c *DiscountClaim) {
+			c.Status, c.ConsumedAt = DiscountClaimConsumed, &time.Time{}
+		},
+		"zero releasedAt": func(c *DiscountClaim) {
+			c.Status, c.ReleasedAt = DiscountClaimReleased, &time.Time{}
+		},
 		"padded chargeRef":  func(c *DiscountClaim) { c.ChargeRef = " ch1" },
 		"no channel ID":     func(c *DiscountClaim) { c.Channel.ChannelID = "" },
 		"self":              func(c *DiscountClaim) { c.PayerUserID = "u-ann" },
@@ -143,16 +155,22 @@ func TestInviteDbo_Validate_AskStageVoucher(t *testing.T) {
 			v.Type, v.ToSpaceContactID, v.Address, v.Channel = InviteTypePersonal, "space1:c1", "a@b.com", "email"
 			v.To = &InviteTo{InviteContact: InviteContact{ContactID: "c1", Title: "To", Address: "a@b.com", Channel: "email"}}
 		},
-		"pin":              func(v *InviteDbo) { v.Pin = "1234" },
-		"one target":       func(v *InviteDbo) { v.TargetIDs = []string{"u-ann"} },
-		"creator mismatch": func(v *InviteDbo) { v.TargetIDs = []string{"u-eve", "2026-11"} },
-		"space":            func(v *InviteDbo) { v.SpaceID, v.Roles = "sp1", []string{"guest"} },
-		"role":             func(v *InviteDbo) { v.MemberRole = "member" },
-		"bad month":        func(v *InviteDbo) { v.TargetIDs = []string{"u-ann", "2026-13"} },
-		"limit 0":          func(v *InviteDbo) { v.Limit = 0 },
-		"no expires":       func(v *InviteDbo) { v.Expires = time.Time{} },
-		"reserved count":   func(v *InviteDbo) { v.ReservedCount = 1 },
-		"negative count":   func(v *InviteDbo) { v.AcceptedCount = -1 },
+		"pin":               func(v *InviteDbo) { v.Pin = "1234" },
+		"one target":        func(v *InviteDbo) { v.TargetIDs = []string{"u-ann"} },
+		"creator mismatch":  func(v *InviteDbo) { v.TargetIDs = []string{"u-eve", "2026-11"} },
+		"space":             func(v *InviteDbo) { v.SpaceID, v.Roles = "sp1", []string{"guest"} },
+		"role":              func(v *InviteDbo) { v.MemberRole = "member" },
+		"bad month":         func(v *InviteDbo) { v.TargetIDs = []string{"u-ann", "2026-13"} },
+		"limit 0":           func(v *InviteDbo) { v.Limit = 0 },
+		"no expires":        func(v *InviteDbo) { v.Expires = time.Time{} },
+		"reserved count":    func(v *InviteDbo) { v.ReservedCount = 1 },
+		"negative count":    func(v *InviteDbo) { v.AcceptedCount = -1 },
+		"negative reserved": func(v *InviteDbo) { v.ReservedCount = -1 },
+		"claim referrer": func(v *InviteDbo) {
+			c := validClaim(DiscountKindVoucher)
+			c.ReferrerUserID, c.PayerUserID = "u-eve", "u-bob"
+			v.DiscountClaim = &c
+		},
 		"code claim": func(v *InviteDbo) {
 			c := validClaim(DiscountKindCode)
 			v.DiscountClaim = &c

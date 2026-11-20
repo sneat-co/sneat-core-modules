@@ -18,6 +18,7 @@
 package discount4invitus
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -70,7 +71,7 @@ func NewService(cfg Config) (*Service, error) {
 	if len(cfg.IDKey) < referral4invitus.MinIDKeyLength {
 		return nil, fmt.Errorf("discount ID key must be at least %d bytes", referral4invitus.MinIDKeyLength)
 	}
-	s := &Service{idKey: cfg.IDKey, now: cfg.Now, random: cfg.Random, store: cfg.Store, enqueue: cfg.EnqueueCount}
+	s := &Service{idKey: bytes.Clone(cfg.IDKey), now: cfg.Now, random: cfg.Random, store: cfg.Store, enqueue: cfg.EnqueueCount}
 	if s.now == nil {
 		s.now = time.Now
 	}

@@ -158,8 +158,9 @@ func (s *Service) RevokeDiscount(ctx facade.ContextWithUser, productID, inviteID
 	if err != nil {
 		return facade4invitus.InviteEntry{}, err
 	}
-	entry := facade4invitus.NewMassInviteEntry(inviteID)
+	var entry facade4invitus.InviteEntry
 	err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		entry = facade4invitus.NewMassInviteEntry(inviteID) // fresh on every attempt
 		if err := tx.Get(ctx, entry.Record); err != nil {
 			if record.IsNotFound(err) {
 				return ErrDiscountNotFound

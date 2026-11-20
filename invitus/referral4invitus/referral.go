@@ -316,16 +316,21 @@ func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, us
 // record's existence under that ID proves it. A revoked or expired one, or
 // the person's own, is not a candidate.
 func validDiscountReferral(invite dbo4invitus.InviteDbo, code, productID, userID string, now time.Time) (string, bool) {
+	shapeOK := dbo4invitus.IsDiscountCodeID(code)
+	if invite.TargetType == dbo4invitus.TargetTypeAskStageVoucher {
+		shapeOK = dbo4invitus.IsVoucherID(code)
+	}
 	if invite.Type != dbo4invitus.InviteTypeMass || dbo4invitus.DiscountTargetProduct(invite.TargetType) != productID ||
-		len(invite.TargetIDs) != dbo4invitus.DiscountTargetIDsCount || !dbo4invitus.IsDiscountInviteID(code) {
+		len(invite.TargetIDs) != dbo4invitus.DiscountTargetIDsCount || !shapeOK {
 		return "", false
 	}
 	referrerID := invite.TargetIDs[0]
 	if referrerID == "" || referrerID != invite.FromUserID || referrerID == userID {
 		return "", false
 	}
-	switch invite.Status {
-	case dbo4invitus.InviteStatusRevoked, dbo4invitus.InviteStatusExpired:
+	// Allowlist: a live code or voucher, or a voucher already used.
+	if !dbo4invitus.IsPendingLikeInviteStatus(invite.Status) &&
+		(invite.Status != dbo4invitus.InviteStatusAccepted || invite.TargetType != dbo4invitus.TargetTypeAskStageVoucher) {
 		return "", false
 	}
 	if !invite.Expires.IsZero() && !now.Before(invite.Expires) {

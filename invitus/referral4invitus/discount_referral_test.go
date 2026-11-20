@@ -2,6 +2,7 @@ package referral4invitus
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -78,7 +79,9 @@ func TestValidDiscountReferral_Refusals(t *testing.T) {
 		"expired status": {mutate: func(v *dbo4invitus.InviteDbo) {
 			v.Status = dbo4invitus.InviteStatusExpired
 		}},
-		"past expires": {now: t0.Add(time.Hour)},
+		"past expires":           {now: t0.Add(time.Hour)},
+		"declined":               {mutate: func(v *dbo4invitus.InviteDbo) { v.Status = dbo4invitus.InviteStatusDeclined }},
+		"code-shaped voucher ID": {code: testCodeID},
 	}
 	for name, c := range cases {
 		v := base()
@@ -147,4 +150,36 @@ func TestRecord_Validate_DiscountFields(t *testing.T) {
 	bad.Units = 0
 	require.ErrorContains(t, Record{DiscountClaim: &bad}.Validate(), "discountClaim")
 	require.ErrorContains(t, Record{FirstPurchaseAt: &time.Time{}}.Validate(), "firstPurchaseAt")
+}
+
+func TestValidDiscountReferral_CodeRefusals(t *testing.T) {
+	base := discountInvite(dbo4invitus.TargetTypeAskStageDiscountCode, "u-cara", "youtube")
+	_, ok := validReferral(base, testKey, testCodeID, "askstage", "u-bob", t0)
+	require.True(t, ok)
+	for name, c := range map[string]struct {
+		mutate func(*dbo4invitus.InviteDbo)
+		code   string
+		user   string
+	}{
+		"revoked":    {mutate: func(v *dbo4invitus.InviteDbo) { v.Status = dbo4invitus.InviteStatusRevoked }},
+		"accepted":   {mutate: func(v *dbo4invitus.InviteDbo) { v.Status = dbo4invitus.InviteStatusAccepted }},
+		"own":        {user: "u-cara"},
+		"voucher ID": {code: testVoucherID},
+	} {
+		v := base
+		v.TargetIDs = slices.Clone(base.TargetIDs)
+		if c.mutate != nil {
+			c.mutate(&v)
+		}
+		code, user := testCodeID, "u-bob"
+		if c.code != "" {
+			code = c.code
+		}
+		if c.user != "" {
+			user = c.user
+		}
+		if _, ok := validReferral(v, testKey, code, "askstage", user, t0); ok {
+			t.Errorf("%s: expected no candidate", name)
+		}
+	}
 }

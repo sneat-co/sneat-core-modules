@@ -263,8 +263,11 @@ func (v InviteDbo) Validate() error {
 			return validation.NewErrRecordIsMissingRequiredField("address")
 		}
 	}
-	if v.ReservedCount < 0 || v.AcceptedCount < 0 {
-		return validation.NewErrBadRecordFieldValue("reservedCount", "counters can not be negative")
+	if v.ReservedCount < 0 {
+		return validation.NewErrBadRecordFieldValue("reservedCount", "can not be negative")
+	}
+	if v.AcceptedCount < 0 {
+		return validation.NewErrBadRecordFieldValue("acceptedCount", "can not be negative")
 	}
 	if DiscountTargetProduct(v.TargetType) != "" {
 		return v.validateDiscountInvite()

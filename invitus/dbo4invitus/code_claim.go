@@ -39,7 +39,7 @@ func (v CodeClaim) Validate() error {
 	default:
 		return validation.NewErrBadRecordFieldValue("countedStatus", "unknown value")
 	}
-	if v.Counted && (v.CountedStatus != v.Status || v.CountedAt == nil) {
+	if v.Counted && (v.CountedStatus != v.Status || v.CountedAt == nil || v.CountedAt.IsZero()) {
 		return validation.NewErrBadRecordFieldValue("counted", "a counted claim has countedStatus == status and countedAt")
 	}
 	return nil

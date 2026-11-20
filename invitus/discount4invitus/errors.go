@@ -27,4 +27,5 @@ var (
 	ErrClaimConsumed      = errors.New("the discount claim of this charge is consumed")
 	ErrDiscountClaimTaken = errors.New("the voucher or code claim holds another charge")
 	ErrCodeIDExhausted    = errors.New("could not find a free discount code ID")
+	ErrPeekedState        = errors.New("a state from PeekFirstDiscount can not be written; read it in the transaction")
 )

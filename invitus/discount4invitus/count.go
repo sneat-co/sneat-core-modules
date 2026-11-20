@@ -148,7 +148,7 @@ func (s *Service) countBatch(ctx context.Context, tx dal.ReadwriteTransaction, c
 		invite.ReservedCount += reserved - wasReserved
 		invite.AcceptedCount += accepted - wasAccepted
 		c.Counted, c.CountedStatus, c.CountedAt = true, c.Status, &now
-		if err = tx.Set(ctx, record.NewRecordWithData(CodeClaimKey(codeID, r.Key().ID.(string)), c)); err != nil {
+		if err = tx.Set(ctx, r); err != nil {
 			return false, err
 		}
 	}

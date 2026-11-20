@@ -117,20 +117,26 @@ func (v *DiscountClaim) IsLive(now time.Time) bool {
 // Validate checks the claim's fields and their consistency with its status.
 func (v DiscountClaim) Validate() error {
 	switch v.Kind {
-	case DiscountKindVoucher, DiscountKindCode:
+	case DiscountKindVoucher:
+		if !IsVoucherID(v.CodeID) {
+			return validation.NewErrBadRecordFieldValue("codeID", "is not a voucher ID")
+		}
+	case DiscountKindCode:
+		if !IsDiscountCodeID(v.CodeID) {
+			return validation.NewErrBadRecordFieldValue("codeID", "is not a discount code ID")
+		}
 	default:
 		return validation.NewErrBadRecordFieldValue("kind", "must be voucher or code")
 	}
-	required := map[string]string{
-		"codeID": v.CodeID, "referrerUserID": v.ReferrerUserID, "payerUserID": v.PayerUserID,
-		"channel.platform": v.Channel.Platform, "channel.channelID": v.Channel.ChannelID,
-		"spaceID": v.SpaceID, "chargeRef": v.ChargeRef,
-	}
-	for _, name := range []string{"codeID", "referrerUserID", "payerUserID", "channel.platform", "channel.channelID", "spaceID", "chargeRef"} {
-		if value := required[name]; strings.TrimSpace(value) == "" {
-			return validation.NewErrRecordIsMissingRequiredField(name)
-		} else if strings.TrimSpace(value) != value {
-			return validation.NewErrBadRecordFieldValue(name, "should not have leading or trailing spaces")
+	for _, f := range [...]struct{ name, value string }{
+		{"referrerUserID", v.ReferrerUserID}, {"payerUserID", v.PayerUserID},
+		{"channel.platform", v.Channel.Platform}, {"channel.channelID", v.Channel.ChannelID},
+		{"spaceID", v.SpaceID}, {"chargeRef", v.ChargeRef},
+	} {
+		if strings.TrimSpace(f.value) == "" {
+			return validation.NewErrRecordIsMissingRequiredField(f.name)
+		} else if strings.TrimSpace(f.value) != f.value {
+			return validation.NewErrBadRecordFieldValue(f.name, "should not have leading or trailing spaces")
 		}
 	}
 	if v.ReferrerUserID == v.PayerUserID {
@@ -162,11 +168,11 @@ func (v DiscountClaim) Validate() error {
 			return validation.NewErrBadRecordFieldValue("status", "a reserved claim is neither consumed nor released")
 		}
 	case DiscountClaimConsumed:
-		if v.ConsumedAt == nil || v.ReleasedAt != nil {
+		if v.ConsumedAt == nil || v.ConsumedAt.IsZero() || v.ReleasedAt != nil {
 			return validation.NewErrBadRecordFieldValue("consumedAt", "a consumed claim has consumedAt only")
 		}
 	case DiscountClaimReleased:
-		if v.ReleasedAt == nil || v.ConsumedAt != nil {
+		if v.ReleasedAt == nil || v.ReleasedAt.IsZero() || v.ConsumedAt != nil {
 			return validation.NewErrBadRecordFieldValue("releasedAt", "a released claim has releasedAt only")
 		}
 	default:
@@ -215,6 +221,9 @@ func (v InviteDbo) validateVoucher() error {
 	if v.DiscountClaim != nil {
 		if v.DiscountClaim.Kind != DiscountKindVoucher {
 			return validation.NewErrBadRecordFieldValue("discountClaim.kind", "a voucher's claim is of kind voucher")
+		}
+		if v.DiscountClaim.ReferrerUserID != v.FromUserID {
+			return validation.NewErrBadRecordFieldValue("discountClaim.referrerUserID", "a voucher's referrer is its inviter")
 		}
 		if err := v.DiscountClaim.Validate(); err != nil {
 			return validation.NewErrBadRecordFieldValue("discountClaim", err.Error())

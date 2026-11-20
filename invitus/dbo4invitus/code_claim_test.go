@@ -2,6 +2,7 @@ package dbo4invitus
 
 import (
 	"testing"
+	"time"
 )
 
 func TestCodeClaim_Validate(t *testing.T) {
@@ -21,6 +22,10 @@ func TestCodeClaim_Validate(t *testing.T) {
 		"counted status":  func(c *CodeClaim) { c.CountedStatus = "used" },
 		"counted stale":   func(c *CodeClaim) { c.Counted, c.CountedStatus, c.CountedAt = true, "", &at },
 		"counted no time": func(c *CodeClaim) { c.Counted, c.CountedStatus = true, DiscountClaimReserved },
+		"counted zero time": func(c *CodeClaim) {
+			c.Counted, c.CountedStatus, c.CountedAt = true, DiscountClaimReserved, &time.Time{}
+		},
+		"voucher ID": func(c *CodeClaim) { c.CodeID = "V7K2QX9MPA" },
 	}
 	for name, mutate := range cases {
 		c := valid

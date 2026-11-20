@@ -155,6 +155,7 @@ func TestCode_ReserveConsumeReleaseAndCount(t *testing.T) {
 	assert.False(t, st.countDue)
 	e.svc.EnqueueCodeCount(e.ctx, st)
 	assert.Len(t, e.enqueued, 1, "nothing due, nothing enqueued")
+	e.now = t0
 
 	_, err = e.reserve("u-dan", code, dan)
 	require.NoError(t, err)
