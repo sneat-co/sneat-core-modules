@@ -46,3 +46,28 @@ func TestClaimInviteTx_RefusesDiscountInvites(t *testing.T) {
 		}
 	}
 }
+
+// A free-show code is a PIN-less mass invite too, and only AskStage's
+// claim_free_shows claims it (with its grant and the first purchase). The
+// generic claim would record a bogus acceptance and could run the join
+// referral hook (the issuing admin as the caller's referrer), so it refuses
+// the type before the PIN check, and before any read or write (tx is nil).
+func TestClaimInviteTx_RefusesFreeShowInvites(t *testing.T) {
+	for _, op := range []InviteClaimOperation{InviteClaimOperationAccept, InviteClaimOperationDecline} {
+		invite := NewMassInviteEntryWithDbo("FREECODE22", &dbo4invitus.InviteDbo{
+			InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypeMass},
+			Status:     dbo4invitus.InviteStatusPending,
+			TargetType: dbo4invitus.TargetTypeAskStageFreeShows,
+			TargetIDs:  []string{"u-admin", "email:ann@example.com"},
+			Limit:      1, GrantUnits: 2, GrantBand: "1",
+			Expires: time.Now().Add(time.Hour),
+		})
+		err := claimInviteTx(context.Background(), nil, time.Now(), "u-1", invite, ClaimInviteRequest{Operation: op})
+		if !errors.Is(err, ErrFreeShowsInviteNotClaimable) {
+			t.Fatalf("%s: want ErrFreeShowsInviteNotClaimable, got %v", op, err)
+		}
+		if invite.Data.AcceptedCount != 0 || len(invite.Data.DeclinedByUserIDs) != 0 || invite.Record.HasChanged() {
+			t.Fatalf("%s: a refused free-show claim must not touch the invite", op)
+		}
+	}
+}

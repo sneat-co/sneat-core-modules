@@ -68,12 +68,20 @@ var ErrReferralInviteNotClaimable = fmt.Errorf("%w: a referral code is not claim
 // counting task alone.
 var ErrDiscountInviteNotClaimable = fmt.Errorf("%w: a discount voucher or code is claimed only at checkout", facade.ErrBadRequest)
 
+// ErrFreeShowsInviteNotClaimable refuses the generic claim of an AskStage
+// free-show code: it has no PIN, and only AskStage's claim_free_shows claims
+// it, writing the Space's grant and the claimant's first purchase.
+var ErrFreeShowsInviteNotClaimable = fmt.Errorf("%w: a free-show code is claimed only through AskStage", facade.ErrBadRequest)
+
 func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (err error) {
 	if invite.Data.TargetType == dbo4invitus.TargetTypeReferral {
 		return ErrReferralInviteNotClaimable
 	}
 	if dbo4invitus.DiscountTargetProduct(invite.Data.TargetType) != "" {
 		return ErrDiscountInviteNotClaimable
+	}
+	if invite.Data.TargetType == dbo4invitus.TargetTypeAskStageFreeShows {
+		return ErrFreeShowsInviteNotClaimable
 	}
 	if !invitePinMatches(invite.Data.Pin, r.Pin) {
 		return ErrInvitePinDoesNotMatch
