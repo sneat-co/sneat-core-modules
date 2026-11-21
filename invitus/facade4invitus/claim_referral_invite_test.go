@@ -62,7 +62,12 @@ func TestClaimInviteTx_RefusesFreeShowInvites(t *testing.T) {
 			Limit:      1, GrantUnits: 2, GrantBand: "1",
 			Expires: time.Now().Add(time.Hour),
 		})
-		err := claimInviteTx(context.Background(), nil, time.Now(), "u-1", invite, ClaimInviteRequest{Operation: op})
+		// A wrong PIN still gets the type's refusal: it comes before the PIN check.
+		err := claimInviteTx(context.Background(), nil, time.Now(), "u-1", invite, ClaimInviteRequest{InviteRequest: InviteRequest{Pin: "9999"}, Operation: op})
+		if !errors.Is(err, ErrFreeShowsInviteNotClaimable) {
+			t.Fatalf("%s, wrong PIN: want ErrFreeShowsInviteNotClaimable, got %v", op, err)
+		}
+		err = claimInviteTx(context.Background(), nil, time.Now(), "u-1", invite, ClaimInviteRequest{Operation: op})
 		if !errors.Is(err, ErrFreeShowsInviteNotClaimable) {
 			t.Fatalf("%s: want ErrFreeShowsInviteNotClaimable, got %v", op, err)
 		}

@@ -7,6 +7,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 type inviteFields struct {
@@ -39,6 +40,9 @@ func (s *Service) SetInviteStatus(ctx context.Context, inviteID string, currentS
 	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		if err = tx.Get(ctx, invite.Record); err != nil {
 			return err
+		}
+		if productClaimedTargetType(invite.Data.TargetType) {
+			return fmt.Errorf("%w: status of a %s invite is set only by its product", facade.ErrBadRequest, invite.Data.TargetType)
 		}
 		if currentStatus != "" && invite.Data.Status != currentStatus {
 			return fmt.Errorf("invite status is %v, expected %v", invite.Data.Status, currentStatus)

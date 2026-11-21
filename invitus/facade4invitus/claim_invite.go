@@ -73,6 +73,14 @@ var ErrDiscountInviteNotClaimable = fmt.Errorf("%w: a discount voucher or code i
 // it, writing the Space's grant and the claimant's first purchase.
 var ErrFreeShowsInviteNotClaimable = fmt.Errorf("%w: a free-show code is claimed only through AskStage", facade.ErrBadRequest)
 
+// productClaimedTargetType reports whether only the invite's own product may
+// claim it or change its status: a referral code, a discount voucher or code,
+// or a free-show code. None has a PIN, and their owners write them directly.
+func productClaimedTargetType(targetType string) bool {
+	return targetType == dbo4invitus.TargetTypeReferral || targetType == dbo4invitus.TargetTypeAskStageFreeShows ||
+		dbo4invitus.DiscountTargetProduct(targetType) != ""
+}
+
 func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (err error) {
 	if invite.Data.TargetType == dbo4invitus.TargetTypeReferral {
 		return ErrReferralInviteNotClaimable
