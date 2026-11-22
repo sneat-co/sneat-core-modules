@@ -14,16 +14,16 @@ func askStageGuestInvite() InviteDbo {
 		Status:     InviteStatusPending,
 		Pin:        "abcdefghjk",
 		Limit:      1,
-		TargetType: TargetTypeAskStageGuest,
+		TargetType: TargetTypeAskMicGuest,
 		TargetIDs:  []string{"space1", "show1", "u-host"},
 		CreatedAt:  time.Now(),
-		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "askstage", RemoteAddr: "server"}},
+		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "askmic", RemoteAddr: "server"}},
 	}
 }
 
-func TestInviteDbo_Validate_AskStageGuest(t *testing.T) {
+func TestInviteDbo_Validate_AskMicGuest(t *testing.T) {
 	if err := askStageGuestInvite().Validate(); err != nil {
-		t.Fatalf("valid askstage_guest invite refused: %v", err)
+		t.Fatalf("valid askmic_guest invite refused: %v", err)
 	}
 	cases := map[string]func(*InviteDbo){
 		"personal type": func(v *InviteDbo) {
@@ -54,8 +54,8 @@ func TestInviteDbo_Validate_AskStageGuest(t *testing.T) {
 	}
 }
 
-func TestIsProductOwnedTargetType_AskStageGuest(t *testing.T) {
-	if !IsProductOwnedTargetType(TargetTypeAskStageGuest) {
-		t.Error("askstage_guest must be product-owned")
+func TestIsProductOwnedTargetType_AskMicGuest(t *testing.T) {
+	if !IsProductOwnedTargetType(TargetTypeAskMicGuest) {
+		t.Error("askmic_guest must be product-owned")
 	}
 }

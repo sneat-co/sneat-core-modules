@@ -14,9 +14,9 @@ func referralInvite() InviteDbo {
 		FromUserID: "u1",
 		Status:     InviteStatusSent,
 		TargetType: TargetTypeReferral,
-		TargetIDs:  []string{"askstage", "u1"},
+		TargetIDs:  []string{"askmic", "u1"},
 		CreatedAt:  time.Now(),
-		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "askstage", RemoteAddr: "server"}},
+		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "askmic", RemoteAddr: "server"}},
 	}
 }
 
@@ -32,7 +32,7 @@ func TestInviteDbo_Validate_ReferralHasNoPin(t *testing.T) {
 func TestInviteDbo_Validate_ReferralRefusals(t *testing.T) {
 	personal := func() InviteDbo {
 		v := validPersonalInvite()
-		v.Pin, v.TargetType, v.TargetIDs = "", TargetTypeReferral, []string{"askstage", "user123"}
+		v.Pin, v.TargetType, v.TargetIDs = "", TargetTypeReferral, []string{"askmic", "user123"}
 		return v
 	}
 	for _, tc := range []struct {
@@ -41,7 +41,7 @@ func TestInviteDbo_Validate_ReferralRefusals(t *testing.T) {
 	}{
 		{"with pin", "pin", func() InviteDbo { v := referralInvite(); v.Pin = "1234"; return v }},
 		{"one target", "targetIDs", func() InviteDbo { v := referralInvite(); v.TargetIDs = []string{"u1"}; return v }},
-		{"three targets", "targetIDs", func() InviteDbo { v := referralInvite(); v.TargetIDs = []string{"askstage", "u1", "x"}; return v }},
+		{"three targets", "targetIDs", func() InviteDbo { v := referralInvite(); v.TargetIDs = []string{"askmic", "u1", "x"}; return v }},
 		{"referrer differs from creator", "targetIDs", func() InviteDbo { v := referralInvite(); v.TargetIDs[1] = "u2"; return v }},
 		{"in a space", "spaceID", func() InviteDbo { v := referralInvite(); v.SpaceID, v.Roles = "s1", []string{"member"}; return v }},
 		{"personal", "type", personal},

@@ -129,18 +129,18 @@ type carbonInitCall struct {
 }
 
 // carbonInitCalls are the inits a refused account must refuse, whatever the app and the Space policy:
-// an app with default Spaces, AskStage (no default Spaces), default Spaces not requested, no app.
+// an app with default Spaces, AskMic (no default Spaces), default Spaces not requested, no app.
 var carbonInitCalls = []carbonInitCall{
 	{"datatug_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
 		_, err := CreateUserRecordsForApp(ctx, req, true, "datatug")
 		return err
 	}},
-	{"askstage", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
-		_, err := CreateUserRecordsForApp(ctx, req, true, "askstage")
+	{"askmic", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsForApp(ctx, req, true, "askmic")
 		return err
 	}},
-	{"askstage_from_client", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
-		_, err := CreateUserRecordsFromClient(ctx, req, true, "askstage")
+	{"askmic_from_client", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
+		_, err := CreateUserRecordsFromClient(ctx, req, true, "askmic")
 		return err
 	}},
 	{"datatug_no_default_spaces", func(ctx facade.ContextWithUser, req dto4auth.DataToCreateUser) error {
@@ -592,12 +592,12 @@ func runCarbonM5NoSpacesUpdateValid(t *testing.T, prefix string, setup ensureDef
 	req.Names = person.NameFields{FirstName: "A", LastName: "B"}
 	req.IanaTimezone = "Europe/Dublin"
 	for i := 0; i < 2; i++ {
-		if _, err := CreateUserRecordsForApp(ctx, req, true, "askstage"); err != nil {
+		if _, err := CreateUserRecordsForApp(ctx, req, true, "askmic"); err != nil {
 			t.Fatalf("init %d: %v", i, err)
 		}
 	}
 	if raw := carbonRawUser(t, ctx, db, userID); raw["spaces"] != nil && len(raw["spaces"].(map[string]any)) != 0 {
-		t.Errorf("askstage init created Spaces: %v", raw["spaces"])
+		t.Errorf("askmic init created Spaces: %v", raw["spaces"])
 	}
 }
 

@@ -68,8 +68,8 @@ func markerExists(t *testing.T, db dal.DB, uid, appID string) bool {
 	return r.Exists()
 }
 
-// B1a wiring, end to end on the memory DB: the AskStage host's extension gives no default Spaces and writes
-// the askstage marker even when the body names another app; the unbound extension ignores the body's app.
+// B1a wiring, end to end on the memory DB: the AskMic host's extension gives no default Spaces and writes
+// the askmic marker even when the body names another app; the unbound extension ignores the body's app.
 func TestExtensionInitRouteBindsTheApp(t *testing.T) {
 	previousToken, previousInfo := apicore.GetAuthTokenFromHttpRequest, sneatauth.GetUserInfo
 	t.Cleanup(func() { apicore.GetAuthTokenFromHttpRequest, sneatauth.GetUserInfo = previousToken, previousInfo })
@@ -78,7 +78,7 @@ func TestExtensionInitRouteBindsTheApp(t *testing.T) {
 		return &sneatauth.AuthUserInfo{AuthProviderUserInfo: &sneatauth.AuthProviderUserInfo{UID: uid, ProviderID: "firebase"},
 			ProviderUserInfo: []*sneatauth.AuthProviderUserInfo{{ProviderID: "phone", PhoneNumber: "+10000000003"}}}, nil
 	}
-	askstage, err := ExtensionForApp("askstage")
+	askmic, err := ExtensionForApp("askmic")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,8 +87,8 @@ func TestExtensionInitRouteBindsTheApp(t *testing.T) {
 		config                           extension.Config
 		wantSpaces                       int
 	}{
-		{name: "askstage_host_body_datatug", config: askstage, body: `{"authProvider":"phone","appId":"datatug"}`, wantMarker: "askstage", noMarker: "datatug"},
-		{name: "unbound_host_body_askstage", config: Extension(), body: `{"authProvider":"phone","appId":"askstage"}`, noMarker: "askstage", wantSpaces: 2},
+		{name: "askmic_host_body_datatug", config: askmic, body: `{"authProvider":"phone","appId":"datatug"}`, wantMarker: "askmic", noMarker: "datatug"},
+		{name: "unbound_host_body_askmic", config: Extension(), body: `{"authProvider":"phone","appId":"askmic"}`, noMarker: "askmic", wantSpaces: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := sneatcoretesting.NewMemoryDB()
@@ -122,7 +122,7 @@ func TestExtensionInitRouteBindsTheApp(t *testing.T) {
 }
 
 // ExtensionForApp binds one app host; an empty or unknown ID must fail startup, never fall back to the
-// unbound route (where the body's appId is ignored and AskStage users would get default Spaces).
+// unbound route (where the body's appId is ignored and AskMic users would get default Spaces).
 func TestExtensionForAppRefusesEmptyAndUnknownAppIDs(t *testing.T) {
 	for _, appID := range []string{"", "not-a-catalog-app"} {
 		t.Run("app_"+appID, func(t *testing.T) {

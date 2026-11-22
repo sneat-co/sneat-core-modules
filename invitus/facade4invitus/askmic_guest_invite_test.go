@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// askStageGuestRequest is the envelope AskStage mints: a spaceless,
+// askStageGuestRequest is the envelope AskMic mints: a spaceless,
 // single-use mass link invite naming [spaceID, showID, inviterUserID].
 func askStageGuestRequest(inviterUID string) CreateMassInviteRequest {
 	var invite dbo4invitus.InviteDbo
@@ -25,19 +25,19 @@ func askStageGuestRequest(inviterUID string) CreateMassInviteRequest {
 	invite.Status = dbo4invitus.InviteStatusPending
 	invite.Pin = "abcdefghjk"
 	invite.Limit = 1
-	invite.TargetType = dbo4invitus.TargetTypeAskStageGuest
+	invite.TargetType = dbo4invitus.TargetTypeAskMicGuest
 	invite.TargetIDs = []string{"space1", "show1", inviterUID}
 	invite.From = dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{UserID: inviterUID, Title: "Host"}}
 	return CreateMassInviteRequest{Invite: invite}
 }
 
-func TestAskStageGuestInvite_CreateAndClaim(t *testing.T) {
+func TestAskMicGuestInvite_CreateAndClaim(t *testing.T) {
 	memDB := sneatcoretesting.NewMemoryDB()
 	svc := NewService(memDB)
 	host := testUserCtx("u-host")
 
 	_, err := svc.CreateMassInvite(host, askStageGuestRequest("u-host"), remoteClientInfo)
-	assert.ErrorContains(t, err, "owned by its product", "the public create route refuses askstage_guest")
+	assert.ErrorContains(t, err, "owned by its product", "the public create route refuses askmic_guest")
 
 	id, err := NewMassInviteID()
 	require.NoError(t, err)
@@ -68,7 +68,7 @@ func TestAskStageGuestInvite_CreateAndClaim(t *testing.T) {
 }
 
 func TestListInvitesByTargetID(t *testing.T) {
-	_, err := ListInvitesByTargetID(testCtxWithDBErr(), dbo4invitus.TargetTypeAskStageGuest, "show1", 10)
+	_, err := ListInvitesByTargetID(testCtxWithDBErr(), dbo4invitus.TargetTypeAskMicGuest, "show1", 10)
 	assert.Error(t, err)
 
 	memDB := sneatcoretesting.NewMemoryDB()
@@ -78,9 +78,9 @@ func TestListInvitesByTargetID(t *testing.T) {
 		limit                int
 	}{
 		{"", "show1", 10},
-		{dbo4invitus.TargetTypeAskStageGuest, "", 10},
-		{dbo4invitus.TargetTypeAskStageGuest, "show1", 0},
-		{dbo4invitus.TargetTypeAskStageGuest, "show1", 101},
+		{dbo4invitus.TargetTypeAskMicGuest, "", 10},
+		{dbo4invitus.TargetTypeAskMicGuest, "show1", 0},
+		{dbo4invitus.TargetTypeAskMicGuest, "show1", 101},
 	} {
 		_, err = ListInvitesByTargetID(ctx, c.targetType, c.targetID, c.limit)
 		assert.Error(t, err, c)
@@ -98,12 +98,12 @@ func TestListInvitesByTargetID(t *testing.T) {
 			return tx.Set(c, dalrecord.NewRecordWithData(NewInviteKey(id), inv))
 		}))
 	}
-	seed("i-guest-1", dbo4invitus.TargetTypeAskStageGuest, []string{"space1", "show1", "u-host"})
-	seed("i-guest-2", dbo4invitus.TargetTypeAskStageGuest, []string{"space1", "show1", "u-host"})
-	seed("i-other-show", dbo4invitus.TargetTypeAskStageGuest, []string{"space1", "show2", "u-host"})
+	seed("i-guest-1", dbo4invitus.TargetTypeAskMicGuest, []string{"space1", "show1", "u-host"})
+	seed("i-guest-2", dbo4invitus.TargetTypeAskMicGuest, []string{"space1", "show1", "u-host"})
+	seed("i-other-show", dbo4invitus.TargetTypeAskMicGuest, []string{"space1", "show2", "u-host"})
 	seed("i-other-type", "commitment", []string{"show1"})
 
-	got, err := ListInvitesByTargetID(ctx, dbo4invitus.TargetTypeAskStageGuest, "show1", 10)
+	got, err := ListInvitesByTargetID(ctx, dbo4invitus.TargetTypeAskMicGuest, "show1", 10)
 	require.NoError(t, err)
 	ids := make([]string, 0, len(got))
 	for _, invite := range got {
@@ -112,7 +112,7 @@ func TestListInvitesByTargetID(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"i-guest-1", "i-guest-2"}, ids)
 
-	got, err = ListInvitesByTargetID(ctx, dbo4invitus.TargetTypeAskStageGuest, "no-such-show", 10)
+	got, err = ListInvitesByTargetID(ctx, dbo4invitus.TargetTypeAskMicGuest, "no-such-show", 10)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
@@ -126,6 +126,6 @@ func (queryErrDB) ExecuteQueryToRecordsReader(context.Context, dal.Query) (dal.R
 
 func TestListInvitesByTargetID_QueryError(t *testing.T) {
 	db := queryErrDB{DB: sneatcoretesting.NewMemoryDB()}
-	_, err := NewService(db).ListInvitesByTargetID(context.Background(), dbo4invitus.TargetTypeAskStageGuest, "show1", 5)
+	_, err := NewService(db).ListInvitesByTargetID(context.Background(), dbo4invitus.TargetTypeAskMicGuest, "show1", 5)
 	assert.ErrorContains(t, err, "query failed")
 }

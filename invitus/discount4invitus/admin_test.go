@@ -13,11 +13,11 @@ func TestAdminListDiscounts(t *testing.T) {
 	e := newEnv(t)
 	_, err := e.svc.AdminListDiscounts(e.ctx, "other", 10)
 	assert.ErrorIs(t, err, ErrUnknownProduct)
-	_, err = e.svc.AdminListDiscounts(e.ctx, askstage, 0)
+	_, err = e.svc.AdminListDiscounts(e.ctx, askmic, 0)
 	assert.ErrorIs(t, err, ErrBadAdminLimit)
-	_, err = e.svc.AdminListDiscounts(e.ctx, askstage, MaxAdminListLimit+1)
+	_, err = e.svc.AdminListDiscounts(e.ctx, askmic, MaxAdminListLimit+1)
 	assert.ErrorIs(t, err, ErrBadAdminLimit)
-	_, err = e.svc.AdminListDiscounts(noDBCtx(), askstage, 10)
+	_, err = e.svc.AdminListDiscounts(noDBCtx(), askmic, 10)
 	assert.ErrorIs(t, err, errBoom)
 
 	voucher := e.mintVoucher("u-ann")
@@ -26,7 +26,7 @@ func TestAdminListDiscounts(t *testing.T) {
 	e.now = t0.Add(2 * time.Minute)
 	code2 := e.createCode("u-dan", "x")
 
-	list, err := e.svc.AdminListDiscounts(e.ctx, askstage, 10)
+	list, err := e.svc.AdminListDiscounts(e.ctx, askmic, 10)
 	require.NoError(t, err)
 	ids := make([]string, len(list))
 	for i, d := range list {
@@ -35,12 +35,12 @@ func TestAdminListDiscounts(t *testing.T) {
 	assert.Equal(t, []string{code2, code1, voucher}, ids, "newest first across vouchers and codes")
 	assert.Equal(t, "u-dan", list[0].Data.FromUserID)
 
-	cut, err := e.svc.AdminListDiscounts(e.ctx, askstage, 2)
+	cut, err := e.svc.AdminListDiscounts(e.ctx, askmic, 2)
 	require.NoError(t, err)
 	assert.Len(t, cut, 2, "cut to the limit after the merge")
 
 	e.f.query = errBoom
-	_, err = e.svc.AdminListDiscounts(e.ctx, askstage, 10)
+	_, err = e.svc.AdminListDiscounts(e.ctx, askmic, 10)
 	assert.ErrorIs(t, err, errBoom)
 }
 
@@ -79,7 +79,7 @@ func TestAdminCodeClaims(t *testing.T) {
 func TestRevokeRefusesAnEmptyOwner(t *testing.T) {
 	e := newEnv(t)
 	code := e.createCode("u-cara", "youtube")
-	_, err := e.svc.revoke(e.ctx, askstage, code, "", false)
+	_, err := e.svc.revoke(e.ctx, askmic, code, "", false)
 	assert.ErrorIs(t, err, ErrNotDiscountOwner)
 }
 
@@ -92,7 +92,7 @@ func TestAdminRevokeDiscount(t *testing.T) {
 	// A code is revoked by the admin even with a live claim.
 	_, err = e.reserve("u-bob", code, claimFor(kindCode, code, "u-cara", "u-bob", "ch-bob", t0))
 	require.NoError(t, err)
-	entry, err := e.svc.AdminRevokeDiscount(e.ctx, askstage, code)
+	entry, err := e.svc.AdminRevokeDiscount(e.ctx, askmic, code)
 	require.NoError(t, err)
 	assert.Equal(t, dbo4invitus.InviteStatusRevoked, entry.Data.Status)
 	assert.Equal(t, dbo4invitus.InviteStatusRevoked, e.invite(code).Status)
@@ -101,7 +101,7 @@ func TestAdminRevokeDiscount(t *testing.T) {
 	voucher := e.mintVoucher("u-ann")
 	_, err = e.reserve("u-dan", voucher, claimFor(dbo4invitus.DiscountKindVoucher, voucher, "u-ann", "u-dan", "ch-dan", t0))
 	require.NoError(t, err)
-	_, err = e.svc.AdminRevokeDiscount(e.ctx, askstage, voucher)
+	_, err = e.svc.AdminRevokeDiscount(e.ctx, askmic, voucher)
 	assert.ErrorIs(t, err, ErrDiscountInUse)
 }
 
@@ -109,19 +109,19 @@ func TestAdminUserDiscount(t *testing.T) {
 	e := newEnv(t)
 	_, err := e.svc.AdminUserDiscount(e.ctx, "other", "u-bob")
 	assert.ErrorIs(t, err, ErrUnknownProduct)
-	_, err = e.svc.AdminUserDiscount(e.ctx, askstage, "")
+	_, err = e.svc.AdminUserDiscount(e.ctx, askmic, "")
 	assert.ErrorIs(t, err, ErrClaimMismatch)
-	_, err = e.svc.AdminUserDiscount(noDBCtx(), askstage, "u-bob")
+	_, err = e.svc.AdminUserDiscount(noDBCtx(), askmic, "u-bob")
 	assert.ErrorIs(t, err, errBoom)
 
-	rec, err := e.svc.AdminUserDiscount(e.ctx, askstage, "u-bob")
+	rec, err := e.svc.AdminUserDiscount(e.ctx, askmic, "u-bob")
 	require.NoError(t, err)
 	assert.Nil(t, rec.DiscountClaim, "no record reads as zero")
 
 	code := e.createCode("u-cara", "youtube")
 	_, err = e.reserve("u-bob", code, claimFor(kindCode, code, "u-cara", "u-bob", "ch-bob", t0))
 	require.NoError(t, err)
-	rec, err = e.svc.AdminUserDiscount(e.ctx, askstage, "u-bob")
+	rec, err = e.svc.AdminUserDiscount(e.ctx, askmic, "u-bob")
 	require.NoError(t, err)
 	require.NotNil(t, rec.DiscountClaim)
 	assert.Equal(t, code, rec.DiscountClaim.CodeID)

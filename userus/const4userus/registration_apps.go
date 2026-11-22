@@ -26,7 +26,7 @@ type RegistrationApp struct {
 var registrationApps = map[string]RegistrationApp{
 	"aaproject":        {ID: "aaproject", Label: "aaproject"},
 	"agendum":          {ID: "agendum", Label: "agendum"},
-	"askstage":         {ID: "askstage", Label: "AskStage.tv", NoDefaultSpaces: true},
+	"askmic":           {ID: "askmic", Label: "AskMic.tv", NoDefaultSpaces: true},
 	"bookius":          {ID: "bookius", Label: "Bookius.app"},
 	"budgetus":         {ID: "budgetus", Label: "Budgetus.app"},
 	"class":            {ID: "class", Label: "class"},

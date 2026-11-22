@@ -34,16 +34,16 @@ const TargetTypeReferral = "referral"
 // ReferralTargetIDsCount is the exact number of TargetIDs of a referral invite.
 const ReferralTargetIDsCount = 2
 
-// TargetTypeAskStageGuest is AskStage's single-use link inviting one guest to
+// TargetTypeAskMicGuest is AskMic's single-use link inviting one guest to
 // one show. TargetIDs = [spaceID, showID, inviterUserID]. It is a spaceless
 // mass invite with Limit 1 minted only in process with a reserved ID: the
 // Space is named in TargetIDs, never bound, so a claim never confers Space
-// membership. AskStage owns every rule about what a claim grants.
-const TargetTypeAskStageGuest = "askstage_guest"
+// membership. AskMic owns every rule about what a claim grants.
+const TargetTypeAskMicGuest = "askmic_guest"
 
-// AskStageGuestTargetIDsCount is the exact number of TargetIDs of an AskStage
+// AskMicGuestTargetIDsCount is the exact number of TargetIDs of an AskMic
 // guest invite.
-const AskStageGuestTargetIDsCount = 3
+const AskMicGuestTargetIDsCount = 3
 
 // IsProductOwnedTargetType reports whether only the owning product may mint
 // invites of this target type: they are written exclusively through the
@@ -52,8 +52,8 @@ const AskStageGuestTargetIDsCount = 3
 // target IDs and the PIN).
 func IsProductOwnedTargetType(targetType string) bool {
 	switch targetType {
-	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral, TargetTypeAskStageGuest,
-		TargetTypeAskStageVoucher, TargetTypeAskStageDiscountCode, TargetTypeAskStageFreeShows:
+	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral, TargetTypeAskMicGuest,
+		TargetTypeAskMicVoucher, TargetTypeAskMicDiscountCode, TargetTypeAskMicFreeShows:
 		return true
 	}
 	return false
@@ -126,13 +126,13 @@ type InviteDbo struct {
 	DeclinedCount int `json:"declinedCount,omitempty" firestore:"declinedCount,omitempty"`
 
 	// ReservedCount is the number of checkouts holding a reserved claim of
-	// an AskStage discount code (D2). AcceptedCount counts its consumed ones.
+	// an AskMic discount code (D2). AcceptedCount counts its consumed ones.
 	ReservedCount int `json:"reservedCount,omitempty" firestore:"reservedCount,omitempty"`
 
-	// DiscountClaim is the one claim of an AskStage voucher (D1).
+	// DiscountClaim is the one claim of an AskMic voucher (D1).
 	DiscountClaim *DiscountClaim `json:"discountClaim,omitempty" firestore:"discountClaim,omitempty"`
 
-	// GrantUnits and GrantBand are an AskStage free-show code's grant (F1):
+	// GrantUnits and GrantBand are an AskMic free-show code's grant (F1):
 	// the number of free shows (1..5) and the audience band ("0".."5") they
 	// cover. Only a free-show code carries them.
 	GrantUnits int    `json:"grantUnits,omitempty" firestore:"grantUnits,omitempty"`
@@ -180,10 +180,10 @@ func (v InviteDbo) Validate() error {
 	switch v.TargetType {
 	case "", "tracker", "user", "commitment", // known values
 		TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, // CommittedMe (commitius) invites
-		TargetTypeReferral,                                        // product-neutral referral code
-		TargetTypeAskStageGuest,                                   // AskStage show guest
-		TargetTypeAskStageVoucher, TargetTypeAskStageDiscountCode, // AskStage first-purchase discounts
-		TargetTypeAskStageFreeShows: // AskStage free-show codes
+		TargetTypeReferral,                                    // product-neutral referral code
+		TargetTypeAskMicGuest,                                 // AskMic show guest
+		TargetTypeAskMicVoucher, TargetTypeAskMicDiscountCode, // AskMic first-purchase discounts
+		TargetTypeAskMicFreeShows: // AskMic free-show codes
 	default:
 		return validation.NewErrBadRecordFieldValue("targetType", "unknown value: "+v.TargetType)
 	}
@@ -276,7 +276,7 @@ func (v InviteDbo) Validate() error {
 	if v.AcceptedCount < 0 {
 		return validation.NewErrBadRecordFieldValue("acceptedCount", "can not be negative")
 	}
-	if v.TargetType == TargetTypeAskStageFreeShows {
+	if v.TargetType == TargetTypeAskMicFreeShows {
 		return v.validateFreeShows()
 	}
 	if v.GrantUnits != 0 || v.GrantBand != "" {
@@ -294,24 +294,24 @@ func (v InviteDbo) Validate() error {
 	if v.Pin == "" {
 		return validation.NewErrRecordIsMissingRequiredField("pin")
 	}
-	if v.TargetType == TargetTypeAskStageGuest {
-		return v.validateAskStageGuest()
+	if v.TargetType == TargetTypeAskMicGuest {
+		return v.validateAskMicGuest()
 	}
 	return nil
 }
 
-// validateAskStageGuest checks what only an AskStage guest invite must
+// validateAskMicGuest checks what only an AskMic guest invite must
 // satisfy: a single-use, spaceless mass invite naming exactly
 // [spaceID, showID, inviterUserID], minted by that inviter.
-func (v InviteDbo) validateAskStageGuest() error {
+func (v InviteDbo) validateAskMicGuest() error {
 	if v.Type != InviteTypeMass {
-		return validation.NewErrBadRecordFieldValue("type", "an AskStage guest invite must be a mass invite")
+		return validation.NewErrBadRecordFieldValue("type", "an AskMic guest invite must be a mass invite")
 	}
 	if v.Limit != 1 {
-		return validation.NewErrBadRecordFieldValue("limit", "an AskStage guest invite is single use (limit 1)")
+		return validation.NewErrBadRecordFieldValue("limit", "an AskMic guest invite is single use (limit 1)")
 	}
-	if len(v.TargetIDs) != AskStageGuestTargetIDsCount {
-		return validation.NewErrBadRecordFieldValue("targetIDs", "an AskStage guest invite needs exactly [spaceID, showID, inviterUserID]")
+	if len(v.TargetIDs) != AskMicGuestTargetIDsCount {
+		return validation.NewErrBadRecordFieldValue("targetIDs", "an AskMic guest invite needs exactly [spaceID, showID, inviterUserID]")
 	}
 	if v.TargetIDs[2] != v.FromUserID {
 		return validation.NewErrBadRecordFieldValue("targetIDs", "the inviter must be the invite's creator")
@@ -319,10 +319,10 @@ func (v InviteDbo) validateAskStageGuest() error {
 	// The Space is named in TargetIDs only: a bound Space (SpaceID, and so
 	// Space, which requires SpaceID) would let a claim confer membership.
 	if v.SpaceID != "" {
-		return validation.NewErrBadRecordFieldValue("spaceID", "an AskStage guest invite is spaceless")
+		return validation.NewErrBadRecordFieldValue("spaceID", "an AskMic guest invite is spaceless")
 	}
 	if len(v.Roles) > 0 || v.MemberRole != "" {
-		return validation.NewErrBadRecordFieldValue("roles", "an AskStage guest invite grants no Space role")
+		return validation.NewErrBadRecordFieldValue("roles", "an AskMic guest invite grants no Space role")
 	}
 	return nil
 }

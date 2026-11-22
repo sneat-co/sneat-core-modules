@@ -82,8 +82,8 @@ func TestDiscountClaim_Validate(t *testing.T) {
 }
 
 func TestInviteDbo_DiscountExpired(t *testing.T) {
-	voucher := InviteDbo{TargetType: TargetTypeAskStageVoucher}
-	code := InviteDbo{TargetType: TargetTypeAskStageDiscountCode}
+	voucher := InviteDbo{TargetType: TargetTypeAskMicVoucher}
+	code := InviteDbo{TargetType: TargetTypeAskMicDiscountCode}
 	if !voucher.DiscountExpired(claimT0) || code.DiscountExpired(claimT0) {
 		t.Error("a zero expiry: voucher expired, code not")
 	}
@@ -98,8 +98,8 @@ func TestInviteDbo_DiscountExpired(t *testing.T) {
 }
 
 func TestIsDiscountProduct(t *testing.T) {
-	if !IsDiscountProduct(AskStageProductID) || IsDiscountProduct("committedme") {
-		t.Error("only askstage has discounts")
+	if !IsDiscountProduct(AskMicProductID) || IsDiscountProduct("committedme") {
+		t.Error("only askmic has discounts")
 	}
 }
 
@@ -132,12 +132,12 @@ func TestDiscountIDShapes(t *testing.T) {
 	if !IsDiscountInviteID("ASK7QX2P") || !IsDiscountInviteID("V7K2QX9MPA") || IsDiscountInviteID("mi_x") {
 		t.Error("discount ID shape")
 	}
-	if DiscountTargetProduct(TargetTypeAskStageVoucher) != AskStageProductID ||
-		DiscountTargetProduct(TargetTypeAskStageDiscountCode) != AskStageProductID ||
+	if DiscountTargetProduct(TargetTypeAskMicVoucher) != AskMicProductID ||
+		DiscountTargetProduct(TargetTypeAskMicDiscountCode) != AskMicProductID ||
 		DiscountTargetProduct(TargetTypeReferral) != "" {
 		t.Error("discount target product")
 	}
-	for _, tt := range []string{TargetTypeAskStageVoucher, TargetTypeAskStageDiscountCode} {
+	for _, tt := range []string{TargetTypeAskMicVoucher, TargetTypeAskMicDiscountCode} {
 		if !IsProductOwnedTargetType(tt) {
 			t.Errorf("%s must be product-owned", tt)
 		}
@@ -152,17 +152,17 @@ func discountInvite(targetType, second string) InviteDbo {
 		TargetType: targetType,
 		TargetIDs:  []string{"u-ann", second},
 		CreatedAt:  claimT0,
-		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "askstage", RemoteAddr: "server"}},
+		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "askmic", RemoteAddr: "server"}},
 	}
-	if targetType == TargetTypeAskStageVoucher {
+	if targetType == TargetTypeAskMicVoucher {
 		v.Limit = 1
 		v.Expires = time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)
 	}
 	return v
 }
 
-func TestInviteDbo_Validate_AskStageVoucher(t *testing.T) {
-	valid := discountInvite(TargetTypeAskStageVoucher, "2026-11")
+func TestInviteDbo_Validate_AskMicVoucher(t *testing.T) {
+	valid := discountInvite(TargetTypeAskMicVoucher, "2026-11")
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid voucher refused: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestInviteDbo_Validate_AskStageVoucher(t *testing.T) {
 		},
 	}
 	for name, mutate := range cases {
-		v := discountInvite(TargetTypeAskStageVoucher, "2026-11")
+		v := discountInvite(TargetTypeAskMicVoucher, "2026-11")
 		mutate(&v)
 		if err := v.Validate(); err == nil {
 			t.Errorf("%s: expected refusal", name)
@@ -225,8 +225,8 @@ func TestInviteDbo_Validate_AskStageVoucher(t *testing.T) {
 	}
 }
 
-func TestInviteDbo_Validate_AskStageDiscountCode(t *testing.T) {
-	valid := discountInvite(TargetTypeAskStageDiscountCode, "youtube")
+func TestInviteDbo_Validate_AskMicDiscountCode(t *testing.T) {
+	valid := discountInvite(TargetTypeAskMicDiscountCode, "youtube")
 	valid.ReservedCount, valid.AcceptedCount = 2, 3
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid code refused: %v", err)
@@ -242,7 +242,7 @@ func TestInviteDbo_Validate_AskStageDiscountCode(t *testing.T) {
 		},
 	}
 	for name, mutate := range cases {
-		v := discountInvite(TargetTypeAskStageDiscountCode, "youtube")
+		v := discountInvite(TargetTypeAskMicDiscountCode, "youtube")
 		mutate(&v)
 		if err := v.Validate(); err == nil {
 			t.Errorf("%s: expected refusal", name)

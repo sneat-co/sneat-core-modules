@@ -36,7 +36,7 @@ func defaultSpaceCounts(c *initUserRecordCall, uid string) (family, personal int
 
 func TestInitUserRecordUnboundRouteIgnoresBodyAppID(t *testing.T) {
 	phone := &sneatauth.AuthProviderUserInfo{ProviderID: "phone", PhoneNumber: "+10000000001"}
-	for _, appID := range []string{"askstage", "datatug"} {
+	for _, appID := range []string{"askmic", "datatug"} {
 		t.Run(appID, func(t *testing.T) {
 			c := newInitUserRecordCall(t, phone)
 			uid := "unbound-" + appID
@@ -59,7 +59,7 @@ func TestInitUserRecordBoundRouteAppliesAppPolicy(t *testing.T) {
 		appID                  string
 		wantFamily, wantPerson int
 	}{
-		{appID: "askstage"},
+		{appID: "askmic"},
 		{appID: "datatug", wantFamily: 1, wantPerson: 1},
 	} {
 		t.Run(tc.appID, func(t *testing.T) {

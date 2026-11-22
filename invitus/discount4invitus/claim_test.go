@@ -22,7 +22,7 @@ func (e *env) userRecord(uid string) referral4invitus.Record {
 	var rec referral4invitus.Record
 	require.NoError(e.t, e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		var err error
-		rec, err = referral4invitus.NewStore().ReadTx(ctx, tx, uid, askstage)
+		rec, err = referral4invitus.NewStore().ReadTx(ctx, tx, uid, askmic)
 		return err
 	}))
 	return rec
@@ -124,7 +124,7 @@ func TestVoucher_ReleaseThenReuse(t *testing.T) {
 	bobRec := e.userRecord("u-bob")
 	bobRec.DiscountClaim.Status, bobRec.DiscountClaim.ReleasedAt = dbo4invitus.DiscountClaimReserved, nil
 	require.NoError(t, e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return referral4invitus.NewStore().WriteTx(ctx, tx, "u-bob", askstage, bobRec)
+		return referral4invitus.NewStore().WriteTx(ctx, tx, "u-bob", askmic, bobRec)
 	}))
 	_, err = e.consume("u-bob", voucher, claim, at)
 	assert.ErrorIs(t, err, ErrDiscountClaimTaken)
@@ -262,32 +262,32 @@ func TestReadFirstDiscountTx(t *testing.T) {
 	}
 	_, err := read("other", "u-bob", code)
 	assert.ErrorIs(t, err, ErrUnknownProduct)
-	_, err = read(askstage, "", code)
+	_, err = read(askmic, "", code)
 	assert.ErrorIs(t, err, ErrClaimMismatch)
-	st, err := read(askstage, "u-bob", "")
+	st, err := read(askmic, "u-bob", "")
 	require.NoError(t, err)
 	assert.Nil(t, st.Invite)
 	assert.ErrorIs(t, st.Check(t0), ErrDiscountNotFound)
-	st, err = read(askstage, "u-bob", "ZZZZZZZZ")
+	st, err = read(askmic, "u-bob", "ZZZZZZZZ")
 	require.NoError(t, err)
 	assert.Nil(t, st.Invite)
 
 	referral := *e.invite(code)
-	referral.TargetType, referral.TargetIDs = dbo4invitus.TargetTypeReferral, []string{askstage, "u-cara"}
+	referral.TargetType, referral.TargetIDs = dbo4invitus.TargetTypeReferral, []string{askmic, "u-cara"}
 	e.seed("QQQQQQQQ", referral)
-	st, err = read(askstage, "u-bob", "QQQQQQQQ")
+	st, err = read(askmic, "u-bob", "QQQQQQQQ")
 	require.NoError(t, err)
 	assert.Equal(t, "", st.Kind)
 	assert.ErrorIs(t, st.Check(t0), ErrWrongTargetType)
 
 	e.f.get = failOn("claims")
-	_, err = read(askstage, "u-bob", code)
+	_, err = read(askmic, "u-bob", code)
 	assert.ErrorIs(t, err, errBoom)
 	e.f.get = failOn("invites/" + code)
-	_, err = read(askstage, "u-bob", code)
+	_, err = read(askmic, "u-bob", code)
 	assert.ErrorIs(t, err, errBoom)
 	e.f.get = failOn("users")
-	_, err = read(askstage, "u-bob", code)
+	_, err = read(askmic, "u-bob", code)
 	assert.ErrorIs(t, err, errBoom)
 }
 

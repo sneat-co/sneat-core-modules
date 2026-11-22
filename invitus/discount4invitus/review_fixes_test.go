@@ -17,7 +17,7 @@ func TestPeekFirstDiscount_IsReadOnly(t *testing.T) {
 	e := newEnv(t)
 	voucher := e.mintVoucher("u-ann")
 	claim := claimFor(kindVoucher, voucher, "u-ann", "u-bob", "ch1", t0)
-	st, err := e.svc.PeekFirstDiscount(e.ctx, askstage, "u-bob", voucher)
+	st, err := e.svc.PeekFirstDiscount(e.ctx, askmic, "u-bob", voucher)
 	require.NoError(t, err)
 	require.NoError(t, st.Check(t0))
 	require.NoError(t, e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -27,7 +27,7 @@ func TestPeekFirstDiscount_IsReadOnly(t *testing.T) {
 		assert.ErrorIs(t, e.svc.MarkFirstPurchase(ctx, tx, st, t0), ErrPeekedState)
 		return nil
 	}))
-	_, err = e.svc.PeekFirstDiscount(noDBCtx(), askstage, "u-bob", voucher)
+	_, err = e.svc.PeekFirstDiscount(noDBCtx(), askmic, "u-bob", voucher)
 	assert.Error(t, err)
 	_, err = e.svc.PeekFirstDiscount(e.ctx, "other", "u-bob", voucher)
 	assert.ErrorIs(t, err, ErrUnknownProduct)
@@ -129,7 +129,7 @@ func TestVoucher_LateConsumeAfterRevokeClearsRevoked(t *testing.T) {
 	_, err := e.reserve("u-bob", voucher, bob)
 	require.NoError(t, err)
 	e.now = t0.Add(time.Hour)
-	_, err = e.svc.RevokeDiscount(e.user("u-ann"), askstage, voucher)
+	_, err = e.svc.RevokeDiscount(e.user("u-ann"), askmic, voucher)
 	require.NoError(t, err)
 	_, err = e.consume("u-bob", voucher, bob, e.now)
 	require.NoError(t, err)
@@ -199,7 +199,7 @@ func TestList_VoucherPastItsExpiryIsNotLeft(t *testing.T) {
 	inv := *e.invite(voucher)
 	inv.Expires = t0.Add(-time.Second)
 	e.seed(voucher, inv)
-	got, err := e.svc.ListAskStageDiscounts(e.ctx, "u-ann")
+	got, err := e.svc.ListAskMicDiscounts(e.ctx, "u-ann")
 	require.NoError(t, err)
 	assert.Equal(t, VoucherRevoked, got.Voucher.State)
 }
@@ -224,18 +224,18 @@ func TestReserve_RetryWithInvalidClaimIsRefused(t *testing.T) {
 
 func TestVoucherWithoutExpiry_IsExpiredEverywhere(t *testing.T) {
 	st := FirstDiscountState{Kind: kindVoucher, PayerUserID: "u-bob",
-		Invite: &dbo4invitus.InviteDbo{FromUserID: "u-ann", Status: dbo4invitus.InviteStatusPending, TargetType: dbo4invitus.TargetTypeAskStageVoucher}}
+		Invite: &dbo4invitus.InviteDbo{FromUserID: "u-ann", Status: dbo4invitus.InviteStatusPending, TargetType: dbo4invitus.TargetTypeAskMicVoucher}}
 	assert.ErrorIs(t, st.Check(t0), ErrDiscountExpired)
 	code := st
 	code.Kind = kindCode
-	code.Invite = &dbo4invitus.InviteDbo{FromUserID: "u-ann", Status: dbo4invitus.InviteStatusPending, TargetType: dbo4invitus.TargetTypeAskStageDiscountCode}
+	code.Invite = &dbo4invitus.InviteDbo{FromUserID: "u-ann", Status: dbo4invitus.InviteStatusPending, TargetType: dbo4invitus.TargetTypeAskMicDiscountCode}
 	assert.NoError(t, code.Check(t0), "a code has no expiry")
 }
 
 func (e *env) writeUserRecord(uid string, rec referral4invitus.Record) {
 	e.t.Helper()
 	require.NoError(e.t, e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return referral4invitus.NewStore().WriteTx(ctx, tx, uid, askstage, rec)
+		return referral4invitus.NewStore().WriteTx(ctx, tx, uid, askmic, rec)
 	}))
 }
 
@@ -373,7 +373,7 @@ func TestFixReferrerFromDiscount_MutualReferralIsDropped(t *testing.T) {
 }
 
 func TestSettlementAndFixPoint_ShareOneRecord(t *testing.T) {
-	cfg := referral4invitus.Config{IDKey: testKey, Products: []string{askstage}, Store: referral4invitus.NewStore()}
+	cfg := referral4invitus.Config{IDKey: testKey, Products: []string{askmic}, Store: referral4invitus.NewStore()}
 	fixPoint, err := referral4invitus.NewFixPoint(cfg)
 	require.NoError(t, err)
 	for _, fixPointWritesFirst := range []bool{true, false} {
@@ -501,7 +501,7 @@ func TestConsume_ReleasedHoldByPaidSettlement(t *testing.T) {
 	assert.Nil(t, inv.DiscountClaim.ReleasedAt)
 
 	// Released, then taken by another payer: refused.
-	v2 := e.svc.VoucherID(askstage, "u-ann", "2026-12")
+	v2 := e.svc.VoucherID(askmic, "u-ann", "2026-12")
 	e.now = time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 	require.Equal(t, v2, e.mintVoucher("u-ann"))
 	cal := claimFor(kindVoucher, v2, "u-ann", "u-cal", "ch2", e.now)
@@ -545,13 +545,13 @@ func TestReadFirstDiscountTx_InvalidInvite(t *testing.T) {
 	code := e.createCode("u-cara", "youtube")
 	bad := *e.invite(code)
 	bad.TargetIDs = []string{"u-cara"} // no source
-	_, err := e.svc.readState(e.ctx, invalidInviteReader{invite: bad}, askstage, "u-bob", code)
+	_, err := e.svc.readState(e.ctx, invalidInviteReader{invite: bad}, askmic, "u-bob", code)
 	assert.ErrorIs(t, err, ErrInvalidDiscountInvite, "refused before any use, never a panic")
 }
 
 func TestCheck_VoucherPendingLikeStatusIsEligible(t *testing.T) {
 	st := FirstDiscountState{Kind: kindVoucher, PayerUserID: "u-bob", Invite: &dbo4invitus.InviteDbo{
-		FromUserID: "u-ann", Status: dbo4invitus.InviteStatusSent, TargetType: dbo4invitus.TargetTypeAskStageVoucher, Expires: t0.Add(time.Hour)}}
+		FromUserID: "u-ann", Status: dbo4invitus.InviteStatusSent, TargetType: dbo4invitus.TargetTypeAskMicVoucher, Expires: t0.Add(time.Hour)}}
 	assert.NoError(t, st.Check(t0), "sent is pending-like, as for codes and the listing")
 	st.Invite.Expires = t0 // the last whole usable second
 	assert.NoError(t, st.Check(t0), "its last second is usable")
@@ -561,7 +561,7 @@ func TestCheck_VoucherPendingLikeStatusIsEligible(t *testing.T) {
 
 func TestRunFixPoint_RefusesAfterAWriteOrPeek(t *testing.T) {
 	e := newEnv(t)
-	cfg := referral4invitus.Config{IDKey: testKey, Products: []string{askstage}, Store: referral4invitus.NewStore()}
+	cfg := referral4invitus.Config{IDKey: testKey, Products: []string{askmic}, Store: referral4invitus.NewStore()}
 	fixPoint, err := referral4invitus.NewFixPoint(cfg)
 	require.NoError(t, err)
 	code := e.createCode("u-cara", "youtube")
@@ -586,7 +586,7 @@ func TestRunFixPoint_RefusesAfterAWriteOrPeek(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
-	st, err := e.svc.PeekFirstDiscount(e.ctx, askstage, "u-bob", code)
+	st, err := e.svc.PeekFirstDiscount(e.ctx, askmic, "u-bob", code)
 	require.NoError(t, err)
 	_, err = st.RunFixPoint(e.ctx, nil, fixPoint, nil, t0)
 	assert.ErrorIs(t, err, ErrPeekedState)
