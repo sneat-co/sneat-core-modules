@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// askStageGuestRequest is the envelope AskMic mints: a spaceless,
+// askMicGuestRequest is the envelope AskMic mints: a spaceless,
 // single-use mass link invite naming [spaceID, showID, inviterUserID].
-func askStageGuestRequest(inviterUID string) CreateMassInviteRequest {
+func askMicGuestRequest(inviterUID string) CreateMassInviteRequest {
 	var invite dbo4invitus.InviteDbo
 	invite.Type = dbo4invitus.InviteTypeMass
 	invite.Channel = "link"
@@ -36,12 +36,12 @@ func TestAskMicGuestInvite_CreateAndClaim(t *testing.T) {
 	svc := NewService(memDB)
 	host := testUserCtx("u-host")
 
-	_, err := svc.CreateMassInvite(host, askStageGuestRequest("u-host"), remoteClientInfo)
+	_, err := svc.CreateMassInvite(host, askMicGuestRequest("u-host"), remoteClientInfo)
 	assert.ErrorContains(t, err, "owned by its product", "the public create route refuses askmic_guest")
 
 	id, err := NewMassInviteID()
 	require.NoError(t, err)
-	created, err := svc.CreateMassInviteWithID(host, id, askStageGuestRequest("u-host"), remoteClientInfo)
+	created, err := svc.CreateMassInviteWithID(host, id, askMicGuestRequest("u-host"), remoteClientInfo)
 	require.NoError(t, err)
 	assert.Equal(t, id, created.Invite.ID)
 	assert.Empty(t, created.Invite.Data.SpaceID)
@@ -50,7 +50,7 @@ func TestAskMicGuestInvite_CreateAndClaim(t *testing.T) {
 	// overwrites fromUserID, so TargetIDs[2] no longer matches it.
 	otherID, err := NewMassInviteID()
 	require.NoError(t, err)
-	_, err = svc.CreateMassInviteWithID(testUserCtx("u-eve"), otherID, askStageGuestRequest("u-host"), remoteClientInfo)
+	_, err = svc.CreateMassInviteWithID(testUserCtx("u-eve"), otherID, askMicGuestRequest("u-host"), remoteClientInfo)
 	assert.ErrorContains(t, err, "inviter must be the invite's creator")
 
 	claim := func(uid string) (InviteEntry, error) {

@@ -251,12 +251,12 @@ func TestInviteDbo_Validate_AskMicDiscountCode(t *testing.T) {
 }
 
 func TestInviteDbo_Validate_DiscountFieldsOnlyOnDiscountInvites(t *testing.T) {
-	v := askStageGuestInvite()
+	v := askMicGuestInvite()
 	v.ReservedCount = 1
 	if err := v.Validate(); err == nil {
 		t.Error("reservedCount on a guest invite must be refused")
 	}
-	v = askStageGuestInvite()
+	v = askMicGuestInvite()
 	c := validClaim(DiscountKindVoucher)
 	v.DiscountClaim = &c
 	if err := v.Validate(); err == nil {

@@ -7,7 +7,7 @@ import (
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
 
-func askStageGuestInvite() InviteDbo {
+func askMicGuestInvite() InviteDbo {
 	return InviteDbo{
 		InviteBase: InviteBase{Type: InviteTypeMass, Channel: "link", From: InviteFrom{InviteContact: InviteContact{UserID: "u-host"}}},
 		FromUserID: "u-host",
@@ -22,7 +22,7 @@ func askStageGuestInvite() InviteDbo {
 }
 
 func TestInviteDbo_Validate_AskMicGuest(t *testing.T) {
-	if err := askStageGuestInvite().Validate(); err != nil {
+	if err := askMicGuestInvite().Validate(); err != nil {
 		t.Fatalf("valid askmic_guest invite refused: %v", err)
 	}
 	cases := map[string]func(*InviteDbo){
@@ -46,7 +46,7 @@ func TestInviteDbo_Validate_AskMicGuest(t *testing.T) {
 		"member role": func(v *InviteDbo) { v.MemberRole = "member" },
 	}
 	for name, mutate := range cases {
-		v := askStageGuestInvite()
+		v := askMicGuestInvite()
 		mutate(&v)
 		if err := v.Validate(); err == nil {
 			t.Errorf("%s: expected refusal", name)
