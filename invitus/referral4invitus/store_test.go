@@ -29,7 +29,7 @@ func protectedDB(t *testing.T) (context.Context, dal.DB) {
 }
 
 func TestProductRecordKey_ApprovedPath(t *testing.T) {
-	if got := ProductRecordKey("u1", "askstage").String(); got != "users/u1/ext/invitus/products/askstage" {
+	if got := ProductRecordKey("u1", "askmic").String(); got != "users/u1/ext/invitus/products/askmic" {
 		t.Fatalf("key = %s", got)
 	}
 }
@@ -40,18 +40,18 @@ func TestStore_RoundTripUnderPlacementPolicy(t *testing.T) {
 	fixed := Candidate{Kind: CandidateReferral, Code: testCode(1).Code, ReferrerID: "rR", Source: "x", At: t0}
 	want := Record{FixedAt: t0.Add(time.Hour), Fixed: &fixed, Candidates: []Candidate{joinCandidate("rT", t0.Add(-time.Hour)), fixed}}
 	err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		got, err := store.ReadTx(ctx, tx, "u1", "askstage")
+		got, err := store.ReadTx(ctx, tx, "u1", "askmic")
 		if err != nil || got.Fixed != nil || len(got.Candidates) != 0 {
 			t.Fatalf("a missing record reads as zero: %+v, %v", got, err)
 		}
-		return store.WriteTx(ctx, tx, "u1", "askstage", want)
+		return store.WriteTx(ctx, tx, "u1", "askmic", want)
 	})
 	if err != nil {
 		t.Fatalf("write under the placement policy: %v", err)
 	}
 	var got Record
 	err = db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
-		got, err = store.ReadTx(ctx, tx, "u1", "askstage")
+		got, err = store.ReadTx(ctx, tx, "u1", "askmic")
 		return err
 	})
 	if err != nil || got.Fixed == nil || got.Fixed.ReferrerID != "rR" || !got.FixedAt.Equal(want.FixedAt) || len(got.Candidates) != 2 || got.Candidates[0].Kind != CandidateJoin {
@@ -62,12 +62,12 @@ func TestStore_RoundTripUnderPlacementPolicy(t *testing.T) {
 func TestStore_RefusesInvalidRecordAndReportsReadFailure(t *testing.T) {
 	ctx, db := protectedDB(t)
 	err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return NewStore().WriteTx(ctx, tx, "u1", "askstage", Record{Candidates: []Candidate{{Kind: "x"}}})
+		return NewStore().WriteTx(ctx, tx, "u1", "askmic", Record{Candidates: []Candidate{{Kind: "x"}}})
 	})
 	if err == nil || !strings.Contains(err.Error(), "candidates[0]") {
 		t.Fatalf("an invalid record must never be written: %v", err)
 	}
-	if _, err := NewStore().ReadTx(ctx, &fakeReader{err: errors.New("down")}, "u1", "askstage"); err == nil {
+	if _, err := NewStore().ReadTx(ctx, &fakeReader{err: errors.New("down")}, "u1", "askmic"); err == nil {
 		t.Fatal("a failed read must be reported")
 	}
 }
@@ -76,15 +76,15 @@ func TestStore_RefusesInvalidRecordAndReportsReadFailure(t *testing.T) {
 // first fix point, and the stored record names R.
 func TestEndToEnd_MintThenFixPoint(t *testing.T) {
 	ctx, db := protectedDB(t)
-	cfg := Config{IDKey: testKey, Products: []string{"askstage"}, Store: NewStore()}
+	cfg := Config{IDKey: testKey, Products: []string{"askmic"}, Store: NewStore()}
 	mint, _ := NewMint(cfg)
-	code, err := mint(facade.NewContextWithUserID(ctx, "rR"), "askstage", testClient)
+	code, err := mint(facade.NewContextWithUserID(ctx, "rR"), "askmic", testClient)
 	if err != nil {
 		t.Fatalf("mint: %v", err)
 	}
 	fix, _ := NewFixPoint(cfg)
 	err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		write, err := fix(ctx, tx, "askstage", "creator", ReferralCodes{{Code: code, Source: "x", At: t0}}, t0)
+		write, err := fix(ctx, tx, "askmic", "creator", ReferralCodes{{Code: code, Source: "x", At: t0}}, t0)
 		if err != nil || write == nil {
 			t.Fatalf("fix point: %v", err)
 		}
@@ -94,7 +94,7 @@ func TestEndToEnd_MintThenFixPoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rec Record
-	if err = db.Get(ctx, record.NewRecordWithData(ProductRecordKey("creator", "askstage"), &rec)); err != nil || rec.Fixed == nil || rec.Fixed.ReferrerID != "rR" {
+	if err = db.Get(ctx, record.NewRecordWithData(ProductRecordKey("creator", "askmic"), &rec)); err != nil || rec.Fixed == nil || rec.Fixed.ReferrerID != "rR" {
 		t.Fatalf("stored %+v, %v", rec, err)
 	}
 }
@@ -103,7 +103,7 @@ func TestEndToEnd_ReverseReferralDoesNotChangeFirstFix(t *testing.T) {
 	ctx, db := protectedDB(t)
 	store := NewStore()
 	cfg := config(store)
-	const product = "askstage"
+	const product = "askmic"
 	mint, err := NewMint(cfg)
 	if err != nil {
 		t.Fatal(err)

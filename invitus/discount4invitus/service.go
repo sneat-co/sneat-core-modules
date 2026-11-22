@@ -1,5 +1,5 @@
 // Package discount4invitus implements first-purchase discounts on Invitus
-// invites (AskStage storage D1-D3, approved 2026-11-20):
+// invites (AskMic storage D1-D3, approved 2026-11-20):
 //
 //   - D1: a one-time gift voucher, a product-owned mass invite whose ID is
 //     derived from (product, inviter, UTC month) and which keeps its one
@@ -37,7 +37,7 @@ type discountTypes struct{ voucher, code string }
 
 // products maps each product taking part to its discount target types.
 var products = map[string]discountTypes{
-	dbo4invitus.AskStageProductID: {voucher: dbo4invitus.TargetTypeAskStageVoucher, code: dbo4invitus.TargetTypeAskStageDiscountCode},
+	dbo4invitus.AskMicProductID: {voucher: dbo4invitus.TargetTypeAskMicVoucher, code: dbo4invitus.TargetTypeAskMicDiscountCode},
 }
 
 // Config is the host configuration of the discount service.

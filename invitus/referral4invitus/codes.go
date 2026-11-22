@@ -10,7 +10,7 @@ import (
 )
 
 // Limits of the referral codes a client presents at the product's fix point
-// (AskStage: the first "New show"). The browser keeps at most MaxReferralCodes
+// (AskMic: the first "New show"). The browser keeps at most MaxReferralCodes
 // public referral codes and never a join invite or any security code, so a
 // code here carries no PIN.
 const (

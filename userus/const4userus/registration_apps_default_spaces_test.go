@@ -5,15 +5,15 @@ import (
 	"testing"
 )
 
-// N7: AskStage sign-up creates no default Spaces. Every other app, and a
+// N7: AskMic sign-up creates no default Spaces. Every other app, and a
 // request without an app ID, keeps today's behaviour (both default Spaces).
 func TestCreatesDefaultSpacesOnSignUp(t *testing.T) {
 	cases := map[string]bool{"": true, "unknown-app": true}
 	for _, app := range RegistrationApps() {
-		cases[app.ID] = app.ID != "askstage"
+		cases[app.ID] = app.ID != "askmic"
 	}
-	if _, ok := cases["askstage"]; !ok {
-		t.Fatal("askstage must be a registration app")
+	if _, ok := cases["askmic"]; !ok {
+		t.Fatal("askmic must be a registration app")
 	}
 	for appID, want := range cases {
 		if got := CreatesDefaultSpacesOnSignUp(appID); got != want {

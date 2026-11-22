@@ -3,7 +3,7 @@
 // code is a PIN-less Invitus invite of target type "referral". Candidates
 // collect per (person, product): the codes the browser presents and, server
 // side, join invites accepted while new to the product. At the product's fix
-// point (AskStage: the person's first "New show") the last valid candidate is
+// point (AskMic: the person's first "New show") the last valid candidate is
 // fixed for good.
 //
 // Nothing here is active by default: a host builds a Config and wires the
@@ -54,7 +54,7 @@ type Writer = func(ctx context.Context, tx dal.ReadwriteTransaction) error
 // Config is the referral mechanism's host configuration.
 type Config struct {
 	IDKey    []byte   // secret for stable referral IDs, at least MinIDKeyLength bytes
-	Products []string // product IDs taking part, e.g. "askstage"
+	Products []string // product IDs taking part, e.g. "askmic"
 	Store    Store    // nil: nothing is read or written
 }
 
@@ -100,7 +100,7 @@ func InviteID(key []byte, productID, referrerUserID string) string {
 	return "mi_" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:referralIDBytes])
 }
 
-// FixPoint is called by a product at its fix point, for example AskStage's
+// FixPoint is called by a product at its fix point, for example AskMic's
 // create_show when it makes a new show. It reads only, and returns the writer
 // that fixes the last valid candidate, or nil when there is nothing to write.
 // In a transaction that also writes the person's record elsewhere (for
@@ -324,7 +324,7 @@ func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, us
 // used voucher presented by anyone but its payer, or the person's own, is
 // not a candidate.
 func validDiscountReferral(invite dbo4invitus.InviteDbo, code, productID, userID string, now time.Time) (string, bool) {
-	voucher := invite.TargetType == dbo4invitus.TargetTypeAskStageVoucher
+	voucher := invite.TargetType == dbo4invitus.TargetTypeAskMicVoucher
 	if voucher && !dbo4invitus.IsVoucherID(code) || !voucher && !dbo4invitus.IsDiscountCodeID(code) ||
 		invite.Type != dbo4invitus.InviteTypeMass || dbo4invitus.DiscountTargetProduct(invite.TargetType) != productID ||
 		len(invite.TargetIDs) != dbo4invitus.DiscountTargetIDsCount {
