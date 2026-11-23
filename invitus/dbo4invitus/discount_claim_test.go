@@ -82,8 +82,8 @@ func TestDiscountClaim_Validate(t *testing.T) {
 }
 
 func TestInviteDbo_DiscountExpired(t *testing.T) {
-	voucher := InviteDbo{TargetType: TargetTypeAskMicVoucher}
-	code := InviteDbo{TargetType: TargetTypeAskMicDiscountCode}
+	voucher := InviteDbo{TargetType: TargetTypeAMAStageVoucher}
+	code := InviteDbo{TargetType: TargetTypeAMAStageDiscountCode}
 	if !voucher.DiscountExpired(claimT0) || code.DiscountExpired(claimT0) {
 		t.Error("a zero expiry: voucher expired, code not")
 	}
@@ -98,8 +98,8 @@ func TestInviteDbo_DiscountExpired(t *testing.T) {
 }
 
 func TestIsDiscountProduct(t *testing.T) {
-	if !IsDiscountProduct(AskMicProductID) || IsDiscountProduct("committedme") {
-		t.Error("only askmic has discounts")
+	if !IsDiscountProduct(AMAStageProductID) || IsDiscountProduct("committedme") {
+		t.Error("only amastage has discounts")
 	}
 }
 
@@ -132,12 +132,12 @@ func TestDiscountIDShapes(t *testing.T) {
 	if !IsDiscountInviteID("ASK7QX2P") || !IsDiscountInviteID("V7K2QX9MPA") || IsDiscountInviteID("mi_x") {
 		t.Error("discount ID shape")
 	}
-	if DiscountTargetProduct(TargetTypeAskMicVoucher) != AskMicProductID ||
-		DiscountTargetProduct(TargetTypeAskMicDiscountCode) != AskMicProductID ||
+	if DiscountTargetProduct(TargetTypeAMAStageVoucher) != AMAStageProductID ||
+		DiscountTargetProduct(TargetTypeAMAStageDiscountCode) != AMAStageProductID ||
 		DiscountTargetProduct(TargetTypeReferral) != "" {
 		t.Error("discount target product")
 	}
-	for _, tt := range []string{TargetTypeAskMicVoucher, TargetTypeAskMicDiscountCode} {
+	for _, tt := range []string{TargetTypeAMAStageVoucher, TargetTypeAMAStageDiscountCode} {
 		if !IsProductOwnedTargetType(tt) {
 			t.Errorf("%s must be product-owned", tt)
 		}
@@ -152,17 +152,17 @@ func discountInvite(targetType, second string) InviteDbo {
 		TargetType: targetType,
 		TargetIDs:  []string{"u-ann", second},
 		CreatedAt:  claimT0,
-		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "askmic", RemoteAddr: "server"}},
+		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "amastage", RemoteAddr: "server"}},
 	}
-	if targetType == TargetTypeAskMicVoucher {
+	if targetType == TargetTypeAMAStageVoucher {
 		v.Limit = 1
 		v.Expires = time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)
 	}
 	return v
 }
 
-func TestInviteDbo_Validate_AskMicVoucher(t *testing.T) {
-	valid := discountInvite(TargetTypeAskMicVoucher, "2026-11")
+func TestInviteDbo_Validate_AMAStageVoucher(t *testing.T) {
+	valid := discountInvite(TargetTypeAMAStageVoucher, "2026-11")
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid voucher refused: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestInviteDbo_Validate_AskMicVoucher(t *testing.T) {
 		},
 	}
 	for name, mutate := range cases {
-		v := discountInvite(TargetTypeAskMicVoucher, "2026-11")
+		v := discountInvite(TargetTypeAMAStageVoucher, "2026-11")
 		mutate(&v)
 		if err := v.Validate(); err == nil {
 			t.Errorf("%s: expected refusal", name)
@@ -225,8 +225,8 @@ func TestInviteDbo_Validate_AskMicVoucher(t *testing.T) {
 	}
 }
 
-func TestInviteDbo_Validate_AskMicDiscountCode(t *testing.T) {
-	valid := discountInvite(TargetTypeAskMicDiscountCode, "youtube")
+func TestInviteDbo_Validate_AMAStageDiscountCode(t *testing.T) {
+	valid := discountInvite(TargetTypeAMAStageDiscountCode, "youtube")
 	valid.ReservedCount, valid.AcceptedCount = 2, 3
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid code refused: %v", err)
@@ -242,7 +242,7 @@ func TestInviteDbo_Validate_AskMicDiscountCode(t *testing.T) {
 		},
 	}
 	for name, mutate := range cases {
-		v := discountInvite(TargetTypeAskMicDiscountCode, "youtube")
+		v := discountInvite(TargetTypeAMAStageDiscountCode, "youtube")
 		mutate(&v)
 		if err := v.Validate(); err == nil {
 			t.Errorf("%s: expected refusal", name)
@@ -251,12 +251,12 @@ func TestInviteDbo_Validate_AskMicDiscountCode(t *testing.T) {
 }
 
 func TestInviteDbo_Validate_DiscountFieldsOnlyOnDiscountInvites(t *testing.T) {
-	v := askMicGuestInvite()
+	v := amaStageGuestInvite()
 	v.ReservedCount = 1
 	if err := v.Validate(); err == nil {
 		t.Error("reservedCount on a guest invite must be refused")
 	}
-	v = askMicGuestInvite()
+	v = amaStageGuestInvite()
 	c := validClaim(DiscountKindVoucher)
 	v.DiscountClaim = &c
 	if err := v.Validate(); err == nil {

@@ -29,7 +29,7 @@ type ensureDefaultSpacesSetup func(t *testing.T, userID string) (facade.ContextW
 // runEnsureDefaultSpacesCases pins the owner's ruling for init with default Spaces ("A": a general app
 // creates both missing default Spaces on open). Init creates only the missing family and personal
 // Spaces, links them in the same write, is idempotent over repeated inits, never runs for an app marked
-// NoDefaultSpaces (AskMic), and keeps an existing timezone. It runs on the strict memory DB and, under
+// NoDefaultSpaces (AMAStage), and keeps an existing timezone. It runs on the strict memory DB and, under
 // the integration tag, on the Firestore emulator.
 func runEnsureDefaultSpacesCases(t *testing.T, userIDPrefix string, setup ensureDefaultSpacesSetup) {
 	previousAuth := sneatauth.GetUserInfo
@@ -48,8 +48,8 @@ func runEnsureDefaultSpacesCases(t *testing.T, userIDPrefix string, setup ensure
 		{name: "personal_only", existing: []coretypes.SpaceType{coretypes.SpaceTypePersonal}, want: want{family: 1, personal: 1}},
 		{name: "family_only", existing: []coretypes.SpaceType{coretypes.SpaceTypeFamily}, want: want{family: 1, personal: 1}},
 		{name: "both_present", existing: []coretypes.SpaceType{coretypes.SpaceTypeFamily, coretypes.SpaceTypePersonal}, want: want{family: 1, personal: 1}},
-		{name: "askmic_no_spaces", appID: "askmic"},
-		{name: "askmic_group_only", appID: "askmic", existing: []coretypes.SpaceType{coretypes.SpaceTypeGroup}, want: want{group: 1}},
+		{name: "amastage_no_spaces", appID: "amastage"},
+		{name: "amastage_group_only", appID: "amastage", existing: []coretypes.SpaceType{coretypes.SpaceTypeGroup}, want: want{group: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			userID := userIDPrefix + tc.name

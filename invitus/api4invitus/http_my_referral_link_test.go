@@ -55,9 +55,9 @@ func TestMyReferralLink(t *testing.T) {
 		gotUser, gotProduct = ctx.User().GetUserID(), productID
 		return "mi_code", nil
 	})
-	rr := postReferral(h, `{"productID":"askmic"}`)
+	rr := postReferral(h, `{"productID":"amastage"}`)
 	var resp MyReferralLinkResponse
-	if rr.Code != http.StatusOK || json.NewDecoder(rr.Body).Decode(&resp) != nil || resp.Code != "mi_code" || gotUser != "u1" || gotProduct != "askmic" {
+	if rr.Code != http.StatusOK || json.NewDecoder(rr.Body).Decode(&resp) != nil || resp.Code != "mi_code" || gotUser != "u1" || gotProduct != "amastage" {
 		t.Fatalf("status %d, resp %+v, user %q product %q", rr.Code, resp, gotUser, gotProduct)
 	}
 }
@@ -73,7 +73,7 @@ func TestMyReferralLink_Refusals(t *testing.T) {
 			t.Errorf("%s: status %d, mint called %v", body, rr.Code, called)
 		}
 	}
-	if rr := postReferral(h, `{"productID":"askmic"}`); rr.Code != http.StatusForbidden || !called {
+	if rr := postReferral(h, `{"productID":"amastage"}`); rr.Code != http.StatusForbidden || !called {
 		t.Errorf("a mint refusal: status %d", rr.Code)
 	}
 }
@@ -102,7 +102,7 @@ func TestMyReferralLinkRequiresPersonalFirebaseAccount(t *testing.T) {
 			apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
 				return &sneatauth.Token{UID: "u1", Original: tc.original}, nil
 			}
-			rr := postReferral(h, `{"productID":"askmic"}`)
+			rr := postReferral(h, `{"productID":"amastage"}`)
 			want := http.StatusForbidden
 			if tc.allowed {
 				want = http.StatusOK

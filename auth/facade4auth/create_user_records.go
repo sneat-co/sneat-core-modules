@@ -101,7 +101,7 @@ func CreateUserRecordsTxWorker(
 // same transaction.
 //
 // Every facade entry point passes through here, so this is where the app's
-// sign-up policy is enforced: for an app marked NoDefaultSpaces (AskMic) no
+// sign-up policy is enforced: for an app marked NoDefaultSpaces (AMAStage) no
 // default Spaces are created even when isCreateDefaultSpaces is true.
 func CreateUserRecordsTxWorkerForApp(
 	ctx context.Context,
@@ -134,9 +134,9 @@ func CreateUserRecordsTxWorkerForApp(
 	isNewUser := !params.User.Record.Exists()
 
 	// Init with default Spaces ensures them (owner ruling "A"): any user who lacks a family or a personal
-	// Space gets the missing ones, e.g. an AskMic host who created a team Space and later opens another
+	// Space gets the missing ones, e.g. an AMAStage host who created a team Space and later opens another
 	// app. createDefaultUserSpacesTx creates only the missing types and links them in the same write, so
-	// repeated init creates nothing more. An app marked NoDefaultSpaces (AskMic) never ensures them.
+	// repeated init creates nothing more. An app marked NoDefaultSpaces (AMAStage) never ensures them.
 	isCreateDefaultSpaces = isCreateDefaultSpaces && const4userus.CreatesDefaultSpacesOnSignUp(appID)
 
 	// Both checks below only read and run before anything is staged, on every init of an existing account,

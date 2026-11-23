@@ -66,7 +66,7 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 				defer done.Done()
 				first := true
 				errs[i] = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-					st, err := svc.ReadFirstDiscountTx(ctx, tx, askmic, a.payer, a.codeID)
+					st, err := svc.ReadFirstDiscountTx(ctx, tx, amastage, a.payer, a.codeID)
 					if first {
 						first = false
 						ready.Done()
@@ -100,7 +100,7 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 
 	t.Run("one voucher, two payers", func(t *testing.T) {
 		ann := "ann" + suffix
-		voucher, err := svc.MintVoucher(user("ann"), askmic, remote)
+		voucher, err := svc.MintVoucher(user("ann"), amastage, remote)
 		require.NoError(t, err)
 		errs := interleave(t, []struct{ payer, codeID, referrer, chargeRef string }{
 			{"bob" + suffix, voucher.ID, ann, "ch-bob" + suffix},
@@ -111,9 +111,9 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 
 	t.Run("one payer, two codes", func(t *testing.T) {
 		cara, eve := "cara"+suffix, "eve"+suffix
-		a, err := svc.CreateDiscountCode(user("cara"), askmic, "youtube", remote)
+		a, err := svc.CreateDiscountCode(user("cara"), amastage, "youtube", remote)
 		require.NoError(t, err)
-		b, err := svc.CreateDiscountCode(user("eve"), askmic, "youtube", remote)
+		b, err := svc.CreateDiscountCode(user("eve"), amastage, "youtube", remote)
 		require.NoError(t, err)
 		payer := "fay" + suffix
 		errs := interleave(t, []struct{ payer, codeID, referrer, chargeRef string }{
@@ -127,13 +127,13 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 	// `counted == false` query and the transactional write-back.
 	t.Run("consume, release, concurrent counts", func(t *testing.T) {
 		gus := "gus" + suffix
-		code, err := svc.CreateDiscountCode(user("gus"), askmic, "x", remote)
+		code, err := svc.CreateDiscountCode(user("gus"), amastage, "x", remote)
 		require.NoError(t, err)
 		run := func(payer string, step func(ctx context.Context, tx dal.ReadwriteTransaction, st *FirstDiscountState, c dbo4invitus.DiscountClaim) error) {
 			t.Helper()
 			c := claimFor(dbo4invitus.DiscountKindCode, code.ID, gus, payer, "ch-"+payer, now)
 			require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-				st, err := svc.ReadFirstDiscountTx(ctx, tx, askmic, payer, code.ID)
+				st, err := svc.ReadFirstDiscountTx(ctx, tx, amastage, payer, code.ID)
 				if err != nil {
 					return err
 				}
@@ -171,7 +171,7 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 		require.Equal(t, 1, got.Data.AcceptedCount, "p1 consumed; p2 released")
 		var rec referral4invitus.Record
 		require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-			rec, err = referral4invitus.NewStore().ReadTx(ctx, tx, payers[0], askmic)
+			rec, err = referral4invitus.NewStore().ReadTx(ctx, tx, payers[0], amastage)
 			return err
 		}))
 		require.NotNil(t, rec.Fixed)
@@ -188,7 +188,7 @@ func TestDiscountClaimFirestoreEmulatorInterleavedReserves(t *testing.T) {
 	// DocumentID cursor (no composite index) on real Firestore.
 	t.Run("expired hold behind a full page of live ones", func(t *testing.T) {
 		hal := "hal" + suffix
-		code, err := svc.CreateDiscountCode(user("hal"), askmic, "x", remote)
+		code, err := svc.CreateDiscountCode(user("hal"), amastage, "x", remote)
 		require.NoError(t, err)
 		require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 			for i := range CountBatchSize + 1 {

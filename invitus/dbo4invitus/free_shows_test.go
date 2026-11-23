@@ -13,14 +13,14 @@ func freeShowsInvite() InviteDbo {
 		InviteBase: InviteBase{Type: InviteTypeMass, Channel: "link", From: InviteFrom{InviteContact: InviteContact{UserID: "u-admin"}}},
 		FromUserID: "u-admin",
 		Status:     InviteStatusPending,
-		TargetType: TargetTypeAskMicFreeShows,
+		TargetType: TargetTypeAMAStageFreeShows,
 		TargetIDs:  []string{"u-admin", "email:ann@example.com"},
 		Limit:      1,
 		Expires:    time.Now().Add(time.Hour),
 		GrantUnits: 3,
 		GrantBand:  "2",
 		CreatedAt:  time.Now(),
-		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "askmic", RemoteAddr: "server"}},
+		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "amastage", RemoteAddr: "server"}},
 	}
 }
 
@@ -38,7 +38,7 @@ func TestFreeShows_Valid(t *testing.T) {
 	if err := accepted.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if !IsProductOwnedTargetType(TargetTypeAskMicFreeShows) {
+	if !IsProductOwnedTargetType(TargetTypeAMAStageFreeShows) {
 		t.Error("free-show codes must be product-owned so the public create route refuses them")
 	}
 	if !IsFreeShowsID("ABCDEFGH23") || IsFreeShowsID("ABCDEFGH2") || IsFreeShowsID("abcdefgh23") {

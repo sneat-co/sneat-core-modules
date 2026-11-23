@@ -322,7 +322,7 @@ func (s *Service) ConsumeFirstDiscount(ctx context.Context, tx dal.ReadwriteTran
 	}
 	// FirstPurchaseAt is deliberately not checked: a discount reserved
 	// before another purchase settled was paid for at the discounted price,
-	// so it is consumed (AskMic relies on this). One discount per user
+	// so it is consumed (AMAStage relies on this). One discount per user
 	// still holds.
 	voucher := st.Kind == dbo4invitus.DiscountKindVoucher
 	target := st.target()

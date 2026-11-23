@@ -18,7 +18,7 @@ import (
 
 // Only the product writes the status of its PIN-less invites (a referral
 // code, a discount voucher or code, a free-show code): a generic status
-// change would, say, close a free-show code before AskMic claims it. Any
+// change would, say, close a free-show code before AMAStage claims it. Any
 // other invite's status changes as before.
 func TestSetInviteStatus_RefusesProductClaimedInvites(t *testing.T) {
 	memDB := sneatcoretesting.NewMemoryDB()
@@ -33,9 +33,9 @@ func TestSetInviteStatus_RefusesProductClaimedInvites(t *testing.T) {
 		}))
 	}
 	for id, targetType := range map[string]string{
-		"FREECODE22": dbo4invitus.TargetTypeAskMicFreeShows,
-		"ASK7QX2P":   dbo4invitus.TargetTypeAskMicDiscountCode,
-		"VOUCHER222": dbo4invitus.TargetTypeAskMicVoucher,
+		"FREECODE22": dbo4invitus.TargetTypeAMAStageFreeShows,
+		"ASK7QX2P":   dbo4invitus.TargetTypeAMAStageDiscountCode,
+		"VOUCHER222": dbo4invitus.TargetTypeAMAStageVoucher,
 		"mi_ref":     dbo4invitus.TargetTypeReferral,
 	} {
 		put(id, targetType)

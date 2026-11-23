@@ -7,23 +7,23 @@ import (
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
 
-func askMicGuestInvite() InviteDbo {
+func amaStageGuestInvite() InviteDbo {
 	return InviteDbo{
 		InviteBase: InviteBase{Type: InviteTypeMass, Channel: "link", From: InviteFrom{InviteContact: InviteContact{UserID: "u-host"}}},
 		FromUserID: "u-host",
 		Status:     InviteStatusPending,
 		Pin:        "abcdefghjk",
 		Limit:      1,
-		TargetType: TargetTypeAskMicGuest,
+		TargetType: TargetTypeAMAStageGuest,
 		TargetIDs:  []string{"space1", "show1", "u-host"},
 		CreatedAt:  time.Now(),
-		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "askmic", RemoteAddr: "server"}},
+		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "amastage", RemoteAddr: "server"}},
 	}
 }
 
-func TestInviteDbo_Validate_AskMicGuest(t *testing.T) {
-	if err := askMicGuestInvite().Validate(); err != nil {
-		t.Fatalf("valid askmic_guest invite refused: %v", err)
+func TestInviteDbo_Validate_AMAStageGuest(t *testing.T) {
+	if err := amaStageGuestInvite().Validate(); err != nil {
+		t.Fatalf("valid amastage_guest invite refused: %v", err)
 	}
 	cases := map[string]func(*InviteDbo){
 		"personal type": func(v *InviteDbo) {
@@ -46,7 +46,7 @@ func TestInviteDbo_Validate_AskMicGuest(t *testing.T) {
 		"member role": func(v *InviteDbo) { v.MemberRole = "member" },
 	}
 	for name, mutate := range cases {
-		v := askMicGuestInvite()
+		v := amaStageGuestInvite()
 		mutate(&v)
 		if err := v.Validate(); err == nil {
 			t.Errorf("%s: expected refusal", name)
@@ -54,8 +54,8 @@ func TestInviteDbo_Validate_AskMicGuest(t *testing.T) {
 	}
 }
 
-func TestIsProductOwnedTargetType_AskMicGuest(t *testing.T) {
-	if !IsProductOwnedTargetType(TargetTypeAskMicGuest) {
-		t.Error("askmic_guest must be product-owned")
+func TestIsProductOwnedTargetType_AMAStageGuest(t *testing.T) {
+	if !IsProductOwnedTargetType(TargetTypeAMAStageGuest) {
+		t.Error("amastage_guest must be product-owned")
 	}
 }

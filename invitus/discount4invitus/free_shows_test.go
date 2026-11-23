@@ -19,7 +19,7 @@ var annTarget = dbo4invitus.FreeShowsTarget{Kind: dbo4invitus.FreeShowsTargetEma
 
 func (e *env) createFreeShows() string {
 	e.t.Helper()
-	entry, err := e.svc.CreateFreeShows(e.ctx, askmic, "u-admin", annTarget, 3, "2", remote)
+	entry, err := e.svc.CreateFreeShows(e.ctx, amastage, "u-admin", annTarget, 3, "2", remote)
 	require.NoError(e.t, err)
 	return entry.ID
 }
@@ -28,7 +28,7 @@ func TestCreateFreeShows(t *testing.T) {
 	e := newEnv(t)
 	_, err := e.svc.CreateFreeShows(e.ctx, "other", "u-admin", annTarget, 1, "0", remote)
 	assert.ErrorIs(t, err, ErrUnknownProduct)
-	_, err = e.svc.CreateFreeShows(e.ctx, askmic, "", annTarget, 1, "0", remote)
+	_, err = e.svc.CreateFreeShows(e.ctx, amastage, "", annTarget, 1, "0", remote)
 	assert.ErrorIs(t, err, ErrClaimMismatch)
 	for _, bad := range []struct {
 		target dbo4invitus.FreeShowsTarget
@@ -40,12 +40,12 @@ func TestCreateFreeShows(t *testing.T) {
 		{annTarget, 6, "0"},
 		{annTarget, 1, "9"},
 	} {
-		_, err = e.svc.CreateFreeShows(e.ctx, askmic, "u-admin", bad.target, bad.units, bad.band, remote)
+		_, err = e.svc.CreateFreeShows(e.ctx, amastage, "u-admin", bad.target, bad.units, bad.band, remote)
 		assert.ErrorIs(t, err, ErrBadFreeShows)
 	}
-	_, err = e.svc.CreateFreeShows(e.ctx, askmic, "u-admin", annTarget, 1, "0", noRemote)
+	_, err = e.svc.CreateFreeShows(e.ctx, amastage, "u-admin", annTarget, 1, "0", noRemote)
 	assert.Error(t, err, "an invalid invite (no client info) is refused before writing")
-	_, err = e.svc.CreateFreeShows(noDBCtx(), askmic, "u-admin", annTarget, 1, "0", remote)
+	_, err = e.svc.CreateFreeShows(noDBCtx(), amastage, "u-admin", annTarget, 1, "0", remote)
 	assert.ErrorIs(t, err, errBoom)
 
 	id := e.createFreeShows()
@@ -62,17 +62,17 @@ func TestCreateFreeShows_IDCollisionsAndFailures(t *testing.T) {
 	same := bytes.Repeat([]byte{1}, 7*(maxCodeIDAttempts+1))
 	e.svc.random = bytes.NewReader(same)
 	first := e.createFreeShows()
-	_, err := e.svc.CreateFreeShows(e.ctx, askmic, "u-admin", annTarget, 1, "0", remote)
+	_, err := e.svc.CreateFreeShows(e.ctx, amastage, "u-admin", annTarget, 1, "0", remote)
 	assert.ErrorIs(t, err, ErrCodeIDExhausted, "every attempt draws the taken ID")
 	assert.NotEmpty(t, first)
 
 	e.svc.random = errReader{}
-	_, err = e.svc.CreateFreeShows(e.ctx, askmic, "u-admin", annTarget, 1, "0", remote)
+	_, err = e.svc.CreateFreeShows(e.ctx, amastage, "u-admin", annTarget, 1, "0", remote)
 	assert.Error(t, err)
 
 	e.svc.random = bytes.NewReader(bytes.Repeat([]byte{2}, 7))
 	e.f.get = failOn("invites")
-	_, err = e.svc.CreateFreeShows(e.ctx, askmic, "u-admin", annTarget, 1, "0", remote)
+	_, err = e.svc.CreateFreeShows(e.ctx, amastage, "u-admin", annTarget, 1, "0", remote)
 	assert.ErrorIs(t, err, errBoom)
 }
 
@@ -80,22 +80,22 @@ func TestAdminListFreeShows(t *testing.T) {
 	e := newEnv(t)
 	_, err := e.svc.AdminListFreeShows(e.ctx, "other", 10)
 	assert.ErrorIs(t, err, ErrUnknownProduct)
-	_, err = e.svc.AdminListFreeShows(e.ctx, askmic, 0)
+	_, err = e.svc.AdminListFreeShows(e.ctx, amastage, 0)
 	assert.ErrorIs(t, err, ErrBadAdminLimit)
-	_, err = e.svc.AdminListFreeShows(noDBCtx(), askmic, 10)
+	_, err = e.svc.AdminListFreeShows(noDBCtx(), amastage, 10)
 	assert.ErrorIs(t, err, errBoom)
 
 	a := e.createFreeShows()
 	e.now = t0.Add(time.Minute)
 	b := e.createFreeShows()
 	e.createCode("u-cara", "youtube") // not a free-show code
-	list, err := e.svc.AdminListFreeShows(e.ctx, askmic, 10)
+	list, err := e.svc.AdminListFreeShows(e.ctx, amastage, 10)
 	require.NoError(t, err)
 	require.Len(t, list, 2)
 	assert.Equal(t, []string{b, a}, []string{list[0].ID, list[1].ID})
 
 	e.f.query = errBoom
-	_, err = e.svc.AdminListFreeShows(e.ctx, askmic, 10)
+	_, err = e.svc.AdminListFreeShows(e.ctx, amastage, 10)
 	assert.ErrorIs(t, err, errBoom)
 }
 
@@ -182,7 +182,7 @@ func TestClaimFreeShows(t *testing.T) {
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrBadFreeShows, "a stored fault is the server's, not a bad request")
 	assert.Contains(t, err.Error(), "is invalid")
-	assert.Error(t, e.svc.AdminRevokeFreeShows(e.ctx, askmic, broken))
+	assert.Error(t, e.svc.AdminRevokeFreeShows(e.ctx, amastage, broken))
 
 	// Expired and revoked codes are closed.
 	late := e.createFreeShows()
@@ -195,17 +195,17 @@ func TestAdminRevokeFreeShows(t *testing.T) {
 	e := newEnv(t)
 	id := e.createFreeShows()
 	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, "other", id), ErrUnknownProduct)
-	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, askmic, "x"), ErrFreeShowsNotFound)
-	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, askmic, "ZZZZZZZZZZ"), ErrFreeShowsNotFound)
-	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(noDBCtx(), askmic, id), errBoom)
+	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, amastage, "x"), ErrFreeShowsNotFound)
+	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, amastage, "ZZZZZZZZZZ"), ErrFreeShowsNotFound)
+	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(noDBCtx(), amastage, id), errBoom)
 	e.f.get = failOn("invites")
-	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, askmic, id), errBoom)
+	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, amastage, id), errBoom)
 	e.f.get = nil
-	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, askmic, e.mintVoucher("u-ann")), ErrFreeShowsNotFound)
+	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, amastage, e.mintVoucher("u-ann")), ErrFreeShowsNotFound)
 
-	require.NoError(t, e.svc.AdminRevokeFreeShows(e.ctx, askmic, id))
+	require.NoError(t, e.svc.AdminRevokeFreeShows(e.ctx, amastage, id))
 	assert.Equal(t, dbo4invitus.InviteStatusRevoked, e.invite(id).Status)
-	require.NoError(t, e.svc.AdminRevokeFreeShows(e.ctx, askmic, id), "again: a no-op")
+	require.NoError(t, e.svc.AdminRevokeFreeShows(e.ctx, amastage, id), "again: a no-op")
 	_, err := e.readFreeShows(id)
 	assert.ErrorIs(t, err, ErrFreeShowsClosed)
 
@@ -217,7 +217,7 @@ func TestAdminRevokeFreeShows(t *testing.T) {
 		}
 		return e.svc.AcceptFreeShowsTx(ctx, tx, entry, "u-ann", t0)
 	}))
-	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, askmic, claimed), ErrFreeShowsClaimed)
+	assert.ErrorIs(t, e.svc.AdminRevokeFreeShows(e.ctx, amastage, claimed), ErrFreeShowsClaimed)
 }
 
 // seedRaw rewrites a stored invite with edit applied to its fields, skipping

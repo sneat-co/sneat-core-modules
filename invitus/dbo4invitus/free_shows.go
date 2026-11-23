@@ -7,16 +7,16 @@ import (
 	"github.com/strongo/validation"
 )
 
-// AskMic free-show codes (storage F1, approved 2026-11-20; the band added
+// AMAStage free-show codes (storage F1, approved 2026-11-20; the band added
 // by the founder's ruling "Admin picks the band"): a platform admin's
 // one-claim, product-owned, PIN-less, spaceless mass invite that grants
 // GrantUnits free shows at GrantBand to one email or one channel's verified
 // owner.
 const (
-	// TargetTypeAskMicFreeShows is a free-show code.
+	// TargetTypeAMAStageFreeShows is a free-show code.
 	// TargetIDs = [adminUserID, target], target is "email:<lower-cased email>"
 	// or "<platform>:<channel ID>" (youtube, twitch).
-	TargetTypeAskMicFreeShows = "askmic_free_shows"
+	TargetTypeAMAStageFreeShows = "amastage_free_shows"
 	// FreeShowsIDLength is a free-show code's ID length, [A-Z2-9].
 	FreeShowsIDLength = 10
 	// MaxGrantUnits bounds a free-show code's shows.
