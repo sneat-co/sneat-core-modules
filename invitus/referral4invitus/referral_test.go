@@ -54,13 +54,13 @@ func referral(productID, referrerID string) dbo4invitus.InviteDbo {
 }
 
 func codeOf(referrerID string, at time.Time) ReferralCode {
-	return ReferralCode{Code: InviteID(testKey, "askmic", referrerID), Source: "x", At: at}
+	return ReferralCode{Code: InviteID(testKey, "amastage", referrerID), Source: "x", At: at}
 }
 
 func readerWith(referrers ...string) *fakeReader {
 	f := &fakeReader{invites: map[string]dbo4invitus.InviteDbo{}}
 	for _, r := range referrers {
-		f.invites[InviteID(testKey, "askmic", r)] = referral("askmic", r)
+		f.invites[InviteID(testKey, "amastage", r)] = referral("amastage", r)
 	}
 	return f
 }
@@ -95,7 +95,7 @@ func (s *fakeStore) WriteTx(_ context.Context, _ dal.ReadwriteTransaction, userI
 }
 
 func config(store Store) Config {
-	c := Config{IDKey: testKey, Products: []string{"askmic"}}
+	c := Config{IDKey: testKey, Products: []string{"amastage"}}
 	if store != nil {
 		c.Store = store
 	}
@@ -103,17 +103,17 @@ func config(store Store) Config {
 }
 
 func TestInviteID_StableReservedFormatAndKeyed(t *testing.T) {
-	a := InviteID(testKey, "askmic", "u1")
-	if a != InviteID(testKey, "askmic", "u1") {
+	a := InviteID(testKey, "amastage", "u1")
+	if a != InviteID(testKey, "amastage", "u1") {
 		t.Fatal("the same inputs must give the same ID")
 	}
 	if err := (ReferralCode{Code: a, At: t0}).Validate(); err != nil {
 		t.Fatalf("the ID must be a valid referral code: %v", err)
 	}
 	for _, other := range []string{
-		InviteID(testKey, "askmic", "u2"),
+		InviteID(testKey, "amastage", "u2"),
 		InviteID(testKey, "committedme", "u1"),
-		InviteID([]byte(strings.Repeat("x", MinIDKeyLength)), "askmic", "u1"),
+		InviteID([]byte(strings.Repeat("x", MinIDKeyLength)), "amastage", "u1"),
 		InviteID(testKey, "asks", "tageu1"), // length prefixes keep fields apart
 	} {
 		if other == a {
@@ -127,10 +127,10 @@ func TestConfig_Validate(t *testing.T) {
 		cfg  Config
 		want string
 	}{
-		"short key":   {Config{IDKey: []byte("short"), Products: []string{"askmic"}}, "key"},
+		"short key":   {Config{IDKey: []byte("short"), Products: []string{"amastage"}}, "key"},
 		"no products": {Config{IDKey: testKey}, "product"},
-		"bad product": {Config{IDKey: testKey, Products: []string{"Ask Stage"}}, "productID"},
-		"duplicate":   {Config{IDKey: testKey, Products: []string{"askmic", "askmic"}}, "distinct"},
+		"bad product": {Config{IDKey: testKey, Products: []string{"AMAStage"}}, "productID"},
+		"duplicate":   {Config{IDKey: testKey, Products: []string{"amastage", "amastage"}}, "distinct"},
 	} {
 		if _, err := NewFixPoint(tc.cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("fix point %s: want %q, got %v", name, tc.want, err)
@@ -149,14 +149,14 @@ func TestFixPoint_LastValidCodeIsFixedWithAllCandidates(t *testing.T) {
 	}
 	f := readerWith("rA", "rB")
 	codes := ReferralCodes{codeOf("rA", t0.Add(-time.Minute)), codeOf("rB", t0)}
-	write, err := fix(context.Background(), f, "askmic", "creator", codes, t0)
+	write, err := fix(context.Background(), f, "amastage", "creator", codes, t0)
 	if err != nil || write == nil {
 		t.Fatalf("want a writer, got %v", err)
 	}
 	if err = write(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if store.rec.Fixed == nil || store.rec.Fixed.ReferrerID != "rB" || store.userID != "creator" || store.product != "askmic" {
+	if store.rec.Fixed == nil || store.rec.Fixed.ReferrerID != "rB" || store.userID != "creator" || store.product != "amastage" {
 		t.Fatalf("the last valid code must be fixed: %+v", store.rec.Fixed)
 	}
 	if len(store.rec.Candidates) != 3 || f.reads != 2 {
@@ -179,7 +179,7 @@ func TestFixPoint_ValidObservationsSurviveOtherEntries(t *testing.T) {
 		codeOf("rA", t0.Add(-time.Second)),
 	}
 	ctx := context.Background()
-	write, err := mustFix(store)(ctx, reader, "askmic", "creator", codes, t0)
+	write, err := mustFix(store)(ctx, reader, "amastage", "creator", codes, t0)
 	if err != nil || write == nil {
 		t.Fatalf("want a writer, got %v", err)
 	}
@@ -198,7 +198,7 @@ func TestFixPoint_RejectsOversizedListWithoutClosing(t *testing.T) {
 	store := &fakeStore{}
 	reader := readerWith("rA")
 	codes := make(ReferralCodes, MaxReferralCodes+1)
-	write, err := mustFix(store)(context.Background(), reader, "askmic", "creator", codes, t0)
+	write, err := mustFix(store)(context.Background(), reader, "amastage", "creator", codes, t0)
 	if err == nil || write != nil || store.reads != 0 || reader.reads != 0 {
 		t.Fatalf("want a refusal before any read or write, got %+v (writer=%v, store reads=%d, invite reads=%d)", err, write != nil, store.reads, reader.reads)
 	}
@@ -214,7 +214,7 @@ func TestFixPoint_ExcludesMutualCandidates(t *testing.T) {
 	}
 	reader := readerWith("rMutual", "rOther")
 	codes := ReferralCodes{codeOf("rOther", t0.Add(-time.Minute)), codeOf("rMutual", t0)}
-	write, err := mustFix(store)(ctx, reader, "askmic", "creator", codes, t0)
+	write, err := mustFix(store)(ctx, reader, "amastage", "creator", codes, t0)
 	if err != nil || write == nil {
 		t.Fatalf("want a writer, got %v", err)
 	}
@@ -233,7 +233,7 @@ func TestFixPoint_ReverseLookupFailureLeavesAttributionOpen(t *testing.T) {
 	want := errors.New("read failure")
 	store := &fakeStore{reverseReadErr: map[string]error{"rA": want}}
 	codes := ReferralCodes{codeOf("rA", t0)}
-	write, err := mustFix(store)(context.Background(), readerWith("rA"), "askmic", "creator", codes, t0)
+	write, err := mustFix(store)(context.Background(), readerWith("rA"), "amastage", "creator", codes, t0)
 	if !errors.Is(err, want) || write != nil || store.writes != 0 {
 		t.Fatalf("expected read failure and no prepared write: %v, writer=%v, writes=%d", err, write != nil, store.writes)
 	}
@@ -259,7 +259,7 @@ func TestNewEligibleFixPoint_RequiresProductEligibility(t *testing.T) {
 			calls := 0
 			fix, err := NewEligibleFixPoint(config(store), func(_ context.Context, tx dal.ReadSession, productID, userID string) (bool, error) {
 				calls++
-				if tx != reader || productID != "askmic" || userID != "creator" {
+				if tx != reader || productID != "amastage" || userID != "creator" {
 					t.Fatal("the eligibility port needs the original transaction and subject")
 				}
 				return tc.eligible, tc.err
@@ -267,7 +267,7 @@ func TestNewEligibleFixPoint_RequiresProductEligibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			write, err := fix(context.Background(), reader, "askmic", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+			write, err := fix(context.Background(), reader, "amastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
 			if calls != 1 || !errors.Is(err, tc.err) || (write != nil) != tc.eligible {
 				t.Fatalf("unexpected result: %v, writer=%v, eligibility checks=%d", err, write != nil, calls)
 			}
@@ -281,7 +281,7 @@ func TestNewEligibleFixPoint_RequiresProductEligibility(t *testing.T) {
 func TestFixPoint_ServerJoinCandidateCanWin(t *testing.T) {
 	store := &fakeStore{rec: Record{Candidates: []Candidate{joinCandidate("rJoin", t0.Add(time.Hour))}}}
 	fix, _ := NewFixPoint(config(store))
-	write, _ := fix(context.Background(), readerWith("rA"), "askmic", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+	write, _ := fix(context.Background(), readerWith("rA"), "amastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
 	_ = write(context.Background(), nil)
 	if store.rec.Fixed.ReferrerID != "rJoin" || store.rec.Fixed.Kind != CandidateJoin {
 		t.Fatalf("a later join invite wins under the same rule: %+v", store.rec.Fixed)
@@ -297,9 +297,9 @@ func TestFixPoint_NothingToWrite(t *testing.T) {
 		product string
 		codes   ReferralCodes
 	}{
-		"store not wired (owner has not approved the fields)": {unwired, "askmic", valid},
+		"store not wired (owner has not approved the fields)": {unwired, "amastage", valid},
 		"product not configured":                              {mustFix(&fakeStore{}), "committedme", valid},
-		"already fixed":                                       {mustFix(&fakeStore{rec: fixedRec}), "askmic", valid},
+		"already fixed":                                       {mustFix(&fakeStore{rec: fixedRec}), "amastage", valid},
 	} {
 		write, err := tc.fix(context.Background(), readerWith("rA"), tc.product, "creator", tc.codes, t0)
 		if err != nil || write != nil {
@@ -315,22 +315,22 @@ func mustFix(store Store) FixPoint {
 
 func TestFixPoint_Failures(t *testing.T) {
 	valid := ReferralCodes{codeOf("rA", t0)}
-	if _, err := mustFix(&fakeStore{readErr: errors.New("down")})(context.Background(), readerWith("rA"), "askmic", "c", valid, t0); err == nil {
+	if _, err := mustFix(&fakeStore{readErr: errors.New("down")})(context.Background(), readerWith("rA"), "amastage", "c", valid, t0); err == nil {
 		t.Error("a failed record read must fail")
 	}
-	if _, err := mustFix(&fakeStore{})(context.Background(), &fakeReader{err: errors.New("down")}, "askmic", "c", valid, t0); err == nil {
+	if _, err := mustFix(&fakeStore{})(context.Background(), &fakeReader{err: errors.New("down")}, "amastage", "c", valid, t0); err == nil {
 		t.Error("a failed code read must fail")
 	}
-	write, _ := mustFix(&fakeStore{wrErr: errors.New("down")})(context.Background(), readerWith("rA"), "askmic", "c", valid, t0)
+	write, _ := mustFix(&fakeStore{wrErr: errors.New("down")})(context.Background(), readerWith("rA"), "amastage", "c", valid, t0)
 	if err := write(context.Background(), nil); err == nil {
 		t.Error("a failed write must fail")
 	}
 	bad := &fakeStore{rec: Record{Candidates: []Candidate{{Kind: "x", ReferrerID: "r", At: t0}}}}
-	write, err := mustFix(bad)(context.Background(), readerWith("rA"), "askmic", "c", valid, t0)
+	write, err := mustFix(bad)(context.Background(), readerWith("rA"), "amastage", "c", valid, t0)
 	if err == nil || write != nil || bad.writes != 0 {
 		t.Error("an invalid record must never be written")
 	}
-	write = writer(bad, "c", "askmic", bad.rec)
+	write = writer(bad, "c", "amastage", bad.rec)
 	if err := write(context.Background(), nil); err == nil || bad.writes != 0 {
 		t.Error("the writer must still validate the record it writes")
 	}
@@ -339,13 +339,13 @@ func TestFixPoint_Failures(t *testing.T) {
 func TestResolveCodes_SkipsInvalidCodes(t *testing.T) {
 	f := readerWith()
 	add := func(referrer string, mutate func(*dbo4invitus.InviteDbo)) ReferralCode {
-		inv := referral("askmic", referrer)
+		inv := referral("amastage", referrer)
 		mutate(&inv)
-		id := InviteID(testKey, "askmic", referrer)
+		id := InviteID(testKey, "amastage", referrer)
 		f.invites[id] = inv
 		return ReferralCode{Code: id, At: t0}
 	}
-	f.invites["mi_"+strings.Repeat("f", 32)] = referral("askmic", "rF")
+	f.invites["mi_"+strings.Repeat("f", 32)] = referral("amastage", "rF")
 	codes := ReferralCodes{
 		{Code: "mi_" + strings.Repeat("n", 32), At: t0}, // not found
 		{Code: "mi_" + strings.Repeat("f", 32), At: t0}, // ID is not the MAC of its targets
@@ -360,7 +360,7 @@ func TestResolveCodes_SkipsInvalidCodes(t *testing.T) {
 		add("rCreator", func(v *dbo4invitus.InviteDbo) { v.FromUserID = "other" }),
 		add("rLive", func(v *dbo4invitus.InviteDbo) { v.Expires = t0.Add(time.Hour) }),
 	}
-	got, err := resolveCodes(context.Background(), f, testKey, "askmic", "creator", codes, t0)
+	got, err := resolveCodes(context.Background(), f, testKey, "amastage", "creator", codes, t0)
 	if err != nil || len(got) != 1 || got[0].ReferrerID != "rLive" {
 		t.Fatalf("only the live code is valid: %+v, %v", got, err)
 	}
@@ -381,7 +381,7 @@ func joinInvite(from string) dbo4invitus.InviteDbo {
 
 func TestJoinInviteHook_AddsInviterAsCandidate(t *testing.T) {
 	store := &fakeStore{}
-	hook, err := NewJoinInviteHook(config(store), joinPorts("askmic", true, nil))
+	hook, err := NewJoinInviteHook(config(store), joinPorts("amastage", true, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,23 +411,23 @@ func TestJoinInviteHook_NothingToWrite(t *testing.T) {
 		hook   facade4invitus.JoinInviteReferralHook
 		invite dbo4invitus.InviteDbo
 	}{
-		"store not wired":       {mk(nil, joinPorts("askmic", true, nil)), joinInvite("inviter")},
+		"store not wired":       {mk(nil, joinPorts("amastage", true, nil)), joinInvite("inviter")},
 		"no product":            {mk(&fakeStore{}, joinPorts("", true, nil)), joinInvite("inviter")},
 		"product not in config": {mk(&fakeStore{}, joinPorts("committedme", true, nil)), joinInvite("inviter")},
-		"no inviter":            {mk(&fakeStore{}, joinPorts("askmic", true, nil)), joinInvite("")},
-		"own invite":            {mk(&fakeStore{}, joinPorts("askmic", true, nil)), joinInvite("newcomer")},
-		"not new to product":    {mk(&fakeStore{}, joinPorts("askmic", false, nil)), joinInvite("inviter")},
-		"already fixed":         {mk(fixed, joinPorts("askmic", true, nil)), joinInvite("inviter")},
+		"no inviter":            {mk(&fakeStore{}, joinPorts("amastage", true, nil)), joinInvite("")},
+		"own invite":            {mk(&fakeStore{}, joinPorts("amastage", true, nil)), joinInvite("newcomer")},
+		"not new to product":    {mk(&fakeStore{}, joinPorts("amastage", false, nil)), joinInvite("inviter")},
+		"already fixed":         {mk(fixed, joinPorts("amastage", true, nil)), joinInvite("inviter")},
 	} {
 		write, err := tc.hook(context.Background(), nil, tc.invite, "newcomer", t0)
 		if err != nil || write != nil {
 			t.Errorf("%s: want nothing, got writer=%v err=%v", name, write != nil, err)
 		}
 	}
-	if _, err := mk(&fakeStore{}, joinPorts("askmic", true, errors.New("down")))(context.Background(), nil, joinInvite("inviter"), "newcomer", t0); err == nil {
+	if _, err := mk(&fakeStore{}, joinPorts("amastage", true, errors.New("down")))(context.Background(), nil, joinInvite("inviter"), "newcomer", t0); err == nil {
 		t.Error("a failed new-to-product check must fail")
 	}
-	if _, err := mk(&fakeStore{readErr: errors.New("down")}, joinPorts("askmic", true, nil))(context.Background(), nil, joinInvite("inviter"), "newcomer", t0); err == nil {
+	if _, err := mk(&fakeStore{readErr: errors.New("down")}, joinPorts("amastage", true, nil))(context.Background(), nil, joinInvite("inviter"), "newcomer", t0); err == nil {
 		t.Error("a failed record read must fail")
 	}
 }
@@ -447,14 +447,14 @@ func TestFixPoint_FirstCallClosesWithoutCandidate(t *testing.T) {
 		"no codes":                        nil,
 	} {
 		store := &fakeStore{}
-		write, err := mustFix(store)(context.Background(), readerWith("rA"), "askmic", "creator", codes, t0)
+		write, err := mustFix(store)(context.Background(), readerWith("rA"), "amastage", "creator", codes, t0)
 		if err != nil || write == nil {
 			t.Fatalf("%s: the first fix point must write, got %v", name, err)
 		}
 		if err = write(context.Background(), nil); err != nil || store.rec.FixedAt.IsZero() || store.rec.Fixed != nil {
 			t.Fatalf("%s: closed with no referrer: %+v, %v", name, store.rec, err)
 		}
-		again, _ := mustFix(store)(context.Background(), readerWith("rA"), "askmic", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+		again, _ := mustFix(store)(context.Background(), readerWith("rA"), "amastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
 		if again != nil {
 			t.Fatalf("%s: a later fix point must not attribute", name)
 		}

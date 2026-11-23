@@ -20,19 +20,19 @@ func TestMint_StablePinlessReferralInvite(t *testing.T) {
 		t.Fatal(err)
 	}
 	uctx := facade.NewContextWithUserID(ctx, "rR")
-	a, err := mint(uctx, "askmic", testClient)
+	a, err := mint(uctx, "amastage", testClient)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := mint(uctx, "askmic", testClient)
-	if err != nil || a != b || a != InviteID(testKey, "askmic", "rR") {
+	b, err := mint(uctx, "amastage", testClient)
+	if err != nil || a != b || a != InviteID(testKey, "amastage", "rR") {
 		t.Fatalf("minting again must replay the same code: %s %s %v", a, b, err)
 	}
 	invite := facade4invitus.NewMassInviteEntry(a)
 	if err = db.Get(ctx, invite.Record); err != nil {
 		t.Fatal(err)
 	}
-	if d := invite.Data; d.Pin != "" || d.TargetType != dbo4invitus.TargetTypeReferral || d.TargetIDs[0] != "askmic" || d.TargetIDs[1] != "rR" {
+	if d := invite.Data; d.Pin != "" || d.TargetType != dbo4invitus.TargetTypeReferral || d.TargetIDs[0] != "amastage" || d.TargetIDs[1] != "rR" {
 		t.Fatalf("stored invite %+v", d)
 	}
 }
@@ -44,17 +44,17 @@ func TestMint_Refusals(t *testing.T) {
 	if _, err := mint(uctx, "committedme", testClient); !errors.Is(err, facade.ErrBadRequest) {
 		t.Errorf("unknown product: %v", err)
 	}
-	if _, err := mint(uctx, "askmic", func() dbmodels.RemoteClientInfo { return dbmodels.RemoteClientInfo{} }); err == nil {
+	if _, err := mint(uctx, "amastage", func() dbmodels.RemoteClientInfo { return dbmodels.RemoteClientInfo{} }); err == nil {
 		t.Error("an invite Invitus refuses (no client info) must be an error")
 	}
-	code, _ := mint(uctx, "askmic", testClient)
+	code, _ := mint(uctx, "amastage", testClient)
 	err := db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Update(ctx, facade4invitus.NewInviteKey(code), []update.Update{update.ByFieldName("status", dbo4invitus.InviteStatusRevoked)})
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mint(uctx, "askmic", testClient); !errors.Is(err, ErrReferralLinkVoided) {
+	if _, err := mint(uctx, "amastage", testClient); !errors.Is(err, ErrReferralLinkVoided) {
 		t.Errorf("a revoked link: %v", err)
 	}
 	if _, err := NewMint(Config{}); err == nil {

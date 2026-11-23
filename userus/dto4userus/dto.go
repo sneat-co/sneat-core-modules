@@ -39,7 +39,7 @@ type InitUserRecordRequest struct {
 	// catalog. It is an unbound client claim: it is validated against the
 	// catalog and otherwise ignored. The registration app, which classifies the
 	// first registration alert and selects the sign-up policy (an app marked
-	// NoDefaultSpaces, e.g. AskMic, gets no default Spaces), comes only from a
+	// NoDefaultSpaces, e.g. AMAStage, gets no default Spaces), comes only from a
 	// host-bound route (RegisterHttpRoutesForApp).
 	AppID           string `json:"appId,omitempty"`
 	AuthProvider    string `json:"authProvider,omitempty"`

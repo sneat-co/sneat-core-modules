@@ -62,7 +62,7 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 			userToCreate.Names = *request.Names
 		}
 		// The body is an untrusted claim about the email and the account: the facade keeps only what the verified token backs.
-		// The bound app ID also selects the sign-up policy: an app marked NoDefaultSpaces (AskMic) gets no default
+		// The bound app ID also selects the sign-up policy: an app marked NoDefaultSpaces (AMAStage) gets no default
 		// Spaces (the facade enforces it as well); every other caller, the unbound route included, gets them.
 		isCreateDefaultSpaces := const4userus.CreatesDefaultSpacesOnSignUp(registrationAppID)
 		params, err := createUserRecordsFromClient(ctx, userToCreate, isCreateDefaultSpaces, registrationAppID)

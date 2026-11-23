@@ -8,19 +8,19 @@ import (
 	"github.com/strongo/validation"
 )
 
-// AskMic first-purchase discount target types (storage D1 and D2, approved
+// AMAStage first-purchase discount target types (storage D1 and D2, approved
 // 2026-11-20). Both are product-owned, PIN-less, spaceless mass invites.
 const (
-	// TargetTypeAskMicVoucher is a one-time €15 gift voucher.
+	// TargetTypeAMAStageVoucher is a one-time €15 gift voucher.
 	// TargetIDs = [inviterUserID, "YYYY-MM"] (the UTC month it was minted).
-	TargetTypeAskMicVoucher = "askmic_voucher"
-	// TargetTypeAskMicDiscountCode is a reusable public €10 give-away code.
+	TargetTypeAMAStageVoucher = "amastage_voucher"
+	// TargetTypeAMAStageDiscountCode is a reusable public €10 give-away code.
 	// TargetIDs = [creatorUserID, source].
-	TargetTypeAskMicDiscountCode = "askmic_discount_code"
+	TargetTypeAMAStageDiscountCode = "amastage_discount_code"
 	// DiscountTargetIDsCount is the exact number of TargetIDs of both.
 	DiscountTargetIDsCount = 2
-	// AskMicProductID is the product that owns both target types.
-	AskMicProductID = "askmic"
+	// AMAStageProductID is the product that owns both target types.
+	AMAStageProductID = "amastage"
 )
 
 // Discount ID shapes: [A-Z2-9], 10 characters for a voucher, 8 for a code.
@@ -51,14 +51,14 @@ func IsDiscountInviteID(id string) bool { return IsVoucherID(id) || IsDiscountCo
 // "" when targetType is not a discount type.
 func DiscountTargetProduct(targetType string) string {
 	switch targetType {
-	case TargetTypeAskMicVoucher, TargetTypeAskMicDiscountCode:
-		return AskMicProductID
+	case TargetTypeAMAStageVoucher, TargetTypeAMAStageDiscountCode:
+		return AMAStageProductID
 	}
 	return ""
 }
 
 // IsDiscountProduct reports whether productID owns discount target types.
-func IsDiscountProduct(productID string) bool { return productID == AskMicProductID }
+func IsDiscountProduct(productID string) bool { return productID == AMAStageProductID }
 
 // Discount claim kinds.
 const (
@@ -189,7 +189,7 @@ func (v DiscountClaim) Validate() error {
 // so it counts as expired; a code has no expiry unless one is set.
 func (v InviteDbo) DiscountExpired(now time.Time) bool {
 	if v.Expires.IsZero() {
-		return v.TargetType == TargetTypeAskMicVoucher
+		return v.TargetType == TargetTypeAMAStageVoucher
 	}
 	return !now.Before(v.DiscountEnd())
 }
@@ -218,7 +218,7 @@ func (v InviteDbo) validateDiscountInvite() error {
 	if v.SpaceID != "" || len(v.Roles) > 0 || v.MemberRole != "" {
 		return validation.NewErrBadRecordFieldValue("spaceID", "a discount invite is spaceless and grants no role")
 	}
-	if v.TargetType == TargetTypeAskMicVoucher {
+	if v.TargetType == TargetTypeAMAStageVoucher {
 		return v.validateVoucher()
 	}
 	return v.validateDiscountCode()

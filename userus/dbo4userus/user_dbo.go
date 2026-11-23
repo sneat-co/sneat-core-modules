@@ -122,7 +122,7 @@ func (v *UserDbo) GetFamilySpaceID() coretypes.SpaceID {
 
 // GetPersonalSpaceID returns the id of the user's personal space, or "" when
 // the user has none: a user who signed up through an app marked NoDefaultSpaces
-// (AskMic) gets no default Spaces, so callers must handle "". Prefer this over
+// (AMAStage) gets no default Spaces, so callers must handle "". Prefer this over
 // DefaultSpaceID, which is the user's chosen default and can point at a
 // family/team space rather than the personal one.
 func (v *UserDbo) GetPersonalSpaceID() coretypes.SpaceID {
