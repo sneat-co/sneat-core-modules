@@ -102,16 +102,16 @@ func TestCountCodeClaimsTask(t *testing.T) {
 	assert.NoError(t, e.svc.enqueueCount(e.ctx, code))
 }
 
-func TestListAMAStageDiscounts(t *testing.T) {
+func TestListQnAStageDiscounts(t *testing.T) {
 	e := newEnv(t)
 	_, err := e.svc.listDiscounts(e.ctx, "other", "u-ann")
 	assert.ErrorIs(t, err, ErrUnknownProduct)
-	_, err = e.svc.ListAMAStageDiscounts(e.ctx, "")
+	_, err = e.svc.ListQnAStageDiscounts(e.ctx, "")
 	assert.ErrorIs(t, err, ErrClaimMismatch)
-	_, err = e.svc.ListAMAStageDiscounts(noDBCtx(), "u-ann")
+	_, err = e.svc.ListQnAStageDiscounts(noDBCtx(), "u-ann")
 	assert.Error(t, err)
 
-	got, err := e.svc.ListAMAStageDiscounts(e.ctx, "u-ann")
+	got, err := e.svc.ListQnAStageDiscounts(e.ctx, "u-ann")
 	require.NoError(t, err)
 	assert.Equal(t, VoucherSummary{Month: "2026-11", State: VoucherNone}, got.Voucher)
 	assert.Empty(t, got.Codes)
@@ -121,7 +121,7 @@ func TestListAMAStageDiscounts(t *testing.T) {
 	e.now = t0.Add(time.Second)
 	second := e.createCode("u-ann", "whatsapp")
 	e.createCode("u-cara", "youtube")
-	got, err = e.svc.ListAMAStageDiscounts(e.ctx, "u-ann")
+	got, err = e.svc.ListQnAStageDiscounts(e.ctx, "u-ann")
 	require.NoError(t, err)
 	assert.Equal(t, VoucherLeft, got.Voucher.State)
 	assert.Equal(t, voucher, got.Voucher.ID)
@@ -142,7 +142,7 @@ func TestListAMAStageDiscounts(t *testing.T) {
 
 	_, err = e.reserve("u-bob", voucher, claimFor(kindVoucher, voucher, "u-ann", "u-bob", "ch1", e.now))
 	require.NoError(t, err)
-	got, err = e.svc.ListAMAStageDiscounts(e.ctx, "u-ann")
+	got, err = e.svc.ListQnAStageDiscounts(e.ctx, "u-ann")
 	require.NoError(t, err)
 	assert.Equal(t, VoucherUsed, got.Voucher.State)
 	require.Len(t, got.Codes, 2)
@@ -150,16 +150,16 @@ func TestListAMAStageDiscounts(t *testing.T) {
 	assert.Equal(t, 3, got.Codes[1].AcceptedCount)
 
 	e.now = t0.Add(time.Hour) // the reservation expired
-	_, err = e.svc.RevokeDiscount(e.user("u-ann"), amastage, voucher)
+	_, err = e.svc.RevokeDiscount(e.user("u-ann"), qnastage, voucher)
 	require.NoError(t, err)
-	got, err = e.svc.ListAMAStageDiscounts(e.ctx, "u-ann")
+	got, err = e.svc.ListQnAStageDiscounts(e.ctx, "u-ann")
 	require.NoError(t, err)
 	assert.Equal(t, VoucherRevoked, got.Voucher.State)
 
 	e.f.query = errBoom
-	_, err = e.svc.ListAMAStageDiscounts(e.ctx, "u-ann")
+	_, err = e.svc.ListQnAStageDiscounts(e.ctx, "u-ann")
 	assert.ErrorIs(t, err, errBoom)
 	e.f.get = failOn("invites")
-	_, err = e.svc.ListAMAStageDiscounts(e.ctx, "u-ann")
+	_, err = e.svc.ListQnAStageDiscounts(e.ctx, "u-ann")
 	assert.ErrorIs(t, err, errBoom)
 }

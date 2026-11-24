@@ -82,8 +82,8 @@ func TestDiscountClaim_Validate(t *testing.T) {
 }
 
 func TestInviteDbo_DiscountExpired(t *testing.T) {
-	voucher := InviteDbo{TargetType: TargetTypeAMAStageVoucher}
-	code := InviteDbo{TargetType: TargetTypeAMAStageDiscountCode}
+	voucher := InviteDbo{TargetType: TargetTypeQnAStageVoucher}
+	code := InviteDbo{TargetType: TargetTypeQnAStageDiscountCode}
 	if !voucher.DiscountExpired(claimT0) || code.DiscountExpired(claimT0) {
 		t.Error("a zero expiry: voucher expired, code not")
 	}
@@ -98,8 +98,8 @@ func TestInviteDbo_DiscountExpired(t *testing.T) {
 }
 
 func TestIsDiscountProduct(t *testing.T) {
-	if !IsDiscountProduct(AMAStageProductID) || IsDiscountProduct("committedme") {
-		t.Error("only amastage has discounts")
+	if !IsDiscountProduct(QnAStageProductID) || IsDiscountProduct("committedme") {
+		t.Error("only qnastage has discounts")
 	}
 }
 
@@ -132,12 +132,12 @@ func TestDiscountIDShapes(t *testing.T) {
 	if !IsDiscountInviteID("ASK7QX2P") || !IsDiscountInviteID("V7K2QX9MPA") || IsDiscountInviteID("mi_x") {
 		t.Error("discount ID shape")
 	}
-	if DiscountTargetProduct(TargetTypeAMAStageVoucher) != AMAStageProductID ||
-		DiscountTargetProduct(TargetTypeAMAStageDiscountCode) != AMAStageProductID ||
+	if DiscountTargetProduct(TargetTypeQnAStageVoucher) != QnAStageProductID ||
+		DiscountTargetProduct(TargetTypeQnAStageDiscountCode) != QnAStageProductID ||
 		DiscountTargetProduct(TargetTypeReferral) != "" {
 		t.Error("discount target product")
 	}
-	for _, tt := range []string{TargetTypeAMAStageVoucher, TargetTypeAMAStageDiscountCode} {
+	for _, tt := range []string{TargetTypeQnAStageVoucher, TargetTypeQnAStageDiscountCode} {
 		if !IsProductOwnedTargetType(tt) {
 			t.Errorf("%s must be product-owned", tt)
 		}
@@ -152,17 +152,17 @@ func discountInvite(targetType, second string) InviteDbo {
 		TargetType: targetType,
 		TargetIDs:  []string{"u-ann", second},
 		CreatedAt:  claimT0,
-		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "amastage", RemoteAddr: "server"}},
+		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "qnastage", RemoteAddr: "server"}},
 	}
-	if targetType == TargetTypeAMAStageVoucher {
+	if targetType == TargetTypeQnAStageVoucher {
 		v.Limit = 1
 		v.Expires = time.Date(2026, 12, 31, 23, 59, 59, 0, time.UTC)
 	}
 	return v
 }
 
-func TestInviteDbo_Validate_AMAStageVoucher(t *testing.T) {
-	valid := discountInvite(TargetTypeAMAStageVoucher, "2026-11")
+func TestInviteDbo_Validate_QnAStageVoucher(t *testing.T) {
+	valid := discountInvite(TargetTypeQnAStageVoucher, "2026-11")
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid voucher refused: %v", err)
 	}
@@ -217,7 +217,7 @@ func TestInviteDbo_Validate_AMAStageVoucher(t *testing.T) {
 		},
 	}
 	for name, mutate := range cases {
-		v := discountInvite(TargetTypeAMAStageVoucher, "2026-11")
+		v := discountInvite(TargetTypeQnAStageVoucher, "2026-11")
 		mutate(&v)
 		if err := v.Validate(); err == nil {
 			t.Errorf("%s: expected refusal", name)
@@ -225,8 +225,8 @@ func TestInviteDbo_Validate_AMAStageVoucher(t *testing.T) {
 	}
 }
 
-func TestInviteDbo_Validate_AMAStageDiscountCode(t *testing.T) {
-	valid := discountInvite(TargetTypeAMAStageDiscountCode, "youtube")
+func TestInviteDbo_Validate_QnAStageDiscountCode(t *testing.T) {
+	valid := discountInvite(TargetTypeQnAStageDiscountCode, "youtube")
 	valid.ReservedCount, valid.AcceptedCount = 2, 3
 	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid code refused: %v", err)
@@ -242,7 +242,7 @@ func TestInviteDbo_Validate_AMAStageDiscountCode(t *testing.T) {
 		},
 	}
 	for name, mutate := range cases {
-		v := discountInvite(TargetTypeAMAStageDiscountCode, "youtube")
+		v := discountInvite(TargetTypeQnAStageDiscountCode, "youtube")
 		mutate(&v)
 		if err := v.Validate(); err == nil {
 			t.Errorf("%s: expected refusal", name)
@@ -251,12 +251,12 @@ func TestInviteDbo_Validate_AMAStageDiscountCode(t *testing.T) {
 }
 
 func TestInviteDbo_Validate_DiscountFieldsOnlyOnDiscountInvites(t *testing.T) {
-	v := amaStageGuestInvite()
+	v := qnaStageGuestInvite()
 	v.ReservedCount = 1
 	if err := v.Validate(); err == nil {
 		t.Error("reservedCount on a guest invite must be refused")
 	}
-	v = amaStageGuestInvite()
+	v = qnaStageGuestInvite()
 	c := validClaim(DiscountKindVoucher)
 	v.DiscountClaim = &c
 	if err := v.Validate(); err == nil {

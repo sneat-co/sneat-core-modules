@@ -34,14 +34,14 @@ func TestReferralCode_AcceptsDiscountIDs(t *testing.T) {
 }
 
 func TestFixPoint_DiscountInvitesResolveToTheirOwners(t *testing.T) {
-	voucher := discountInvite(dbo4invitus.TargetTypeAMAStageVoucher, "u-ann", "2026-11")
+	voucher := discountInvite(dbo4invitus.TargetTypeQnAStageVoucher, "u-ann", "2026-11")
 	voucher.Expires = t0.Add(time.Hour)
-	code := discountInvite(dbo4invitus.TargetTypeAMAStageDiscountCode, "u-cara", "youtube")
+	code := discountInvite(dbo4invitus.TargetTypeQnAStageDiscountCode, "u-cara", "youtube")
 	reader := &fakeReader{invites: map[string]dbo4invitus.InviteDbo{testVoucherID: voucher, testCodeID: code}}
 	store := &fakeStore{}
 	ctx := context.Background()
 	codes := ReferralCodes{{Code: testVoucherID, At: t0.Add(-time.Minute)}, {Code: testCodeID, Source: "youtube", At: t0}}
-	write, err := mustFix(store)(ctx, reader, "amastage", "u-bob", codes, t0)
+	write, err := mustFix(store)(ctx, reader, "qnastage", "u-bob", codes, t0)
 	require.NoError(t, err)
 	require.NotNil(t, write)
 	require.NoError(t, write(ctx, nil))
@@ -52,11 +52,11 @@ func TestFixPoint_DiscountInvitesResolveToTheirOwners(t *testing.T) {
 
 func TestValidDiscountReferral_Refusals(t *testing.T) {
 	base := func() dbo4invitus.InviteDbo {
-		v := discountInvite(dbo4invitus.TargetTypeAMAStageVoucher, "u-ann", "2026-11")
+		v := discountInvite(dbo4invitus.TargetTypeQnAStageVoucher, "u-ann", "2026-11")
 		v.Expires = t0.Add(time.Hour)
 		return v
 	}
-	id, ok := validReferral(base(), testKey, testVoucherID, "amastage", "u-bob", t0)
+	id, ok := validReferral(base(), testKey, testVoucherID, "qnastage", "u-bob", t0)
 	require.True(t, ok)
 	require.Equal(t, "u-ann", id)
 	cases := map[string]struct {
@@ -69,7 +69,7 @@ func TestValidDiscountReferral_Refusals(t *testing.T) {
 		"personal":      {mutate: func(v *dbo4invitus.InviteDbo) { v.Type = dbo4invitus.InviteTypePersonal }},
 		"other product": {product: "committedme"},
 		"one target":    {mutate: func(v *dbo4invitus.InviteDbo) { v.TargetIDs = v.TargetIDs[:1] }},
-		"bad code":      {code: InviteID(testKey, "amastage", "u-ann")},
+		"bad code":      {code: InviteID(testKey, "qnastage", "u-ann")},
 		"empty owner":   {mutate: func(v *dbo4invitus.InviteDbo) { v.TargetIDs[0], v.FromUserID = "", "" }},
 		"owner mismatch": {mutate: func(v *dbo4invitus.InviteDbo) {
 			v.FromUserID = "u-eve"
@@ -88,7 +88,7 @@ func TestValidDiscountReferral_Refusals(t *testing.T) {
 		if c.mutate != nil {
 			c.mutate(&v)
 		}
-		code, product, user, now := testVoucherID, "amastage", "u-bob", t0
+		code, product, user, now := testVoucherID, "qnastage", "u-bob", t0
 		if c.code != "" {
 			code = c.code
 		}
@@ -108,15 +108,15 @@ func TestValidDiscountReferral_Refusals(t *testing.T) {
 	// A used (accepted) voucher still names its inviter as the referrer.
 	used := base()
 	used.Status, used.AcceptedByUserIDs = dbo4invitus.InviteStatusAccepted, []string{"u-bob"}
-	_, ok = validReferral(used, testKey, testVoucherID, "amastage", "u-bob", t0)
+	_, ok = validReferral(used, testKey, testVoucherID, "qnastage", "u-bob", t0)
 	require.True(t, ok)
-	_, ok = validReferral(used, testKey, testVoucherID, "amastage", "u-bob", t0.Add(48*time.Hour))
+	_, ok = validReferral(used, testKey, testVoucherID, "qnastage", "u-bob", t0.Add(48*time.Hour))
 	require.True(t, ok, "a used voucher keeps naming its inviter to its payer after its expiry")
-	_, ok = validReferral(used, testKey, testVoucherID, "amastage", "u-dan", t0)
+	_, ok = validReferral(used, testKey, testVoucherID, "qnastage", "u-dan", t0)
 	require.False(t, ok, "a spent gift is not a referral link for anyone else")
 	noExpiry := base()
 	noExpiry.Expires = time.Time{}
-	_, ok = validReferral(noExpiry, testKey, testVoucherID, "amastage", "u-bob", t0)
+	_, ok = validReferral(noExpiry, testKey, testVoucherID, "qnastage", "u-bob", t0)
 	require.False(t, ok, "a voucher without an expiry is invalid")
 }
 
@@ -125,7 +125,7 @@ func TestFixPoint_KeepsDiscountFields(t *testing.T) {
 	claim := testDiscountClaim()
 	store := &fakeStore{rec: Record{DiscountClaim: &claim, FirstPurchaseAt: &at}}
 	ctx := context.Background()
-	write, err := mustFix(store)(ctx, readerWith("rA"), "amastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+	write, err := mustFix(store)(ctx, readerWith("rA"), "qnastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
 	require.NoError(t, err)
 	require.NoError(t, write(ctx, nil))
 	require.NotNil(t, store.rec.Fixed)
@@ -134,9 +134,9 @@ func TestFixPoint_KeepsDiscountFields(t *testing.T) {
 }
 
 func TestOwnsCode_DiscountIDsOnlyForDiscountProducts(t *testing.T) {
-	cfg := Config{IDKey: testKey, Products: []string{"amastage", "committedme"}}
+	cfg := Config{IDKey: testKey, Products: []string{"qnastage", "committedme"}}
 	c := &Candidate{Code: testCodeID, ReferrerID: "u-cara"}
-	require.True(t, cfg.ownsCode("amastage", c))
+	require.True(t, cfg.ownsCode("qnastage", c))
 	require.False(t, cfg.ownsCode("committedme", c))
 }
 
@@ -150,16 +150,16 @@ func TestFixedCodeRecording_DiscountCodeCandidate(t *testing.T) {
 	fix, err := NewAccountFixPoint(cfg, eligible)
 	require.NoError(t, err)
 	reader := &fakeReader{invites: map[string]dbo4invitus.InviteDbo{
-		testCodeID: discountInvite(dbo4invitus.TargetTypeAMAStageDiscountCode, "u-cara", "youtube"),
+		testCodeID: discountInvite(dbo4invitus.TargetTypeQnAStageDiscountCode, "u-cara", "youtube"),
 	}}
 	codes := ReferralCodes{{Code: testCodeID, Source: "youtube", At: t0}}
-	w, err := capture(ctx, reader, "amastage", "u-bob", codes, t0)
+	w, err := capture(ctx, reader, "qnastage", "u-bob", codes, t0)
 	require.NoError(t, err)
 	require.NoError(t, w(ctx, nil))
-	w, err = fix(ctx, reader, "amastage", "u-bob", codes, t0.Add(time.Hour))
+	w, err = fix(ctx, reader, "qnastage", "u-bob", codes, t0.Add(time.Hour))
 	require.NoError(t, err)
 	require.NoError(t, w(ctx, nil))
-	got, _, err := cfg.FixedCodeRecording(ctx, reader, "amastage", "u-bob")
+	got, _, err := cfg.FixedCodeRecording(ctx, reader, "qnastage", "u-bob")
 	require.NoError(t, err)
 	require.Equal(t, "u-cara", got.ReferrerID)
 }
@@ -185,8 +185,8 @@ func TestRecord_Validate_DiscountFields(t *testing.T) {
 }
 
 func TestValidDiscountReferral_CodeRefusals(t *testing.T) {
-	base := discountInvite(dbo4invitus.TargetTypeAMAStageDiscountCode, "u-cara", "youtube")
-	_, ok := validReferral(base, testKey, testCodeID, "amastage", "u-bob", t0)
+	base := discountInvite(dbo4invitus.TargetTypeQnAStageDiscountCode, "u-cara", "youtube")
+	_, ok := validReferral(base, testKey, testCodeID, "qnastage", "u-bob", t0)
 	require.True(t, ok)
 	for name, c := range map[string]struct {
 		mutate func(*dbo4invitus.InviteDbo)
@@ -210,7 +210,7 @@ func TestValidDiscountReferral_CodeRefusals(t *testing.T) {
 		if c.user != "" {
 			user = c.user
 		}
-		if _, ok := validReferral(v, testKey, code, "amastage", user, t0); ok {
+		if _, ok := validReferral(v, testKey, code, "qnastage", user, t0); ok {
 			t.Errorf("%s: expected no candidate", name)
 		}
 	}
@@ -238,7 +238,7 @@ func TestRecord_FixFromDiscount(t *testing.T) {
 
 	// The fixed discount referral is recognised with its server date.
 	st := &fakeStore{rec: empty}
-	got, fixedAt, err := config(st).FixedCodeRecording(t.Context(), readerWith(), "amastage", "u-bob")
+	got, fixedAt, err := config(st).FixedCodeRecording(t.Context(), readerWith(), "qnastage", "u-bob")
 	require.NoError(t, err)
 	require.Equal(t, "u-cara", got.ReferrerID)
 	require.True(t, fixedAt.Equal(at))

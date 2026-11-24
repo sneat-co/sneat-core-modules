@@ -73,7 +73,7 @@ func postInit(handler http.HandlerFunc, body string) *httptest.ResponseRecorder 
 }
 
 // B1a wiring: every route composition registers the handler that matches its binding. A host bound to
-// AMAStage passes "amastage" and no default Spaces whatever the body says; an unbound host passes no app.
+// QnAStage passes "qnastage" and no default Spaces whatever the body says; an unbound host passes no app.
 func TestInitUserRecordRouteCompositionBindsTheApp(t *testing.T) {
 	for _, tc := range []struct {
 		name              string
@@ -81,8 +81,8 @@ func TestInitUserRecordRouteCompositionBindsTheApp(t *testing.T) {
 		wantApp           string
 		wantDefaultSpaces bool
 	}{
-		{name: "RegisterHttpRoutesForApp_amastage", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesForApp(h, "amastage") }, wantApp: "amastage"},
-		{name: "RegisterHttpRoutesWithOptions_amastage", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesWithOptions(h, "amastage", "") }, wantApp: "amastage"},
+		{name: "RegisterHttpRoutesForApp_qnastage", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesForApp(h, "qnastage") }, wantApp: "qnastage"},
+		{name: "RegisterHttpRoutesWithOptions_qnastage", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesWithOptions(h, "qnastage", "") }, wantApp: "qnastage"},
 		{name: "RegisterHttpRoutesForApp_datatug", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesForApp(h, "datatug") }, wantApp: "datatug", wantDefaultSpaces: true},
 		{name: "RegisterHttpRoutes_unbound", compose: func(h extension.HTTPHandleFunc) error { RegisterHttpRoutes(h); return nil }, wantDefaultSpaces: true},
 		{name: "RegisterHttpRoutesWithOptions_unbound", compose: func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesWithOptions(h, "", "") }, wantDefaultSpaces: true},
@@ -91,7 +91,7 @@ func TestInitUserRecordRouteCompositionBindsTheApp(t *testing.T) {
 			got := stubInitFacade(t)
 			handler := registeredInitHandler(t, tc.compose)
 			// The body names other apps: the binding (or its absence) must win over every one of them.
-			for _, body := range []string{`{}`, `{"appId":"amastage"}`, `{"appId":"datatug"}`} {
+			for _, body := range []string{`{}`, `{"appId":"qnastage"}`, `{"appId":"datatug"}`} {
 				*got = initFacadeCall{}
 				res := postInit(handler, body)
 				if res.Code != http.StatusOK {
@@ -110,7 +110,7 @@ func TestInitUserRecordRouteCompositionBindsTheApp(t *testing.T) {
 func TestInitUserRecordUnknownBodyAppIDIsBadRequest(t *testing.T) {
 	for name, compose := range map[string]func(extension.HTTPHandleFunc) error{
 		"unbound":        func(h extension.HTTPHandleFunc) error { RegisterHttpRoutes(h); return nil },
-		"bound_amastage": func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesForApp(h, "amastage") },
+		"bound_qnastage": func(h extension.HTTPHandleFunc) error { return RegisterHttpRoutesForApp(h, "qnastage") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := stubInitFacade(t)

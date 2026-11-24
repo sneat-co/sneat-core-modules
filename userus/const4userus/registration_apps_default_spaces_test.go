@@ -5,15 +5,15 @@ import (
 	"testing"
 )
 
-// N7: AMAStage sign-up creates no default Spaces. Every other app, and a
+// N7: QnAStage sign-up creates no default Spaces. Every other app, and a
 // request without an app ID, keeps today's behaviour (both default Spaces).
 func TestCreatesDefaultSpacesOnSignUp(t *testing.T) {
 	cases := map[string]bool{"": true, "unknown-app": true}
 	for _, app := range RegistrationApps() {
-		cases[app.ID] = app.ID != "amastage"
+		cases[app.ID] = app.ID != "qnastage"
 	}
-	if _, ok := cases["amastage"]; !ok {
-		t.Fatal("amastage must be a registration app")
+	if _, ok := cases["qnastage"]; !ok {
+		t.Fatal("qnastage must be a registration app")
 	}
 	for appID, want := range cases {
 		if got := CreatesDefaultSpacesOnSignUp(appID); got != want {
