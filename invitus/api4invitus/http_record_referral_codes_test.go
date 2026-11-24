@@ -31,7 +31,7 @@ func TestRecordAccountReferralRoute(t *testing.T) {
 		captured++
 		require.NotNil(t, tx)
 		require.Equal(t, "buyer", uid)
-		require.Equal(t, "amastage", product)
+		require.Equal(t, "qnastage", product)
 		require.Len(t, codes, 1)
 		require.True(t, now.After(codes[0].At))
 		return func(context.Context, dal.ReadwriteTransaction) error { changes++; return failure }, nil
@@ -51,7 +51,7 @@ func TestRecordAccountReferralRoute(t *testing.T) {
 		return token, nil
 	}
 	post := func(owner string) int {
-		req := httptest.NewRequest(http.MethodPost, "/v0/invites/record_referral_codes", strings.NewReader(`{"expectedUserID":"`+owner+`","productID":"amastage","codes":[{"code":"mi_`+strings.Repeat("a", 32)+`","at":"2020-01-01T00:00:00Z"}]}`))
+		req := httptest.NewRequest(http.MethodPost, "/v0/invites/record_referral_codes", strings.NewReader(`{"expectedUserID":"`+owner+`","productID":"qnastage","codes":[{"code":"mi_`+strings.Repeat("a", 32)+`","at":"2020-01-01T00:00:00Z"}]}`))
 		req.Header.Set("Origin", "http://localhost:3000")
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

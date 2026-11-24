@@ -14,7 +14,7 @@ import (
 )
 
 // N7 m3: the NoDefaultSpaces policy is enforced in the facade, not only in the HTTP handler. Callers
-// that ask for default Spaces with appID "amastage" get none; any other app still gets both. Runs on the
+// that ask for default Spaces with appID "qnastage" get none; any other app still gets both. Runs on the
 // real in-memory database with the real Space creation.
 func TestCreateUserRecordsEnforcesNoDefaultSpacesPolicy(t *testing.T) {
 	request := dto4auth.DataToCreateUser{
@@ -41,15 +41,15 @@ func TestCreateUserRecordsEnforcesNoDefaultSpacesPolicy(t *testing.T) {
 		wantSpaces int
 		create     func(ctx facade.ContextWithUser, appID string) error
 	}{
-		{name: "for_app_amastage", appID: "amastage", wantSpaces: 0, create: func(ctx facade.ContextWithUser, appID string) error {
+		{name: "for_app_qnastage", appID: "qnastage", wantSpaces: 0, create: func(ctx facade.ContextWithUser, appID string) error {
 			_, err := CreateUserRecordsForApp(ctx, request, true, appID)
 			return err
 		}},
-		{name: "from_client_amastage", appID: "amastage", wantSpaces: 0, create: func(ctx facade.ContextWithUser, appID string) error {
+		{name: "from_client_qnastage", appID: "qnastage", wantSpaces: 0, create: func(ctx facade.ContextWithUser, appID string) error {
 			_, err := CreateUserRecordsFromClient(ctx, request, true, appID)
 			return err
 		}},
-		{name: "tx_worker_amastage", appID: "amastage", wantSpaces: 0, create: viaTxWorker},
+		{name: "tx_worker_qnastage", appID: "qnastage", wantSpaces: 0, create: viaTxWorker},
 		{name: "tx_worker_other_app", appID: "datatug", wantSpaces: 2, create: viaTxWorker},
 		{name: "for_app_other_app", appID: "datatug", wantSpaces: 2, create: func(ctx facade.ContextWithUser, appID string) error {
 			_, err := CreateUserRecordsForApp(ctx, request, true, appID)

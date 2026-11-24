@@ -72,7 +72,7 @@ func TestInitUserRecordRequest_Validate(t *testing.T) {
 	}
 
 	// 7a. AppID from Core's registration-app catalog is accepted
-	req = &InitUserRecordRequest{AppID: "amastage"}
+	req = &InitUserRecordRequest{AppID: "qnastage"}
 	if err := req.Validate(); err != nil {
 		t.Fatalf("unexpected error for a catalog app ID: %v", err)
 	}

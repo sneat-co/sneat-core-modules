@@ -15,8 +15,8 @@ import (
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
 
-// AMAStage free-show codes (storage F1, approved 2026-11-20). The platform
-// admin creates them; the product (AMAStage) claims one inside its own
+// QnAStage free-show codes (storage F1, approved 2026-11-20). The platform
+// admin creates them; the product (QnAStage) claims one inside its own
 // transaction, where it also writes the grant and the first purchase. As
 // with the admin readers, nothing here checks who calls: the host authorizes
 // the admin, and the product checks the claimant against the target.
@@ -56,7 +56,7 @@ func (s *Service) CreateFreeShows(ctx context.Context, productID, adminUserID st
 		return facade4invitus.InviteEntry{}, ErrBadFreeShows
 	}
 	now := s.now().UTC().Truncate(time.Microsecond)
-	invite := newDiscountInvite(adminUserID, dbo4invitus.TargetTypeAMAStageFreeShows, []string{adminUserID, target.String()}, now, remote)
+	invite := newDiscountInvite(adminUserID, dbo4invitus.TargetTypeQnAStageFreeShows, []string{adminUserID, target.String()}, now, remote)
 	invite.Limit, invite.Expires, invite.GrantUnits, invite.GrantBand = 1, now.Add(FreeShowsLife), units, band
 	if err := invite.Validate(); err != nil {
 		return facade4invitus.InviteEntry{}, err
@@ -105,7 +105,7 @@ func (s *Service) AdminListFreeShows(ctx context.Context, productID string, limi
 		return nil, err
 	}
 	q := dal.From(facade4invitus.NewInvitesRef()).NewQuery().
-		WhereField("targetType", dal.Equal, dbo4invitus.TargetTypeAMAStageFreeShows).
+		WhereField("targetType", dal.Equal, dbo4invitus.TargetTypeQnAStageFreeShows).
 		OrderBy(dal.DescendingField("createdAt")).
 		Limit(limit).
 		SelectIntoRecord(func() record.Record {
@@ -136,7 +136,7 @@ func (s *Service) ReadFreeShowsTx(ctx context.Context, tx dal.ReadSession, id st
 		return facade4invitus.InviteEntry{}, err
 	}
 	invite := entry.Data
-	if invite.TargetType != dbo4invitus.TargetTypeAMAStageFreeShows {
+	if invite.TargetType != dbo4invitus.TargetTypeQnAStageFreeShows {
 		return facade4invitus.InviteEntry{}, ErrFreeShowsNotFound
 	}
 	// A stored code that breaks its own rules (no target, a bad status) is
@@ -156,7 +156,7 @@ func (s *Service) ReadFreeShowsTx(ctx context.Context, tx dal.ReadSession, id st
 // AcceptFreeShowsTx records the one claim of a code ReadFreeShowsTx read in
 // the same transaction: accepted by userID at at.
 func (s *Service) AcceptFreeShowsTx(ctx context.Context, tx dal.ReadwriteTransaction, entry facade4invitus.InviteEntry, userID string, at time.Time) error {
-	if userID == "" || entry.Record == nil || entry.Data == nil || entry.Data.TargetType != dbo4invitus.TargetTypeAMAStageFreeShows {
+	if userID == "" || entry.Record == nil || entry.Data == nil || entry.Data.TargetType != dbo4invitus.TargetTypeQnAStageFreeShows {
 		return ErrClaimMismatch
 	}
 	switch entry.Data.Status {
@@ -202,7 +202,7 @@ func (s *Service) AdminRevokeFreeShows(ctx context.Context, productID, id string
 		}
 		invite := entry.Data
 		switch {
-		case invite.TargetType != dbo4invitus.TargetTypeAMAStageFreeShows:
+		case invite.TargetType != dbo4invitus.TargetTypeQnAStageFreeShows:
 			return ErrFreeShowsNotFound
 		case invite.Status == dbo4invitus.InviteStatusRevoked:
 			return nil

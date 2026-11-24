@@ -22,7 +22,7 @@ func TestAccountCodes_ErrorPaths(t *testing.T) {
 	run := func(st *fakeStore, eligible FixPointEligibility, rd *fakeReader, uid string, list ReferralCodes, now time.Time) (Writer, error) {
 		capture, e := NewAccountCodes(config(st), eligible)
 		require.NoError(t, e)
-		return capture(ctx, rd, "amastage", uid, list, now)
+		return capture(ctx, rd, "qnastage", uid, list, now)
 	}
 	_, err = run(&fakeStore{}, yes, readerWith("a"), "", codes, t0)
 	require.Error(t, err, "no user")
@@ -47,18 +47,18 @@ func TestAccountCodes_ErrorPaths(t *testing.T) {
 func TestFixedCodeRecording_ErrorPaths(t *testing.T) {
 	ctx := t.Context()
 	boom := errors.New("boom")
-	_, _, err := config(nil).FixedCodeRecording(ctx, readerWith(), "amastage", "buyer")
+	_, _, err := config(nil).FixedCodeRecording(ctx, readerWith(), "qnastage", "buyer")
 	require.Error(t, err, "no store")
-	_, _, err = config(&fakeStore{readErr: boom}).FixedCodeRecording(ctx, readerWith(), "amastage", "buyer")
+	_, _, err = config(&fakeStore{readErr: boom}).FixedCodeRecording(ctx, readerWith(), "qnastage", "buyer")
 	require.ErrorIs(t, err, boom)
-	_, _, err = config(&fakeStore{rec: Record{Candidates: []Candidate{{Kind: "x"}}}}).FixedCodeRecording(ctx, readerWith(), "amastage", "buyer")
+	_, _, err = config(&fakeStore{rec: Record{Candidates: []Candidate{{Kind: "x"}}}}).FixedCodeRecording(ctx, readerWith(), "qnastage", "buyer")
 	require.Error(t, err, "invalid record")
 
 	// A fixed code that is not among the recorded candidates gives no date.
 	recorded := t0
 	fixed := Candidate{Kind: CandidateReferral, Code: codeOf("a", t0).Code, ReferrerID: "a", At: t0, RecordedAt: &recorded}
 	st := &fakeStore{rec: Record{FixedAt: t0.Add(time.Hour), Fixed: &fixed}}
-	got, _, err := config(st).FixedCodeRecording(ctx, readerWith(), "amastage", "buyer")
+	got, _, err := config(st).FixedCodeRecording(ctx, readerWith(), "qnastage", "buyer")
 	require.NoError(t, err)
 	require.Empty(t, got)
 }
@@ -71,6 +71,6 @@ func TestAccountFixPoint_StillEligibleReadError(t *testing.T) {
 	fix, err := NewAccountFixPoint(config(st), yes)
 	require.NoError(t, err)
 	boom := errors.New("boom")
-	_, err = fix(ctx, &fakeReader{err: boom}, "amastage", "buyer", nil, t0.Add(time.Hour))
+	_, err = fix(ctx, &fakeReader{err: boom}, "qnastage", "buyer", nil, t0.Add(time.Hour))
 	require.ErrorIs(t, err, boom)
 }

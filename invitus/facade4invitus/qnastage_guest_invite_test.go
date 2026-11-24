@@ -16,32 +16,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// amaStageGuestRequest is the envelope AMAStage mints: a spaceless,
+// qnaStageGuestRequest is the envelope QnAStage mints: a spaceless,
 // single-use mass link invite naming [spaceID, showID, inviterUserID].
-func amaStageGuestRequest(inviterUID string) CreateMassInviteRequest {
+func qnaStageGuestRequest(inviterUID string) CreateMassInviteRequest {
 	var invite dbo4invitus.InviteDbo
 	invite.Type = dbo4invitus.InviteTypeMass
 	invite.Channel = "link"
 	invite.Status = dbo4invitus.InviteStatusPending
 	invite.Pin = "abcdefghjk"
 	invite.Limit = 1
-	invite.TargetType = dbo4invitus.TargetTypeAMAStageGuest
+	invite.TargetType = dbo4invitus.TargetTypeQnAStageGuest
 	invite.TargetIDs = []string{"space1", "show1", inviterUID}
 	invite.From = dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{UserID: inviterUID, Title: "Host"}}
 	return CreateMassInviteRequest{Invite: invite}
 }
 
-func TestAMAStageGuestInvite_CreateAndClaim(t *testing.T) {
+func TestQnAStageGuestInvite_CreateAndClaim(t *testing.T) {
 	memDB := sneatcoretesting.NewMemoryDB()
 	svc := NewService(memDB)
 	host := testUserCtx("u-host")
 
-	_, err := svc.CreateMassInvite(host, amaStageGuestRequest("u-host"), remoteClientInfo)
-	assert.ErrorContains(t, err, "owned by its product", "the public create route refuses amastage_guest")
+	_, err := svc.CreateMassInvite(host, qnaStageGuestRequest("u-host"), remoteClientInfo)
+	assert.ErrorContains(t, err, "owned by its product", "the public create route refuses qnastage_guest")
 
 	id, err := NewMassInviteID()
 	require.NoError(t, err)
-	created, err := svc.CreateMassInviteWithID(host, id, amaStageGuestRequest("u-host"), remoteClientInfo)
+	created, err := svc.CreateMassInviteWithID(host, id, qnaStageGuestRequest("u-host"), remoteClientInfo)
 	require.NoError(t, err)
 	assert.Equal(t, id, created.Invite.ID)
 	assert.Empty(t, created.Invite.Data.SpaceID)
@@ -50,7 +50,7 @@ func TestAMAStageGuestInvite_CreateAndClaim(t *testing.T) {
 	// overwrites fromUserID, so TargetIDs[2] no longer matches it.
 	otherID, err := NewMassInviteID()
 	require.NoError(t, err)
-	_, err = svc.CreateMassInviteWithID(testUserCtx("u-eve"), otherID, amaStageGuestRequest("u-host"), remoteClientInfo)
+	_, err = svc.CreateMassInviteWithID(testUserCtx("u-eve"), otherID, qnaStageGuestRequest("u-host"), remoteClientInfo)
 	assert.ErrorContains(t, err, "inviter must be the invite's creator")
 
 	claim := func(uid string) (InviteEntry, error) {
@@ -68,7 +68,7 @@ func TestAMAStageGuestInvite_CreateAndClaim(t *testing.T) {
 }
 
 func TestListInvitesByTargetID(t *testing.T) {
-	_, err := ListInvitesByTargetID(testCtxWithDBErr(), dbo4invitus.TargetTypeAMAStageGuest, "show1", 10)
+	_, err := ListInvitesByTargetID(testCtxWithDBErr(), dbo4invitus.TargetTypeQnAStageGuest, "show1", 10)
 	assert.Error(t, err)
 
 	memDB := sneatcoretesting.NewMemoryDB()
@@ -78,9 +78,9 @@ func TestListInvitesByTargetID(t *testing.T) {
 		limit                int
 	}{
 		{"", "show1", 10},
-		{dbo4invitus.TargetTypeAMAStageGuest, "", 10},
-		{dbo4invitus.TargetTypeAMAStageGuest, "show1", 0},
-		{dbo4invitus.TargetTypeAMAStageGuest, "show1", 101},
+		{dbo4invitus.TargetTypeQnAStageGuest, "", 10},
+		{dbo4invitus.TargetTypeQnAStageGuest, "show1", 0},
+		{dbo4invitus.TargetTypeQnAStageGuest, "show1", 101},
 	} {
 		_, err = ListInvitesByTargetID(ctx, c.targetType, c.targetID, c.limit)
 		assert.Error(t, err, c)
@@ -98,12 +98,12 @@ func TestListInvitesByTargetID(t *testing.T) {
 			return tx.Set(c, dalrecord.NewRecordWithData(NewInviteKey(id), inv))
 		}))
 	}
-	seed("i-guest-1", dbo4invitus.TargetTypeAMAStageGuest, []string{"space1", "show1", "u-host"})
-	seed("i-guest-2", dbo4invitus.TargetTypeAMAStageGuest, []string{"space1", "show1", "u-host"})
-	seed("i-other-show", dbo4invitus.TargetTypeAMAStageGuest, []string{"space1", "show2", "u-host"})
+	seed("i-guest-1", dbo4invitus.TargetTypeQnAStageGuest, []string{"space1", "show1", "u-host"})
+	seed("i-guest-2", dbo4invitus.TargetTypeQnAStageGuest, []string{"space1", "show1", "u-host"})
+	seed("i-other-show", dbo4invitus.TargetTypeQnAStageGuest, []string{"space1", "show2", "u-host"})
 	seed("i-other-type", "commitment", []string{"show1"})
 
-	got, err := ListInvitesByTargetID(ctx, dbo4invitus.TargetTypeAMAStageGuest, "show1", 10)
+	got, err := ListInvitesByTargetID(ctx, dbo4invitus.TargetTypeQnAStageGuest, "show1", 10)
 	require.NoError(t, err)
 	ids := make([]string, 0, len(got))
 	for _, invite := range got {
@@ -112,7 +112,7 @@ func TestListInvitesByTargetID(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"i-guest-1", "i-guest-2"}, ids)
 
-	got, err = ListInvitesByTargetID(ctx, dbo4invitus.TargetTypeAMAStageGuest, "no-such-show", 10)
+	got, err = ListInvitesByTargetID(ctx, dbo4invitus.TargetTypeQnAStageGuest, "no-such-show", 10)
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
@@ -126,6 +126,6 @@ func (queryErrDB) ExecuteQueryToRecordsReader(context.Context, dal.Query) (dal.R
 
 func TestListInvitesByTargetID_QueryError(t *testing.T) {
 	db := queryErrDB{DB: sneatcoretesting.NewMemoryDB()}
-	_, err := NewService(db).ListInvitesByTargetID(context.Background(), dbo4invitus.TargetTypeAMAStageGuest, "show1", 5)
+	_, err := NewService(db).ListInvitesByTargetID(context.Background(), dbo4invitus.TargetTypeQnAStageGuest, "show1", 5)
 	assert.ErrorContains(t, err, "query failed")
 }

@@ -25,7 +25,7 @@ var (
 )
 
 func remote() dbmodels.RemoteClientInfo {
-	return dbmodels.RemoteClientInfo{HostOrApp: "amastage", RemoteAddr: "server"}
+	return dbmodels.RemoteClientInfo{HostOrApp: "qnastage", RemoteAddr: "server"}
 }
 
 func noRemote() dbmodels.RemoteClientInfo { return dbmodels.RemoteClientInfo{} }
@@ -188,7 +188,7 @@ func (e *env) seed(id string, invite dbo4invitus.InviteDbo) {
 
 func (e *env) mintVoucher(uid string) string {
 	e.t.Helper()
-	entry, err := e.svc.MintVoucher(e.user(uid), dbo4invitus.AMAStageProductID, remote)
+	entry, err := e.svc.MintVoucher(e.user(uid), dbo4invitus.QnAStageProductID, remote)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func (e *env) mintVoucher(uid string) string {
 
 func (e *env) createCode(uid, source string) string {
 	e.t.Helper()
-	entry, err := e.svc.CreateDiscountCode(e.user(uid), dbo4invitus.AMAStageProductID, source, remote)
+	entry, err := e.svc.CreateDiscountCode(e.user(uid), dbo4invitus.QnAStageProductID, source, remote)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func (e *env) read(payer, codeID string) *FirstDiscountState {
 	var st *FirstDiscountState
 	if err := e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		var err error
-		st, err = e.svc.ReadFirstDiscountTx(ctx, tx, dbo4invitus.AMAStageProductID, payer, codeID)
+		st, err = e.svc.ReadFirstDiscountTx(ctx, tx, dbo4invitus.QnAStageProductID, payer, codeID)
 		return err
 	}); err != nil {
 		e.t.Fatal(err)
@@ -223,7 +223,7 @@ func (e *env) step(payer, codeID string, apply func(ctx context.Context, tx dal.
 	var st *FirstDiscountState
 	err := e.tx(func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		var err error
-		if st, err = e.svc.ReadFirstDiscountTx(ctx, tx, dbo4invitus.AMAStageProductID, payer, codeID); err != nil {
+		if st, err = e.svc.ReadFirstDiscountTx(ctx, tx, dbo4invitus.QnAStageProductID, payer, codeID); err != nil {
 			return err
 		}
 		return apply(ctx, tx, st)

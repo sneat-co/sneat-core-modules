@@ -15,9 +15,9 @@ func TestFixPoint_SharedRecord(t *testing.T) {
 	claim := testDiscountClaim()
 	shared := &Record{DiscountClaim: &claim}
 	store := &fakeStore{rec: Record{}}
-	sctx := WithSharedRecord(ctx, "creator", "amastage", shared)
+	sctx := WithSharedRecord(ctx, "creator", "qnastage", shared)
 
-	write, err := mustFix(store)(sctx, readerWith("rA"), "amastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+	write, err := mustFix(store)(sctx, readerWith("rA"), "qnastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
 	require.NoError(t, err)
 	require.NotContains(t, store.readUsers, "creator", "the shared record is not read again")
 	// Another writer changes the shared record before the fix point writes.
@@ -29,9 +29,9 @@ func TestFixPoint_SharedRecord(t *testing.T) {
 
 	// A referrer fixed on the shared record since the read is kept.
 	shared2 := &Record{}
-	sctx2 := WithSharedRecord(ctx, "creator", "amastage", shared2)
+	sctx2 := WithSharedRecord(ctx, "creator", "qnastage", shared2)
 	store2 := &fakeStore{}
-	write, err = mustFix(store2)(sctx2, readerWith("rA"), "amastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+	write, err = mustFix(store2)(sctx2, readerWith("rA"), "qnastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
 	require.NoError(t, err)
 	shared2.FixFromDiscount("u-cara", testCodeID, "youtube", t0)
 	require.NoError(t, write(sctx2, nil))
@@ -40,14 +40,14 @@ func TestFixPoint_SharedRecord(t *testing.T) {
 
 	// A failed write leaves the shared record as it was.
 	shared3 := &Record{}
-	sctx3 := WithSharedRecord(ctx, "creator", "amastage", shared3)
+	sctx3 := WithSharedRecord(ctx, "creator", "qnastage", shared3)
 	store3 := &fakeStore{wrErr: errors.New("boom")}
-	write, err = mustFix(store3)(sctx3, readerWith("rA"), "amastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
+	write, err = mustFix(store3)(sctx3, readerWith("rA"), "qnastage", "creator", ReferralCodes{codeOf("rA", t0)}, t0)
 	require.NoError(t, err)
 	require.Error(t, write(sctx3, nil))
 	require.Nil(t, shared3.Fixed)
 
 	// A shared record of another person is ignored.
-	require.Nil(t, sharedRecordOf(sctx, "other", "amastage"))
+	require.Nil(t, sharedRecordOf(sctx, "other", "qnastage"))
 	require.Nil(t, sharedRecordOf(sctx, "creator", "committedme"))
 }

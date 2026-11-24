@@ -17,7 +17,7 @@ import (
 )
 
 // N7 and B1a (ruling A): pins what the init handler asks the facade for. Only a host-bound route
-// (httpInitUserRecordForApp) names the app: on it AMAStage skips the default Spaces and every other app
+// (httpInitUserRecordForApp) names the app: on it QnAStage skips the default Spaces and every other app
 // gets them. The unbound route ignores the request body's appId, so a client cannot choose the Space
 // policy or the registration marker; it always asks for default Spaces with no app.
 func TestHttpInitUserRecordDefaultSpacesPerApp(t *testing.T) {
@@ -49,7 +49,7 @@ func TestHttpInitUserRecordDefaultSpacesPerApp(t *testing.T) {
 		t.Errorf("no appId: defaultSpaces=%v appID=%q, want true and empty", gotDefaultSpaces, gotAppID)
 	}
 	for _, app := range const4userus.RegistrationApps() {
-		want := app.ID != "amastage"
+		want := app.ID != "qnastage"
 		call(httpInitUserRecord, `{"appId":"`+app.ID+`"}`)
 		if !gotDefaultSpaces || gotAppID != "" {
 			t.Errorf("unbound route, body appId %q: defaultSpaces=%v appID=%q, want true and empty", app.ID, gotDefaultSpaces, gotAppID)

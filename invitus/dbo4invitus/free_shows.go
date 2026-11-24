@@ -7,16 +7,16 @@ import (
 	"github.com/strongo/validation"
 )
 
-// AMAStage free-show codes (storage F1, approved 2026-11-20; the band added
+// QnAStage free-show codes (storage F1, approved 2026-11-20; the band added
 // by the founder's ruling "Admin picks the band"): a platform admin's
 // one-claim, product-owned, PIN-less, spaceless mass invite that grants
 // GrantUnits free shows at GrantBand to one email or one channel's verified
 // owner.
 const (
-	// TargetTypeAMAStageFreeShows is a free-show code.
+	// TargetTypeQnAStageFreeShows is a free-show code.
 	// TargetIDs = [adminUserID, target], target is "email:<lower-cased email>"
 	// or "<platform>:<channel ID>" (youtube, twitch).
-	TargetTypeAMAStageFreeShows = "amastage_free_shows"
+	TargetTypeQnAStageFreeShows = "qnastage_free_shows"
 	// FreeShowsIDLength is a free-show code's ID length, [A-Z2-9].
 	FreeShowsIDLength = 10
 	// MaxGrantUnits bounds a free-show code's shows.

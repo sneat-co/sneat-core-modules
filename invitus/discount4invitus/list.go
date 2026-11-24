@@ -39,38 +39,38 @@ type DiscountCodeSummary struct {
 	CreatedAt     time.Time                `json:"createdAt"`
 }
 
-// AMAStageDiscounts is what ListAMAStageDiscounts returns.
-type AMAStageDiscounts struct {
+// QnAStageDiscounts is what ListQnAStageDiscounts returns.
+type QnAStageDiscounts struct {
 	Voucher VoucherSummary        `json:"voucher"`
 	Codes   []DiscountCodeSummary `json:"codes"`
 }
 
-// ListAMAStageDiscounts returns userID's AMAStage voucher of the current UTC
+// ListQnAStageDiscounts returns userID's QnAStage voucher of the current UTC
 // month (1 read by its stable ID) and discount codes, newest first (1 query
 // through facade4invitus.ListInvitesByTargetID, at most
 // facade4invitus.MaxListInvitesByTargetIDLimit rows sharing userID).
-func (s *Service) ListAMAStageDiscounts(ctx context.Context, userID string) (AMAStageDiscounts, error) {
-	return s.listDiscounts(ctx, dbo4invitus.AMAStageProductID, userID)
+func (s *Service) ListQnAStageDiscounts(ctx context.Context, userID string) (QnAStageDiscounts, error) {
+	return s.listDiscounts(ctx, dbo4invitus.QnAStageProductID, userID)
 }
 
-func (s *Service) listDiscounts(ctx context.Context, productID, userID string) (AMAStageDiscounts, error) {
+func (s *Service) listDiscounts(ctx context.Context, productID, userID string) (QnAStageDiscounts, error) {
 	types, err := productTypes(productID)
 	if err != nil {
-		return AMAStageDiscounts{}, err
+		return QnAStageDiscounts{}, err
 	}
 	if userID == "" {
-		return AMAStageDiscounts{}, ErrClaimMismatch
+		return QnAStageDiscounts{}, ErrClaimMismatch
 	}
 	db, err := facade.GetSneatDB(ctx)
 	if err != nil {
-		return AMAStageDiscounts{}, err
+		return QnAStageDiscounts{}, err
 	}
 	now := s.now().UTC()
-	out := AMAStageDiscounts{Voucher: VoucherSummary{Month: VoucherMonth(now), State: VoucherNone}, Codes: []DiscountCodeSummary{}}
+	out := QnAStageDiscounts{Voucher: VoucherSummary{Month: VoucherMonth(now), State: VoucherNone}, Codes: []DiscountCodeSummary{}}
 	id := s.VoucherID(productID, userID, out.Voucher.Month)
 	voucher := facade4invitus.NewMassInviteEntry(id)
 	if err = db.Get(ctx, voucher.Record); err != nil && !record.IsNotFound(err) {
-		return AMAStageDiscounts{}, err
+		return QnAStageDiscounts{}, err
 	}
 	if v := voucher.Data; err == nil && v.TargetType == types.voucher && v.FromUserID == userID {
 		out.Voucher.ID, out.Voucher.Expires = id, v.Expires
@@ -85,7 +85,7 @@ func (s *Service) listDiscounts(ctx context.Context, productID, userID string) (
 	}
 	codes, err := facade4invitus.ListInvitesByTargetID(ctx, types.code, userID, facade4invitus.MaxListInvitesByTargetIDLimit)
 	if err != nil {
-		return AMAStageDiscounts{}, err
+		return QnAStageDiscounts{}, err
 	}
 	for _, code := range codes {
 		c := code.Data

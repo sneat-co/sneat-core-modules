@@ -17,7 +17,7 @@ func TestClaimInviteTx_RefusesReferralInvite(t *testing.T) {
 		InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypeMass},
 		Status:     dbo4invitus.InviteStatusSent,
 		TargetType: dbo4invitus.TargetTypeReferral,
-		TargetIDs:  []string{"amastage", "u-ref"},
+		TargetIDs:  []string{"qnastage", "u-ref"},
 	})
 	err := claimInviteTx(context.Background(), nil, time.Now(), "u-1", invite, ClaimInviteRequest{Operation: InviteClaimOperationAccept})
 	if !errors.Is(err, ErrReferralInviteNotClaimable) {
@@ -30,7 +30,7 @@ func TestClaimInviteTx_RefusesReferralInvite(t *testing.T) {
 
 // A discount voucher or code is PIN-less too, and only its checkout claims it.
 func TestClaimInviteTx_RefusesDiscountInvites(t *testing.T) {
-	for _, targetType := range []string{dbo4invitus.TargetTypeAMAStageVoucher, dbo4invitus.TargetTypeAMAStageDiscountCode} {
+	for _, targetType := range []string{dbo4invitus.TargetTypeQnAStageVoucher, dbo4invitus.TargetTypeQnAStageDiscountCode} {
 		invite := NewMassInviteEntryWithDbo("ASK7QX2P", &dbo4invitus.InviteDbo{
 			InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypeMass},
 			Status:     dbo4invitus.InviteStatusPending,
@@ -47,7 +47,7 @@ func TestClaimInviteTx_RefusesDiscountInvites(t *testing.T) {
 	}
 }
 
-// A free-show code is a PIN-less mass invite too, and only AMAStage's
+// A free-show code is a PIN-less mass invite too, and only QnAStage's
 // claim_free_shows claims it (with its grant and the first purchase). The
 // generic claim would record a bogus acceptance and could run the join
 // referral hook (the issuing admin as the caller's referrer), so it refuses
@@ -57,7 +57,7 @@ func TestClaimInviteTx_RefusesFreeShowInvites(t *testing.T) {
 		invite := NewMassInviteEntryWithDbo("FREECODE22", &dbo4invitus.InviteDbo{
 			InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypeMass},
 			Status:     dbo4invitus.InviteStatusPending,
-			TargetType: dbo4invitus.TargetTypeAMAStageFreeShows,
+			TargetType: dbo4invitus.TargetTypeQnAStageFreeShows,
 			TargetIDs:  []string{"u-admin", "email:ann@example.com"},
 			Limit:      1, GrantUnits: 2, GrantBand: "1",
 			Expires: time.Now().Add(time.Hour),
