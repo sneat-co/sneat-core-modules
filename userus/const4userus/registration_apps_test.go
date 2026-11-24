@@ -7,10 +7,10 @@ import (
 
 func TestRegistrationAppsIsClosedCurrentFirstPartyCatalog(t *testing.T) {
 	want := []string{
-		"aaproject", "agendum", "qnastage", "bookius", "budgetus", "class", "colivius", "commitius",
+		"aaproject", "agendum", "bookius", "budgetus", "class", "colivius", "commitius",
 		"communitycentrum", "contactus", "creche", "datatug", "debtus", "docus", "dream7",
 		"eventus", "feis", "formius", "gameboard", "kidsclub", "listus", "localius", "logist",
-		"motorius", "neighbours", "parish", "prioritarius", "remindius", "renewon", "renterra",
+		"motorius", "neighbours", "parish", "prioritarius", "qnastage", "remindius", "renewon", "renterra",
 		"requoter", "rsvp", "rsvpexpress", "schoolus", "sizeus", "sneat", "sneatclub", "sourcer",
 		"splitus", "sportclubs", "sportius", "team", "togethered", "tournament", "trackus", "work",
 		"yachtius", "yardius",
