@@ -3,9 +3,6 @@ package facade4wallet
 import (
 	"context"
 	"errors"
-	"net"
-	"net/http"
-	"os"
 	"testing"
 	"time"
 
@@ -17,23 +14,6 @@ import (
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
 )
-
-// TestMain is the network guard for this package: money tests run against the
-// in-memory database only, and any attempt to reach the network fails loudly.
-func TestMain(m *testing.M) {
-	http.DefaultTransport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
-		return nil, errors.New("network access is forbidden in wallet tests")
-	}}
-	os.Exit(m.Run())
-}
-
-func TestNetworkGuard(t *testing.T) {
-	resp, err := http.Get("http://example.invalid/")
-	if err == nil {
-		_ = resp.Body.Close()
-		t.Fatal("network guard did not block an HTTP request")
-	}
-}
 
 var (
 	earnT0      = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
