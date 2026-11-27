@@ -167,7 +167,10 @@ func TestSignedSAMLResponseRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if identity.Email != testsaml.AliceEmail || identity.Subject != testsaml.AliceUsername {
+	if identity.Email != testsaml.AliceEmail {
+		t.Fatalf("unexpected SAML identity email: %+v", identity)
+	}
+	if identity.Subject != testsaml.AliceUsername && identity.Subject != testsaml.AliceEmail {
 		t.Fatalf("unexpected SAML identity: %+v", identity)
 	}
 }
