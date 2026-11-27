@@ -320,6 +320,18 @@ func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 		if err = moduleWorkerParams.loadSpaceAndModuleRecords(ctx, tx); err != nil {
 			return fmt.Errorf("failed to load space records transactionally: %w", err)
 		}
+		// For the caller-authorised opt-out, repeat the early checks on this
+		// attempt's transactional read, so a Space deleted, or turned into a
+		// system Space, after the pre-transaction read does not reach the
+		// worker. (The record was just fetched, so Exists cannot panic.)
+		if callerAuthorized {
+			if !spaceWorkerParams.Space.Record.Exists() {
+				return ErrNotSpaceMember
+			}
+			if err = authorizeSpaceAccess(spaceWorkerParams.Space, ""); err != nil {
+				return err
+			}
+		}
 		txSpaceWorker := func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, _ *SpaceWorkerParams) (err error) {
 			if err = runModuleSpaceWorkerReadwriteTx(ctx, tx, moduleWorkerParams, worker); err != nil {
 				return fmt.Errorf("failed in runModuleSpaceWorkerReadwriteTx(): %w", err)

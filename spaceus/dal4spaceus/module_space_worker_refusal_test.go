@@ -8,6 +8,8 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/mocks/mock_dal"
 	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -174,3 +176,62 @@ func TestRunModuleSpaceWorkerWithUserCtx_WrappedOptOutIsRefused(t *testing.T) {
 }
 
 type wrappedUser struct{ facade.UserContext }
+
+// mutateAfterFirstGetDB runs mutate once, right after the pre-transaction
+// read: the Space changes between the early check and the transaction.
+type mutateAfterFirstGetDB struct {
+	dal.DB
+	mutate func(ctx context.Context, db dal.DB) error
+	done   bool
+}
+
+func (d *mutateAfterFirstGetDB) Get(ctx context.Context, r dalrecord.Record) error {
+	err := d.DB.Get(ctx, r)
+	if !d.done {
+		d.done = true
+		if mErr := d.mutate(ctx, d.DB); mErr != nil {
+			return mErr
+		}
+	}
+	return err
+}
+
+// For the caller-authorised opt-out the early checks run on a
+// pre-transaction read and the transaction repeats them on its own read, so
+// a Space deleted, or turned into a system Space, after the early check never
+// reaches the worker.
+func TestRunModuleSpaceWorkerWithUserCtx_TransactionRechecksTheSpace(t *testing.T) {
+	const spaceID = coretypes.SpaceID("s_changes")
+	deleteSpace := func(ctx context.Context, db dal.DB) error {
+		return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Delete(ctx, dbo4spaceus.NewSpaceEntry(spaceID).Key)
+		})
+	}
+	makeSystem := func(ctx context.Context, db dal.DB) error {
+		return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, dbo4spaceus.NewSpaceEntry(spaceID).Key, []update.Update{update.ByFieldName("type", string(coretypes.SpaceTypeSystem))})
+		})
+	}
+	for name, tc := range map[string]struct {
+		user    func(ctx context.Context) facade.ContextWithUser
+		mutate  func(ctx context.Context, db dal.DB) error
+		wantErr error
+	}{
+		"opt_out_space_deleted":       {facade.SpaceAccessAuthorizedByCaller, deleteSpace, ErrNotSpaceMember},
+		"opt_out_space_became_system": {facade.SpaceAccessAuthorizedByCaller, makeSystem, facade.ErrUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := sneatcoretesting.NewMemoryDB()
+			seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeFamily, []string{"member1"})
+			ctx := tc.user(facade.WithSneatDB(context.Background(), &mutateAfterFirstGetDB{DB: db, mutate: tc.mutate}))
+
+			err := RunModuleSpaceWorkerWithUserCtx(ctx, spaceID, "refusal_mod", new(fooModuleSpaceData),
+				func(facade.ContextWithUser, dal.ReadwriteTransaction, *ModuleSpaceWorkerParams[*fooModuleSpaceData]) error {
+					t.Fatal("the worker must not run once the Space changed")
+					return nil
+				})
+
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
