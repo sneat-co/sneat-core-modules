@@ -3,6 +3,7 @@ package facade4wallet
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -28,15 +29,19 @@ const (
 	PurchaseCancelOperation = "purchase-cancel"
 )
 
-// cancelKeySuffix makes the cancel's own idempotency key from the purchase key.
-const cancelKeySuffix = ":cancel"
-
 var (
 	// ErrPromoCreditsFull refuses a grant when the currency already holds
 	// dbo4wallet.MaxPromoCreditsPerCurrency credits.
 	ErrPromoCreditsFull = errors.New("the wallet already holds the maximum number of promo credits")
 	// ErrPurchaseNotFound is returned by a cancel of an unknown purchase key.
 	ErrPurchaseNotFound = errors.New("wallet purchase not found")
+	// ErrPurchaseConflict is returned when a purchase idempotency key is
+	// replayed with a different price or currency, or already belongs to a
+	// non-purchase record.
+	ErrPurchaseConflict = errors.New("wallet purchase key already used with different details")
+	// ErrPurchaseCancelled is returned when a purchase idempotency key is
+	// replayed after the purchase was cancelled.
+	ErrPurchaseCancelled = errors.New("wallet purchase was cancelled")
 	// ErrPromoCreditMissing is returned when a cancel cannot find the credit a
 	// purchase used. Credits are never removed, so this means a damaged record.
 	ErrPromoCreditMissing = errors.New("promo credit used by the purchase is missing")
@@ -74,30 +79,36 @@ func GrantPromoCredit(ctx facade.ContextWithUser, req GrantPromoCreditRequest) (
 }
 
 // GrantPromoCreditTx is GrantPromoCredit inside the caller's user worker.
-// Reads (the idempotency key) come before every write.
+// Callers must run at most one wallet operation per transaction, before any
+// caller write (Firestore forbids read-after-write in a transaction and rejects
+// duplicate update field paths such as wallet.{currency}).
 func GrantPromoCreditTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req GrantPromoCreditRequest) (promoAmount int, err error) {
 	if err = req.validate(); err != nil {
 		return 0, err
 	}
+	idemKey := newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey)
+	if err = refuseReplay(ctx, tx, idemKey, req.IdempotencyKey); err != nil {
+		return 0, err
+	}
+	now := dbo4wallet.CanonicalTime(params.Started)
 	credit := dbo4wallet.PromoCredit{
 		ID:        req.IdempotencyKey,
 		Amount:    req.Amount,
 		Remaining: req.Amount,
 		Currency:  req.Currency,
 		Source:    req.Source,
-		GrantedAt: params.Started,
-		ExpiresAt: req.ExpiresAt,
+		GrantedAt: now,
+		ExpiresAt: dbo4wallet.CanonicalTimePtr(req.ExpiresAt),
 	}
 	if err = credit.Validate(); err != nil {
 		return 0, validation.NewErrBadRequestFieldValue("promoCredit", err.Error())
 	}
-	idemKey := newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey)
-	if err = refuseReplay(ctx, tx, idemKey, req.IdempotencyKey); err != nil {
-		return 0, err
-	}
 	item := walletItemOf(params, req.Currency)
 	if len(item.Promos) >= dbo4wallet.MaxPromoCreditsPerCurrency {
 		return 0, fmt.Errorf("%w: %d %s credits", ErrPromoCreditsFull, len(item.Promos), req.Currency)
+	}
+	if item.PromoAmount > math.MaxInt-req.Amount {
+		return 0, errors.New("promo grant exceeds maximum promo amount")
 	}
 	item.Promos = append(item.Promos, credit)
 	item.PromoAmount += req.Amount
@@ -114,7 +125,7 @@ func GrantPromoCreditTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 		return 0, err
 	}
 	idem := &walletMoveIdempotencyDbo{Kind: PromoGrantOperation, Operation: PromoGrantOperation, Currency: req.Currency, Amount: req.Amount}
-	idem.CreatedAt = params.Started
+	idem.CreatedAt = now
 	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idem)); err != nil {
 		return 0, fmt.Errorf("failed to record wallet idempotency key: %w", err)
 	}
@@ -190,16 +201,29 @@ func PayFromWallet(ctx facade.ContextWithUser, req WalletPurchaseRequest) (resul
 
 // PayFromWalletTx is PayFromWallet inside the caller's user worker, so a
 // product's own write (e.g. publishing a show) can commit with the payment.
+// Callers must run at most one wallet operation per transaction, before any
+// caller write (Firestore forbids read-after-write in a transaction and rejects
+// duplicate update field paths such as wallet.{currency}).
 func PayFromWalletTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req WalletPurchaseRequest) (result WalletPurchaseResult, err error) {
 	if err = req.validate(); err != nil {
 		return result, err
 	}
 	idemKey := newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey)
-	if err = refuseReplay(ctx, tx, idemKey, req.IdempotencyKey); err != nil {
-		return result, err
+	existing := new(dbo4wallet.WalletPurchaseDbo)
+	if err = tx.Get(ctx, record.NewRecordWithData(idemKey, existing)); err == nil {
+		if existing.Kind != dbo4wallet.WalletPurchaseKind || existing.Currency != req.Currency || existing.Amount != req.Price {
+			return result, fmt.Errorf("%w: idempotencyKey=%s", ErrPurchaseConflict, req.IdempotencyKey)
+		}
+		if existing.CancelledAt != nil {
+			return result, fmt.Errorf("%w: idempotencyKey=%s", ErrPurchaseCancelled, req.IdempotencyKey)
+		}
+		return result, fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, req.IdempotencyKey)
+	} else if !record.IsNotFound(err) {
+		return result, fmt.Errorf("failed to read wallet purchase: %w", err)
 	}
+	now := dbo4wallet.CanonicalTime(params.Started)
 	item := walletItemOf(params, req.Currency)
-	result.PurchaseSplit = SplitPurchase(item, req.Price, params.Started)
+	result.PurchaseSplit = SplitPurchase(item, req.Price, now)
 	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
 	if result.Card > 0 {
 		return result, fmt.Errorf("%w: price %d, promo %d, paid %d, card top-up %d %s",
@@ -227,7 +251,7 @@ func PayFromWalletTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		return result, err
 	}
 	purchase := &dbo4wallet.WalletPurchaseDbo{
-		CreatedAt:     params.Started,
+		CreatedAt:     now,
 		Kind:          dbo4wallet.WalletPurchaseKind,
 		Operation:     req.Operation,
 		Currency:      req.Currency,
@@ -263,17 +287,15 @@ func CancelWalletPurchase(ctx facade.ContextWithUser, req CancelWalletPurchaseRe
 }
 
 // CancelWalletPurchaseTx is CancelWalletPurchase inside the caller's user worker.
+// Callers must run at most one wallet operation per transaction, before any
+// caller write (Firestore forbids read-after-write in a transaction and rejects
+// duplicate update field paths such as wallet.{currency}).
 func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req CancelWalletPurchaseRequest) (result WalletPurchaseResult, err error) {
 	if req.PurchaseKey == "" {
 		return result, validation.NewErrRequestIsMissingRequiredField("purchaseKey")
 	}
 	if req.Operation == "" {
 		req.Operation = PurchaseCancelOperation
-	}
-	cancelKey := req.PurchaseKey + cancelKeySuffix
-	cancelIdemKey := newWalletIdempotencyKey(params.User.ID, cancelKey)
-	if err = refuseReplay(ctx, tx, cancelIdemKey, cancelKey); err != nil {
-		return result, err
 	}
 	purchase := new(dbo4wallet.WalletPurchaseDbo)
 	purchaseRecord := record.NewRecordWithData(newWalletIdempotencyKey(params.User.ID, req.PurchaseKey), purchase)
@@ -286,7 +308,19 @@ func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 	if purchase.Kind != dbo4wallet.WalletPurchaseKind {
 		return result, fmt.Errorf("%w: %s is a %q record", ErrPurchaseNotFound, req.PurchaseKey, purchase.Kind)
 	}
+	if err = purchase.Validate(); err != nil {
+		return result, fmt.Errorf("invalid wallet purchase %s: %w", req.PurchaseKey, err)
+	}
+	if purchase.CancelledAt != nil {
+		return result, fmt.Errorf("%w: purchaseKey=%s", ErrAlreadyProcessed, req.PurchaseKey)
+	}
 	item := walletItemOf(params, purchase.Currency)
+	if item.PromoAmount > math.MaxInt-purchase.PromoAmount {
+		return result, errors.New("purchase cancel exceeds maximum promo amount")
+	}
+	if item.Balance > math.MaxInt-purchase.PaidAmount {
+		return result, errors.New("purchase cancel exceeds maximum balance")
+	}
 	item.Promos = cloneCredits(item.Promos)
 	for _, use := range purchase.PromoUses {
 		i := indexOfCredit(item.Promos, use.CreditID)
@@ -311,10 +345,10 @@ func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 	if _, err = writeWalletItemAndTransaction(ctx, tx, params, purchase.Currency, item, txn); err != nil {
 		return result, err
 	}
-	idem := &walletMoveIdempotencyDbo{Kind: PurchaseCancelOperation, Operation: req.Operation, Currency: purchase.Currency, Amount: purchase.Amount}
-	idem.CreatedAt = params.Started
-	if err = tx.Insert(ctx, record.NewRecordWithData(cancelIdemKey, idem)); err != nil {
-		return result, fmt.Errorf("failed to record wallet idempotency key: %w", err)
+	cancelledAt := dbo4wallet.CanonicalTime(params.Started)
+	purchase.CancelledAt = &cancelledAt
+	if err = tx.Set(ctx, purchaseRecord); err != nil {
+		return result, fmt.Errorf("failed to record wallet purchase cancellation: %w", err)
 	}
 	result.PurchaseSplit = PurchaseSplit{Promo: purchase.PromoAmount, Paid: purchase.PaidAmount, PromoUses: purchase.PromoUses}
 	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
@@ -346,7 +380,7 @@ func writeWalletItemAndTransaction(ctx facade.ContextWithUser, tx dal.ReadwriteT
 	params.User.Data.Wallet[currency] = item
 	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", currency}, item))
 	params.User.Record.MarkAsChanged()
-	txn.CreatedAt = params.Started
+	txn.CreatedAt = dbo4wallet.CanonicalTime(params.Started)
 	txnID = dal4wallet.NewTransactionID(params.Started)
 	entry := dal4wallet.NewTransactionEntry(params.User.ID, txnID, txn)
 	if err = tx.Insert(ctx, entry.Record); err != nil {

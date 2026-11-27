@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
+	"reflect"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -375,8 +377,8 @@ func TestPromoMoves_StorageErrors(t *testing.T) {
 		{"grant-idem-insert", nil, grant, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 2}
 		}},
-		{"pay-exists", nil, pay, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
-			return &faultyTx{ReadwriteTransaction: tx, failExists: errors.New("x")}
+		{"pay-get", nil, pay, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return getFailTx{tx}
 		}},
 		{"pay-txn-insert", nil, pay, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 1}
@@ -384,17 +386,14 @@ func TestPromoMoves_StorageErrors(t *testing.T) {
 		{"pay-record-insert", nil, pay, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 2}
 		}},
-		{"cancel-exists", paid, cancel, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
-			return &faultyTx{ReadwriteTransaction: tx, failExists: errors.New("x")}
-		}},
 		{"cancel-get", paid, cancel, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return getFailTx{tx}
 		}},
 		{"cancel-txn-insert", paid, cancel, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 1}
 		}},
-		{"cancel-idem-insert", paid, cancel, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
-			return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 2}
+		{"cancel-purchase-set", paid, cancel, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+			return &faultyGetTx{ReadwriteTransaction: tx, failSet: errors.New("set boom")}
 		}},
 	} {
 		w := newPromoWorld(t, 100)
@@ -426,5 +425,304 @@ func TestGrantPromoCredit_UserWithoutWallet(t *testing.T) {
 	w.grant("g1", 100, nil)
 	if got := w.item(); got.PromoAmount != 100 || got.Balance != 0 {
 		t.Fatalf("wallet = %+v", got)
+	}
+}
+
+func TestCancelWalletPurchase_RefusesInvalidPurchaseReceipt(t *testing.T) {
+	w := newPromoWorld(t, 500)
+	// Store a corrupted document directly (bypassing WalletPurchaseDbo.Validate on write).
+	bad := map[string]any{
+		"createdAt":     w.params.Started,
+		"kind":          dbo4wallet.WalletPurchaseKind,
+		"currency":      "EUR",
+		"amount":        100,
+		"paidAmount":    1000, // inconsistent: PaidAmount > Amount
+		"promoAmount":   0,
+		"transactionID": "t-bad",
+	}
+	if err := w.db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, dalrecord.NewRecordWithData(newWalletIdempotencyKey("u1", "bad-p"), &bad))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "bad-p"}); err == nil {
+		t.Fatal("inconsistent purchase receipt must be refused")
+	}
+	if got := w.item(); got.Balance != 500 || got.PromoAmount != 0 {
+		t.Fatalf("refused cancel must not modify wallet: %+v", got)
+	}
+	if got := w.purchaseRecord("bad-p"); got.CancelledAt != nil {
+		t.Fatalf("refused cancel must not mark purchase cancelled: %+v", got)
+	}
+}
+
+func TestCancelWalletPurchase_NoKeyCollisionAcrossOperationKinds(t *testing.T) {
+	w := newPromoWorld(t, 5000)
+
+	// 1. Purchase "p" and purchase "p:cancel" do not block each other.
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 100, IdempotencyKey: "p"}); err != nil {
+		t.Fatalf("pay p: %v", err)
+	}
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 200, IdempotencyKey: "p:cancel"}); err != nil {
+		t.Fatalf("pay p:cancel: %v", err)
+	}
+	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p"}); err != nil {
+		t.Fatalf("cancel p blocked by p:cancel purchase: %v", err)
+	}
+	if pCancel := w.purchaseRecord("p:cancel"); pCancel.CancelledAt != nil {
+		t.Fatalf("cancelling p must not touch p:cancel: %+v", pCancel)
+	}
+	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p:cancel"}); err != nil {
+		t.Fatalf("cancel p:cancel: %v", err)
+	}
+
+	// 2. Grant "q:cancel" does not block cancelling purchase "q".
+	w.grant("q:cancel", 300, nil)
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 150, IdempotencyKey: "q"}); err != nil {
+		t.Fatalf("pay q: %v", err)
+	}
+	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "q"}); err != nil {
+		t.Fatalf("cancel q blocked by grant q:cancel: %v", err)
+	}
+
+	// 3. Wallet move "m:cancel" does not block cancelling purchase "m".
+	if _, err := SpendFromUserWallet(w.ctx, WalletMoveRequest{Currency: "EUR", Amount: 50, IdempotencyKey: "m:cancel", Operation: "stake"}); err != nil {
+		t.Fatalf("spend m:cancel: %v", err)
+	}
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 250, IdempotencyKey: "m"}); err != nil {
+		t.Fatalf("pay m: %v", err)
+	}
+	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "m"}); err != nil {
+		t.Fatalf("cancel m blocked by spend m:cancel: %v", err)
+	}
+}
+
+func TestPayFromWallet_ReplayConflictAndCancelled(t *testing.T) {
+	w := newPromoWorld(t, 1000)
+	w.grant("g1", 200, nil)
+
+	// Key already used by a grant returns ErrPurchaseConflict, not ErrAlreadyProcessed.
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 200, IdempotencyKey: "g1"}); !errors.Is(err, ErrPurchaseConflict) {
+		t.Fatalf("pay reusing grant key: err=%v, want ErrPurchaseConflict", err)
+	}
+
+	req := WalletPurchaseRequest{Currency: "EUR", Price: 500, IdempotencyKey: "p1", Operation: "show-fee"}
+	if _, err := PayFromWallet(w.ctx, req); err != nil {
+		t.Fatalf("pay: %v", err)
+	}
+	// Exact replay -> ErrAlreadyProcessed.
+	if _, err := PayFromWallet(w.ctx, req); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("exact replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+	// Same key, different price -> ErrPurchaseConflict.
+	diffPrice := req
+	diffPrice.Price = 600
+	if _, err := PayFromWallet(w.ctx, diffPrice); !errors.Is(err, ErrPurchaseConflict) {
+		t.Fatalf("mismatched price replay: err=%v, want ErrPurchaseConflict", err)
+	}
+	// Same key, different currency -> ErrPurchaseConflict.
+	diffCurrency := req
+	diffCurrency.Currency = "USD"
+	if _, err := PayFromWallet(w.ctx, diffCurrency); !errors.Is(err, ErrPurchaseConflict) {
+		t.Fatalf("mismatched currency replay: err=%v, want ErrPurchaseConflict", err)
+	}
+
+	// Pay -> Cancel -> Pay must return ErrPurchaseCancelled, never ErrAlreadyProcessed.
+	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p1"}); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if _, err := PayFromWallet(w.ctx, req); !errors.Is(err, ErrPurchaseCancelled) {
+		t.Fatalf("pay after cancel: err=%v, want ErrPurchaseCancelled", err)
+	}
+	if got := w.item(); got.Balance != 1000 || got.PromoAmount != 200 {
+		t.Fatalf("pay after cancel must not move money: %+v", got)
+	}
+}
+
+func TestGrantPromoCredit_ReplayAfterExpiryAndTimestampCanonicalization(t *testing.T) {
+	w := newPromoWorld(t, 0)
+	cet := time.FixedZone("CET", 3600)
+	w.params.Started = time.Date(2026, 11, 16, 13, 0, 0, 123456789, cet)
+	exp := time.Date(2026, 11, 16, 14, 0, 0, 987654321, cet)
+	req := GrantPromoCreditRequest{
+		Currency:       "EUR",
+		Amount:         500,
+		IdempotencyKey: "g-exp",
+		ExpiresAt:      &exp,
+		Source:         dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourcePromotion, ID: "promo1"},
+	}
+	if _, err := GrantPromoCredit(w.ctx, req); err != nil {
+		t.Fatalf("grant: %v", err)
+	}
+	got := w.item().Promos[0]
+	if got.GrantedAt.Location() != time.UTC || got.GrantedAt.Nanosecond() != 123456000 {
+		t.Fatalf("GrantedAt not canonicalized: %v (%v)", got.GrantedAt, got.GrantedAt.Location())
+	}
+	if got.ExpiresAt == nil || got.ExpiresAt.Location() != time.UTC || got.ExpiresAt.Nanosecond() != 987654000 {
+		t.Fatalf("ExpiresAt not canonicalized: %v", got.ExpiresAt)
+	}
+
+	// Retry of completed grant AFTER its expiry must return ErrAlreadyProcessed.
+	w.params.Started = exp.Add(time.Hour)
+	if _, err := GrantPromoCredit(w.ctx, req); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("replay after expiry: err=%v, want ErrAlreadyProcessed", err)
+	}
+}
+
+func TestPromo_OverflowGuards(t *testing.T) {
+	// 1. GrantPromoCredit PromoAmount += overflow.
+	w := newPromoWorld(t, 0)
+	w.grant("big", math.MaxInt-50, nil)
+	if _, err := GrantPromoCredit(w.ctx, GrantPromoCreditRequest{
+		Currency: "EUR", Amount: 100, IdempotencyKey: "overflow-grant",
+		Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
+	}); err == nil || !contains(err.Error(), "promo amount") {
+		t.Fatalf("grant overflow: err=%v", err)
+	}
+	if got := w.item(); got.PromoAmount != math.MaxInt-50 || len(got.Promos) != 1 {
+		t.Fatalf("grant overflow mutated wallet: %+v", got)
+	}
+
+	// 2. CancelWalletPurchase Balance += PaidAmount overflow.
+	w2 := newPromoWorld(t, 500)
+	if _, err := PayFromWallet(w2.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 100, IdempotencyKey: "p-bal"}); err != nil {
+		t.Fatal(err)
+	}
+	item := w2.item()
+	item.Balance = math.MaxInt - 50
+	w2.params.User.Data.Wallet["EUR"] = item
+	if _, err := CancelWalletPurchase(w2.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p-bal"}); err == nil || !contains(err.Error(), "balance") {
+		t.Fatalf("cancel balance overflow: err=%v", err)
+	}
+	if w2.item().Balance != math.MaxInt-50 {
+		t.Fatalf("cancel balance overflow mutated wallet: %+v", w2.item())
+	}
+
+	// 3. CancelWalletPurchase PromoAmount += PromoAmount overflow.
+	w3 := newPromoWorld(t, 0)
+	w3.grant("a", math.MaxInt, nil)
+	if _, err := PayFromWallet(w3.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 100, IdempotencyKey: "p-promo"}); err != nil {
+		t.Fatal(err)
+	}
+	w3.grant("b", 100, nil) // PromoAmount is now math.MaxInt again
+	if _, err := CancelWalletPurchase(w3.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p-promo"}); err == nil || !contains(err.Error(), "promo amount") {
+		t.Fatalf("cancel promo overflow: err=%v", err)
+	}
+	if w3.item().PromoAmount != math.MaxInt {
+		t.Fatalf("cancel promo overflow mutated wallet: %+v", w3.item())
+	}
+}
+
+// TestPromo_RealPersistence exercises GrantPromoCredit, PayFromWallet and
+// CancelWalletPurchase through the real dal4userus.RunUserWorker against the
+// in-memory DB, reloading the committed user record after injected failures,
+// successes and replays.
+func TestPromo_RealPersistence(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	const userID = "promo-real-u1"
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+
+	// Seed paid balance via real TopupUserWallet.
+	if _, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+		Currency: dbo4wallet.EUR, Amount: 1000, PaymentProviderChargeID: "topup-promo-real", PaymentMode: PaymentModeTest,
+	}); err != nil || bal != 1000 {
+		t.Fatalf("seed topup: bal=%d err=%v", bal, err)
+	}
+	baseWallet := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+
+	cet := time.FixedZone("CET", 3600)
+	exp := time.Now().Add(24*time.Hour + 456*time.Nanosecond).In(cet)
+	grantReq := GrantPromoCreditRequest{
+		Currency:       dbo4wallet.EUR,
+		Amount:         500,
+		IdempotencyKey: "promo-real-g1",
+		ExpiresAt:      &exp,
+		Source:         dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: "inv-real-1"},
+	}
+
+	// 1. GrantPromoCredit: injected failures commit nothing.
+	for _, fault := range []string{"insert", "wallet", "commit"} {
+		if _, err := GrantPromoCredit(invoiceContext(walletFaultDB{db, fault}, userID), grantReq); !errors.Is(err, errWalletFault) {
+			t.Fatalf("grant fault %s: err=%v", fault, err)
+		}
+		if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, baseWallet) {
+			t.Fatalf("grant fault %s committed wallet: %+v", fault, got)
+		}
+	}
+	// Success commits PromoAmount and canonicalized Promos[0] on the user record.
+	if promoAmt, err := GrantPromoCredit(ctx, grantReq); err != nil || promoAmt != 500 {
+		t.Fatalf("grant success: promoAmt=%d err=%v", promoAmt, err)
+	}
+	afterGrant := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	if afterGrant.Balance != 1000 || afterGrant.PromoAmount != 500 || len(afterGrant.Promos) != 1 ||
+		afterGrant.Promos[0].Remaining != 500 || afterGrant.Promos[0].Redeemed != 0 ||
+		afterGrant.Promos[0].ExpiresAt == nil || !afterGrant.Promos[0].ExpiresAt.Equal(dbo4wallet.CanonicalTime(exp)) {
+		t.Fatalf("after grant: wallet=%+v", afterGrant)
+	}
+	// Replay returns ErrAlreadyProcessed and leaves user unchanged.
+	if _, err := GrantPromoCredit(ctx, grantReq); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("grant replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, afterGrant) {
+		t.Fatalf("after grant replay: wallet=%+v want=%+v", got, afterGrant)
+	}
+
+	// 2. PayFromWallet: injected failures commit nothing.
+	payReq := WalletPurchaseRequest{Currency: dbo4wallet.EUR, Price: 800, IdempotencyKey: "promo-real-p1", Operation: "show-fee"}
+	for _, fault := range []string{"insert", "wallet", "commit"} {
+		if _, err := PayFromWallet(invoiceContext(walletFaultDB{db, fault}, userID), payReq); !errors.Is(err, errWalletFault) {
+			t.Fatalf("pay fault %s: err=%v", fault, err)
+		}
+		if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, afterGrant) {
+			t.Fatalf("pay fault %s committed wallet: %+v", fault, got)
+		}
+	}
+	// Success spends 500 promo + 300 paid balance.
+	if res, err := PayFromWallet(ctx, payReq); err != nil || res.Promo != 500 || res.Paid != 300 || res.Balance != 700 || res.PromoAmount != 0 {
+		t.Fatalf("pay success: res=%+v err=%v", res, err)
+	}
+	afterPay := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	if afterPay.Balance != 700 || afterPay.PromoAmount != 0 || afterPay.Promos[0].Redeemed != 500 || afterPay.Promos[0].Remaining != 0 {
+		t.Fatalf("after pay: wallet=%+v", afterPay)
+	}
+	// Replay returns ErrAlreadyProcessed and leaves user unchanged.
+	if _, err := PayFromWallet(ctx, payReq); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("pay replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, afterPay) {
+		t.Fatalf("after pay replay: wallet=%+v want=%+v", got, afterPay)
+	}
+
+	// 3. CancelWalletPurchase: injected failures commit nothing.
+	cancelReq := CancelWalletPurchaseRequest{PurchaseKey: payReq.IdempotencyKey}
+	for _, fault := range []string{"insert", "set", "wallet", "commit"} {
+		if _, err := CancelWalletPurchase(invoiceContext(walletFaultDB{db, fault}, userID), cancelReq); !errors.Is(err, errWalletFault) {
+			t.Fatalf("cancel fault %s: err=%v", fault, err)
+		}
+		if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, afterPay) {
+			t.Fatalf("cancel fault %s committed wallet: %+v", fault, got)
+		}
+	}
+	// Success restores Balance and Promos[0] and stamps CancelledAt on the purchase record.
+	if res, err := CancelWalletPurchase(ctx, cancelReq); err != nil || res.Promo != 500 || res.Paid != 300 || res.Balance != 1000 || res.PromoAmount != 500 {
+		t.Fatalf("cancel success: res=%+v err=%v", res, err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, afterGrant) {
+		t.Fatalf("after cancel: wallet=%+v want=%+v", got, afterGrant)
+	}
+	// Replay cancel returns ErrAlreadyProcessed and leaves user unchanged.
+	if _, err := CancelWalletPurchase(ctx, cancelReq); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("cancel replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, afterGrant) {
+		t.Fatalf("after cancel replay: wallet=%+v want=%+v", got, afterGrant)
+	}
+	// Replay pay after cancel returns ErrPurchaseCancelled and leaves user unchanged.
+	if _, err := PayFromWallet(ctx, payReq); !errors.Is(err, ErrPurchaseCancelled) {
+		t.Fatalf("pay after cancel: err=%v, want ErrPurchaseCancelled", err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, afterGrant) {
+		t.Fatalf("after cancelled pay replay: wallet=%+v want=%+v", got, afterGrant)
 	}
 }

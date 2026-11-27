@@ -3,6 +3,7 @@ package dbo4wallet
 import (
 	"cmp"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -18,7 +19,8 @@ import (
 // figures (Balance, CashIn, CashOut), can never touch promo money by accident.
 
 // MaxPromoCreditsPerCurrency bounds the list embedded in the user record
-// (1 MB document budget: one credit is about 200 bytes).
+// (1 MB document budget: one credit is about 200 bytes). Because credits are
+// not pruned yet (a follow-up), this is a lifetime cap per currency.
 const MaxPromoCreditsPerCurrency = 50
 
 // MaxPromoCreditIDLength bounds a credit ID (it is the grant's idempotency key).
@@ -82,7 +84,7 @@ func (v PromoCredit) Validate() error {
 	if v.Remaining < 0 {
 		return validation.NewErrBadRecordFieldValue("remaining", "must be positive or zero")
 	}
-	if v.Redeemed+v.Remaining != v.Amount {
+	if v.Redeemed > v.Amount || v.Amount-v.Redeemed != v.Remaining {
 		return validation.NewErrBadRecordFieldValue("amount",
 			fmt.Sprintf("must equal redeemed + remaining: %d != %d + %d", v.Amount, v.Redeemed, v.Remaining))
 	}
@@ -149,6 +151,9 @@ func validatePromoCredits(promoAmount int, credits []PromoCredit) error {
 			if prev.ID == c.ID {
 				return validation.NewErrBadRecordFieldValue(fmt.Sprintf("promos[%d].id", i), "duplicate: "+c.ID)
 			}
+		}
+		if sum > math.MaxInt-c.Remaining {
+			return validation.NewErrBadRecordFieldValue("promoAmount", "sum of promos[].remaining overflows")
 		}
 		sum += c.Remaining
 	}
@@ -262,6 +267,9 @@ func ValidatePromoUses(uses []PromoUse) (total int, err error) {
 		if err = u.Validate(); err != nil {
 			return 0, validation.NewErrBadRecordFieldValue(fmt.Sprintf("promoUses[%d]", i), err.Error())
 		}
+		if total > math.MaxInt-u.Amount {
+			return 0, validation.NewErrBadRecordFieldValue("promoUses", "total overflows")
+		}
 		total += u.Amount
 	}
 	return total, nil
@@ -284,6 +292,7 @@ type WalletPurchaseDbo struct {
 	PromoAmount   int        `json:"promoAmount" firestore:"promoAmount"`
 	PromoUses     []PromoUse `json:"promoUses,omitempty" firestore:"promoUses,omitempty"`
 	TransactionID string     `json:"transactionID" firestore:"transactionID"`
+	CancelledAt   *time.Time `json:"cancelledAt,omitempty" firestore:"cancelledAt,omitempty"`
 }
 
 func (v *WalletPurchaseDbo) Validate() error {
@@ -302,7 +311,7 @@ func (v *WalletPurchaseDbo) Validate() error {
 	if v.PaidAmount < 0 || v.PromoAmount < 0 {
 		return validation.NewErrBadRecordFieldValue("paidAmount|promoAmount", "must be positive or zero")
 	}
-	if v.PaidAmount+v.PromoAmount != v.Amount {
+	if v.PaidAmount > v.Amount || v.Amount-v.PaidAmount != v.PromoAmount {
 		return validation.NewErrBadRecordFieldValue("amount", "must equal paidAmount + promoAmount")
 	}
 	total, err := ValidatePromoUses(v.PromoUses)
@@ -314,6 +323,14 @@ func (v *WalletPurchaseDbo) Validate() error {
 	}
 	if v.TransactionID == "" {
 		return validation.NewErrRecordIsMissingRequiredField("transactionID")
+	}
+	if v.CancelledAt != nil {
+		if v.CancelledAt.IsZero() {
+			return validation.NewErrBadRecordFieldValue("cancelledAt", "must not be zero")
+		}
+		if v.CancelledAt.Before(v.CreatedAt) {
+			return validation.NewErrBadRecordFieldValue("cancelledAt", "is before createdAt")
+		}
 	}
 	return nil
 }

@@ -68,10 +68,12 @@ func (v LastTransaction) Validate() error {
 }
 
 type WalletItem struct {
-	// PromoAmount is the sum of Promos[].Remaining: promo money the user can
-	// still spend. It is NEVER part of Balance, so VAT, withdrawal and
-	// refund-to-card logic, which read only Balance/CashIn/CashOut, cannot touch
-	// it (owner, 2026-11-16: "2 separate numbers"). Validate enforces the sum.
+	// PromoAmount is the sum of Promos[].Remaining, including expired credits'
+	// remaining amounts until pruning exists (spendable promo is filtered by
+	// PromoCredit.IsSpendableAt / SplitPurchase). It is NEVER part of Balance,
+	// so VAT, withdrawal and refund-to-card logic, which read only
+	// Balance/CashIn/CashOut, cannot touch it (owner, 2026-11-16: "2 separate
+	// numbers"). Validate enforces the sum.
 	PromoAmount int `json:"promoAmount,omitempty" firestore:"promoAmount,omitempty"`
 	// Promos is the bounded list of promo credits in this currency
 	// (MaxPromoCreditsPerCurrency). Purchases use them first, soonest expiry

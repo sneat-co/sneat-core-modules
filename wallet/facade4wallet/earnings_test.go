@@ -3,12 +3,17 @@ package facade4wallet
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
+	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -53,7 +58,12 @@ func serviceRequest(id string, amount int, releaseAt time.Time) RecordEarningReq
 func useMemoryUserWorker(t *testing.T, db dal.DB, params *dal4userus.UserWorkerParams, wrap func(dal.ReadwriteTransaction) dal.ReadwriteTransaction) {
 	t.Helper()
 	orig := dal4userus.RunUserWorker
-	t.Cleanup(func() { dal4userus.RunUserWorker = orig })
+	origNow := earningsNow
+	t.Cleanup(func() {
+		dal4userus.RunUserWorker = orig
+		earningsNow = origNow
+	})
+	earningsNow = func() time.Time { return params.Started }
 	dal4userus.RunUserWorker = func(ctx facade.ContextWithUser, mustExist bool, worker func(facade.ContextWithUser, dal.ReadwriteTransaction, *dal4userus.UserWorkerParams) error) error {
 		return db.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 			if wrap != nil {
@@ -220,14 +230,14 @@ func TestReleaseDueEarnings_ReleasesOnlyDue(t *testing.T) {
 	}
 
 	params.Started = earnRelease.Add(-time.Second) // just before the hold ends
-	if n, err := ReleaseDueEarnings(fctx); err != nil || n != 0 {
-		t.Fatalf("early release: n=%d err=%v", n, err)
+	if n, more, err := ReleaseDueEarnings(fctx); err != nil || n != 0 || more {
+		t.Fatalf("early release: n=%d more=%v err=%v", n, more, err)
 	}
 
 	params.Started = earnRelease // inclusive: released when now >= releaseAt
-	n, err := ReleaseDueEarnings(fctx)
-	if err != nil || n != 2 {
-		t.Fatalf("release: n=%d err=%v", n, err)
+	n, more, err := ReleaseDueEarnings(fctx)
+	if err != nil || n != 2 || more {
+		t.Fatalf("release: n=%d more=%v err=%v", n, more, err)
 	}
 	item := params.User.Data.Wallet["EUR"]
 	if item.Balance != 16000 || item.Held != 7000 || item.EarnedIn != 16000 || item.CashIn != 0 {
@@ -250,8 +260,8 @@ func TestReleaseDueEarnings_ReleasesOnlyDue(t *testing.T) {
 	}
 
 	// Replay at the same instant releases nothing more.
-	if n, err = ReleaseDueEarnings(fctx); err != nil || n != 0 {
-		t.Fatalf("replay: n=%d err=%v", n, err)
+	if n, more, err = ReleaseDueEarnings(fctx); err != nil || n != 0 || more {
+		t.Fatalf("replay: n=%d more=%v err=%v", n, more, err)
 	}
 
 	// The one balance pays a show fee and a payout from released earnings.
@@ -284,11 +294,11 @@ func TestWithdraw_CeilingIsTopUpsPlusReleased(t *testing.T) {
 }
 
 func TestReleaseDueEarnings_Errors(t *testing.T) {
-	if _, err := ReleaseDueEarnings(facade.NewContextWithUserID(withDB(nil, errors.New("no db")), "u1")); err == nil {
+	if _, _, err := ReleaseDueEarnings(facade.NewContextWithUserID(withDB(nil, errors.New("no db")), "u1")); err == nil {
 		t.Fatal("want db error")
 	}
 	qctx := facade.NewContextWithUserID(withDB(faultyQueryDB{DB: sneatcoretesting.NewMemoryDB(), err: errors.New("query boom")}, nil), "u1")
-	if _, err := ReleaseDueEarnings(qctx); err == nil || !contains(err.Error(), "query boom") {
+	if _, _, err := ReleaseDueEarnings(qctx); err == nil || !contains(err.Error(), "query boom") {
 		t.Fatalf("want query error, got %v", err)
 	}
 
@@ -297,8 +307,8 @@ func TestReleaseDueEarnings_Errors(t *testing.T) {
 	params.Started = earnT0.Add(time.Hour)
 	useMemoryUserWorker(t, db, params, nil)
 	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
-	if n, err := ReleaseDueEarnings(fctx); err != nil || n != 0 {
-		t.Fatalf("no earnings: n=%d err=%v", n, err)
+	if n, more, err := ReleaseDueEarnings(fctx); err != nil || n != 0 || more {
+		t.Fatalf("no earnings: n=%d more=%v err=%v", n, more, err)
 	}
 	if _, err := RecordEarning(fctx, referralRequest("r1")); err != nil {
 		t.Fatal(err)
@@ -324,8 +334,8 @@ func TestReleaseDueEarnings_Errors(t *testing.T) {
 		// not roll back, so restore the held amount before each attempt.
 		params.User.Data.Wallet["EUR"] = dbo4wallet.WalletItem{Held: 1000}
 		useMemoryUserWorker(t, db, params, c.wrap)
-		if _, err := ReleaseDueEarnings(fctx); err == nil || !contains(err.Error(), name) {
-			t.Fatalf("%s: got %v", name, err)
+		if _, more, err := ReleaseDueEarnings(fctx); err == nil || more || !contains(err.Error(), name) {
+			t.Fatalf("%s: more=%v got %v", name, more, err)
 		}
 	}
 }
@@ -364,5 +374,270 @@ func TestReleaseEarningsTxWorker_Edges(t *testing.T) {
 	params.User.Data.Wallet = nil
 	if _, err := run([]string{"x"}); !errors.Is(err, ErrHeldBelowEarning) {
 		t.Fatalf("nil wallet: err=%v", err)
+	}
+	// Release before ReleaseAt inside the tx (e.g. stale candidate list) is skipped.
+	params.Started = earnRelease.Add(-time.Second)
+	params.User.Data.Wallet = map[string]dbo4wallet.WalletItem{"EUR": {Held: 500}}
+	if n, err := run([]string{"x"}); err != nil || n != 0 {
+		t.Fatalf("future earning in tx: n=%d err=%v", n, err)
+	}
+	// Overflow guards on Balance += and EarnedIn += fail closed.
+	params.Started = earnRelease
+	params.User.Data.Wallet = map[string]dbo4wallet.WalletItem{"EUR": {Held: 500, Balance: math.MaxInt - 499}}
+	if _, err := run([]string{"x"}); err == nil || !contains(err.Error(), "balance") {
+		t.Fatalf("balance overflow: err=%v", err)
+	}
+	params.User.Data.Wallet = map[string]dbo4wallet.WalletItem{"EUR": {Held: 500, EarnedIn: math.MaxInt - 499}}
+	if _, err := run([]string{"x"}); err == nil || !contains(err.Error(), "earnedIn") {
+		t.Fatalf("earnedIn overflow: err=%v", err)
+	}
+}
+
+func TestRecordEarning_NanosecondTimestampReplayAndOverflow(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", "EUR", 0)
+	cet := time.FixedZone("CET", 3600)
+	params.Started = earnT0.Add(time.Hour + 777*time.Nanosecond).In(cet)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
+
+	req := referralRequest("ns1")
+	req.EarnedAt = earnT0.Add(123456789 * time.Nanosecond).In(cet)
+	req.ReleaseAt = earnRelease.Add(987654321 * time.Nanosecond).In(cet)
+	if _, err := RecordEarning(fctx, req); err != nil {
+		t.Fatalf("first record: %v", err)
+	}
+	stored := getEarning(t, db, "u1", "ns1")
+	if stored.EarnedAt.Location() != time.UTC || stored.EarnedAt.Nanosecond() != 123456000 {
+		t.Fatalf("EarnedAt not canonicalized: %v (%v)", stored.EarnedAt, stored.EarnedAt.Location())
+	}
+	if stored.ReleaseAt.Location() != time.UTC || stored.ReleaseAt.Nanosecond() != 987654000 {
+		t.Fatalf("ReleaseAt not canonicalized: %v (%v)", stored.ReleaseAt, stored.ReleaseAt.Location())
+	}
+	if stored.RecordedAt.Location() != time.UTC || stored.RecordedAt.Nanosecond() != 0 {
+		t.Fatalf("RecordedAt not canonicalized: %v (%v)", stored.RecordedAt, stored.RecordedAt.Location())
+	}
+	// Replay with original nanosecond timestamps must return ErrAlreadyProcessed, not ErrEarningConflict.
+	if _, err := RecordEarning(fctx, req); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("nanosecond replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+
+	// Held += overflow guard fails closed without recording the earning.
+	params.User.Data.Wallet["EUR"] = dbo4wallet.WalletItem{Held: math.MaxInt - 999}
+	if _, err := RecordEarning(fctx, referralRequest("overflow1")); err == nil || !contains(err.Error(), "held") {
+		t.Fatalf("held overflow: err=%v", err)
+	}
+	if params.User.Data.Wallet["EUR"].Held != math.MaxInt-999 {
+		t.Fatalf("held mutated on overflow: %d", params.User.Data.Wallet["EUR"].Held)
+	}
+}
+
+func TestReleaseDueEarnings_Batching(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", "EUR", 0)
+	params.Started = earnT0.Add(time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
+
+	const totalDue = ReleaseDueEarningsBatchLimit + 5
+	// Insert due earnings in reverse releaseAt order to verify ordering by releaseAt ascending.
+	for i := totalDue - 1; i >= 0; i-- {
+		id := fmt.Sprintf("e-%03d", i)
+		rel := earnRelease.Add(time.Duration(i) * time.Second)
+		if _, err := RecordEarning(fctx, serviceRequest(id, 10, rel)); err != nil {
+			t.Fatalf("record %s: %v", id, err)
+		}
+	}
+	// Plus one future earning that must not be released.
+	futureRelease := earnRelease.Add(time.Hour)
+	if _, err := RecordEarning(fctx, serviceRequest("future", 99, futureRelease)); err != nil {
+		t.Fatalf("record future: %v", err)
+	}
+
+	params.Started = earnRelease.Add(time.Duration(totalDue) * time.Second)
+	n1, more1, err := ReleaseDueEarnings(fctx)
+	if err != nil || n1 != ReleaseDueEarningsBatchLimit || !more1 {
+		t.Fatalf("batch 1: n=%d more=%v err=%v, want %d true nil", n1, more1, err, ReleaseDueEarningsBatchLimit)
+	}
+	// Oldest 100 must be released; newest 5 must still be held.
+	if got := getEarning(t, db, "u1", "e-000"); got.Status != dbo4wallet.EarningStatusReleased {
+		t.Fatalf("e-000 must be released in batch 1: %+v", got)
+	}
+	if got := getEarning(t, db, "u1", fmt.Sprintf("e-%03d", ReleaseDueEarningsBatchLimit)); got.Status != dbo4wallet.EarningStatusHeld {
+		t.Fatalf("e-%03d must wait for batch 2: %+v", ReleaseDueEarningsBatchLimit, got)
+	}
+
+	n2, more2, err := ReleaseDueEarnings(fctx)
+	if err != nil || n2 != 5 || more2 {
+		t.Fatalf("batch 2: n=%d more=%v err=%v, want 5 false nil", n2, more2, err)
+	}
+	n3, more3, err := ReleaseDueEarnings(fctx)
+	if err != nil || n3 != 0 || more3 {
+		t.Fatalf("batch 3: n=%d more=%v err=%v, want 0 false nil", n3, more3, err)
+	}
+	item := params.User.Data.Wallet["EUR"]
+	if item.Balance != totalDue*10 || item.EarnedIn != totalDue*10 || item.Held != 99 {
+		t.Fatalf("wallet after batches = %+v", item)
+	}
+	if got := getEarning(t, db, "u1", "future"); got.Status != dbo4wallet.EarningStatusHeld {
+		t.Fatalf("future earning must remain held: %+v", got)
+	}
+}
+
+// walletFaultDB wraps a real memory DB to inject faults on Insert, Set, Update
+// (user wallet write), or commit while running the real dal4userus.RunUserWorker.
+type walletFaultDB struct {
+	dal.DB
+	fault string
+}
+
+type walletFaultTx struct {
+	dal.ReadwriteTransaction
+	fault string
+}
+
+var errWalletFault = errors.New("injected wallet persistence failure")
+
+func (db walletFaultDB) RunReadwriteTransaction(ctx context.Context, worker dal.RWTxWorker, opts ...dal.TransactionOption) error {
+	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		err := worker(ctx, walletFaultTx{tx, db.fault})
+		if err == nil && db.fault == "commit" {
+			return errWalletFault
+		}
+		return err
+	}, opts...)
+}
+
+func (tx walletFaultTx) Insert(ctx context.Context, r dalrecord.Record, opts ...dal.InsertOption) error {
+	if tx.fault == "insert" {
+		return errWalletFault
+	}
+	return tx.ReadwriteTransaction.Insert(ctx, r, opts...)
+}
+
+func (tx walletFaultTx) Set(ctx context.Context, r dalrecord.Record) error {
+	if tx.fault == "set" {
+		return errWalletFault
+	}
+	return tx.ReadwriteTransaction.Set(ctx, r)
+}
+
+func (tx walletFaultTx) Update(ctx context.Context, key *dalrecord.Key, u []update.Update, opts ...dal.Precondition) error {
+	if tx.fault == "wallet" {
+		return errWalletFault
+	}
+	return tx.ReadwriteTransaction.Update(ctx, key, u, opts...)
+}
+
+func readCommittedWallet(t *testing.T, db dal.DB, userID, currency string) dbo4wallet.WalletItem {
+	t.Helper()
+	u := dbo4userus.NewUserEntry(userID)
+	if err := db.Get(t.Context(), u.Record); err != nil {
+		t.Fatalf("read committed user %s: %v", userID, err)
+	}
+	return u.Data.Wallet[currency]
+}
+
+// TestEarnings_RealPersistence exercises RecordEarning, ReleaseDueEarnings and
+// WithdrawFromUserWallet through the real dal4userus.RunUserWorker against the
+// in-memory DB, reloading the committed user record after injected failures,
+// successes and replays.
+func TestEarnings_RealPersistence(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	const userID = "earnings-real-u1"
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+
+	now := time.Now().UTC()
+	req := RecordEarningRequest{
+		EarningID:    "real-e1",
+		Kind:         dbo4wallet.EarningKindReferralCommission,
+		Product:      "askstage",
+		ProductRef:   "attr/real-e1",
+		Currency:     dbo4wallet.EUR,
+		Amount:       1000,
+		BaseAfterVat: 10000,
+		RateBP:       1000,
+		EarnedAt:     now.Add(-2*time.Hour + 345*time.Nanosecond),
+		ReleaseAt:    now.Add(-time.Hour + 678*time.Nanosecond),
+	}
+
+	// 1. RecordEarning: injected failures commit nothing.
+	for _, fault := range []string{"insert", "wallet", "commit"} {
+		if _, err := RecordEarning(invoiceContext(walletFaultDB{db, fault}, userID), req); !errors.Is(err, errWalletFault) {
+			t.Fatalf("record fault %s: err=%v", fault, err)
+		}
+		if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, dbo4wallet.WalletItem{}) {
+			t.Fatalf("record fault %s committed wallet: %+v", fault, got)
+		}
+	}
+	// Success persists Held on the user record.
+	if held, err := RecordEarning(ctx, req); err != nil || held != 1000 {
+		t.Fatalf("record success: held=%d err=%v", held, err)
+	}
+	wantHeld := dbo4wallet.WalletItem{Held: 1000}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantHeld) {
+		t.Fatalf("after record: wallet=%+v want=%+v", got, wantHeld)
+	}
+	// Replay (with nanoseconds) returns ErrAlreadyProcessed and leaves user unchanged.
+	if _, err := RecordEarning(ctx, req); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("record replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantHeld) {
+		t.Fatalf("after record replay: wallet=%+v want=%+v", got, wantHeld)
+	}
+
+	// 2. ReleaseDueEarnings: injected failures commit nothing.
+	for _, fault := range []string{"set", "insert", "wallet", "commit"} {
+		if n, more, err := ReleaseDueEarnings(invoiceContext(walletFaultDB{db, fault}, userID)); !errors.Is(err, errWalletFault) || n != 0 || more {
+			t.Fatalf("release fault %s: n=%d more=%v err=%v", fault, n, more, err)
+		}
+		if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantHeld) {
+			t.Fatalf("release fault %s committed wallet: %+v", fault, got)
+		}
+		if e := getEarning(t, db, userID, "real-e1"); e.Status != dbo4wallet.EarningStatusHeld {
+			t.Fatalf("release fault %s mutated earning: %+v", fault, e)
+		}
+	}
+	// Success moves Held -> Balance & EarnedIn on the committed user record.
+	if n, more, err := ReleaseDueEarnings(ctx); err != nil || n != 1 || more {
+		t.Fatalf("release success: n=%d more=%v err=%v", n, more, err)
+	}
+	wantReleased := dbo4wallet.WalletItem{Balance: 1000, EarnedIn: 1000}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantReleased) {
+		t.Fatalf("after release: wallet=%+v want=%+v", got, wantReleased)
+	}
+	// Replay releases nothing and leaves user unchanged.
+	if n, more, err := ReleaseDueEarnings(ctx); err != nil || n != 0 || more {
+		t.Fatalf("release replay: n=%d more=%v err=%v", n, more, err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantReleased) {
+		t.Fatalf("after release replay: wallet=%+v want=%+v", got, wantReleased)
+	}
+
+	// 3. WithdrawFromUserWallet after release: injected failures commit nothing.
+	wdReq := WalletMoveRequest{Currency: dbo4wallet.EUR, Amount: 600, IdempotencyKey: "wd-real-1", Operation: "payout"}
+	for _, fault := range []string{"insert", "wallet", "commit"} {
+		if _, err := WithdrawFromUserWallet(invoiceContext(walletFaultDB{db, fault}, userID), wdReq); !errors.Is(err, errWalletFault) {
+			t.Fatalf("withdraw fault %s: err=%v", fault, err)
+		}
+		if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantReleased) {
+			t.Fatalf("withdraw fault %s committed wallet: %+v", fault, got)
+		}
+	}
+	// Success debits Balance and increments CashOut against EarnedIn headroom.
+	if bal, err := WithdrawFromUserWallet(ctx, wdReq); err != nil || bal != 400 {
+		t.Fatalf("withdraw success: bal=%d err=%v", bal, err)
+	}
+	wantWithdrawn := dbo4wallet.WalletItem{Balance: 400, CashOut: 600, EarnedIn: 1000}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantWithdrawn) {
+		t.Fatalf("after withdraw: wallet=%+v want=%+v", got, wantWithdrawn)
+	}
+	// Replay returns ErrAlreadyProcessed and leaves user unchanged.
+	if _, err := WithdrawFromUserWallet(ctx, wdReq); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("withdraw replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantWithdrawn) {
+		t.Fatalf("after withdraw replay: wallet=%+v want=%+v", got, wantWithdrawn)
 	}
 }

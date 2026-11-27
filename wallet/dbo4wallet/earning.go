@@ -1,6 +1,7 @@
 package dbo4wallet
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -36,10 +37,39 @@ const (
 // MaxRateBasisPoints is a 100% commission rate.
 const MaxRateBasisPoints = 10_000
 
+const (
+	// MaxEarningProductLength bounds EarningDbo.Product in bytes.
+	MaxEarningProductLength = 128
+	// MaxEarningProductRefLength bounds EarningDbo.ProductRef in bytes.
+	MaxEarningProductRefLength = 512
+)
+
+// CanonicalTime normalizes a timestamp to Firestore's storage precision: UTC
+// truncated to microseconds. Zero times stay zero.
+func CanonicalTime(t time.Time) time.Time {
+	if t.IsZero() {
+		return time.Time{}
+	}
+	return t.UTC().Truncate(time.Microsecond)
+}
+
+// CanonicalTimePtr applies CanonicalTime to an optional timestamp pointer,
+// returning a new copy so the caller's pointer is never mutated.
+func CanonicalTimePtr(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	c := CanonicalTime(*t)
+	return &c
+}
+
 // CommissionAmount is base × rateBP ÷ 10,000, rounded to the nearest minor
 // unit, half up. Inputs are non-negative minor units and basis points.
+// Uses quotient/remainder arithmetic so baseAfterVat × rateBP cannot overflow.
 func CommissionAmount(baseAfterVat, rateBP int) int {
-	return (baseAfterVat*rateBP + MaxRateBasisPoints/2) / MaxRateBasisPoints
+	q := baseAfterVat / MaxRateBasisPoints
+	r := baseAfterVat % MaxRateBasisPoints
+	return q*rateBP + (r*rateBP+MaxRateBasisPoints/2)/MaxRateBasisPoints
 }
 
 // EarningDbo is one earning in the user's wallet: one record per earning
@@ -66,20 +96,25 @@ type EarningDbo struct {
 
 // SameFact reports whether two earnings describe the same reported fact. The
 // recording time and the lifecycle fields are not part of the fact, so an equal
-// replay is recognised after release too.
+// replay is recognised after release too. Timestamps are compared at
+// Firestore's microsecond precision in UTC.
 func (v *EarningDbo) SameFact(o *EarningDbo) bool {
 	return v.Kind == o.Kind && v.Product == o.Product && v.ProductRef == o.ProductRef &&
 		v.Currency == o.Currency && v.Amount == o.Amount &&
 		v.BaseAfterVat == o.BaseAfterVat && v.RateBP == o.RateBP &&
-		v.EarnedAt.Equal(o.EarnedAt) && v.ReleaseAt.Equal(o.ReleaseAt)
+		CanonicalTime(v.EarnedAt).Equal(CanonicalTime(o.EarnedAt)) &&
+		CanonicalTime(v.ReleaseAt).Equal(CanonicalTime(o.ReleaseAt))
 }
 
-func validateID(field, value string) error {
+func validateID(field, value string, maxLen int) error {
 	if value == "" {
 		return validation.NewErrRecordIsMissingRequiredField(field)
 	}
 	if strings.TrimSpace(value) != value {
 		return validation.NewErrBadRecordFieldValue(field, "has leading or trailing spaces")
+	}
+	if len(value) > maxLen {
+		return validation.NewErrBadRecordFieldValue(field, fmt.Sprintf("is longer than %d bytes", maxLen))
 	}
 	return nil
 }
@@ -93,10 +128,10 @@ func (v *EarningDbo) Validate() error {
 	default:
 		return validation.NewErrBadRecordFieldValue("kind", "unknown earning kind: "+string(v.Kind))
 	}
-	if err := validateID("product", v.Product); err != nil {
+	if err := validateID("product", v.Product, MaxEarningProductLength); err != nil {
 		return err
 	}
-	if err := validateID("productRef", v.ProductRef); err != nil {
+	if err := validateID("productRef", v.ProductRef, MaxEarningProductRefLength); err != nil {
 		return err
 	}
 	if IsGameCurrency(v.Currency) {

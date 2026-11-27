@@ -3,6 +3,7 @@ package facade4wallet
 import (
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"time"
 
@@ -34,6 +35,14 @@ var ErrHeldBelowEarning = errors.New("wallet held amount is below a held earning
 // EarningReleaseOperation labels the wallet transaction that releases an earning.
 const EarningReleaseOperation = "earning_release"
 
+// ReleaseDueEarningsBatchLimit bounds how many held earnings ReleaseDueEarnings
+// releases in a single transaction (2 writes per earning plus 1 user update =
+// 201 writes, safely below Firestore's 500-write transaction limit).
+const ReleaseDueEarningsBatchLimit = 100
+
+// earningsNow returns the current server time for the pre-transaction due query.
+var earningsNow = time.Now
+
 // RecordEarningRequest is one earning reported for the context user.
 type RecordEarningRequest struct {
 	EarningID    string // stable, from the reporting product's fact ID; the dedup key
@@ -57,9 +66,9 @@ func (r RecordEarningRequest) dbo(recordedAt time.Time) *dbo4wallet.EarningDbo {
 		Amount:       r.Amount,
 		BaseAfterVat: r.BaseAfterVat,
 		RateBP:       r.RateBP,
-		EarnedAt:     r.EarnedAt,
-		ReleaseAt:    r.ReleaseAt,
-		RecordedAt:   recordedAt,
+		EarnedAt:     dbo4wallet.CanonicalTime(r.EarnedAt),
+		ReleaseAt:    dbo4wallet.CanonicalTime(r.ReleaseAt),
+		RecordedAt:   dbo4wallet.CanonicalTime(recordedAt),
 		Status:       dbo4wallet.EarningStatusHeld,
 	}
 }
@@ -79,6 +88,10 @@ func RecordEarning(ctx facade.ContextWithUser, req RecordEarningRequest) (held i
 	return held, err
 }
 
+// recordEarningTxWorker records one held earning inside a user worker
+// transaction. Callers must run at most one wallet operation per transaction,
+// before any caller write (Firestore forbids read-after-write in a transaction
+// and rejects duplicate update field paths such as wallet.{currency}).
 func recordEarningTxWorker(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req RecordEarningRequest) (int, error) {
 	dbo := req.dbo(params.Started)
 	if err := dbo.Validate(); err != nil {
@@ -99,6 +112,9 @@ func recordEarningTxWorker(ctx facade.ContextWithUser, tx dal.ReadwriteTransacti
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
 	item := params.User.Data.Wallet[req.Currency]
+	if item.Held > math.MaxInt-req.Amount {
+		return 0, errors.New("wallet earning exceeds maximum held amount")
+	}
 	item.Held += req.Amount
 	params.User.Data.Wallet[req.Currency] = item
 	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", req.Currency}, item))
@@ -111,31 +127,39 @@ func recordEarningTxWorker(ctx facade.ContextWithUser, tx dal.ReadwriteTransacti
 	return item.Held, nil
 }
 
-// ReleaseDueEarnings releases every held earning of the context user whose
-// release instant has passed (now ≥ ReleaseAt, server time): Held −= Amount,
-// Balance += Amount, EarnedIn += Amount, the earning is marked released and a
-// credit transaction is written to the wallet ledger. It returns how many were
-// released; a replay releases nothing more.
-func ReleaseDueEarnings(ctx facade.ContextWithUser) (released int, err error) {
-	ids, err := heldEarningIDs(ctx, ctx.User().GetUserID())
+// ReleaseDueEarnings releases up to ReleaseDueEarningsBatchLimit held earnings
+// of the context user whose release instant has passed (now >= ReleaseAt,
+// server time), oldest releaseAt first: Held -= Amount, Balance += Amount,
+// EarnedIn += Amount, each earning is marked released and a credit transaction
+// is written to the wallet ledger. It returns how many were released and
+// whether more due earnings remain so callers can loop; a replay releases
+// nothing more.
+func ReleaseDueEarnings(ctx facade.ContextWithUser) (released int, more bool, err error) {
+	ids, more, err := dueHeldEarningIDs(ctx, ctx.User().GetUserID(), earningsNow(), ReleaseDueEarningsBatchLimit)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if len(ids) == 0 {
-		return 0, nil
+		return 0, false, nil
 	}
 	err = dal4userus.RunUserWorker(ctx, true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
 		released, err = releaseEarningsTxWorker(ctx, tx, params, ids)
 		return err
 	})
-	return released, err
+	if err != nil {
+		return 0, false, err
+	}
+	return released, more, nil
 }
 
-func heldEarningIDs(ctx facade.ContextWithUser, userID string) ([]string, error) {
+func dueHeldEarningIDs(ctx facade.ContextWithUser, userID string, asOf time.Time, limit int) (ids []string, more bool, err error) {
 	parent := dal4userus.NewUserExtKey(userID, const4wallet.ExtensionID)
 	query := dal.From(dal.NewCollectionRef(const4wallet.EarningsCollection, "", parent)).
 		NewQuery().
 		WhereField("status", dal.Equal, string(dbo4wallet.EarningStatusHeld)).
+		WhereField("releaseAt", dal.LessOrEqual, dbo4wallet.CanonicalTime(asOf)).
+		OrderBy(dal.AscendingField("releaseAt")).
+		Limit(limit + 1).
 		SelectIntoRecord(func() record.Record {
 			return record.NewRecordWithData(
 				record.NewIncompleteKey(const4wallet.EarningsCollection, reflect.String, parent),
@@ -144,24 +168,31 @@ func heldEarningIDs(ctx facade.ContextWithUser, userID string) ([]string, error)
 		})
 	db, err := facade.GetSneatDB(ctx)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, db)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	ids := make([]string, 0, len(records))
+	if len(records) > limit {
+		more = true
+		records = records[:limit]
+	}
+	ids = make([]string, 0, len(records))
 	for _, r := range records {
 		ids = append(ids, r.Key().ID.(string))
 	}
-	return ids, nil
+	return ids, more, nil
 }
 
 // releaseEarningsTxWorker re-reads the candidates inside the transaction (all
 // reads before any write), so an earning released concurrently is skipped.
+// Callers must run at most one wallet operation per transaction, before any
+// caller write (Firestore forbids read-after-write in a transaction and rejects
+// duplicate update field paths such as wallet.{currency}).
 func releaseEarningsTxWorker(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, ids []string) (int, error) {
 	userID := params.User.ID
-	now := params.Started
+	now := dbo4wallet.CanonicalTime(params.Started)
 	entries := make([]dal4wallet.EarningEntry, len(ids))
 	records := make([]record.Record, len(ids))
 	for i, id := range ids {
@@ -185,6 +216,12 @@ func releaseEarningsTxWorker(ctx facade.ContextWithUser, tx dal.ReadwriteTransac
 		if item.Held < e.Data.Amount {
 			return 0, fmt.Errorf("%w: earningID=%s held=%d amount=%d %s", ErrHeldBelowEarning, e.ID, item.Held, e.Data.Amount, e.Data.Currency)
 		}
+		if item.Balance > math.MaxInt-e.Data.Amount {
+			return 0, errors.New("earning release exceeds maximum balance")
+		}
+		if item.EarnedIn > math.MaxInt-e.Data.Amount {
+			return 0, errors.New("earning release exceeds maximum earnedIn")
+		}
 		item.Held -= e.Data.Amount
 		item.Balance += e.Data.Amount
 		item.EarnedIn += e.Data.Amount
@@ -204,7 +241,7 @@ func releaseEarningsTxWorker(ctx facade.ContextWithUser, tx dal.ReadwriteTransac
 			Balance:   item.Balance,
 		}
 		txn.CreatedAt = now
-		ledger = append(ledger, dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(now), txn).Record)
+		ledger = append(ledger, dal4wallet.NewTransactionEntry(userID, dal4wallet.NewTransactionID(params.Started), txn).Record)
 	}
 	for currency := range changed {
 		params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", currency}, params.User.Data.Wallet[currency]))

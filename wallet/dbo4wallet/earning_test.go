@@ -1,6 +1,7 @@
 package dbo4wallet
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,7 @@ func validReferralEarning() *EarningDbo {
 }
 
 func TestCommissionAmount_HalfUp(t *testing.T) {
+	const largeBase = 2305843009213693953
 	cases := []struct{ base, rate, want int }{
 		{10000, 1000, 1000},
 		{9310, 1000, 931},
@@ -45,11 +47,43 @@ func TestCommissionAmount_HalfUp(t *testing.T) {
 		{4, 1000, 0},  // 0.4 rounds down
 		{15, 1000, 2}, // 1.5 rounds up
 		{10000, MaxRateBasisPoints, 10000},
+		{largeBase, MaxRateBasisPoints, largeBase},
+		{math.MaxInt, MaxRateBasisPoints, math.MaxInt},
+		{math.MaxInt, 5000, (math.MaxInt/MaxRateBasisPoints)*5000 + ((math.MaxInt%MaxRateBasisPoints)*5000+MaxRateBasisPoints/2)/MaxRateBasisPoints},
 	}
 	for _, c := range cases {
 		if got := CommissionAmount(c.base, c.rate); got != c.want {
 			t.Errorf("CommissionAmount(%d, %d) = %d, want %d", c.base, c.rate, got, c.want)
 		}
+	}
+	// Validate uses the same overflow-safe commission calculation.
+	large := validReferralEarning()
+	large.BaseAfterVat = largeBase
+	large.RateBP = MaxRateBasisPoints
+	large.Amount = largeBase
+	if err := large.Validate(); err != nil {
+		t.Fatalf("large referral commission must validate: %v", err)
+	}
+}
+
+func TestCanonicalTime(t *testing.T) {
+	if !CanonicalTime(time.Time{}).IsZero() {
+		t.Fatal("zero time must remain zero")
+	}
+	if CanonicalTimePtr(nil) != nil {
+		t.Fatal("nil pointer must remain nil")
+	}
+	cet := time.FixedZone("CET", 3600)
+	in := time.Date(2026, 11, 16, 11, 0, 0, 123456789, cet)
+	got := CanonicalTime(in)
+	want := time.Date(2026, 11, 16, 10, 0, 0, 123456000, time.UTC)
+	if !got.Equal(want) || got.Location() != time.UTC || got.Nanosecond() != 123456000 {
+		t.Fatalf("CanonicalTime = %v (%v), want %v (UTC)", got, got.Location(), want)
+	}
+	orig := in
+	ptr := CanonicalTimePtr(&orig)
+	if ptr == nil || !ptr.Equal(want) || ptr.Location() != time.UTC || orig.Nanosecond() != 123456789 {
+		t.Fatalf("CanonicalTimePtr = %v, orig = %v", ptr, orig)
 	}
 }
 
@@ -74,8 +108,28 @@ func TestEarningDbo_Validate(t *testing.T) {
 		{"unknown kind", func() *EarningDbo { v := validServiceEarning(); v.Kind = "bonus"; return v }, "kind"},
 		{"no product", func() *EarningDbo { v := validServiceEarning(); v.Product = ""; return v }, "product"},
 		{"product spaces", func() *EarningDbo { v := validServiceEarning(); v.Product = " cm"; return v }, "product"},
+		{"product max length", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Product = strings.Repeat("p", MaxEarningProductLength)
+			return v
+		}, ""},
+		{"product too long", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Product = strings.Repeat("p", MaxEarningProductLength+1)
+			return v
+		}, "product"},
 		{"no productRef", func() *EarningDbo { v := validServiceEarning(); v.ProductRef = ""; return v }, "productRef"},
 		{"productRef spaces", func() *EarningDbo { v := validServiceEarning(); v.ProductRef = "x "; return v }, "productRef"},
+		{"productRef max length", func() *EarningDbo {
+			v := validServiceEarning()
+			v.ProductRef = strings.Repeat("r", MaxEarningProductRefLength)
+			return v
+		}, ""},
+		{"productRef too long", func() *EarningDbo {
+			v := validServiceEarning()
+			v.ProductRef = strings.Repeat("r", MaxEarningProductRefLength+1)
+			return v
+		}, "productRef"},
 		{"no currency", func() *EarningDbo { v := validServiceEarning(); v.Currency = ""; return v }, "currency"},
 		{"bad currency", func() *EarningDbo { v := validServiceEarning(); v.Currency = "GBP"; return v }, "currency"},
 		{"game currency", func() *EarningDbo { v := validServiceEarning(); v.Currency = GameCoinCurrency; return v }, "currency"},
@@ -125,6 +179,18 @@ func TestEarningDbo_SameFact(t *testing.T) {
 	b.Status = EarningStatusReleased
 	if !a.SameFact(b) {
 		t.Fatal("equal facts must match")
+	}
+	// Sub-microsecond nanoseconds and non-UTC zones match at Firestore precision.
+	ns := validReferralEarning()
+	ns.EarnedAt = ns.EarnedAt.In(time.FixedZone("CET", 3600)).Add(789 * time.Nanosecond)
+	ns.ReleaseAt = ns.ReleaseAt.In(time.FixedZone("CET", 3600)).Add(456 * time.Nanosecond)
+	if !a.SameFact(ns) {
+		t.Fatal("facts differing only below microsecond precision or timezone must match")
+	}
+	diffMicro := validReferralEarning()
+	diffMicro.EarnedAt = diffMicro.EarnedAt.Add(time.Microsecond)
+	if a.SameFact(diffMicro) {
+		t.Fatal("facts differing by 1 microsecond must not match")
 	}
 	mutations := []func(*EarningDbo){
 		func(v *EarningDbo) { v.Kind = EarningKindService },

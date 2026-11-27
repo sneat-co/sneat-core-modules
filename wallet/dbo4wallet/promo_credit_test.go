@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -149,6 +150,7 @@ func TestValidatePromoCredits(t *testing.T) {
 		{"invalid-credit", 0, []PromoCredit{credit("", 1, 0, nil)}},
 		{"mixed-currency", 150, []PromoCredit{credit("a", 100, 0, nil), usd}},
 		{"duplicate-id", 200, []PromoCredit{credit("a", 100, 0, nil), credit("a", 100, 0, nil)}},
+		{"sum-overflow", math.MaxInt, []PromoCredit{credit("a", math.MaxInt, 0, nil), credit("b", 1, 0, nil)}},
 		{"total-mismatch", 100, ok},
 	} {
 		if err := validatePromoCredits(tc.amount, tc.credits); err == nil {
@@ -262,6 +264,9 @@ func TestPromoUse_Validate(t *testing.T) {
 	if _, err := ValidatePromoUses(make([]PromoUse, MaxPromoCreditsPerCurrency+1)); err == nil {
 		t.Fatal("too many uses")
 	}
+	if _, err := ValidatePromoUses([]PromoUse{{"a", math.MaxInt}, {"b", 1}}); err == nil {
+		t.Fatal("overflowing uses")
+	}
 }
 
 func TestWalletPurchaseDbo_Validate(t *testing.T) {
@@ -269,21 +274,27 @@ func TestWalletPurchaseDbo_Validate(t *testing.T) {
 		return WalletPurchaseDbo{CreatedAt: t0, Kind: WalletPurchaseKind, Currency: EUR, Amount: 2900,
 			PaidAmount: 1000, PromoAmount: 1900, PromoUses: []PromoUse{{"a", 1900}}, TransactionID: "t1"}
 	}
+	zero := time.Time{}
 	for _, tc := range []struct {
 		name   string
 		mutate func(*WalletPurchaseDbo)
 		ok     bool
 	}{
 		{"valid", func(*WalletPurchaseDbo) {}, true},
+		{"valid-cancelled-same-instant", func(v *WalletPurchaseDbo) { v.CancelledAt = at(0) }, true},
+		{"valid-cancelled-later", func(v *WalletPurchaseDbo) { v.CancelledAt = at(time.Minute) }, true},
 		{"no-created", func(v *WalletPurchaseDbo) { v.CreatedAt = time.Time{} }, false},
 		{"bad-kind", func(v *WalletPurchaseDbo) { v.Kind = "debit" }, false},
 		{"no-currency", func(v *WalletPurchaseDbo) { v.Currency = "" }, false},
 		{"zero-amount", func(v *WalletPurchaseDbo) { v.Amount = 0 }, false},
 		{"negative-paid", func(v *WalletPurchaseDbo) { v.PaidAmount = -1 }, false},
 		{"parts-mismatch", func(v *WalletPurchaseDbo) { v.PaidAmount = 999 }, false},
+		{"paid-exceeds-amount", func(v *WalletPurchaseDbo) { v.Amount, v.PaidAmount, v.PromoAmount, v.PromoUses = 100, 1000, 0, nil }, false},
 		{"bad-use", func(v *WalletPurchaseDbo) { v.PromoUses = []PromoUse{{"", 1900}} }, false},
 		{"uses-mismatch", func(v *WalletPurchaseDbo) { v.PromoUses = []PromoUse{{"a", 1}} }, false},
 		{"no-txn", func(v *WalletPurchaseDbo) { v.TransactionID = "" }, false},
+		{"cancelled-zero", func(v *WalletPurchaseDbo) { v.CancelledAt = &zero }, false},
+		{"cancelled-before-created", func(v *WalletPurchaseDbo) { v.CancelledAt = at(-time.Second) }, false},
 	} {
 		v := valid()
 		tc.mutate(&v)
