@@ -32,6 +32,13 @@ type WalletTransactionDbo struct {
 	Currency             string          `json:"currency" firestore:"currency"`
 	Amount               int             `json:"amount" firestore:"amount"`
 	Balance              int             `json:"balance" firestore:"balance"`
+	// PromoAmount is the promo part of this transaction, kept apart from the
+	// paid Amount (owner, 2026-11-16): positive for a promo grant or a cancel
+	// restore, negative for a purchase. VAT, withdrawal and refund logic read
+	// only Amount and Balance. PromoUses names each credit and how much of it
+	// moved; their total equals |PromoAmount|.
+	PromoAmount int        `json:"promoAmount,omitempty" firestore:"promoAmount,omitempty"`
+	PromoUses   []PromoUse `json:"promoUses,omitempty" firestore:"promoUses,omitempty"`
 	//
 	AppPlatform string `json:"appPlatform,omitempty" firestore:"appPlatform,omitempty"`
 	AppID       string `json:"appID,omitempty" firestore:"appID,omitempty"`
@@ -51,17 +58,26 @@ type WalletTransactionDbo struct {
 }
 
 func (v *WalletTransactionDbo) Validate() error {
-	if v.Amount == 0 {
+	if v.Amount == 0 && v.PromoAmount == 0 {
 		return validation.NewErrRecordIsMissingRequiredField("amount")
+	}
+	if err := v.validatePromoPart(); err != nil {
+		return err
 	}
 	switch v.Type {
 	case TransactionTypeCredit:
 		if v.Amount < 0 {
 			return validation.NewErrBadRecordFieldValue("amount", "negative value for credit transaction")
 		}
+		if v.PromoAmount < 0 {
+			return validation.NewErrBadRecordFieldValue("promoAmount", "negative value for credit transaction")
+		}
 	case TransactionTypeDebit: // OK
 		if v.Amount > 0 {
 			return validation.NewErrBadRecordFieldValue("amount", "positive value for debit transaction")
+		}
+		if v.PromoAmount > 0 {
+			return validation.NewErrBadRecordFieldValue("promoAmount", "positive value for debit transaction")
 		}
 	case "":
 		return validation.NewErrRecordIsMissingRequiredField("type")
@@ -94,4 +110,21 @@ func (v *WalletTransactionDbo) Validate() error {
 	//	return validation.NewErrBadRecordFieldValue("operation", "expected to be topup or topup")
 	//}
 	return v.CreatedAtField.Validate()
+}
+
+// validatePromoPart checks that the promo uses add up to |PromoAmount|.
+func (v *WalletTransactionDbo) validatePromoPart() error {
+	total, err := ValidatePromoUses(v.PromoUses)
+	if err != nil {
+		return err
+	}
+	magnitude := v.PromoAmount
+	if magnitude < 0 {
+		magnitude = -magnitude
+	}
+	if total != magnitude {
+		return validation.NewErrBadRecordFieldValue("promoUses",
+			"total "+strconv.Itoa(total)+" must equal |promoAmount| "+strconv.Itoa(magnitude))
+	}
+	return nil
 }
