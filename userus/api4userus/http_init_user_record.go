@@ -51,6 +51,7 @@ func httpInitUserRecordForApp(appID string) http.HandlerFunc {
 		// client can neither choose the Space policy nor write an app's registration marker and outbox event.
 		registrationAppID := appID
 		userToCreate := dto4auth.DataToCreateUser{
+			AgeGroup:        request.AgeGroup,
 			AuthAccount:     authAccountHint(request),
 			Email:           request.Email,
 			EmailIsVerified: request.EmailIsVerified,
