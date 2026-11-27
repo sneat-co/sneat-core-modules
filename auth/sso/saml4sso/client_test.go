@@ -58,6 +58,16 @@ func TestMetadataAndSignedAuthenticationRequest(t *testing.T) {
 	if parsed.Query().Get("RelayState") != "signed-state" || !strings.Contains(parsed.Query().Get("SigAlg"), "rsa-sha256") {
 		t.Fatalf("SAML request lacks safe correlation/signature algorithm: %s", authorizationURL)
 	}
+	// RelayState is escaped exactly once: a state with reserved characters
+	// comes back from the query unchanged.
+	const reserved = "a=b+c/d:e%f"
+	authorizationURL, _, err = client.AuthorizationURL(reserved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed, err = url.Parse(authorizationURL); err != nil || parsed.Query().Get("RelayState") != reserved {
+		t.Fatalf("RelayState = %q, want %q (escaped once): %s", parsed.Query().Get("RelayState"), reserved, authorizationURL)
+	}
 }
 
 func TestRejectsUnsafeMetadata(t *testing.T) {

@@ -170,7 +170,10 @@ func (c *client) AuthorizationURL(relayState string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	redirect, err := redirectRequest(request, url.QueryEscape(relayState), c.sp)
+	// crewjam/saml 0.6 query-escapes RelayState itself; escaping it here too
+	// would hand the IdP a double-escaped value that no longer matches the
+	// stored state on the ACS round trip.
+	redirect, err := redirectRequest(request, relayState, c.sp)
 	if err != nil {
 		return "", "", err
 	}
