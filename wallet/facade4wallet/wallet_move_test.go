@@ -3,6 +3,7 @@ package facade4wallet
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,6 +78,20 @@ func runWorker(t *testing.T, db dal.DB, params *dal4userus.UserWorkerParams, req
 	return bal, err
 }
 
+var invalidDocumentIDs = []struct {
+	name string
+	id   string
+}{
+	{"empty", ""},
+	{"too-long", strings.Repeat("a", dbo4wallet.MaxDocumentIDLength+1)},
+	{"slash", "a/b"},
+	{"single-dot", "."},
+	{"double-dot", ".."},
+	{"reserved-dunder", "__name__"},
+	{"leading-space", " k"},
+	{"trailing-space", "k "},
+}
+
 func TestWalletMoveRequest_validate(t *testing.T) {
 	base := WalletMoveRequest{Currency: "EUR", Amount: 100, IdempotencyKey: "k1", Operation: "stake-hold"}
 	cases := []struct {
@@ -96,6 +111,15 @@ func TestWalletMoveRequest_validate(t *testing.T) {
 			tc.mutate(&r)
 			if err := r.validate(); (err != nil) != tc.wantErr {
 				t.Fatalf("validate() err=%v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+	for _, bad := range invalidDocumentIDs {
+		t.Run("bad-key/"+bad.name, func(t *testing.T) {
+			r := base
+			r.IdempotencyKey = bad.id
+			if err := r.validate(); err == nil {
+				t.Fatalf("validate() with %q expected error", bad.id)
 			}
 		})
 	}

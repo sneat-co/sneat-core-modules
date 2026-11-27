@@ -142,9 +142,11 @@ func TestRecordEarning_Refusals(t *testing.T) {
 	useMemoryUserWorker(t, db, params, nil)
 	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
 
-	noID := referralRequest("")
-	if _, err := RecordEarning(fctx, noID); err == nil || !contains(err.Error(), "earningID") {
-		t.Fatalf("no id: %v", err)
+	for _, bad := range invalidDocumentIDs {
+		req := referralRequest(bad.id)
+		if _, err := RecordEarning(fctx, req); err == nil || !contains(err.Error(), "earningID") {
+			t.Fatalf("bad earningID %s (%q): %v", bad.name, bad.id, err)
+		}
 	}
 	vatInclusive := referralRequest("e2")
 	vatInclusive.Amount = 1230 // 10% of the VAT-inclusive €123.00
@@ -432,12 +434,78 @@ func TestRecordEarning_NanosecondTimestampReplayAndOverflow(t *testing.T) {
 	}
 }
 
+// capturingQueryDB wraps a dal.DB to record every executed query.
+type capturingQueryDB struct {
+	dal.DB
+	queries []dal.Query
+}
+
+func (d *capturingQueryDB) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (dal.RecordsReader, error) {
+	d.queries = append(d.queries, query)
+	return d.DB.ExecuteQueryToRecordsReader(ctx, query)
+}
+
+func collectAndComparisons(c dal.Condition) []dal.Comparison {
+	switch v := c.(type) {
+	case dal.Comparison:
+		return []dal.Comparison{v}
+	case dal.GroupCondition:
+		if v.Operator() != dal.And {
+			return nil
+		}
+		var out []dal.Comparison
+		for _, child := range v.Conditions() {
+			out = append(out, collectAndComparisons(child)...)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func assertDueHeldQuery(t *testing.T, q dal.Query, wantLimit int, wantAsOf time.Time) {
+	t.Helper()
+	if got := q.Limit(); got != wantLimit {
+		t.Fatalf("query Limit() = %d, want %d", got, wantLimit)
+	}
+	sq, ok := q.(dal.StructuredQuery)
+	if !ok {
+		t.Fatalf("query is %T, want dal.StructuredQuery", q)
+	}
+	var hasStatusHeld, hasReleaseAtLE bool
+	for _, cmp := range collectAndComparisons(sq.Where()) {
+		field, ok := cmp.Left.(dal.FieldRef)
+		if !ok {
+			continue
+		}
+		val, ok := cmp.Right.(dal.Constant)
+		if !ok {
+			continue
+		}
+		if field.Name() == "status" && cmp.Operator == dal.Equal && val.Value == string(dbo4wallet.EarningStatusHeld) {
+			hasStatusHeld = true
+		}
+		if field.Name() == "releaseAt" && cmp.Operator == dal.LessOrEqual {
+			if ts, ok := val.Value.(time.Time); ok && ts.Equal(wantAsOf) {
+				hasReleaseAtLE = true
+			}
+		}
+	}
+	if !hasStatusHeld {
+		t.Fatalf("query missing status == %q predicate: %s", dbo4wallet.EarningStatusHeld, q.String())
+	}
+	if !hasReleaseAtLE {
+		t.Fatalf("query missing releaseAt <= %v predicate: %s", wantAsOf, q.String())
+	}
+}
+
 func TestReleaseDueEarnings_Batching(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
+	qdb := &capturingQueryDB{DB: db}
 	params := seedParams("u1", "EUR", 0)
 	params.Started = earnT0.Add(time.Hour)
-	useMemoryUserWorker(t, db, params, nil)
-	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
+	useMemoryUserWorker(t, qdb, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(qdb, nil), "u1")
 
 	const totalDue = ReleaseDueEarningsBatchLimit + 5
 	// Insert due earnings in reverse releaseAt order to verify ordering by releaseAt ascending.
@@ -474,6 +542,13 @@ func TestReleaseDueEarnings_Batching(t *testing.T) {
 	n3, more3, err := ReleaseDueEarnings(fctx)
 	if err != nil || n3 != 0 || more3 {
 		t.Fatalf("batch 3: n=%d more=%v err=%v, want 0 false nil", n3, more3, err)
+	}
+	if len(qdb.queries) != 3 {
+		t.Fatalf("captured %d queries, want 3", len(qdb.queries))
+	}
+	wantAsOf := dbo4wallet.CanonicalTime(params.Started)
+	for _, q := range qdb.queries {
+		assertDueHeldQuery(t, q, ReleaseDueEarningsBatchLimit+1, wantAsOf)
 	}
 	item := params.User.Data.Wallet["EUR"]
 	if item.Balance != totalDue*10 || item.EarnedIn != totalDue*10 || item.Held != 99 {

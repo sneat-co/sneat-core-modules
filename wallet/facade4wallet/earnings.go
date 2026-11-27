@@ -15,7 +15,6 @@ import (
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
-	"github.com/strongo/validation"
 )
 
 // Earnings enter the user's one wallet balance (owner, 2026-11-16: "Balance
@@ -78,8 +77,8 @@ func (r RecordEarningRequest) dbo(recordedAt time.Time) *dbo4wallet.EarningDbo {
 // EarnedIn do not change. An equal replay returns ErrAlreadyProcessed; a replay
 // with different fields returns ErrEarningConflict. It returns the new Held.
 func RecordEarning(ctx facade.ContextWithUser, req RecordEarningRequest) (held int, err error) {
-	if req.EarningID == "" {
-		return 0, validation.NewErrRequestIsMissingRequiredField("earningID")
+	if err = dbo4wallet.ValidateDocumentID("earningID", req.EarningID); err != nil {
+		return 0, err
 	}
 	err = dal4userus.RunUserWorker(ctx, true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
 		held, err = recordEarningTxWorker(ctx, tx, params, req)
@@ -152,6 +151,11 @@ func ReleaseDueEarnings(ctx facade.ContextWithUser) (released int, more bool, er
 	return released, more, nil
 }
 
+// dueHeldEarningIDs queries up to limit+1 held earnings whose releaseAt <= asOf,
+// ordered by releaseAt ascending. Firestore requires the composite index
+// (status ASC, releaseAt ASC) on the earnings collection, declared in
+// firebase/policy.json; without that index Firestore returns
+// FAILED_PRECONDITION and nothing is released (it fails closed).
 func dueHeldEarningIDs(ctx facade.ContextWithUser, userID string, asOf time.Time, limit int) (ids []string, more bool, err error) {
 	parent := dal4userus.NewUserExtKey(userID, const4wallet.ExtensionID)
 	query := dal.From(dal.NewCollectionRef(const4wallet.EarningsCollection, "", parent)).

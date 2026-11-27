@@ -1,8 +1,6 @@
 package dbo4wallet
 
 import (
-	"fmt"
-	"strings"
 	"time"
 
 	"github.com/strongo/validation"
@@ -106,19 +104,6 @@ func (v *EarningDbo) SameFact(o *EarningDbo) bool {
 		CanonicalTime(v.ReleaseAt).Equal(CanonicalTime(o.ReleaseAt))
 }
 
-func validateID(field, value string, maxLen int) error {
-	if value == "" {
-		return validation.NewErrRecordIsMissingRequiredField(field)
-	}
-	if strings.TrimSpace(value) != value {
-		return validation.NewErrBadRecordFieldValue(field, "has leading or trailing spaces")
-	}
-	if len(value) > maxLen {
-		return validation.NewErrBadRecordFieldValue(field, fmt.Sprintf("is longer than %d bytes", maxLen))
-	}
-	return nil
-}
-
 // Validate checks every rule that needs no other data.
 func (v *EarningDbo) Validate() error {
 	switch v.Kind {
@@ -128,10 +113,10 @@ func (v *EarningDbo) Validate() error {
 	default:
 		return validation.NewErrBadRecordFieldValue("kind", "unknown earning kind: "+string(v.Kind))
 	}
-	if err := validateID("product", v.Product, MaxEarningProductLength); err != nil {
+	if err := validateRecordID("product", v.Product, MaxEarningProductLength); err != nil {
 		return err
 	}
-	if err := validateID("productRef", v.ProductRef, MaxEarningProductRefLength); err != nil {
+	if err := validateRecordID("productRef", v.ProductRef, MaxEarningProductRefLength); err != nil {
 		return err
 	}
 	if IsGameCurrency(v.Currency) {

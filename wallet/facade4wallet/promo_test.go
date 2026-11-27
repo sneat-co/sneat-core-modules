@@ -281,8 +281,10 @@ func TestCancelWalletPurchase_RestoresSameCreditsAndBalance(t *testing.T) {
 
 func TestCancelWalletPurchase_Refusals(t *testing.T) {
 	w := newPromoWorld(t, 1000)
-	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{}); err == nil {
-		t.Fatal("empty key")
+	for _, bad := range invalidDocumentIDs {
+		if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: bad.id}); err == nil {
+			t.Fatalf("bad purchaseKey %s (%q): expected error", bad.name, bad.id)
+		}
 	}
 	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "nope"}); !errors.Is(err, ErrPurchaseNotFound) {
 		t.Fatalf("unknown: err=%v", err)
@@ -318,6 +320,13 @@ func TestGrantPromoCredit_Refusals(t *testing.T) {
 			t.Errorf("%s: expected an error", name)
 		}
 	}
+	for _, bad := range invalidDocumentIDs {
+		r := ok
+		r.IdempotencyKey = bad.id
+		if _, err := GrantPromoCredit(w.ctx, r); err == nil {
+			t.Errorf("bad idempotencyKey %s (%q): expected an error", bad.name, bad.id)
+		}
+	}
 	if n, err := GrantPromoCredit(w.ctx, ok); err != nil || n != 100 {
 		t.Fatalf("grant: n=%d err=%v", n, err)
 	}
@@ -343,6 +352,11 @@ func TestPayFromWallet_RequestValidation(t *testing.T) {
 	} {
 		if _, err := PayFromWallet(w.ctx, r); err == nil {
 			t.Errorf("%s: expected an error", name)
+		}
+	}
+	for _, bad := range invalidDocumentIDs {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 1, IdempotencyKey: bad.id}); err == nil {
+			t.Errorf("bad idempotencyKey %s (%q): expected an error", bad.name, bad.id)
 		}
 	}
 }

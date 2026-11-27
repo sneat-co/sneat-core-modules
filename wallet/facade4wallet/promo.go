@@ -62,10 +62,7 @@ func (r GrantPromoCreditRequest) validate() error {
 	if r.Amount <= 0 {
 		return validation.NewErrBadRequestFieldValue("amount", "must be a positive magnitude")
 	}
-	if r.IdempotencyKey == "" {
-		return validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
-	}
-	return nil
+	return dbo4wallet.ValidateDocumentID("idempotencyKey", r.IdempotencyKey)
 }
 
 // GrantPromoCredit adds a promo credit to the user's wallet in its own
@@ -147,10 +144,7 @@ func (r WalletPurchaseRequest) validate() error {
 	if r.Price <= 0 {
 		return validation.NewErrBadRequestFieldValue("price", "must be a positive magnitude")
 	}
-	if r.IdempotencyKey == "" {
-		return validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
-	}
-	return nil
+	return dbo4wallet.ValidateDocumentID("idempotencyKey", r.IdempotencyKey)
 }
 
 // PurchaseSplit is how a price is paid: Promo + Paid + Card = price.
@@ -291,8 +285,8 @@ func CancelWalletPurchase(ctx facade.ContextWithUser, req CancelWalletPurchaseRe
 // caller write (Firestore forbids read-after-write in a transaction and rejects
 // duplicate update field paths such as wallet.{currency}).
 func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req CancelWalletPurchaseRequest) (result WalletPurchaseResult, err error) {
-	if req.PurchaseKey == "" {
-		return result, validation.NewErrRequestIsMissingRequiredField("purchaseKey")
+	if err = dbo4wallet.ValidateDocumentID("purchaseKey", req.PurchaseKey); err != nil {
+		return result, err
 	}
 	if req.Operation == "" {
 		req.Operation = PurchaseCancelOperation

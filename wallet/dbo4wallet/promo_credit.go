@@ -118,18 +118,6 @@ func validatePromoCurrency(currency string) error {
 	return validateCurrencyCode(currency)
 }
 
-func validateBoundedID(id string, maxLen int) error {
-	switch {
-	case id == "":
-		return fmt.Errorf("is required")
-	case strings.TrimSpace(id) != id:
-		return fmt.Errorf("has leading or trailing spaces")
-	case len(id) > maxLen:
-		return fmt.Errorf("is longer than %d characters", maxLen)
-	}
-	return nil
-}
-
 // validatePromoCredits checks a wallet item's list and its PromoAmount total.
 func validatePromoCredits(promoAmount int, credits []PromoCredit) error {
 	if promoAmount < 0 {

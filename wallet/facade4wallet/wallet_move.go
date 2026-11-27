@@ -61,10 +61,7 @@ func (r WalletMoveRequest) validate() error {
 	if r.Amount <= 0 {
 		return validation.NewErrBadRequestFieldValue("amount", "must be a positive magnitude")
 	}
-	if r.IdempotencyKey == "" {
-		return validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
-	}
-	return nil
+	return dbo4wallet.ValidateDocumentID("idempotencyKey", r.IdempotencyKey)
 }
 
 // walletMoveIdempotencyDbo is the dedup marker stored under IdempotencyKeysCollection.
