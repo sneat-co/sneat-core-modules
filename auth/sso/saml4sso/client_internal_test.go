@@ -283,6 +283,25 @@ func TestClient_VerifyResponse_Branches(t *testing.T) {
 		t.Fatal("expected error on SHA-1 signature")
 	}
 
+	// HTTP-POST-SimpleSign carries its SigAlg in a form field, outside the XML:
+	// a SHA-1 SigAlg is refused before the library parses anything.
+	{
+		orig := parseResponse
+		parseResponse = func(*saml.ServiceProvider, *http.Request, []string) (*saml.Assertion, error) {
+			t.Fatal("a SHA-1 SimpleSign response must be refused before parsing")
+			return nil, nil
+		}
+		clean := base64.StdEncoding.EncodeToString([]byte("<Response></Response>"))
+		form := "SAMLResponse=" + url.QueryEscape(clean) + "&SigAlg=" + url.QueryEscape("http://www.w3.org/2000/09/xmldsig#rsa-sha1") + "&Signature=c2ln"
+		simpleSign := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/acs", strings.NewReader(form))
+		simpleSign.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		_, err := c.VerifyResponse(simpleSign, "req1")
+		parseResponse = orig
+		if err == nil || !strings.Contains(err.Error(), "SHA-1") {
+			t.Fatalf("SHA-1 SimpleSign response: err=%v, want the SHA-1 refusal", err)
+		}
+	}
+
 	validXMLPayload := base64.StdEncoding.EncodeToString([]byte("<Response></Response>"))
 	postReq := func() *http.Request {
 		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/acs", strings.NewReader("SAMLResponse="+url.QueryEscape(validXMLPayload)))
@@ -537,5 +556,14 @@ func TestURLHelpers_And_FirstAttribute(t *testing.T) {
 	}
 	if got := firstAttribute(assertion, []string{"unmatched"}); got != "" {
 		t.Fatalf("expected empty string, got: %q", got)
+	}
+}
+
+// The library itself refuses SHA-1 for every signature it verifies, including
+// HTTP-POST-SimpleSign and HTTP-Redirect signatures the XML scan cannot see.
+func TestFactory_ServiceProviderRejectsSHA1(t *testing.T) {
+	sp := (&Factory{}).serviceProvider(&saml.EntityDescriptor{})
+	if !sp.RejectSHA1Signatures {
+		t.Fatal("ServiceProvider must set RejectSHA1Signatures")
 	}
 }

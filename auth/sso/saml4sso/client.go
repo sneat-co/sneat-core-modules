@@ -144,6 +144,10 @@ func (f *Factory) serviceProvider(metadata *saml.EntityDescriptor) *saml.Service
 		AuthnNameIDFormat: saml.PersistentNameIDFormat,
 		SignatureMethod:   dsig.RSASHA256SignatureMethod,
 		AllowIDPInitiated: false,
+		// crewjam/saml 0.6 also accepts HTTP-POST-SimpleSign responses, whose
+		// SigAlg travels in a form field the raw-XML scan in VerifyResponse
+		// never sees; refuse SHA-1 in the library for every signature it checks.
+		RejectSHA1Signatures: true,
 	}
 }
 
@@ -166,7 +170,10 @@ func (c *client) AuthorizationURL(relayState string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	redirect, err := redirectRequest(request, url.QueryEscape(relayState), c.sp)
+	// crewjam/saml 0.6 query-escapes RelayState itself; escaping it here too
+	// would hand the IdP a double-escaped value that no longer matches the
+	// stored state on the ACS round trip.
+	redirect, err := redirectRequest(request, relayState, c.sp)
 	if err != nil {
 		return "", "", err
 	}
@@ -190,6 +197,9 @@ func (c *client) VerifyResponse(request *http.Request, requestID string) (Identi
 	}
 	lower := strings.ToLower(string(raw))
 	if strings.Contains(lower, "rsa-sha1") || strings.Contains(lower, "dsa-sha1") || strings.Contains(lower, "xmlenc#sha1") {
+		return Identity{}, errors.New("SAML SHA-1 signatures are not accepted")
+	}
+	if strings.Contains(strings.ToLower(request.PostForm.Get("SigAlg")), "sha1") {
 		return Identity{}, errors.New("SAML SHA-1 signatures are not accepted")
 	}
 	assertion, err := parseResponse(c.sp, request, []string{requestID})
