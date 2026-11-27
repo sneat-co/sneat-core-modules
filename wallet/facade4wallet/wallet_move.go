@@ -21,8 +21,9 @@ import (
 // when the wallet balance for the currency is below the requested amount.
 var ErrInsufficientFunds = errors.New("insufficient wallet balance")
 
-// ErrWithdrawalExceedsPaidIn means the top-up withdrawal exceeds available
-// paid-in headroom or the resulting gross outflow cannot be represented.
+// ErrWithdrawalExceedsPaidIn means the top-up withdrawal exceeds the available
+// headroom of paid-in cash plus released earnings, or the resulting gross
+// outflow cannot be represented. Fail-closed.
 var ErrWithdrawalExceedsPaidIn = errors.New("withdrawal exceeds paid-in cash for this currency")
 
 // moveKind is the direction/semantics of a wallet move.
@@ -213,8 +214,10 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		if walletItem.Balance < req.Amount {
 			return dbo4wallet.WalletItem{}, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
 		}
+		// Ceiling: top-ups + released earnings (owner, 2026-11-16), less top-up
+		// outflows; see WalletItem.WithdrawableCents.
 		if req.Amount > walletItem.WithdrawableCents() || walletItem.CashOut > math.MaxInt-req.Amount {
-			return dbo4wallet.WalletItem{}, fmt.Errorf("%w: cashIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.CashOut, req.Amount, req.Currency)
+			return dbo4wallet.WalletItem{}, fmt.Errorf("%w: cashIn=%d earnedIn=%d cashOut=%d requested=%d %s", ErrWithdrawalExceedsPaidIn, walletItem.CashIn, walletItem.EarnedIn, walletItem.CashOut, req.Amount, req.Currency)
 		}
 		walletItem.Balance -= req.Amount
 		walletItem.CashOut += req.Amount

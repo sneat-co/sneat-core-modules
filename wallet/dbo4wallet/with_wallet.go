@@ -3,6 +3,7 @@ package dbo4wallet
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/strongo/validation"
@@ -73,16 +74,31 @@ type WalletItem struct {
 	// Gross provider outflows include top-up withdrawals and service-payment refunds.
 	CashOut int `json:"cashOut,omitempty" firestore:"cashOut,omitempty"`
 	// ServiceNetOutMinor tracks service-backed outflows net of their matched reversals.
-	ServiceNetOutMinor int             `json:"serviceNetOutMinor,omitempty" firestore:"serviceNetOutMinor,omitempty"`
-	LastTransaction    LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
+	ServiceNetOutMinor int `json:"serviceNetOutMinor,omitempty" firestore:"serviceNetOutMinor,omitempty"`
+	// Held is the sum of this currency's earnings still in their hold. It is not
+	// part of Balance: held money is neither spendable nor withdrawable
+	// (owner, 2026-11-16: a held amount per currency plus one record per earning).
+	Held int `json:"held,omitempty" firestore:"held,omitempty"`
+	// EarnedIn is the monotonic total of released earnings for this currency.
+	// Like CashIn it is never decremented; together they are the withdrawal
+	// ceiling (owner, 2026-11-16, "Top-ups + released"). Internal credits
+	// (bonuses, winnings, promotions) raise neither.
+	EarnedIn        int             `json:"earnedIn,omitempty" firestore:"earnedIn,omitempty"`
+	LastTransaction LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
 }
 
-// WithdrawableCents returns the remaining top-up withdrawal capacity, before the balance cap.
+// WithdrawableCents returns the remaining top-up withdrawal capacity, before
+// the balance cap: CashIn + EarnedIn − (CashOut − ServiceNetOutMinor), floored
+// at zero (owner, 2026-11-27: top-ups plus released earnings, less top-up
+// outflows). It fails closed to zero on any invalid or overflowing total.
 func (v WalletItem) WithdrawableCents() int {
-	if v.CashIn < 0 || v.ServiceNetOutMinor < 0 || v.ServiceNetOutMinor > v.CashOut {
+	if v.CashIn < 0 || v.EarnedIn < 0 || v.ServiceNetOutMinor < 0 || v.ServiceNetOutMinor > v.CashOut {
 		return 0
 	}
-	return max(0, v.CashIn-(v.CashOut-v.ServiceNetOutMinor))
+	if v.CashIn > math.MaxInt-v.EarnedIn {
+		return 0
+	}
+	return max(0, v.CashIn+v.EarnedIn-(v.CashOut-v.ServiceNetOutMinor))
 }
 
 func (v *WalletItem) Validate() error {
@@ -97,6 +113,12 @@ func (v *WalletItem) Validate() error {
 	}
 	if v.ServiceNetOutMinor < 0 || v.ServiceNetOutMinor > v.CashOut {
 		return validation.NewErrBadRequestFieldValue("serviceNetOutMinor", "must be between zero and gross cash out")
+	}
+	if v.Held < 0 {
+		return validation.NewErrBadRequestFieldValue("held", "must be positive or zero")
+	}
+	if v.EarnedIn < 0 {
+		return validation.NewErrBadRequestFieldValue("earnedIn", "must be positive or zero")
 	}
 	return v.LastTransaction.Validate()
 }
