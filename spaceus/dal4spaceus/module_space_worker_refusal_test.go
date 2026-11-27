@@ -96,3 +96,81 @@ func (d *preTxCountingDB) RunReadwriteTransaction(ctx context.Context, f dal.RWT
 	d.txs++
 	return d.DB.RunReadwriteTransaction(ctx, f, options...)
 }
+
+// The #416 refusal must not catch facade.SpaceAccessAuthorizedByCaller: an
+// invite claim runs under it after checking the invite's ID + PIN, so the
+// invitee, not yet a member, still reaches the worker (the regression that
+// broke accept_personal_invite with 401 in sneat-go).
+func TestRunModuleSpaceWorkerWithUserCtx_CallerAuthorizedOptOutRunsTheWorker(t *testing.T) {
+	const spaceID = coretypes.SpaceID("s_invite")
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeFamily, []string{"member1"})
+	ctx := facade.SpaceAccessAuthorizedByCaller(facade.WithSneatDB(context.Background(), db))
+
+	var ran bool
+	err := RunModuleSpaceWorkerWithUserCtx(ctx, spaceID, "refusal_mod", new(fooModuleSpaceData),
+		func(facade.ContextWithUser, dal.ReadwriteTransaction, *ModuleSpaceWorkerParams[*fooModuleSpaceData]) error {
+			ran = true
+			return nil
+		})
+
+	require.NoError(t, err)
+	require.True(t, ran, "the caller-authorised worker must run")
+}
+
+// The opt-out keeps the pre-#416 system-space rule: a system Space still
+// needs an authenticated user.
+func TestRunModuleSpaceWorkerWithUserCtx_CallerAuthorizedOptOutStillRefusedOnSystemSpace(t *testing.T) {
+	const spaceID = coretypes.SpaceID("s_system")
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeSystem, nil)
+	ctx := facade.SpaceAccessAuthorizedByCaller(facade.WithSneatDB(context.Background(), db))
+
+	err := RunModuleSpaceWorkerWithUserCtx(ctx, spaceID, "refusal_mod", new(fooModuleSpaceData),
+		func(facade.ContextWithUser, dal.ReadwriteTransaction, *ModuleSpaceWorkerParams[*fooModuleSpaceData]) error {
+			t.Fatal("the worker must not run on a system Space without a user")
+			return nil
+		})
+
+	require.ErrorIs(t, err, facade.ErrUnauthorized)
+	// The system-space rule, not the #416 anonymous refusal (which would
+	// answer before reading the Space).
+	require.ErrorContains(t, err, "system space")
+}
+
+// A Space that does not exist refuses the opt-out too: authorizeSpaceAccess
+// skips the membership rule for an empty user ID, so without this the worker
+// would run and commit against a missing Space.
+func TestRunModuleSpaceWorkerWithUserCtx_CallerAuthorizedOptOutRefusedOnMissingSpace(t *testing.T) {
+	counting := &preTxCountingDB{DB: sneatcoretesting.NewMemoryDB()}
+	ctx := facade.SpaceAccessAuthorizedByCaller(facade.WithSneatDB(context.Background(), counting))
+
+	err := RunModuleSpaceWorkerWithUserCtx(ctx, "s_missing", "refusal_mod", new(fooModuleSpaceData),
+		func(facade.ContextWithUser, dal.ReadwriteTransaction, *ModuleSpaceWorkerParams[*fooModuleSpaceData]) error {
+			t.Fatal("the worker must not run for a missing Space")
+			return nil
+		})
+
+	require.Equal(t, ErrNotSpaceMember, err)
+	require.Equal(t, 1, counting.gets)
+	require.Zero(t, counting.txs, "refused before any transaction")
+}
+
+// Only the opt-out itself is exempt: a user context wrapping it is an
+// ordinary blank user and gets the #416 refusal before any read.
+func TestRunModuleSpaceWorkerWithUserCtx_WrappedOptOutIsRefused(t *testing.T) {
+	counting := &preTxCountingDB{DB: sneatcoretesting.NewMemoryDB()}
+	optOut := facade.SpaceAccessAuthorizedByCaller(context.Background()).User()
+	ctx := facade.NewContextWithUser(facade.WithSneatDB(context.Background(), counting), wrappedUser{optOut})
+
+	err := RunModuleSpaceWorkerWithUserCtx(ctx, "s_any", "refusal_mod", new(fooModuleSpaceData),
+		func(facade.ContextWithUser, dal.ReadwriteTransaction, *ModuleSpaceWorkerParams[*fooModuleSpaceData]) error {
+			t.Fatal("the worker must not run for a wrapped opt-out")
+			return nil
+		})
+
+	require.ErrorIs(t, err, facade.ErrUnauthorized)
+	require.Zero(t, counting.gets, "refused before any read")
+}
+
+type wrappedUser struct{ facade.UserContext }

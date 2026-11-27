@@ -138,7 +138,8 @@ func authorizeSpaceAccess(space dbo4spaceus.SpaceEntry, userID string) error {
 
 // refuseAnonymous refuses a caller without a user ID (empty or blank). Every
 // caller (AuthorizeSpaceAccess, RunModuleSpaceWorkerWithUserCtx) calls it
-// before its first read.
+// before its first read. RunModuleSpaceWorkerWithUserCtx alone exempts
+// facade.SpaceAccessAuthorizedByCaller; every other runner refuses it.
 func refuseAnonymous(userID string) error {
 	if strings.TrimSpace(userID) == "" {
 		return fmt.Errorf("%w: authentication is required", facade.ErrUnauthorized)

@@ -272,9 +272,16 @@ func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 	// for a transactional read across a retry.
 	authParams := NewSpaceWorkerParams(userCtx, spaceID)
 	// A caller without a user ID (nil, empty or blank) is refused before any
-	// read, whatever the Space (#416).
-	if err = refuseAnonymous(authParams.UserID()); err != nil {
-		return err
+	// read, whatever the Space (#416). The exception is
+	// facade.SpaceAccessAuthorizedByCaller, whose user ID is deliberately
+	// empty because the caller already authorised the operation by its own
+	// proof (an invite's ID + PIN, a maintenance job): it is not anonymous, and
+	// authorizeSpaceAccess below applies the same rule to it as before #416.
+	callerAuthorized := facade.IsSpaceAccessAuthorizedByCaller(userCtx)
+	if !callerAuthorized {
+		if err = refuseAnonymous(authParams.UserID()); err != nil {
+			return err
+		}
 	}
 
 	var db dal.DB
@@ -286,8 +293,17 @@ func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 	// authorizeSpaceAccess gives the caller ErrNotSpaceMember, the same answer
 	// as a Space they are not in. The answer must not reveal whether a Space
 	// exists (#416).
-	if err = db.Get(ctx, authParams.Space.Record); err != nil && !dalrecord.IsNotFound(err) {
-		return fmt.Errorf("failed to get space record outside of transaction: %w", err)
+	if err = db.Get(ctx, authParams.Space.Record); err != nil {
+		if !dalrecord.IsNotFound(err) {
+			return fmt.Errorf("failed to get space record outside of transaction: %w", err)
+		}
+		// authorizeSpaceAccess skips the membership rule for the
+		// caller-authorised opt-out (its user ID is empty), so it would let
+		// the worker run against a Space that does not exist. Refuse it here
+		// with the same answer as a missing Space gets for a signed-in caller.
+		if callerAuthorized {
+			return ErrNotSpaceMember
+		}
 	}
 	if err = authorizeSpaceAccess(authParams.Space, authParams.UserID()); err != nil {
 		return err
