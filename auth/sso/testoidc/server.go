@@ -200,7 +200,7 @@ func (s *Server) testState(w http.ResponseWriter, _ *http.Request) {
 	if identity.UserID == "" {
 		identity, _ = s.store.GetExternalIdentity(context.Background(), externalIdentityKey(const4sso.ProtocolOIDC, KeycloakIssuer, KeycloakAlice))
 	}
-	samlIdentity, _ := s.store.GetExternalIdentity(context.Background(), externalIdentityKey(const4sso.ProtocolSAML, SAMLEntityID, testsaml.AliceUsername))
+	samlIdentity, _ := s.store.GetExternalIdentity(context.Background(), externalIdentityKey(const4sso.ProtocolSAML, SAMLEntityID, testsaml.AliceEmail))
 	audits := s.store.AuditEvents()
 	s.state.mu.Lock()
 	result := map[string]any{
