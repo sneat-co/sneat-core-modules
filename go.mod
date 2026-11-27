@@ -24,10 +24,10 @@ require (
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
 	github.com/russellhaering/goxmldsig v1.6.1
-	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261115060709-e43f72be49fe
+	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261124091245-b5f4d2b68b97
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
 	github.com/sneat-co/sneat-go-core v0.82.0
-	github.com/sneat-co/sneat-translations v0.10.18
+	github.com/sneat-co/sneat-translations v0.10.19
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.6
 	github.com/strongo/delaying v0.2.11
