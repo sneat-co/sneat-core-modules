@@ -133,3 +133,24 @@ func TestCreateUserRequest_Validate(t *testing.T) {
 
 	_ = CreateUserRequestWithRemoteClientInfo{CreateUserRequest: *req}
 }
+
+func TestInitUserRecordRequest_Validate_AgeGroup(t *testing.T) {
+	// the values the required-fields modal offers, the other known ones, and none
+	for _, g := range []string{"", "adult", "child", "senior", "undisclosed", "unknown"} {
+		req := &InitUserRecordRequest{AgeGroup: g}
+		if err := req.Validate(); err != nil {
+			t.Errorf("unexpected error for ageGroup %q: %v", g, err)
+		}
+	}
+	// arbitrary text is refused on the ageGroup field and not echoed
+	err := (&InitUserRecordRequest{AgeGroup: "not-an-age-group-xyz"}).Validate()
+	if err == nil {
+		t.Fatal("expected error for unknown ageGroup")
+	}
+	if strings.Contains(err.Error(), "not-an-age-group-xyz") {
+		t.Errorf("error echoes the refused value: %v", err)
+	}
+	if !strings.Contains(err.Error(), "ageGroup") {
+		t.Errorf("error does not name the ageGroup field: %v", err)
+	}
+}

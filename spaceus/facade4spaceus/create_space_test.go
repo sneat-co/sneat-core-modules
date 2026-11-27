@@ -90,7 +90,7 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 	t.Run("error on bad request", func(t *testing.T) {
 		ctxWithUser := setupMockDb(0)
 		fakeContributor := &fakeContactusSpaceContributor{}
-		RegisterContactusSpaceContributor(fakeContributor)
+		registerContributorForTest(t, fakeContributor)
 		result, err := CreateSpace(ctxWithUser, dto4spaceus.CreateSpaceRequest{})
 		assert.Error(t, err)
 		assert.Equal(t, coretypes.SpaceID(""), result.Space.ID)
@@ -100,7 +100,7 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 	t.Run("user's 1st space", func(t *testing.T) {
 		ctxWithUser := setupMockDb(1)
 		fakeContributor := &fakeContactusSpaceContributor{}
-		RegisterContactusSpaceContributor(fakeContributor)
+		registerContributorForTest(t, fakeContributor)
 
 		result, err := CreateSpace(ctxWithUser, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeFamily})
 		assert.Nil(t, err)
@@ -116,7 +116,7 @@ func TestCreateSpace(t *testing.T) { // TODO: Implement unit tests
 	t.Run("group space", func(t *testing.T) {
 		ctxWithUser := setupMockDb(1)
 		fakeContributor := &fakeContactusSpaceContributor{}
-		RegisterContactusSpaceContributor(fakeContributor)
+		registerContributorForTest(t, fakeContributor)
 
 		result, err := CreateSpace(ctxWithUser, dto4spaceus.CreateSpaceRequest{
 			Type:      coretypes.SpaceTypeGroup,
@@ -215,7 +215,7 @@ func TestCreateSpaceIsIdempotentByCallerRequestID(t *testing.T) {
 	))
 
 	contributor := &fakeContactusSpaceContributor{}
-	RegisterContactusSpaceContributor(contributor)
+	registerContributorForTest(t, contributor)
 	ctx := facade.NewContextWithUserID(
 		facade.WithSneatDB(context.Background(), db),
 		userID,
@@ -457,4 +457,13 @@ func Test_getUniqueSpaceIDProbesWithDataTarget(t *testing.T) {
 	spaceID, err := getUniqueSpaceID(context.Background(), readSession, "Existing group")
 	require.NoError(t, err)
 	require.True(t, strings.HasPrefix(string(spaceID), "existinggroup_"), "got %q", spaceID)
+}
+
+// registerContributorForTest registers c and restores the previous global on cleanup,
+// so tests do not leak or depend on registry state under -shuffle.
+func registerContributorForTest(t *testing.T, c ContactusSpaceContributor) {
+	t.Helper()
+	previous := contactusSpaceContributor
+	RegisterContactusSpaceContributor(c)
+	t.Cleanup(func() { RegisterContactusSpaceContributor(previous) })
 }

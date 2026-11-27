@@ -267,16 +267,26 @@ func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 
 	userCtx := ctx.User()
 
+	// Early rejection only. These params are thrown away on purpose: reusing
+	// them for the transaction is what let a pre-transaction snapshot stand in
+	// for a transactional read across a retry.
+	authParams := NewSpaceWorkerParams(userCtx, spaceID)
+	// A caller without a user ID (nil, empty or blank) is refused before any
+	// read, whatever the Space (#416).
+	if err = refuseAnonymous(authParams.UserID()); err != nil {
+		return err
+	}
+
 	var db dal.DB
 	if db, err = facade.GetSneatDB(ctx); err != nil {
 		return fmt.Errorf("failed to get sneat db: %w", err)
 	}
 
-	// Early rejection only. These params are thrown away on purpose: reusing
-	// them for the transaction is what let a pre-transaction snapshot stand in
-	// for a transactional read across a retry.
-	authParams := NewSpaceWorkerParams(userCtx, spaceID)
-	if err = db.Get(ctx, authParams.Space.Record); err != nil {
+	// A missing Space is not an error here: it has no UserIDs, so
+	// authorizeSpaceAccess gives the caller ErrNotSpaceMember, the same answer
+	// as a Space they are not in. The answer must not reveal whether a Space
+	// exists (#416).
+	if err = db.Get(ctx, authParams.Space.Record); err != nil && !dalrecord.IsNotFound(err) {
 		return fmt.Errorf("failed to get space record outside of transaction: %w", err)
 	}
 	if err = authorizeSpaceAccess(authParams.Space, authParams.UserID()); err != nil {

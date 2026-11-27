@@ -1386,6 +1386,11 @@ func TestCheckSpaceRoleAuthority_Suspended(t *testing.T) {
 
 func TestMoreCreateChildSpaceBranches(t *testing.T) {
 	ctx := context.Background()
+	// Register the contributor this test needs, and restore the global afterwards,
+	// so the result does not depend on which test ran before it (-shuffle).
+	registeredBefore := contactusSpaceContributor
+	RegisterContactusSpaceContributor(noopContactusContributor{})
+	t.Cleanup(func() { RegisterContactusSpaceContributor(registeredBefore) })
 	userCtx := facade.NewUserContext("u1")
 	parentID := coretypes.SpaceID("space_child_parent")
 	memDB := sneatcoretesting.NewMemoryDB()

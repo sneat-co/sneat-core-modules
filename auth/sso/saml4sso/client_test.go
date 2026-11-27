@@ -167,8 +167,12 @@ func TestSignedSAMLResponseRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if identity.Email != testsaml.AliceEmail || identity.Subject != testsaml.AliceUsername {
-		t.Fatalf("unexpected SAML identity: %+v", identity)
+	if identity.Email != testsaml.AliceEmail {
+		t.Fatalf("unexpected SAML identity email: %+v", identity)
+	}
+	// crewjam/saml 0.6 issues the email-format NameID: the subject is the email.
+	if identity.Subject != testsaml.AliceEmail {
+		t.Fatalf("unexpected SAML identity subject: %+v", identity)
 	}
 }
 

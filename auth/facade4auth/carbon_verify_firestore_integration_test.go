@@ -79,3 +79,8 @@ func TestCarbonFirestoreGender(t *testing.T) {
 	s, run := carbonEmulator(t)
 	runCarbonGender(t, "gender-"+run, s)
 }
+
+func TestCarbonFirestoreAgeGroup(t *testing.T) {
+	s, run := carbonEmulator(t)
+	runCarbonAgeGroup(t, "agegroup-"+run, s)
+}

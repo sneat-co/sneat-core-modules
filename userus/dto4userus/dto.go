@@ -45,6 +45,8 @@ type InitUserRecordRequest struct {
 	AuthProvider    string `json:"authProvider,omitempty"`
 	Email           string `json:"email,omitempty"`
 	EmailIsVerified bool   `json:"emailIsVerified,omitempty"`
+	// AgeGroup is optional; when set it must be one of dbmodels.AgeGroups (the required-fields modal sends it).
+	AgeGroup string `json:"ageGroup,omitempty"`
 	// Gender is optional; when set it must be one of dbmodels.Genders (the required-fields modal sends it).
 	Gender       dbmodels.Gender    `json:"gender,omitempty"`
 	IanaTimezone string             `json:"ianaTimezone,omitempty"`
@@ -74,6 +76,9 @@ func (v *InitUserRecordRequest) Validate() error {
 	// The refused value is not echoed: it is untrusted client text.
 	if !dbmodels.IsKnownGenderOrEmpty(v.Gender) {
 		return validation.NewErrBadRequestFieldValue("gender", "unknown gender")
+	}
+	if !dbmodels.IsKnownAgeGroupOrEmpty(v.AgeGroup) {
+		return validation.NewErrBadRequestFieldValue("ageGroup", "unknown age group")
 	}
 	if v.Email != "" {
 		if _, err := mail.ParseAddress(v.Email); err != nil {

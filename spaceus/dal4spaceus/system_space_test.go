@@ -75,8 +75,7 @@ func TestSpaceWorkerParams_GetRecords_SystemSpaceSkipsMembership(t *testing.T) {
 }
 
 // Task 3 (unauthenticated write rejected): a write to a System space with no
-// authenticated user is rejected by the pre-transaction check before any
-// transaction runs.
+// authenticated user is rejected before any read or transaction runs (#416).
 func TestRunModuleSpaceWorkerWithUserCtx_SystemSpaceRejectsUnauthenticated(t *testing.T) {
 	const spaceID coretypes.SpaceID = "games"
 	const moduleID = "test_module"
@@ -84,15 +83,9 @@ func TestRunModuleSpaceWorkerWithUserCtx_SystemSpaceRejectsUnauthenticated(t *te
 		ctrl := gomock.NewController(t)
 		db := mock_dal.NewMockBackend(ctrl)
 		db.EXPECT().Adapter().Return(dal.NewAdapter("test", "0")).AnyTimes()
-		// The space is loaded outside the transaction; mark it as a System space.
-		db.EXPECT().Get(gomock.Any(), gomock.Any()).Times(1).DoAndReturn(
-			func(ctx context.Context, record dalrecord.Record) error {
-				record.SetError(nil)
-				fillSpace(record.Data().(*dbo4spaceus.SpaceDbo), coretypes.SpaceTypeSystem, []string{"member1"})
-				return nil
-			})
-		// RunReadwriteTransaction must NOT be called: the unauthenticated write is
-		// rejected before any transaction starts (no EXPECT() registered for it).
+		// Neither Get nor RunReadwriteTransaction may be called: the
+		// unauthenticated write is rejected before the first read (no EXPECT()
+		// registered for either).
 		return dal.NewDB(db), nil
 	}
 	ctxNoUser := facade.NewContextWithUser(facade.WithSneatDBProvider(context.Background(), provider), nil)
