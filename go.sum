@@ -127,6 +127,8 @@ github.com/sneat-co/sneat-ext-contracts/media v0.1.2 h1:xskxD0M5c3yiA/GPr12he3XJ
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2/go.mod h1:h9Oe1tfafplZzHu8JhDNmyHkKKiYSP77qKPH6TAFj9k=
 github.com/sneat-co/sneat-go-core v0.83.0 h1:pB8eDoB/RgOlPSNbM6OpUHhcrqxZRU2TyYEJj3JBvKk=
 github.com/sneat-co/sneat-go-core v0.83.0/go.mod h1:PuRVej99/nnd3xc1n//PSfPBJhNxRYxWSR/MVZAepbk=
+github.com/sneat-co/sneat-go-core v0.84.0 h1:2+j3ssLffR4yEfDPCU04fPARJKN7rgdY6IbIZI5ZDAc=
+github.com/sneat-co/sneat-go-core v0.84.0/go.mod h1:PuRVej99/nnd3xc1n//PSfPBJhNxRYxWSR/MVZAepbk=
 github.com/sneat-co/sneat-translations v0.10.19 h1:rS1SmvAqd9fPygLhMCC/5mUE92eqGn3EYQTuxWX0uxI=
 github.com/sneat-co/sneat-translations v0.10.19/go.mod h1:b0+vLud+lSQboNPaXcWEJ6DFpyZ1SX+OEIMbR0plsTE=
 github.com/spiffe/go-spiffe/v2 v2.9.0 h1:g5qTg3qIP1HXV+GzuyEfSJFVxUCpEP5Ui1OINVJHPB4=
