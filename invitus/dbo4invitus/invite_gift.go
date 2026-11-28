@@ -48,5 +48,10 @@ func (v InviteDbo) validateGift() error {
 	if !IsProductOwnedTargetType(v.TargetType) || IsProductClaimedTargetType(v.TargetType) {
 		return validation.NewErrBadRecordFieldValue("gift", fmt.Sprintf("targetType %q can not carry a gift", v.TargetType))
 	}
+	// An unlimited link would be a bearer token for money: anyone holding it
+	// could collect the gift on as many accounts as they create.
+	if v.Limit < 1 {
+		return validation.NewErrBadRecordFieldValue("limit", "a gifted invite must have a limit of at least 1")
+	}
 	return v.Gift.Validate()
 }

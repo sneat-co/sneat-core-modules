@@ -13,6 +13,11 @@ import (
 // invite while no InviteGiftGranter has been wired by the host.
 var ErrInviteGiftGranterNotInstalled = errors.New("invite gift granter is not installed")
 
+// ErrInviteGiftOnNonMassInvite refuses accepting a damaged record: Validate
+// allows a gift only on a mass invite, so one elsewhere is never honoured
+// silently.
+var ErrInviteGiftOnNonMassInvite = errors.New("invite gift on a non-mass invite")
+
 // InviteGiftGranter grants an invite's money gift to the claiming user inside
 // the claim transaction. It runs after every claim read and before any claim
 // write, and returns an optional afterCommit callback to run once after the
@@ -31,10 +36,7 @@ func SetInviteGiftGranter(granter InviteGiftGranter) {
 }
 
 func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, invite InviteEntry, userID string, now time.Time) (func(), error) {
-	gift := invite.Data.Gift
-	if gift == nil {
-		return nil, nil
-	}
+	gift := invite.Data.Gift // non-nil: the caller grants only a gifted invite
 	granter := inviteGiftGranter
 	if granter == nil {
 		return nil, ErrInviteGiftGranterNotInstalled

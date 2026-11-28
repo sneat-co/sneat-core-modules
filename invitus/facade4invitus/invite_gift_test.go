@@ -440,3 +440,20 @@ func TestClaimInvite_GiftOnAcceptedStatusMassInviteWithCapacity(t *testing.T) {
 		assert.Equal(t, 1, stored.Data.AcceptedCount)
 	})
 }
+
+// Fable r1 m1: a gift on a non-mass invite (a damaged record; Validate refuses
+// it) fails the accept instead of being skipped silently, and writes nothing.
+func TestClaimInviteTx_GiftOnNonMassInviteRefused(t *testing.T) {
+	SetInviteGiftGranter(func(_ facade.ContextWithUser, _ dal.ReadwriteTransaction, _ contract4invitus.InviteGiftGrant) (func(), error) {
+		t.Fatal("granter must not be called")
+		return nil, nil
+	})
+	t.Cleanup(func() { SetInviteGiftGranter(nil) })
+	inv := groupInvite()
+	inv.Data.Type = dbo4invitus.InviteTypePersonal
+	inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500}
+	var s steps
+	_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 0), time.Now(), "u-1", inv, accept(InviteClaimOperationAccept))
+	require.ErrorIs(t, err, ErrInviteGiftOnNonMassInvite)
+	assert.Empty(t, s)
+}

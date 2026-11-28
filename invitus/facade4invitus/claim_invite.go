@@ -116,7 +116,10 @@ func claimInviteTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, now 
 	// A mass invite tracks acceptance per user, so its gift depends only on
 	// whether this user accepted before, never on the invite's overall status
 	// (which SetInviteStatus may set to accepted while capacity remains).
-	if firstAccept && invite.Data.Type == dbo4invitus.InviteTypeMass {
+	if firstAccept && invite.Data.Gift != nil {
+		if invite.Data.Type != dbo4invitus.InviteTypeMass {
+			return nil, ErrInviteGiftOnNonMassInvite
+		}
 		if afterCommit, err = grantInviteGift(ctx, tx, invite, userID, now); err != nil {
 			return nil, err
 		}

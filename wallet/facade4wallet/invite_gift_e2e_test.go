@@ -354,7 +354,7 @@ func TestInviteGiftE2E_SingleUseAndReadBeforeWrite(t *testing.T) {
 	assert.Equal(t, dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: inviteID}, credit.Source)
 	require.NotNil(t, credit.ExpiresAt)
 	wantMin := before.Add(90 * 24 * time.Hour).Truncate(time.Microsecond)
-	wantMax := after.Add(90*24*time.Hour).Add(time.Microsecond)
+	wantMax := after.Add(90 * 24 * time.Hour).Add(time.Microsecond)
 	assert.False(t, credit.ExpiresAt.Before(wantMin), "expiresAt %v before %v", credit.ExpiresAt, wantMin)
 	assert.False(t, credit.ExpiresAt.After(wantMax), "expiresAt %v after %v", credit.ExpiresAt, wantMax)
 
@@ -433,9 +433,9 @@ func TestInviteGiftE2E_LimitThree(t *testing.T) {
 	assert.Empty(t, w4.Promos)
 }
 
-// AC5 & AC8: Repeat accept grants nothing more; decline then accept on an unlimited
-// invite hits wallet idempotency, grants nothing more, and succeeds.
-func TestInviteGiftE2E_RepeatAcceptAndDeclineThenAccept(t *testing.T) {
+// AC5 & AC8: A repeat accept grants nothing more; on a gifted (always limited)
+// invite a decline after acceptance is refused and the credit stays.
+func TestInviteGiftE2E_RepeatAcceptAndDeclineAfterAccept(t *testing.T) {
 	rawDB := sneatcoretesting.NewMemoryDB()
 	strictDB := &strictFirestoreTxDB{DB: rawDB, t: t}
 	svc := facade4invitus.NewService(strictDB)
@@ -444,7 +444,7 @@ func TestInviteGiftE2E_RepeatAcceptAndDeclineThenAccept(t *testing.T) {
 	t.Cleanup(func() { facade4invitus.SetInviteGiftGranter(nil) })
 
 	seedUser(t, rawDB, "u-alice")
-	inviteID, pin := createGiftedInvite(t, svc, "u-host", 0, &dbo4invitus.InviteGift{
+	inviteID, pin := createGiftedInvite(t, svc, "u-host", 2, &dbo4invitus.InviteGift{
 		Currency:    dbo4invitus.InviteGiftCurrencyEUR,
 		AmountMinor: 1500,
 		ExpiresDays: 60,
@@ -469,21 +469,58 @@ func TestInviteGiftE2E_RepeatAcceptAndDeclineThenAccept(t *testing.T) {
 	assert.Equal(t, 1, res.Data.AcceptedCount)
 	assert.Equal(t, 1500, readWallet(t, rawDB, "u-alice", dbo4wallet.EUR).PromoAmount)
 
-	// Decline on unlimited invite -> removes acceptance; credit stays.
-	res, err = claim(facade4invitus.InviteClaimOperationDecline)
-	require.NoError(t, err)
-	assert.Equal(t, 0, res.Data.AcceptedCount)
-	assert.Equal(t, 1, res.Data.DeclinedCount)
-	assert.Equal(t, 1500, readWallet(t, rawDB, "u-alice", dbo4wallet.EUR).PromoAmount)
-
-	// Accept again -> hits wallet idempotency key (ErrAlreadyProcessed -> no-op), succeeds, no extra credit.
-	res, err = claim(facade4invitus.InviteClaimOperationAccept)
-	require.NoError(t, err)
-	assert.Equal(t, 1, res.Data.AcceptedCount)
-	assert.Equal(t, 0, res.Data.DeclinedCount)
+	// Decline after accepting a limited invite is refused; the credit stays.
+	_, err = claim(facade4invitus.InviteClaimOperationDecline)
+	require.ErrorIs(t, err, facade4invitus.ErrInviteAlreadyAccepted)
 	w := readWallet(t, rawDB, "u-alice", dbo4wallet.EUR)
 	assert.Equal(t, 1500, w.PromoAmount)
 	assert.Len(t, w.Promos, 1)
+}
+
+// AC7 (Fable r1 m3): a failure AFTER the wallet wrote (the referral write
+// fails) rolls back everything: no credit, no idempotency record, invite unchanged.
+func TestInviteGiftE2E_FailureAfterWalletWritesRollsBack(t *testing.T) {
+	rawDB := sneatcoretesting.NewMemoryDB()
+	strictDB := &strictFirestoreTxDB{DB: rawDB, t: t}
+	svc := facade4invitus.NewService(strictDB)
+
+	boom := errors.New("referral write failed")
+	facade4invitus.SetInviteGiftGranter(facade4wallet.GrantInviteGiftTx)
+	facade4invitus.SetJoinInviteReferralHook(func(context.Context, dal.ReadSession, dbo4invitus.InviteDbo, string, time.Time) (facade4invitus.JoinInviteReferralWriter, error) {
+		return func(context.Context, dal.ReadwriteTransaction) error { return boom }, nil
+	})
+	t.Cleanup(func() {
+		facade4invitus.SetInviteGiftGranter(nil)
+		facade4invitus.SetJoinInviteReferralHook(nil)
+	})
+
+	seedUser(t, rawDB, "u-carol")
+	inviteID, pin := createGiftedInvite(t, svc, "u-host", 1, &dbo4invitus.InviteGift{
+		Currency:    dbo4invitus.InviteGiftCurrencyEUR,
+		AmountMinor: 1500,
+	})
+	_, err := svc.ClaimInvite(facade.NewContextWithUserID(t.Context(), "u-carol"), facade4invitus.ClaimInviteRequest{
+		InviteRequest: facade4invitus.InviteRequest{InviteID: inviteID, Pin: pin},
+		Operation:     facade4invitus.InviteClaimOperationAccept,
+	})
+	require.ErrorIs(t, err, boom)
+
+	w := readWallet(t, rawDB, "u-carol", dbo4wallet.EUR)
+	assert.Zero(t, w.PromoAmount)
+	assert.Empty(t, w.Promos)
+	stored := facade4invitus.NewInviteEntry(inviteID)
+	require.NoError(t, rawDB.Get(t.Context(), stored.Record))
+	assert.Empty(t, stored.Data.AcceptedByUserIDs)
+
+	// With the referral write fixed, the same user can now accept and is
+	// granted: proving no idempotency record survived the failed attempt.
+	facade4invitus.SetJoinInviteReferralHook(nil)
+	_, err = svc.ClaimInvite(facade.NewContextWithUserID(t.Context(), "u-carol"), facade4invitus.ClaimInviteRequest{
+		InviteRequest: facade4invitus.InviteRequest{InviteID: inviteID, Pin: pin},
+		Operation:     facade4invitus.InviteClaimOperationAccept,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1500, readWallet(t, rawDB, "u-carol", dbo4wallet.EUR).PromoAmount)
 }
 
 // AC7: Real wallet error (ErrPromoCreditsFull) aborts the claim and leaves the invite unchanged.

@@ -17,6 +17,7 @@ func giftBaseMassInvite() InviteDbo {
 		FromUserID: "u-from",
 		Status:     InviteStatusPending,
 		Pin:        "1234",
+		Limit:      1,
 		CreatedAt:  time.Now(),
 		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "test", RemoteAddr: "server"}},
 	}
@@ -231,6 +232,19 @@ func TestInviteDbo_Validate_GiftRefused(t *testing.T) {
 			inv.Gift = &g
 			if err := inv.Validate(); err == nil {
 				t.Errorf("%s (%+v): expected refusal", name, gift)
+			}
+		}
+	})
+
+	t.Run("unlimited invite", func(t *testing.T) {
+		for _, limit := range []int{0, -1} {
+			inv := giftBaseMassInvite()
+			inv.TargetType = TargetTypeCMGroup
+			inv.TargetIDs = []string{"g1", "u-from"}
+			inv.Limit = limit
+			inv.Gift = validGift()
+			if err := inv.Validate(); err == nil {
+				t.Errorf("gifted invite with limit %d: expected refusal", limit)
 			}
 		}
 	})

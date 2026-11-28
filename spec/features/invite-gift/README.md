@@ -58,7 +58,9 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
    types are minted only in process through `CreateMassInviteWithID`, so the
    public create routes cannot attach a gift. `CreateMassInviteWithID` carries
    the gift through unchanged, and a reserved-ID replay treats it as an
-   immutable field: a different gift is `ErrReservedInviteConflict`.
+   immutable field: a different gift is `ErrReservedInviteConflict`. A gifted
+   invite must have `Limit >= 1`: an unlimited link would be a bearer token
+   for money, collectable on as many accounts as someone creates.
 3. **Grant on accept.** In `claimInviteTx`, a first acceptance (operation
    `accept`, user not yet in `AcceptedByUserIDs`) of an invite with a gift
    calls the installed gift granter after every claim read and before any
@@ -66,15 +68,23 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
    at most `Limit` times. The granter grants a promo credit of
    `AmountMinor` in `Currency`, source `invite`, idempotency key
    `invitus:gift:{inviteID}`, expiring `ExpiresDays` days after the claim time
-   (none when 0). Invite and credit commit together or not at all.
+   (none when 0). Invite and credit commit together or not at all. Only
+   `ClaimInvite` grants: a product must accept a gifted invite through it,
+   never by recording the acceptance in its own transaction. The claimant must
+   have a user record; otherwise the accept fails.
 4. **Once per person.** A repeat accept by a user already in
-   `AcceptedByUserIDs` does not call the granter. On an unlimited mass invite a
-   user can decline and accept again; the second grant hits the existing
-   idempotency record and is a successful no-op, not an error.
+   `AcceptedByUserIDs` does not call the granter, and a limited invite refuses
+   a decline after acceptance (`ErrInviteAlreadyAccepted`), so the slot and the
+   credit stay. Should a second grant ever be attempted, it hits the existing
+   idempotency record and is a successful no-op, not an error. The gift depends
+   only on whether this user accepted before, never on the invite's overall
+   status.
 5. **Fail closed.** If an invite has a gift and no granter is installed, the
    accept is refused with an error and nothing is written. A declined invite
    is never granted. A granter error (for example the wallet already holds
-   `MaxPromoCreditsPerCurrency` credits) aborts the claim.
+   `MaxPromoCreditsPerCurrency` credits) aborts the claim. A gift found on a
+   non-mass invite (a damaged record) refuses the accept
+   (`ErrInviteGiftOnNonMassInvite`).
 6. **Ports, not imports.** Invitus never imports the wallet. It declares
    `facade4invitus.InviteGiftGranter` and `SetInviteGiftGranter` (nil, the
    default, is "not installed"). The request type the granter receives lives
@@ -91,7 +101,7 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
 - AC1: Validate accepts a valid gift on each generic-claimable product-owned
   mass type, and refuses: a gift on a personal invite, on a non-product-owned
   type, on a referral, discount or free-show type; currency other than `EUR`;
-  amount 0, negative or 10001; expiresDays negative or 366.
+  amount 0, negative or 10001; expiresDays negative or 366; `Limit` below 1.
 - AC2: Accepting a gifted single-use invite grants exactly one credit of the
   right amount, currency, source and expiry, and marks the invite accepted, in
   one transaction.
@@ -99,11 +109,12 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
   no credit.
 - AC4: A gifted `Limit: 3` invite grants three different users one credit each;
   a fourth is refused.
-- AC5: A repeat accept by the same user grants nothing more; decline then
-  accept on an unlimited invite grants nothing more and succeeds.
+- AC5: A repeat accept by the same user grants nothing more; a decline after
+  acceptance is refused and the credit stays; a wallet replay is a no-op.
 - AC6: With no granter installed, accepting a gifted invite fails and writes
   nothing; accepting an invite without a gift is unaffected.
-- AC7: A granter error leaves the invite unchanged (no acceptance recorded).
+- AC7: A granter error, or a failure after the wallet wrote (for example the
+  referral write), leaves the invite and the wallet unchanged.
 - AC8: Every read in the claim transaction precedes every write, including the
   wallet's (asserted in a test with a transaction double that fails on a read
   after a write).
@@ -117,6 +128,10 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
 - OQ1 (agent choice, founder may overrule): the approved shape allows any
   currency up to "€100". This build accepts EUR only and caps `expiresDays`
   at 365 days. Should other currencies or longer expiries be allowed?
+- OQ2 (agent choice, founder may overrule): a gifted invite needs a limit of
+  at least 1, but there is no cap on the limit itself, so a product could mint
+  one link worth Limit × amount. Should there be a ceiling on one invite's total
+  (for example €1,000)?
 
 ## Out of Scope
 
