@@ -13,6 +13,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/logus"
 	"github.com/strongo/validation"
 )
 
@@ -42,9 +43,13 @@ var (
 	// ErrPurchaseCancelled is returned when a purchase idempotency key is
 	// replayed after the purchase was cancelled.
 	ErrPurchaseCancelled = errors.New("wallet purchase was cancelled")
-	// ErrPromoCreditMissing is returned when a cancel finds a live credit with
-	// less redeemed amount than the purchase claims to have used (a damaged record).
+	// ErrPromoCreditMissing is returned by a cancel when a promo credit used by
+	// the purchase is absent from the wallet (not pruned in this transaction)
+	// and has no matching grant idempotency record.
 	ErrPromoCreditMissing = errors.New("promo credit used by the purchase is missing")
+	// ErrPromoCreditInconsistent is returned by a cancel when a live promo credit
+	// has less redeemed amount than the purchase claims to have used (a damaged record).
+	ErrPromoCreditInconsistent = errors.New("promo credit redeemed amount is less than the purchase used")
 )
 
 // GrantPromoCreditRequest grants one promo credit. IdempotencyKey is also the
@@ -75,6 +80,9 @@ func (r GrantPromoCreditRequest) validate() error {
 // GrantPromoCredit adds a promo credit to the user's wallet in its own
 // transaction. It returns the new PromoAmount, or ErrAlreadyProcessed on a replay.
 func GrantPromoCredit(ctx facade.ContextWithUser, req GrantPromoCreditRequest) (promoAmount int, err error) {
+	if err = req.validate(); err != nil {
+		return 0, err
+	}
 	err = dal4userus.RunUserWorker(ctx, true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
 		promoAmount, err = GrantPromoCreditTx(ctx, tx, params, req)
 		return err
@@ -108,7 +116,7 @@ func GrantPromoCreditTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 		return 0, validation.NewErrBadRequestFieldValue("promoCredit", err.Error())
 	}
 	item := walletItemOf(params, req.Currency)
-	pruneExpiredPromoCredits(&item, now)
+	pruned := pruneExpiredPromoCredits(&item, now)
 	if len(item.Promos) >= dbo4wallet.MaxPromoCreditsPerCurrency {
 		return 0, fmt.Errorf("%w: %d %s credits", ErrPromoCreditsFull, len(item.Promos), req.Currency)
 	}
@@ -134,6 +142,7 @@ func GrantPromoCreditTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idem)); err != nil {
 		return 0, fmt.Errorf("failed to record wallet idempotency key: %w", err)
 	}
+	logPrunedPromoCredits(ctx, params.User.ID, pruned)
 	return item.PromoAmount, nil
 }
 
@@ -185,12 +194,15 @@ func SplitPurchase(item dbo4wallet.WalletItem, price int, now time.Time) (split 
 // WalletPurchaseResult is the split that was applied and the wallet after it.
 // On CancelWalletPurchase, ForfeitedPromo reports any promo amount from the
 // cancelled purchase that was not restored because its credit had expired or
-// had already been pruned.
+// was missing when the cancel ran; MissingPromoCredits lists the IDs of
+// forfeited credits that were absent before this transaction's pruning (with an
+// existing grant idempotency record).
 type WalletPurchaseResult struct {
 	PurchaseSplit
-	Balance        int
-	PromoAmount    int
-	ForfeitedPromo int
+	Balance             int
+	PromoAmount         int
+	ForfeitedPromo      int
+	MissingPromoCredits []string
 }
 
 // PayFromWallet pays a purchase in its own transaction. When promo credits and
@@ -229,7 +241,7 @@ func PayFromWalletTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	}
 	now := dbo4wallet.CanonicalTime(params.Started)
 	item := walletItemOf(params, req.Currency)
-	pruneExpiredPromoCredits(&item, now)
+	pruned := pruneExpiredPromoCredits(&item, now)
 	result.PurchaseSplit = SplitPurchase(item, req.Price, now)
 	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
 	if result.Card > 0 {
@@ -271,6 +283,7 @@ func PayFromWalletTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, purchase)); err != nil {
 		return result, fmt.Errorf("failed to record wallet purchase: %w", err)
 	}
+	logPrunedPromoCredits(ctx, params.User.ID, pruned)
 	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
 	return result, nil
 }
@@ -284,10 +297,15 @@ type CancelWalletPurchaseRequest struct {
 // CancelWalletPurchase returns a purchase in its own transaction: each promo
 // use whose credit is still alive (not expired and not pruned) goes back onto
 // the same credit (keeping its original expiry), and the paid part goes back
-// onto the Balance. If a PromoUse's credit is gone (already pruned) or has
-// expired (ExpiresAt <= now), that promo part is forfeited: nothing is restored
-// for it, the paid part is still restored, and WalletPurchaseResult.ForfeitedPromo
-// reports the forfeited amount. Nothing goes to a card. A second cancel returns
+// onto the Balance. If a PromoUse's credit expired and is pruned by this
+// transaction, that promo part is legitimately forfeited. If a credit is
+// already absent when the cancel starts, the cancel checks its grant
+// idempotency record before any write: without that record it fails closed with
+// ErrPromoCreditMissing; with that record it forfeits that promo part, restores
+// the paid part atomically, logs an error, and lists the ID in
+// WalletPurchaseResult.MissingPromoCredits. If a live credit has less redeemed
+// amount than the purchase used, it fails closed with
+// ErrPromoCreditInconsistent. Nothing goes to a card. A second cancel returns
 // ErrAlreadyProcessed; an unknown key returns ErrPurchaseNotFound.
 func CancelWalletPurchase(ctx facade.ContextWithUser, req CancelWalletPurchaseRequest) (result WalletPurchaseResult, err error) {
 	err = dal4userus.RunUserWorker(ctx, true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
@@ -327,21 +345,45 @@ func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 	}
 	now := dbo4wallet.CanonicalTime(params.Started)
 	item := walletItemOf(params, purchase.Currency)
-	pruneExpiredPromoCredits(&item, now)
+	pruned := pruneExpiredPromoCredits(&item, now)
+	prunedIDs := make(map[string]struct{}, len(pruned))
+	for _, p := range pruned {
+		prunedIDs[p.id] = struct{}{}
+	}
 	item.Promos = cloneCredits(item.Promos)
 	var (
-		restoredPromo  int
-		forfeitedPromo int
-		restoredUses   []dbo4wallet.PromoUse
+		restoredPromo       int
+		forfeitedPromo      int
+		restoredUses        []dbo4wallet.PromoUse
+		missingPromoUses    []dbo4wallet.PromoUse
+		missingPromoCredits []string
 	)
 	for _, use := range purchase.PromoUses {
 		i := indexOfCredit(item.Promos, use.CreditID)
 		if i < 0 {
+			if _, wasPruned := prunedIDs[use.CreditID]; wasPruned {
+				forfeitedPromo += use.Amount
+				continue
+			}
+			// Absent before this transaction's pruning: verify the grant idempotency
+			// record exists before any write, failing closed if it does not.
+			grant := new(walletMoveIdempotencyDbo)
+			if err = tx.Get(ctx, record.NewRecordWithData(newWalletIdempotencyKey(params.User.ID, use.CreditID), grant)); err != nil {
+				if record.IsNotFound(err) {
+					return result, fmt.Errorf("%w: credit %s", ErrPromoCreditMissing, use.CreditID)
+				}
+				return result, fmt.Errorf("failed to read promo grant record: %w", err)
+			}
+			if grant.Kind != PromoGrantOperation || grant.Currency != purchase.Currency {
+				return result, fmt.Errorf("%w: credit %s", ErrPromoCreditMissing, use.CreditID)
+			}
 			forfeitedPromo += use.Amount
+			missingPromoUses = append(missingPromoUses, use)
+			missingPromoCredits = append(missingPromoCredits, use.CreditID)
 			continue
 		}
 		if item.Promos[i].Redeemed < use.Amount {
-			return result, fmt.Errorf("%w: credit %s, amount %d", ErrPromoCreditMissing, use.CreditID, use.Amount)
+			return result, fmt.Errorf("%w: credit %s, redeemed %d, purchase used %d", ErrPromoCreditInconsistent, use.CreditID, item.Promos[i].Redeemed, use.Amount)
 		}
 		item.Promos[i].Redeemed -= use.Amount
 		item.Promos[i].Remaining += use.Amount
@@ -378,8 +420,13 @@ func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 	if err = tx.Set(ctx, purchaseRecord); err != nil {
 		return result, fmt.Errorf("failed to record wallet purchase cancellation: %w", err)
 	}
+	logPrunedPromoCredits(ctx, params.User.ID, pruned)
+	for _, use := range missingPromoUses {
+		logus.Errorf(ctx, "wallet: promo credit missing on purchase cancel (user=%s purchaseKey=%s credit=%s amount=%d)", params.User.ID, req.PurchaseKey, use.CreditID, use.Amount)
+	}
 	result.PurchaseSplit = PurchaseSplit{Promo: restoredPromo, Paid: purchase.PaidAmount, PromoUses: restoredUses}
 	result.ForfeitedPromo = forfeitedPromo
+	result.MissingPromoCredits = missingPromoCredits
 	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
 	return result, nil
 }
@@ -403,31 +450,46 @@ func walletItemOf(params *dal4userus.UserWorkerParams, currency string) dbo4wall
 	return params.User.Data.Wallet[currency]
 }
 
+type prunedPromoCredit struct {
+	id        string
+	remaining int
+}
+
 // pruneExpiredPromoCredits drops credits whose ExpiresAt <= now and lowers
 // PromoAmount by their Remaining, preserving PromoAmount == sum(Remaining).
 // Credits with no expiry or a future expiry are kept even when fully redeemed.
-// It never mutates the caller's backing slice.
-func pruneExpiredPromoCredits(item *dbo4wallet.WalletItem, now time.Time) {
+// It returns the pruned credits (IDs and remaining amounts) and never mutates
+// the caller's backing slice.
+func pruneExpiredPromoCredits(item *dbo4wallet.WalletItem, now time.Time) []prunedPromoCredit {
 	if len(item.Promos) == 0 {
-		return
+		return nil
 	}
 	kept := make([]dbo4wallet.PromoCredit, 0, len(item.Promos))
+	var pruned []prunedPromoCredit
 	prunedRemaining := 0
 	for _, c := range item.Promos {
 		if c.ExpiresAt != nil && !now.Before(*c.ExpiresAt) {
+			pruned = append(pruned, prunedPromoCredit{id: c.ID, remaining: c.Remaining})
 			prunedRemaining += c.Remaining
 			continue
 		}
 		kept = append(kept, c)
 	}
-	if len(kept) == len(item.Promos) {
-		return
+	if len(pruned) == 0 {
+		return nil
 	}
 	if len(kept) == 0 {
 		kept = nil
 	}
 	item.Promos = kept
 	item.PromoAmount -= prunedRemaining
+	return pruned
+}
+
+func logPrunedPromoCredits(ctx facade.ContextWithUser, userID string, pruned []prunedPromoCredit) {
+	for _, p := range pruned {
+		logus.Infof(ctx, "wallet: pruned expired promo credit (user=%s credit=%s remaining=%d)", userID, p.id, p.remaining)
+	}
 }
 
 func writeWalletItem(params *dal4userus.UserWorkerParams, currency string, item dbo4wallet.WalletItem) {

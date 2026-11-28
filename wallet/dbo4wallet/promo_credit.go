@@ -20,7 +20,9 @@ import (
 
 // MaxPromoCreditsPerCurrency bounds the list embedded in the user record
 // (1 MB document budget: one credit is about 200 bytes). Expired credits are
-// pruned on wallet promo writes, freeing slots once their expiry has passed.
+// pruned on wallet promo writes, freeing slots once their expiry has passed;
+// fully redeemed credits with no expiry still hold a slot (so a future
+// purchase cancel can still restore them).
 const MaxPromoCreditsPerCurrency = 50
 
 // MaxPromoCreditIDLength bounds a credit ID (it is the grant's idempotency key).

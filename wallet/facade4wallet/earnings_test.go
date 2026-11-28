@@ -774,8 +774,12 @@ type capturedLogEntry struct {
 	message  string
 }
 
+// strongo/logus exposes AddLogEntryHandler with no remove API, so install one
+// package-level capture handler once and have each test enable and reset its
+// buffer in captureWalletLogs / t.Cleanup.
 var (
 	walletLogMu      sync.Mutex
+	walletLogActive  bool
 	walletLogEntries []capturedLogEntry
 	walletLogOnce    sync.Once
 )
@@ -785,6 +789,9 @@ type walletLogCaptureHandler struct{}
 func (walletLogCaptureHandler) Log(_ context.Context, e logus.LogEntry) error {
 	walletLogMu.Lock()
 	defer walletLogMu.Unlock()
+	if !walletLogActive {
+		return nil
+	}
 	walletLogEntries = append(walletLogEntries, capturedLogEntry{
 		severity: e.Severity,
 		message:  fmt.Sprintf(e.MessageFormat, e.MessageArgs...),
@@ -796,12 +803,19 @@ func captureWalletLogs(t *testing.T) func() []capturedLogEntry {
 	t.Helper()
 	walletLogOnce.Do(func() { logus.AddLogEntryHandler(walletLogCaptureHandler{}) })
 	walletLogMu.Lock()
-	from := len(walletLogEntries)
+	walletLogEntries = nil
+	walletLogActive = true
 	walletLogMu.Unlock()
+	t.Cleanup(func() {
+		walletLogMu.Lock()
+		walletLogActive = false
+		walletLogEntries = nil
+		walletLogMu.Unlock()
+	})
 	return func() []capturedLogEntry {
 		walletLogMu.Lock()
 		defer walletLogMu.Unlock()
-		return append([]capturedLogEntry(nil), walletLogEntries[from:]...)
+		return append([]capturedLogEntry(nil), walletLogEntries...)
 	}
 }
 

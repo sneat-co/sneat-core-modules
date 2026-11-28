@@ -77,6 +77,11 @@ func TestEarningsFirestoreEmulatorRoundtrip(t *testing.T) {
 	stored := getEarning(t, db, userID, req.EarningID)
 	require.Equal(t, dbo4wallet.EarningStatusReleased, stored.Status)
 	require.NotNil(t, stored.ReleasedAt)
+
+	released, more, err = ReleaseDueEarnings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, released)
+	require.False(t, more)
 }
 
 func TestPromoCreditFirestoreEmulatorRoundtrip(t *testing.T) {
@@ -160,4 +165,61 @@ func TestPromoCreditFirestoreEmulatorRoundtrip(t *testing.T) {
 	require.True(t, got.ExpiresAt.Equal(wantExp), "after cancel ExpiresAt=%v want=%v", got.ExpiresAt, wantExp)
 	require.True(t, got.GrantedAt.Equal(afterGrant.Promos[0].GrantedAt))
 	require.Equal(t, afterGrant.Promos, afterCancel.Promos)
+}
+
+func TestPromoCreditFirestoreEmulatorExpiredCancelForfeit(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	userID := "promo-exp-emu-" + random.ID(12)
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+
+	_, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+		Currency:                dbo4wallet.EUR,
+		Amount:                  1000,
+		PaymentProviderChargeID: "topup-" + userID,
+		PaymentMode:             PaymentModeTest,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1000, bal)
+
+	exp := time.Now().UTC().Add(2 * time.Second)
+	promoAmt, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{
+		Currency:       dbo4wallet.EUR,
+		Amount:         500,
+		IdempotencyKey: "promo-emu-exp-g1",
+		ExpiresAt:      &exp,
+		Source:         dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: "inv-emu-exp-1"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 500, promoAmt)
+
+	payRes, err := PayFromWallet(ctx, WalletPurchaseRequest{
+		Currency:       dbo4wallet.EUR,
+		Price:          800,
+		IdempotencyKey: "promo-emu-exp-p1",
+		Operation:      "show-fee",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 500, payRes.Promo)
+	require.Equal(t, 300, payRes.Paid)
+	require.Equal(t, 700, payRes.Balance)
+	require.Equal(t, 0, payRes.PromoAmount)
+
+	if wait := time.Until(exp.Add(200 * time.Millisecond)); wait > 0 {
+		time.Sleep(wait)
+	}
+
+	cancelRes, err := CancelWalletPurchase(ctx, CancelWalletPurchaseRequest{PurchaseKey: "promo-emu-exp-p1"})
+	require.NoError(t, err)
+	require.Equal(t, 500, cancelRes.ForfeitedPromo)
+	require.Equal(t, 0, cancelRes.Promo)
+	require.Equal(t, 300, cancelRes.Paid)
+	require.Empty(t, cancelRes.MissingPromoCredits)
+	require.Equal(t, 1000, cancelRes.Balance)
+	require.Equal(t, 0, cancelRes.PromoAmount)
+
+	afterCancel := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	require.Empty(t, afterCancel.Promos)
+	require.Equal(t, 0, afterCancel.PromoAmount)
+	require.Equal(t, 1000, afterCancel.Balance)
 }
