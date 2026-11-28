@@ -1,0 +1,125 @@
+---
+format: https://specscore.md/feature-specification
+status: Approved
+---
+
+# Feature: Invite Gift
+
+> [SpecScore.**Studio**](https://specscore.studio): | [Explore](https://specscore.studio/app/github.com/sneat-co/sneat-core-modules/spec/features/invite-gift?op=explore) | [Edit](https://specscore.studio/app/github.com/sneat-co/sneat-core-modules/spec/features/invite-gift?op=edit) | [Ask question](https://specscore.studio/app/github.com/sneat-co/sneat-core-modules/spec/features/invite-gift?op=ask) | [Request change](https://specscore.studio/app/github.com/sneat-co/sneat-core-modules/spec/features/invite-gift?op=request-change) |
+**Status:** Approved
+**Source Ideas:** —
+
+## Summary
+
+A product-owned Invitus invite can carry a money gift. Each person who accepts
+it gets the gift once, as a promo credit in their wallet, in the same
+transaction that records the acceptance.
+
+## Problem
+
+Products need vouchers that hold money, for example a €15 credit for a pilot
+QnAStage host. Founder, 2026-11-14, verbatim: "Voucher code should be invitus
+invite and the invite can be extended with extension data so it can hold
+monetary value and whatever is needed." Today an invite can carry a discount
+or a free-show grant, but no money.
+
+## Storage (approved)
+
+One optional field on the existing invite document
+`ext/invitus/invites/{inviteID}` (`dbo4invitus.InviteDbo`):
+
+```
+gift: {                      # optional; most invites have none
+  currency:    "EUR",
+  amountMinor: 1500,         # €15.00; must be between €0.01 and €100
+  expiresDays: 90            # optional: the credit expires 90 days after it's claimed
+}
+```
+
+No other new storage. The credit is a promo credit in the wallet storage
+approved on 2026-11-27, with idempotency key `invitus:gift:{inviteID}`, so a
+person gets a given gift at most once.
+
+Founder approval, 2026-11-28, verbatim, in answer to "Do you approve this one
+optional field on the existing invite document, `ext/invitus/invites/{inviteID}`?":
+"Yes, approved."
+
+## Behavior
+
+1. **Shape.** `dbo4invitus.InviteGift{Currency string; AmountMinor int;
+   ExpiresDays int}` is `InviteDbo.Gift *InviteGift` (`gift`, omitempty).
+   Validation: `Currency` is `EUR` (the only currency for now, so the €100
+   cap is exact); `1 <= AmountMinor <= 10000`; `0 <= ExpiresDays <= 365`
+   (0 = never expires).
+2. **Who can attach a gift.** `InviteDbo.Validate` refuses a gift unless the
+   invite is a mass invite of a product-owned target type
+   (`IsProductOwnedTargetType`) that the generic claim accepts (not a referral,
+   discount or free-show code, which `claimInviteTx` refuses). Product-owned
+   types are minted only in process through `CreateMassInviteWithID`, so the
+   public create routes cannot attach a gift. `CreateMassInviteWithID` carries
+   the gift through unchanged, and a reserved-ID replay treats it as an
+   immutable field: a different gift is `ErrReservedInviteConflict`.
+3. **Grant on accept.** In `claimInviteTx`, a first acceptance (operation
+   `accept`, user not yet in `AcceptedByUserIDs`) of an invite with a gift
+   calls the installed gift granter after every claim read and before any
+   claim write. The existing `Limit` check runs first, so a gift is granted
+   at most `Limit` times. The granter grants a promo credit of
+   `AmountMinor` in `Currency`, source `invite`, idempotency key
+   `invitus:gift:{inviteID}`, expiring `ExpiresDays` days after the claim time
+   (none when 0). Invite and credit commit together or not at all.
+4. **Once per person.** A repeat accept by a user already in
+   `AcceptedByUserIDs` does not call the granter. On an unlimited mass invite a
+   user can decline and accept again; the second grant hits the existing
+   idempotency record and is a successful no-op, not an error.
+5. **Fail closed.** If an invite has a gift and no granter is installed, the
+   accept is refused with an error and nothing is written. A declined invite
+   is never granted. A granter error (for example the wallet already holds
+   `MaxPromoCreditsPerCurrency` credits) aborts the claim.
+6. **Ports, not imports.** Invitus never imports the wallet. It declares
+   `facade4invitus.InviteGiftGranter` and `SetInviteGiftGranter` (nil, the
+   default, is "not installed"). The request type the granter receives lives
+   in `contract4invitus`, so the wallet implements it importing only that
+   contract. The host (sneat-go wiring) installs the wallet's implementation.
+   The granter returns an after-commit function that logs pruned promo
+   credits; `ClaimInvite` runs it only after the transaction commits.
+7. **A credit is not cash.** It is spendable on purchases only, never
+   withdrawable and never refundable to a card; the existing promo-credit
+   rules already guarantee this.
+
+## Acceptance Criteria
+
+- AC1: Validate accepts a valid gift on each generic-claimable product-owned
+  mass type, and refuses: a gift on a personal invite, on a non-product-owned
+  type, on a referral, discount or free-show type; currency other than `EUR`;
+  amount 0, negative or 10001; expiresDays negative or 366.
+- AC2: Accepting a gifted single-use invite grants exactly one credit of the
+  right amount, currency, source and expiry, and marks the invite accepted, in
+  one transaction.
+- AC3: A second user accepting a gifted `Limit: 1` invite is refused and gets
+  no credit.
+- AC4: A gifted `Limit: 3` invite grants three different users one credit each;
+  a fourth is refused.
+- AC5: A repeat accept by the same user grants nothing more; decline then
+  accept on an unlimited invite grants nothing more and succeeds.
+- AC6: With no granter installed, accepting a gifted invite fails and writes
+  nothing; accepting an invite without a gift is unaffected.
+- AC7: A granter error leaves the invite unchanged (no acceptance recorded).
+- AC8: Every read in the claim transaction precedes every write, including the
+  wallet's (asserted in a test with a transaction double that fails on a read
+  after a write).
+- AC9: The after-commit function runs once after commit, and never when the
+  transaction fails.
+- AC10: A reserved-ID replay with a different gift is `ErrReservedInviteConflict`.
+- AC11: All new and changed Go code is 100% covered.
+
+## Open Questions
+
+- OQ1 (agent choice, founder may overrule): the approved shape allows any
+  currency up to "€100". This build accepts EUR only and caps `expiresDays`
+  at 365 days. Should other currencies or longer expiries be allowed?
+
+## Out of Scope
+
+- Currencies other than EUR.
+- Any UI or product that mints gifted invites (each product does that itself).
+- Clawing back a gift.
