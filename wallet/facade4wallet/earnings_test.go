@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,16 +30,17 @@ var (
 
 func referralRequest(id string) RecordEarningRequest {
 	return RecordEarningRequest{
-		EarningID:    id,
-		Kind:         dbo4wallet.EarningKindReferralCommission,
-		Product:      "askstage",
-		ProductRef:   "attr-9/" + id,
-		Currency:     dbo4wallet.EUR,
-		Amount:       1000,
-		BaseAfterVat: 10000,
-		RateBP:       1000,
-		EarnedAt:     earnT0,
-		ReleaseAt:    earnRelease,
+		EarningID:  id,
+		Kind:       dbo4wallet.EarningKindReferralCommission,
+		Product:    "askstage",
+		ProductRef: "attr-9/" + id,
+		Currency:   dbo4wallet.EUR,
+		Amount:     1000,
+		BaseMinor:  10000,
+		BaseKind:   dbo4wallet.EarningBaseKindAfterVAT,
+		RateBP:     1000,
+		EarnedAt:   earnT0,
+		ReleaseAt:  earnRelease,
 	}
 }
 
@@ -128,9 +130,14 @@ func TestRecordEarning_ReplayAndConflict(t *testing.T) {
 		t.Fatalf("equal replay: err=%v, want ErrAlreadyProcessed", err)
 	}
 	changed := req
-	changed.Amount, changed.BaseAfterVat = 2000, 20000
+	changed.Amount, changed.BaseMinor = 2000, 20000
 	if _, err := RecordEarning(fctx, changed); !errors.Is(err, ErrEarningConflict) {
 		t.Fatalf("different replay: err=%v, want ErrEarningConflict", err)
+	}
+	changedBaseKind := req
+	changedBaseKind.BaseKind = dbo4wallet.EarningBaseKindGrossPaid
+	if _, err := RecordEarning(fctx, changedBaseKind); !errors.Is(err, ErrEarningConflict) {
+		t.Fatalf("different baseKind replay: err=%v, want ErrEarningConflict", err)
 	}
 	if held := params.User.Data.Wallet["EUR"].Held; held != 1000 {
 		t.Fatalf("held = %d after replays, want 1000", held)
@@ -214,6 +221,61 @@ type faultyGetTx struct {
 	failGet      error
 	failGetMulti error
 	failSet      error
+}
+
+type corruptStatusGetTx struct {
+	dal.ReadwriteTransaction
+	status dbo4wallet.EarningStatus
+}
+
+func (t *corruptStatusGetTx) Get(ctx context.Context, r dalrecord.Record) error {
+	if err := t.ReadwriteTransaction.Get(ctx, r); err != nil {
+		return err
+	}
+	if e, ok := r.Data().(*dbo4wallet.EarningDbo); ok {
+		e.Status = t.status
+	}
+	return nil
+}
+
+// corruptAmountGetTx simulates an out-of-band stored earning with a corrupt
+// Amount (<= 0) on Get / GetMulti and tracks whether any write was attempted.
+type corruptAmountGetTx struct {
+	dal.ReadwriteTransaction
+	amount     int
+	writeCalls int
+}
+
+func (t *corruptAmountGetTx) Get(ctx context.Context, r dalrecord.Record) error {
+	if err := t.ReadwriteTransaction.Get(ctx, r); err != nil {
+		return err
+	}
+	if e, ok := r.Data().(*dbo4wallet.EarningDbo); ok {
+		e.Amount = t.amount
+	}
+	return nil
+}
+
+func (t *corruptAmountGetTx) GetMulti(ctx context.Context, rs []dalrecord.Record) error {
+	if err := t.ReadwriteTransaction.GetMulti(ctx, rs); err != nil {
+		return err
+	}
+	for _, r := range rs {
+		if e, ok := r.Data().(*dbo4wallet.EarningDbo); ok {
+			e.Amount = t.amount
+		}
+	}
+	return nil
+}
+
+func (t *corruptAmountGetTx) Set(ctx context.Context, r dalrecord.Record) error {
+	t.writeCalls++
+	return t.ReadwriteTransaction.Set(ctx, r)
+}
+
+func (t *corruptAmountGetTx) Insert(ctx context.Context, r dalrecord.Record, opts ...dal.InsertOption) error {
+	t.writeCalls++
+	return t.ReadwriteTransaction.Insert(ctx, r, opts...)
 }
 
 func (t *faultyGetTx) Get(ctx context.Context, r dalrecord.Record) error {
@@ -420,6 +482,45 @@ func TestReleaseEarningsTxWorker_Edges(t *testing.T) {
 	params.User.Data.Wallet = nil
 	if _, err := run([]string{"x"}); !errors.Is(err, ErrHeldBelowEarning) {
 		t.Fatalf("nil wallet: err=%v", err)
+	}
+	if params.User.Data.Wallet == nil {
+		t.Fatal("expected nil wallet map to be initialized")
+	}
+	// Stored held earnings with Amount <= 0 fail closed without writing anything.
+	for _, amount := range []int{0, -100} {
+		for _, nilWallet := range []bool{true, false} {
+			if nilWallet {
+				params.User.Data.Wallet = nil
+			} else {
+				params.User.Data.Wallet = map[string]dbo4wallet.WalletItem{"EUR": {Held: 500}}
+			}
+			var wrapped *corruptAmountGetTx
+			var n int
+			var err error
+			_ = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+				wrapped = &corruptAmountGetTx{ReadwriteTransaction: tx, amount: amount}
+				n, err = releaseEarningsTxWorker(facade.NewContextWithUserID(ctx, "u1"), wrapped, params, []string{"x"})
+				return err
+			})
+			if err == nil || n != 0 || !contains(err.Error(), "non-positive amount") {
+				t.Fatalf("release amount=%d (nilWallet=%v): n=%d err=%v, want non-positive amount error", amount, nilWallet, n, err)
+			}
+			if wrapped.writeCalls != 0 {
+				t.Fatalf("release amount=%d (nilWallet=%v) attempted %d writes", amount, nilWallet, wrapped.writeCalls)
+			}
+			if !nilWallet {
+				if got := params.User.Data.Wallet["EUR"]; got.Held != 500 || got.Balance != 0 || got.EarnedIn != 0 {
+					t.Fatalf("release amount=%d mutated wallet: %+v", amount, got)
+				}
+			}
+			if got := getEarning(t, db, "u1", "x"); got.Status != dbo4wallet.EarningStatusHeld || got.ReleasedAt != nil {
+				t.Fatalf("release amount=%d mutated earning: %+v", amount, got)
+			}
+		}
+	}
+	txns, err := ListUserTransactions(facade.NewContextWithUserID(withDB(db, nil), "u1"), 0)
+	if err != nil || len(txns) != 0 {
+		t.Fatalf("release non-positive amount wrote ledger: %d txns err=%v", len(txns), err)
 	}
 	// Release before ReleaseAt inside the tx (e.g. stale candidate list) is skipped.
 	params.Started = earnRelease.Add(-time.Second)
@@ -677,16 +778,17 @@ func TestEarnings_RealPersistence(t *testing.T) {
 
 	now := time.Now().UTC()
 	req := RecordEarningRequest{
-		EarningID:    "real-e1",
-		Kind:         dbo4wallet.EarningKindReferralCommission,
-		Product:      "askstage",
-		ProductRef:   "attr/real-e1",
-		Currency:     dbo4wallet.EUR,
-		Amount:       1000,
-		BaseAfterVat: 10000,
-		RateBP:       1000,
-		EarnedAt:     now.Add(-2*time.Hour + 345*time.Nanosecond),
-		ReleaseAt:    now.Add(-time.Hour + 678*time.Nanosecond),
+		EarningID:  "real-e1",
+		Kind:       dbo4wallet.EarningKindReferralCommission,
+		Product:    "askstage",
+		ProductRef: "attr/real-e1",
+		Currency:   dbo4wallet.EUR,
+		Amount:     1000,
+		BaseMinor:  10000,
+		BaseKind:   dbo4wallet.EarningBaseKindAfterVAT,
+		RateBP:     1000,
+		EarnedAt:   now.Add(-2*time.Hour + 345*time.Nanosecond),
+		ReleaseAt:  now.Add(-time.Hour + 678*time.Nanosecond),
 	}
 
 	// 1. RecordEarning: injected failures commit nothing.
@@ -857,5 +959,615 @@ func TestReleaseDueEarnings_LogsErrorOnHeldBelowEarning(t *testing.T) {
 	}
 	if !matched {
 		t.Fatalf("expected error log containing userID=%q and earningID=%q, got %+v", userID, earningID, entries)
+	}
+}
+
+func TestRecordEarningTx_DirectAndReplay(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	const userID = "u-record-tx"
+	seedInvoiceUser(t, db, userID)
+	fctx := invoiceContext(db, userID)
+
+	now := time.Now().UTC()
+	req := RecordEarningRequest{
+		EarningID:  "tx-ref-1",
+		Kind:       dbo4wallet.EarningKindReferralCommission,
+		Product:    "qnastage",
+		ProductRef: "show/tx-ref-1",
+		Currency:   dbo4wallet.EUR,
+		Amount:     1475,
+		BaseMinor:  5900,
+		BaseKind:   dbo4wallet.EarningBaseKindGrossPaid,
+		RateBP:     2500,
+		EarnedAt:   now.Add(-2 * time.Hour),
+		ReleaseAt:  now.Add(24 * time.Hour),
+	}
+
+	runRecordTx := func(r RecordEarningRequest) (int, error) {
+		var held int
+		err := facade.RunReadwriteTransaction(fctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			ctxWithUser := facade.NewContextWithUser(ctx, fctx.User())
+			return dal4userus.RunUserWorkerTx(ctxWithUser, tx, fctx.User(), true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
+				var txErr error
+				held, txErr = RecordEarningTx(ctx, tx, params, r)
+				return txErr
+			})
+		})
+		return held, err
+	}
+
+	// Direct RecordEarningTx validates earningID too.
+	badID := req
+	badID.EarningID = "bad/id"
+	if _, err := runRecordTx(badID); err == nil || !contains(err.Error(), "earningID") {
+		t.Fatalf("bad earningID directly in RecordEarningTx: got %v", err)
+	}
+
+	// First record succeeds and commits.
+	if held, err := runRecordTx(req); err != nil || held != 1475 {
+		t.Fatalf("first RecordEarningTx: held=%d err=%v", held, err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); got.Held != 1475 || got.Balance != 0 || got.EarnedIn != 0 {
+		t.Fatalf("wallet after RecordEarningTx: %+v", got)
+	}
+	stored := getEarning(t, db, userID, req.EarningID)
+	if stored.BaseMinor != 5900 || stored.BaseKind != dbo4wallet.EarningBaseKindGrossPaid || stored.RateBP != 2500 {
+		t.Fatalf("stored earning base fields = %+v", stored)
+	}
+
+	// Equal replay returns ErrAlreadyProcessed and leaves wallet untouched.
+	if _, err := runRecordTx(req); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("equal replay RecordEarningTx: err=%v, want ErrAlreadyProcessed", err)
+	}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); got.Held != 1475 {
+		t.Fatalf("wallet mutated on replay: %+v", got)
+	}
+
+	// Conflict on BaseKind returns ErrEarningConflict.
+	conflict := req
+	conflict.BaseKind = dbo4wallet.EarningBaseKindCreatorEarnings
+	if _, err := runRecordTx(conflict); !errors.Is(err, ErrEarningConflict) {
+		t.Fatalf("conflict replay RecordEarningTx: err=%v, want ErrEarningConflict", err)
+	}
+}
+
+func TestCancelEarning_SwitchOffPastReleaseAt(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", dbo4wallet.EUR, 500)
+	params.Started = earnT0.Add(time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
+
+	if _, err := RecordEarning(fctx, serviceRequest("s1", 1000, earnRelease)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RecordEarning(fctx, serviceRequest("s2", 400, earnRelease.Add(24*time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance past releaseAt with global release switch OFF: still cancellable, never releases.
+	cancelTime := earnRelease.Add(5 * 24 * time.Hour)
+	params.Started = cancelTime
+	res, err := CancelEarning(fctx, CancelEarningRequest{
+		EarningID:      "s1",
+		Reason:         "full payment refund",
+		ReleaseEnabled: false,
+	})
+	if err != nil {
+		t.Fatalf("cancel switch-off past releaseAt: %v", err)
+	}
+	if res.Released || res.Held != 400 {
+		t.Fatalf("cancel result = %+v, want {Held:400 Released:false}", res)
+	}
+	item := params.User.Data.Wallet[dbo4wallet.EUR]
+	if item.Held != 400 || item.Balance != 500 || item.EarnedIn != 0 {
+		t.Fatalf("wallet after cancel = %+v, want Held=400 Balance=500 EarnedIn=0", item)
+	}
+	got := getEarning(t, db, "u1", "s1")
+	if got.Status != dbo4wallet.EarningStatusCancelled || got.ReleasedAt != nil || got.CancelledAt == nil || !got.CancelledAt.Equal(cancelTime) || got.CancelReason != "full payment refund" {
+		t.Fatalf("cancelled earning = %+v", got)
+	}
+	if err := got.Validate(); err != nil {
+		t.Fatalf("cancelled earning must validate: %v", err)
+	}
+	// Mirrors RecordEarning: no wallet transaction is written for a held cancel.
+	txns, err := ListUserTransactions(fctx, 0)
+	if err != nil || len(txns) != 0 {
+		t.Fatalf("ledger after cancel: %d txns err=%v, want 0", len(txns), err)
+	}
+
+	// Equal replay of RecordEarning after cancel is still ErrAlreadyProcessed.
+	if _, err := RecordEarning(fctx, serviceRequest("s1", 1000, earnRelease)); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("record replay after cancel: err=%v, want ErrAlreadyProcessed", err)
+	}
+
+	// ReleaseDueEarnings must never release a cancelled earning (only s2 is released once due).
+	n, more, err := ReleaseDueEarnings(fctx)
+	if err != nil || n != 1 || more {
+		t.Fatalf("ReleaseDueEarnings after cancel: n=%d more=%v err=%v, want 1 false nil", n, more, err)
+	}
+	if got = getEarning(t, db, "u1", "s1"); got.Status != dbo4wallet.EarningStatusCancelled {
+		t.Fatalf("s1 status changed by ReleaseDueEarnings: %+v", got)
+	}
+	if got = getEarning(t, db, "u1", "s2"); got.Status != dbo4wallet.EarningStatusReleased {
+		t.Fatalf("s2 must be released: %+v", got)
+	}
+	// Even if releaseEarningsTxWorker receives a stale candidate ID for a cancelled earning, it skips it.
+	var staleN int
+	err = db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		var txErr error
+		staleN, txErr = releaseEarningsTxWorker(facade.NewContextWithUserID(ctx, "u1"), tx, params, []string{"s1"})
+		return txErr
+	})
+	if err != nil || staleN != 0 {
+		t.Fatalf("stale releaseEarningsTxWorker on cancelled earning: n=%d err=%v, want 0 nil", staleN, err)
+	}
+}
+
+func TestCancelEarning_SwitchOnBeforeReleaseAt(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", dbo4wallet.EUR, 200)
+	params.Started = earnT0.Add(time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
+
+	if _, err := RecordEarning(fctx, serviceRequest("s1", 800, earnRelease)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch ON, 1 microsecond before releaseAt: cancels cleanly.
+	params.Started = earnRelease.Add(-time.Microsecond)
+	res, err := CancelEarning(fctx, CancelEarningRequest{
+		EarningID:      "s1",
+		Reason:         "session refunded before hold end",
+		ReleaseEnabled: true,
+	})
+	if err != nil || res.Released || res.Held != 0 {
+		t.Fatalf("cancel switch-on before releaseAt: res=%+v err=%v", res, err)
+	}
+	item := params.User.Data.Wallet[dbo4wallet.EUR]
+	if item.Held != 0 || item.Balance != 200 || item.EarnedIn != 0 {
+		t.Fatalf("wallet = %+v, want Held=0 Balance=200 EarnedIn=0", item)
+	}
+	got := getEarning(t, db, "u1", "s1")
+	if got.Status != dbo4wallet.EarningStatusCancelled || got.CancelledAt == nil || !got.CancelledAt.Equal(earnRelease.Add(-time.Microsecond)) || got.CancelReason != "session refunded before hold end" {
+		t.Fatalf("earning = %+v", got)
+	}
+	txns, err := ListUserTransactions(fctx, 0)
+	if err != nil || len(txns) != 0 {
+		t.Fatalf("ledger: %d txns err=%v, want 0", len(txns), err)
+	}
+
+	// Past releaseAt, ReleaseDueEarnings skips the cancelled earning.
+	params.Started = earnRelease.Add(time.Hour)
+	if n, more, err := ReleaseDueEarnings(fctx); err != nil || n != 0 || more {
+		t.Fatalf("release after cancel: n=%d more=%v err=%v", n, more, err)
+	}
+}
+
+func TestCancelEarning_SwitchOnDormantReleaseThenRefuseCommits(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	const userID = "u-dormant-real"
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+
+	now := time.Now().UTC()
+	// ReleaseAt is in the past, so when CancelEarning runs with ReleaseEnabled=true,
+	// now >= ReleaseAt holds for this still-held (dormant) earning.
+	req := RecordEarningRequest{
+		EarningID:  "dormant-1",
+		Kind:       dbo4wallet.EarningKindService,
+		Product:    "committedme",
+		ProductRef: "session/dormant-1",
+		Currency:   dbo4wallet.EUR,
+		Amount:     5000,
+		EarnedAt:   now.Add(-2 * time.Hour),
+		ReleaseAt:  now.Add(-time.Minute),
+	}
+	if held, err := RecordEarning(ctx, req); err != nil || held != 5000 {
+		t.Fatalf("record dormant: held=%d err=%v", held, err)
+	}
+
+	// Inject persistence faults on dormant release path: commit nothing on failure.
+	for _, fault := range []string{"set", "insert", "wallet", "commit"} {
+		_, err := CancelEarning(invoiceContext(walletFaultDB{db, fault}, userID), CancelEarningRequest{
+			EarningID:      "dormant-1",
+			Reason:         "late dispute",
+			ReleaseEnabled: true,
+		})
+		if !errors.Is(err, errWalletFault) {
+			t.Fatalf("dormant release fault %s: err=%v, want errWalletFault", fault, err)
+		}
+		if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); got.Held != 5000 || got.Balance != 0 || got.EarnedIn != 0 {
+			t.Fatalf("dormant release fault %s mutated wallet: %+v", fault, got)
+		}
+		if e := getEarning(t, db, userID, "dormant-1"); e.Status != dbo4wallet.EarningStatusHeld {
+			t.Fatalf("dormant release fault %s mutated earning: %+v", fault, e)
+		}
+	}
+
+	// Real commit: CancelEarning releases the dormant earning and returns {Released: true}, nil.
+	res, err := CancelEarning(ctx, CancelEarningRequest{
+		EarningID:      "dormant-1",
+		Reason:         "late dispute",
+		ReleaseEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("dormant cancel: err=%v", err)
+	}
+	if !res.Released || res.Held != 0 {
+		t.Fatalf("dormant cancel result = %+v, want {Held:0 Released:true}", res)
+	}
+
+	// Verify the release committed to the user record, earning record, and wallet ledger.
+	wantWallet := dbo4wallet.WalletItem{Held: 0, Balance: 5000, EarnedIn: 5000}
+	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantWallet) {
+		t.Fatalf("committed wallet = %+v, want %+v", got, wantWallet)
+	}
+	e := getEarning(t, db, userID, "dormant-1")
+	if e.Status != dbo4wallet.EarningStatusReleased || e.ReleasedAt == nil || e.CancelledAt != nil || e.CancelReason != "" {
+		t.Fatalf("committed earning = %+v, want released", e)
+	}
+	if err := e.Validate(); err != nil {
+		t.Fatalf("released earning must validate: %v", err)
+	}
+	txns, err := ListUserTransactions(ctx, 0)
+	if err != nil || len(txns) != 1 {
+		t.Fatalf("ledger: %d txns err=%v, want 1 release credit", len(txns), err)
+	}
+	if txn := txns[0].Data; txn.Type != dbo4wallet.TransactionTypeCredit || txn.Operation != EarningReleaseOperation || txn.Currency != dbo4wallet.EUR || txn.Amount != 5000 || txn.Balance != 5000 {
+		t.Fatalf("ledger txn = %+v", txn)
+	}
+
+	// A subsequent cancel now sees Released and returns ErrEarningNotCancellable.
+	if _, err := CancelEarning(ctx, CancelEarningRequest{
+		EarningID:      "dormant-1",
+		Reason:         "retry",
+		ReleaseEnabled: true,
+	}); !errors.Is(err, ErrEarningNotCancellable) {
+		t.Fatalf("second cancel after dormant release: err=%v, want ErrEarningNotCancellable", err)
+	}
+
+	// ReleaseDueEarnings releases nothing more.
+	if n, more, err := ReleaseDueEarnings(ctx); err != nil || n != 0 || more {
+		t.Fatalf("ReleaseDueEarnings after dormant release: n=%d more=%v err=%v", n, more, err)
+	}
+}
+
+func TestCancelEarning_ExactReleaseAtBoundary(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", dbo4wallet.EUR, 0)
+	params.Started = earnT0.Add(time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
+
+	if _, err := RecordEarning(fctx, serviceRequest("exact-1", 1500, earnRelease)); err != nil {
+		t.Fatal(err)
+	}
+	// Exactly at now == releaseAt with ReleaseEnabled=true: releases, does not cancel.
+	params.Started = earnRelease
+	res, err := CancelEarning(fctx, CancelEarningRequest{
+		EarningID:      "exact-1",
+		Reason:         "boundary test",
+		ReleaseEnabled: true,
+	})
+	if err != nil || !res.Released || res.Held != 0 {
+		t.Fatalf("exact boundary cancel: res=%+v err=%v", res, err)
+	}
+	if item := params.User.Data.Wallet[dbo4wallet.EUR]; item.Held != 0 || item.Balance != 1500 || item.EarnedIn != 1500 {
+		t.Fatalf("wallet = %+v", item)
+	}
+}
+
+func TestCancelEarning_AlreadyReleasedAlreadyCancelledAndMissing(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", dbo4wallet.EUR, 0)
+	params.Started = earnT0.Add(time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
+
+	// Missing earning returns both ErrEarningNotFound and record.IsNotFound.
+	_, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "missing-1", Reason: "nope"})
+	if !errors.Is(err, ErrEarningNotFound) || !dalrecord.IsNotFound(err) {
+		t.Fatalf("missing earning: err=%v, want ErrEarningNotFound + record.IsNotFound", err)
+	}
+
+	// Already released earning returns ErrEarningNotCancellable (whether switch is on or off).
+	if _, err := RecordEarning(fctx, serviceRequest("rel-1", 1000, earnRelease)); err != nil {
+		t.Fatal(err)
+	}
+	params.Started = earnRelease
+	if n, _, err := ReleaseDueEarnings(fctx); err != nil || n != 1 {
+		t.Fatalf("release: n=%d err=%v", n, err)
+	}
+	for _, enabled := range []bool{false, true} {
+		if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "rel-1", Reason: "late", ReleaseEnabled: enabled}); !errors.Is(err, ErrEarningNotCancellable) {
+			t.Fatalf("cancel already released (ReleaseEnabled=%v): err=%v, want ErrEarningNotCancellable", enabled, err)
+		}
+	}
+	if item := params.User.Data.Wallet[dbo4wallet.EUR]; item.Balance != 1000 || item.EarnedIn != 1000 || item.Held != 0 {
+		t.Fatalf("wallet mutated after ErrEarningNotCancellable: %+v", item)
+	}
+
+	// Already cancelled earning returns ErrAlreadyProcessed (whether switch is on or off).
+	params.Started = earnT0.Add(time.Hour)
+	if _, err := RecordEarning(fctx, serviceRequest("can-1", 700, earnRelease)); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "can-1", Reason: "first cancel"}); err != nil || res.Released {
+		t.Fatalf("first cancel: res=%+v err=%v", res, err)
+	}
+	for _, enabled := range []bool{false, true} {
+		if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "can-1", Reason: "second cancel", ReleaseEnabled: enabled}); !errors.Is(err, ErrAlreadyProcessed) {
+			t.Fatalf("second cancel (ReleaseEnabled=%v): err=%v, want ErrAlreadyProcessed", enabled, err)
+		}
+	}
+	if got := getEarning(t, db, "u1", "can-1"); got.CancelReason != "first cancel" {
+		t.Fatalf("second cancel mutated reason: %+v", got)
+	}
+}
+
+func TestCancelEarning_ValidationErrorsAndEdgeCases(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	const userID = "u-cancel-edges"
+	params := seedParams(userID, dbo4wallet.EUR, 0)
+	params.Started = earnT0.Add(time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), userID)
+
+	// Invalid earningIDs.
+	for _, bad := range invalidDocumentIDs {
+		if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: bad.id, Reason: "ok"}); err == nil || !contains(err.Error(), "earningID") {
+			t.Fatalf("bad earningID %s: %v", bad.name, err)
+		}
+	}
+	// Invalid reasons.
+	for _, c := range []struct {
+		name   string
+		reason string
+	}{
+		{"empty", ""},
+		{"leading space", " refund"},
+		{"trailing space", "refund "},
+		{"too long", strings.Repeat("a", dbo4wallet.MaxEarningCancelReasonLength+1)},
+	} {
+		if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "e1", Reason: c.reason}); err == nil || !contains(err.Error(), "reason") {
+			t.Fatalf("bad reason %s: %v", c.name, err)
+		}
+	}
+	// Direct CancelEarningTx validation failure.
+	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		_, txErr := CancelEarningTx(facade.NewContextWithUserID(ctx, userID), tx, params, CancelEarningRequest{EarningID: "e1", Reason: ""})
+		return txErr
+	})
+	if err == nil || !contains(err.Error(), "reason") {
+		t.Fatalf("direct CancelEarningTx invalid reason: %v", err)
+	}
+
+	// Max length reason (200 bytes) succeeds.
+	if _, err := RecordEarning(fctx, serviceRequest("max-r", 300, earnRelease)); err != nil {
+		t.Fatal(err)
+	}
+	maxReason := strings.Repeat("r", dbo4wallet.MaxEarningCancelReasonLength)
+	if res, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "max-r", Reason: maxReason}); err != nil || res.Held != 0 {
+		t.Fatalf("max-length reason: res=%+v err=%v", res, err)
+	}
+
+	// Held < Amount on cancel path: fail closed with ErrHeldBelowEarning and log error.
+	if _, err := RecordEarning(fctx, serviceRequest("low-held", 500, earnRelease)); err != nil {
+		t.Fatal(err)
+	}
+	params.User.Data.Wallet[dbo4wallet.EUR] = dbo4wallet.WalletItem{Held: 100}
+	readLogs := captureWalletLogs(t)
+	if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "low-held", Reason: "refund", ReleaseEnabled: false}); !errors.Is(err, ErrHeldBelowEarning) {
+		t.Fatalf("low held on cancel: err=%v, want ErrHeldBelowEarning", err)
+	}
+	if got := getEarning(t, db, userID, "low-held"); got.Status != dbo4wallet.EarningStatusHeld {
+		t.Fatalf("earning mutated on ErrHeldBelowEarning: %+v", got)
+	}
+	var logged bool
+	for _, entry := range readLogs() {
+		if entry.severity == logus.SeverityError && contains(entry.message, "low-held") {
+			logged = true
+			break
+		}
+	}
+	if !logged {
+		t.Fatal("expected error log on ErrHeldBelowEarning cancel")
+	}
+
+	// Held < Amount on dormant release path: fail closed with ErrHeldBelowEarning.
+	params.Started = earnRelease
+	if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "low-held", Reason: "refund", ReleaseEnabled: true}); !errors.Is(err, ErrHeldBelowEarning) {
+		t.Fatalf("low held on dormant release: err=%v, want ErrHeldBelowEarning", err)
+	}
+
+	// Unexpected/corrupt earning status (e.g. written out-of-band) fails closed.
+	useMemoryUserWorker(t, db, params, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return &corruptStatusGetTx{ReadwriteTransaction: tx, status: "unknown_status"}
+	})
+	if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "low-held", Reason: "refund"}); err == nil || !contains(err.Error(), "unexpected earning status") {
+		t.Fatalf("corrupt status: err=%v", err)
+	}
+
+	// IO errors: tx.Get error and tx.Set error on cancel path.
+	params.User.Data.Wallet[dbo4wallet.EUR] = dbo4wallet.WalletItem{Held: 500}
+	useMemoryUserWorker(t, db, params, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return &faultyGetTx{ReadwriteTransaction: tx, failGet: errors.New("cancel get boom")}
+	})
+	if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "low-held", Reason: "refund"}); err == nil || !contains(err.Error(), "cancel get boom") {
+		t.Fatalf("get error: %v", err)
+	}
+
+	useMemoryUserWorker(t, db, params, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return &faultyGetTx{ReadwriteTransaction: tx, failSet: errors.New("cancel set boom")}
+	})
+	if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "low-held", Reason: "refund", ReleaseEnabled: false}); err == nil || !contains(err.Error(), "cancel set boom") {
+		t.Fatalf("set error on cancel: %v", err)
+	}
+}
+
+func TestCancelEarning_NilWalletAndNonPositiveAmount(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	const userID = "u-cancel-nil-nonpos"
+	params := seedParams(userID, dbo4wallet.EUR, 0)
+	params.Started = earnT0.Add(time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), userID)
+
+	if _, err := RecordEarning(fctx, serviceRequest("pos-1", 500, earnRelease)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nil wallet map on ordinary cancel path: initializes map and fails closed with ErrHeldBelowEarning.
+	params.User.Data.Wallet = nil
+	if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "pos-1", Reason: "refund", ReleaseEnabled: false}); !errors.Is(err, ErrHeldBelowEarning) {
+		t.Fatalf("nil wallet ordinary cancel: err=%v, want ErrHeldBelowEarning", err)
+	}
+	if params.User.Data.Wallet == nil {
+		t.Fatal("expected nil wallet map to be initialized on ordinary cancel")
+	}
+	if got := getEarning(t, db, userID, "pos-1"); got.Status != dbo4wallet.EarningStatusHeld || got.CancelledAt != nil || got.CancelReason != "" {
+		t.Fatalf("nil wallet ordinary cancel mutated earning: %+v", got)
+	}
+
+	// Nil wallet map on dormant release path: initializes map in applyEarningRelease and fails closed.
+	params.Started = earnRelease
+	params.User.Data.Wallet = nil
+	if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "pos-1", Reason: "refund", ReleaseEnabled: true}); !errors.Is(err, ErrHeldBelowEarning) {
+		t.Fatalf("nil wallet dormant release cancel: err=%v, want ErrHeldBelowEarning", err)
+	}
+	if params.User.Data.Wallet == nil {
+		t.Fatal("expected nil wallet map to be initialized on dormant release cancel")
+	}
+	if got := getEarning(t, db, userID, "pos-1"); got.Status != dbo4wallet.EarningStatusHeld || got.ReleasedAt != nil {
+		t.Fatalf("nil wallet dormant release cancel mutated earning: %+v", got)
+	}
+
+	// Stored held earnings with Amount <= 0 fail closed in CancelEarningTx on both
+	// ordinary cancel and dormant release paths, with or without a nil wallet map.
+	for _, amount := range []int{0, -50} {
+		for _, releaseEnabled := range []bool{false, true} {
+			for _, nilWallet := range []bool{true, false} {
+				if nilWallet {
+					params.User.Data.Wallet = nil
+				} else {
+					params.User.Data.Wallet = map[string]dbo4wallet.WalletItem{dbo4wallet.EUR: {Held: 500, Balance: 100, EarnedIn: 100}}
+				}
+				var wrapped *corruptAmountGetTx
+				useMemoryUserWorker(t, db, params, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+					wrapped = &corruptAmountGetTx{ReadwriteTransaction: tx, amount: amount}
+					return wrapped
+				})
+				if _, err := CancelEarning(fctx, CancelEarningRequest{EarningID: "pos-1", Reason: "refund", ReleaseEnabled: releaseEnabled}); err == nil || !contains(err.Error(), "non-positive amount") {
+					t.Fatalf("cancel amount=%d (nilWallet=%v, releaseEnabled=%v): err=%v, want non-positive amount error", amount, nilWallet, releaseEnabled, err)
+				}
+				if wrapped.writeCalls != 0 {
+					t.Fatalf("cancel amount=%d (nilWallet=%v, releaseEnabled=%v) attempted %d writes", amount, nilWallet, releaseEnabled, wrapped.writeCalls)
+				}
+				if !nilWallet {
+					if got := params.User.Data.Wallet[dbo4wallet.EUR]; got.Held != 500 || got.Balance != 100 || got.EarnedIn != 100 {
+						t.Fatalf("cancel amount=%d (releaseEnabled=%v) mutated wallet: %+v", amount, releaseEnabled, got)
+					}
+				}
+				if got := getEarning(t, db, userID, "pos-1"); got.Status != dbo4wallet.EarningStatusHeld || got.CancelledAt != nil || got.CancelReason != "" || got.ReleasedAt != nil {
+					t.Fatalf("cancel amount=%d (releaseEnabled=%v) mutated earning: %+v", amount, releaseEnabled, got)
+				}
+			}
+		}
+	}
+	txns, err := ListUserTransactions(fctx, 0)
+	if err != nil || len(txns) != 0 {
+		t.Fatalf("non-positive amount cancel wrote ledger: %d txns err=%v", len(txns), err)
+	}
+}
+
+func TestCancelEarning_OrdinaryCancelRealPersistenceFaults(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		userID         string
+		earningID      string
+		releaseOffset  time.Duration
+		releaseEnabled bool
+	}{
+		{
+			name:           "SwitchOnBeforeReleaseAt",
+			userID:         "u-cancel-fault-on",
+			earningID:      "cancel-fault-on-1",
+			releaseOffset:  24 * time.Hour,
+			releaseEnabled: true,
+		},
+		{
+			name:           "SwitchOffPastReleaseAt",
+			userID:         "u-cancel-fault-off",
+			earningID:      "cancel-fault-off-1",
+			releaseOffset:  -time.Hour,
+			releaseEnabled: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := sneatcoretesting.NewMemoryDB()
+			seedInvoiceUser(t, db, tc.userID)
+			ctx := invoiceContext(db, tc.userID)
+
+			now := time.Now().UTC()
+			req := RecordEarningRequest{
+				EarningID:  tc.earningID,
+				Kind:       dbo4wallet.EarningKindService,
+				Product:    "committedme",
+				ProductRef: "session/" + tc.earningID,
+				Currency:   dbo4wallet.EUR,
+				Amount:     1500,
+				EarnedAt:   now.Add(-2 * time.Hour),
+				ReleaseAt:  now.Add(tc.releaseOffset),
+			}
+			if held, err := RecordEarning(ctx, req); err != nil || held != 1500 {
+				t.Fatalf("record earning: held=%d err=%v", held, err)
+			}
+			wantHeld := dbo4wallet.WalletItem{Held: 1500, Balance: 0, EarnedIn: 0}
+
+			for _, fault := range []string{"set", "wallet", "commit"} {
+				_, err := CancelEarning(invoiceContext(walletFaultDB{db, fault}, tc.userID), CancelEarningRequest{
+					EarningID:      tc.earningID,
+					Reason:         "ordinary cancel persistence fault",
+					ReleaseEnabled: tc.releaseEnabled,
+				})
+				if !errors.Is(err, errWalletFault) {
+					t.Fatalf("cancel fault %s: err=%v, want errWalletFault", fault, err)
+				}
+				if got := readCommittedWallet(t, db, tc.userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantHeld) {
+					t.Fatalf("cancel fault %s mutated committed wallet: got=%+v want=%+v", fault, got, wantHeld)
+				}
+				e := getEarning(t, db, tc.userID, tc.earningID)
+				if e.Status != dbo4wallet.EarningStatusHeld || e.CancelledAt != nil || e.CancelReason != "" || e.ReleasedAt != nil {
+					t.Fatalf("cancel fault %s mutated earning: %+v", fault, e)
+				}
+				txns, err := ListUserTransactions(ctx, 0)
+				if err != nil || len(txns) != 0 {
+					t.Fatalf("cancel fault %s wrote ledger: %d txns err=%v", fault, len(txns), err)
+				}
+			}
+
+			// Verify ordinary cancel succeeds cleanly once faults are removed.
+			res, err := CancelEarning(ctx, CancelEarningRequest{
+				EarningID:      tc.earningID,
+				Reason:         "ordinary cancel commit",
+				ReleaseEnabled: tc.releaseEnabled,
+			})
+			if err != nil || res.Released || res.Held != 0 {
+				t.Fatalf("cancel commit: res=%+v err=%v", res, err)
+			}
+			if got := readCommittedWallet(t, db, tc.userID, dbo4wallet.EUR); !reflect.DeepEqual(got, dbo4wallet.WalletItem{}) {
+				t.Fatalf("committed wallet after cancel: %+v", got)
+			}
+			e := getEarning(t, db, tc.userID, tc.earningID)
+			if e.Status != dbo4wallet.EarningStatusCancelled || e.CancelledAt == nil || e.CancelReason != "ordinary cancel commit" || e.ReleasedAt != nil {
+				t.Fatalf("committed earning after cancel: %+v", e)
+			}
+			txns, err := ListUserTransactions(ctx, 0)
+			if err != nil || len(txns) != 0 {
+				t.Fatalf("ledger after ordinary cancel: %d txns err=%v", len(txns), err)
+			}
+		})
 	}
 }

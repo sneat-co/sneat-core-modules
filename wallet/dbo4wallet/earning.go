@@ -14,15 +14,28 @@ type EarningKind string
 const (
 	// EarningKindService is pay for a unit of service the user delivered.
 	EarningKindService EarningKind = "service"
-	// EarningKindReferralCommission is a commission on a payment by a customer
-	// the user referred, calculated after VAT (REQ commission-after-vat).
+	// EarningKindReferralCommission is a commission on a payment or earnings
+	// attributed to a referrer.
 	EarningKindReferralCommission EarningKind = "referral_commission"
 )
 
-// EarningStatus is where an earning is in its life. Only held and released
-// exist in slice 1. Lowering an earning that was already released and spent
-// (CommittedMe MP-22) and payout returns are open owner questions: they will be
-// added as new statuses or adjustment records, never by rewriting Amount.
+// EarningBaseKind describes what EarningDbo.BaseMinor measures for a referral
+// commission.
+type EarningBaseKind string
+
+const (
+	// EarningBaseKindAfterVAT is a customer payment net of VAT.
+	EarningBaseKindAfterVAT EarningBaseKind = "after_vat"
+	// EarningBaseKindGrossPaid is a gross VAT-inclusive customer payment.
+	EarningBaseKindGrossPaid EarningBaseKind = "gross_paid"
+	// EarningBaseKindCreatorEarnings is creator earnings after VAT and split.
+	EarningBaseKindCreatorEarnings EarningBaseKind = "creator_earnings"
+)
+
+// EarningStatus is where an earning is in its life. Full cancellation is
+// allowed only while held (or past releaseAt while the host's global release
+// switch is off). Partial adjustments and post-hold reversals are not part of
+// the MVP; Amount is never rewritten.
 type EarningStatus string
 
 const (
@@ -30,6 +43,9 @@ const (
 	EarningStatusHeld EarningStatus = "held"
 	// EarningStatusReleased has moved into WalletItem.Balance and EarnedIn.
 	EarningStatusReleased EarningStatus = "released"
+	// EarningStatusCancelled was cancelled in full before release: removed from
+	// WalletItem.Held without changing Balance or EarnedIn.
+	EarningStatusCancelled EarningStatus = "cancelled"
 )
 
 // MaxRateBasisPoints is a 100% commission rate.
@@ -44,6 +60,8 @@ const (
 	MaxEarningProductLength = 128
 	// MaxEarningProductRefLength bounds EarningDbo.ProductRef in bytes.
 	MaxEarningProductRefLength = 512
+	// MaxEarningCancelReasonLength bounds EarningDbo.CancelReason in bytes.
+	MaxEarningCancelReasonLength = 200
 )
 
 // CanonicalTime normalizes a timestamp to Firestore's storage precision: UTC
@@ -65,12 +83,12 @@ func CanonicalTimePtr(t *time.Time) *time.Time {
 	return &c
 }
 
-// CommissionAmount is base × rateBP ÷ 10,000, rounded to the nearest minor
+// CommissionAmount is baseMinor × rateBP ÷ 10,000, rounded to the nearest minor
 // unit, half up. Inputs are non-negative minor units and basis points.
-// Uses quotient/remainder arithmetic so baseAfterVat × rateBP cannot overflow.
-func CommissionAmount(baseAfterVat, rateBP int) int {
-	q := baseAfterVat / MaxRateBasisPoints
-	r := baseAfterVat % MaxRateBasisPoints
+// Uses quotient/remainder arithmetic so baseMinor × rateBP cannot overflow.
+func CommissionAmount(baseMinor, rateBP int) int {
+	q := baseMinor / MaxRateBasisPoints
+	r := baseMinor % MaxRateBasisPoints
 	return q*rateBP + (r*rateBP+MaxRateBasisPoints/2)/MaxRateBasisPoints
 }
 
@@ -83,27 +101,30 @@ type EarningDbo struct {
 	ProductRef string      `json:"productRef" firestore:"productRef"`
 	Currency   string      `json:"currency" firestore:"currency"`
 	Amount     int         `json:"amount" firestore:"amount"`
-	// BaseAfterVat and RateBP are set only for a referral commission: the
-	// referred payment net of VAT, and the rate. Amount must equal
-	// CommissionAmount(BaseAfterVat, RateBP).
-	BaseAfterVat int `json:"baseAfterVat,omitempty" firestore:"baseAfterVat,omitempty"`
-	RateBP       int `json:"rateBP,omitempty" firestore:"rateBP,omitempty"`
+	// BaseMinor, BaseKind and RateBP are set only for a referral commission:
+	// the base amount, what kind of base it is, and the rate. Amount must equal
+	// CommissionAmount(BaseMinor, RateBP).
+	BaseMinor int             `json:"baseMinor,omitempty" firestore:"baseMinor,omitempty"`
+	BaseKind  EarningBaseKind `json:"baseKind,omitempty" firestore:"baseKind,omitempty"`
+	RateBP    int             `json:"rateBP,omitempty" firestore:"rateBP,omitempty"`
 
-	EarnedAt   time.Time     `json:"earnedAt" firestore:"earnedAt"`
-	ReleaseAt  time.Time     `json:"releaseAt" firestore:"releaseAt"`
-	RecordedAt time.Time     `json:"recordedAt" firestore:"recordedAt"`
-	Status     EarningStatus `json:"status" firestore:"status"`
-	ReleasedAt *time.Time    `json:"releasedAt,omitempty" firestore:"releasedAt,omitempty"`
+	EarnedAt     time.Time     `json:"earnedAt" firestore:"earnedAt"`
+	ReleaseAt    time.Time     `json:"releaseAt" firestore:"releaseAt"`
+	RecordedAt   time.Time     `json:"recordedAt" firestore:"recordedAt"`
+	Status       EarningStatus `json:"status" firestore:"status"`
+	ReleasedAt   *time.Time    `json:"releasedAt,omitempty" firestore:"releasedAt,omitempty"`
+	CancelledAt  *time.Time    `json:"cancelledAt,omitempty" firestore:"cancelledAt,omitempty"`
+	CancelReason string        `json:"cancelReason,omitempty" firestore:"cancelReason,omitempty"`
 }
 
 // SameFact reports whether two earnings describe the same reported fact. The
 // recording time and the lifecycle fields are not part of the fact, so an equal
-// replay is recognised after release too. Timestamps are compared at
-// Firestore's microsecond precision in UTC.
+// replay is recognised after release or cancellation too. Timestamps are
+// compared at Firestore's microsecond precision in UTC.
 func (v *EarningDbo) SameFact(o *EarningDbo) bool {
 	return v.Kind == o.Kind && v.Product == o.Product && v.ProductRef == o.ProductRef &&
 		v.Currency == o.Currency && v.Amount == o.Amount &&
-		v.BaseAfterVat == o.BaseAfterVat && v.RateBP == o.RateBP &&
+		v.BaseMinor == o.BaseMinor && v.BaseKind == o.BaseKind && v.RateBP == o.RateBP &&
 		CanonicalTime(v.EarnedAt).Equal(CanonicalTime(o.EarnedAt)) &&
 		CanonicalTime(v.ReleaseAt).Equal(CanonicalTime(o.ReleaseAt))
 }
@@ -152,22 +173,32 @@ func (v *EarningDbo) Validate() error {
 
 func (v *EarningDbo) validateCommission() error {
 	if v.Kind == EarningKindService {
-		if v.BaseAfterVat != 0 {
-			return validation.NewErrBadRecordFieldValue("baseAfterVat", "only a referral commission has a base")
+		if v.BaseMinor != 0 {
+			return validation.NewErrBadRecordFieldValue("baseMinor", "only a referral commission has a base")
+		}
+		if v.BaseKind != "" {
+			return validation.NewErrBadRecordFieldValue("baseKind", "only a referral commission has a baseKind")
 		}
 		if v.RateBP != 0 {
 			return validation.NewErrBadRecordFieldValue("rateBP", "only a referral commission has a rate")
 		}
 		return nil
 	}
-	if v.BaseAfterVat <= 0 {
-		return validation.NewErrBadRecordFieldValue("baseAfterVat", "must be above zero")
+	if v.BaseMinor <= 0 {
+		return validation.NewErrBadRecordFieldValue("baseMinor", "must be above zero")
+	}
+	switch v.BaseKind {
+	case EarningBaseKindAfterVAT, EarningBaseKindGrossPaid, EarningBaseKindCreatorEarnings:
+	case "":
+		return validation.NewErrRecordIsMissingRequiredField("baseKind")
+	default:
+		return validation.NewErrBadRecordFieldValue("baseKind", "unknown earning base kind: "+string(v.BaseKind))
 	}
 	if v.RateBP <= 0 || v.RateBP > MaxRateBasisPoints {
 		return validation.NewErrBadRecordFieldValue("rateBP", "must be from 1 to 10000 basis points")
 	}
-	if v.Amount != CommissionAmount(v.BaseAfterVat, v.RateBP) {
-		return validation.NewErrBadRecordFieldValue("amount", "must equal baseAfterVat × rateBP ÷ 10000, rounded half up")
+	if v.Amount != CommissionAmount(v.BaseMinor, v.RateBP) {
+		return validation.NewErrBadRecordFieldValue("amount", "must equal baseMinor × rateBP ÷ 10000, rounded half up")
 	}
 	return nil
 }
@@ -178,12 +209,34 @@ func (v *EarningDbo) validateStatus() error {
 		if v.ReleasedAt != nil {
 			return validation.NewErrBadRecordFieldValue("releasedAt", "must be empty while held")
 		}
+		if v.CancelledAt != nil {
+			return validation.NewErrBadRecordFieldValue("cancelledAt", "must be empty while held")
+		}
+		if v.CancelReason != "" {
+			return validation.NewErrBadRecordFieldValue("cancelReason", "must be empty while held")
+		}
 	case EarningStatusReleased:
 		if v.ReleasedAt == nil {
 			return validation.NewErrRecordIsMissingRequiredField("releasedAt")
 		}
 		if v.ReleasedAt.Before(v.ReleaseAt) {
 			return validation.NewErrBadRecordFieldValue("releasedAt", "is before releaseAt")
+		}
+		if v.CancelledAt != nil {
+			return validation.NewErrBadRecordFieldValue("cancelledAt", "must be empty when released")
+		}
+		if v.CancelReason != "" {
+			return validation.NewErrBadRecordFieldValue("cancelReason", "must be empty when released")
+		}
+	case EarningStatusCancelled:
+		if v.ReleasedAt != nil {
+			return validation.NewErrBadRecordFieldValue("releasedAt", "must be empty when cancelled")
+		}
+		if v.CancelledAt == nil || v.CancelledAt.IsZero() {
+			return validation.NewErrRecordIsMissingRequiredField("cancelledAt")
+		}
+		if err := validateRecordID("cancelReason", v.CancelReason, MaxEarningCancelReasonLength); err != nil {
+			return err
 		}
 	case "":
 		return validation.NewErrRecordIsMissingRequiredField("status")
