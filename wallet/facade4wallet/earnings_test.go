@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
+	"github.com/strongo/logus"
 )
 
 var (
@@ -154,13 +156,55 @@ func TestRecordEarning_Refusals(t *testing.T) {
 		t.Fatalf("VAT-inclusive commission: %v", err)
 	}
 	future := referralRequest("e3")
-	future.EarnedAt = params.Started.Add(time.Minute)
+	future.EarnedAt = params.Started.Add(dbo4wallet.MaxEarningClockSkew + time.Microsecond)
 	future.ReleaseAt = future.EarnedAt.Add(time.Hour)
 	if _, err := RecordEarning(fctx, future); err == nil || !contains(err.Error(), "earnedAt") {
 		t.Fatalf("future earnedAt: %v", err)
 	}
 	if params.User.Data.Wallet != nil && params.User.Data.Wallet["EUR"].Held != 0 {
 		t.Fatalf("refused earnings changed the wallet: %+v", params.User.Data.Wallet)
+	}
+}
+
+func TestRecordEarning_ClockSkewAndSameFactReplay(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", "EUR", 0)
+	params.Started = earnT0.Add(time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
+
+	// Inside the clock skew window: accepted, and SameFact replay returns ErrAlreadyProcessed.
+	inside := referralRequest("skew-inside")
+	inside.EarnedAt = params.Started.Add(2 * time.Minute)
+	inside.ReleaseAt = inside.EarnedAt.Add(time.Hour)
+	if held, err := RecordEarning(fctx, inside); err != nil || held != 1000 {
+		t.Fatalf("inside skew window: held=%d err=%v", held, err)
+	}
+	if _, err := RecordEarning(fctx, inside); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("inside skew replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+
+	// Exactly at the clock skew boundary: accepted, and SameFact replay returns ErrAlreadyProcessed.
+	boundary := referralRequest("skew-boundary")
+	boundary.EarnedAt = params.Started.Add(dbo4wallet.MaxEarningClockSkew)
+	boundary.ReleaseAt = boundary.EarnedAt.Add(time.Hour)
+	if held, err := RecordEarning(fctx, boundary); err != nil || held != 2000 {
+		t.Fatalf("at skew boundary: held=%d err=%v", held, err)
+	}
+	params.Started = params.Started.Add(time.Minute)
+	if _, err := RecordEarning(fctx, boundary); !errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("boundary skew replay: err=%v, want ErrAlreadyProcessed", err)
+	}
+
+	// Just beyond the clock skew boundary: rejected without mutating wallet.
+	beyond := referralRequest("skew-beyond")
+	beyond.EarnedAt = params.Started.Add(dbo4wallet.MaxEarningClockSkew + time.Microsecond)
+	beyond.ReleaseAt = beyond.EarnedAt.Add(time.Hour)
+	if _, err := RecordEarning(fctx, beyond); err == nil || !contains(err.Error(), "earnedAt") {
+		t.Fatalf("beyond skew window: err=%v, want earnedAt error", err)
+	}
+	if held := params.User.Data.Wallet["EUR"].Held; held != 2000 {
+		t.Fatalf("held = %d after rejected skew, want 2000", held)
 	}
 }
 
@@ -497,6 +541,14 @@ func assertDueHeldQuery(t *testing.T, q dal.Query, wantLimit int, wantAsOf time.
 	if !hasReleaseAtLE {
 		t.Fatalf("query missing releaseAt <= %v predicate: %s", wantAsOf, q.String())
 	}
+	orderBy := sq.OrderBy()
+	if len(orderBy) != 1 {
+		t.Fatalf("query OrderBy() = %v, want single releaseAt ascending", orderBy)
+	}
+	orderField, ok := orderBy[0].Expression().(dal.FieldRef)
+	if !ok || orderField.Name() != "releaseAt" || orderBy[0].Descending() {
+		t.Fatalf("query OrderBy()[0] = %v (desc=%v), want releaseAt ascending", orderBy[0], orderBy[0].Descending())
+	}
 }
 
 func TestReleaseDueEarnings_Batching(t *testing.T) {
@@ -714,5 +766,96 @@ func TestEarnings_RealPersistence(t *testing.T) {
 	}
 	if got := readCommittedWallet(t, db, userID, dbo4wallet.EUR); !reflect.DeepEqual(got, wantWithdrawn) {
 		t.Fatalf("after withdraw replay: wallet=%+v want=%+v", got, wantWithdrawn)
+	}
+}
+
+type capturedLogEntry struct {
+	severity logus.Severity
+	message  string
+}
+
+// strongo/logus exposes AddLogEntryHandler with no remove API, so install one
+// package-level capture handler once and have each test enable and reset its
+// buffer in captureWalletLogs / t.Cleanup.
+var (
+	walletLogMu      sync.Mutex
+	walletLogActive  bool
+	walletLogEntries []capturedLogEntry
+	walletLogOnce    sync.Once
+)
+
+type walletLogCaptureHandler struct{}
+
+func (walletLogCaptureHandler) Log(_ context.Context, e logus.LogEntry) error {
+	walletLogMu.Lock()
+	defer walletLogMu.Unlock()
+	if !walletLogActive {
+		return nil
+	}
+	walletLogEntries = append(walletLogEntries, capturedLogEntry{
+		severity: e.Severity,
+		message:  fmt.Sprintf(e.MessageFormat, e.MessageArgs...),
+	})
+	return nil
+}
+
+func captureWalletLogs(t *testing.T) func() []capturedLogEntry {
+	t.Helper()
+	walletLogOnce.Do(func() { logus.AddLogEntryHandler(walletLogCaptureHandler{}) })
+	walletLogMu.Lock()
+	walletLogEntries = nil
+	walletLogActive = true
+	walletLogMu.Unlock()
+	t.Cleanup(func() {
+		walletLogMu.Lock()
+		walletLogActive = false
+		walletLogEntries = nil
+		walletLogMu.Unlock()
+	})
+	return func() []capturedLogEntry {
+		walletLogMu.Lock()
+		defer walletLogMu.Unlock()
+		return append([]capturedLogEntry(nil), walletLogEntries...)
+	}
+}
+
+func TestReleaseDueEarnings_LogsErrorOnHeldBelowEarning(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	const userID = "u-held-mismatch"
+	const earningID = "earn-mismatch-42"
+	params := seedParams(userID, dbo4wallet.EUR, 0)
+	params.Started = earnT0.Add(time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), userID)
+
+	if _, err := RecordEarning(fctx, serviceRequest(earningID, 500, earnRelease)); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an inconsistent wallet where Held dropped below the held earning's amount.
+	params.User.Data.Wallet[dbo4wallet.EUR] = dbo4wallet.WalletItem{Held: 100}
+	params.Started = earnRelease
+
+	readLogs := captureWalletLogs(t)
+	n, more, err := ReleaseDueEarnings(fctx)
+	if !errors.Is(err, ErrHeldBelowEarning) || n != 0 || more {
+		t.Fatalf("release: n=%d more=%v err=%v, want 0 false ErrHeldBelowEarning", n, more, err)
+	}
+	// Fail-closed: wallet and earning remain untouched.
+	if got := params.User.Data.Wallet[dbo4wallet.EUR]; got.Held != 100 || got.Balance != 0 || got.EarnedIn != 0 {
+		t.Fatalf("wallet mutated on ErrHeldBelowEarning: %+v", got)
+	}
+	if got := getEarning(t, db, userID, earningID); got.Status != dbo4wallet.EarningStatusHeld {
+		t.Fatalf("earning mutated on ErrHeldBelowEarning: %+v", got)
+	}
+	entries := readLogs()
+	var matched bool
+	for _, e := range entries {
+		if e.severity == logus.SeverityError && contains(e.message, userID) && contains(e.message, earningID) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Fatalf("expected error log containing userID=%q and earningID=%q, got %+v", userID, earningID, entries)
 	}
 }

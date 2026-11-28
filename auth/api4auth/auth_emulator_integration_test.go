@@ -123,7 +123,7 @@ func createEmulatorUser(t *testing.T, ctx context.Context, authHost, projectID s
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var result struct {
 		LocalID string `json:"localId"`
 		IDToken string `json:"idToken"`

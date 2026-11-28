@@ -143,7 +143,13 @@ func TestEarningDbo_Validate(t *testing.T) {
 		{"referral on VAT-inclusive amount", func() *EarningDbo { v := validReferralEarning(); v.Amount = 1230; return v }, "amount"},
 		{"no earnedAt", func() *EarningDbo { v := validServiceEarning(); v.EarnedAt = time.Time{}; return v }, "earnedAt"},
 		{"no recordedAt", func() *EarningDbo { v := validServiceEarning(); v.RecordedAt = time.Time{}; return v }, "recordedAt"},
-		{"earned after recorded", func() *EarningDbo { v := validServiceEarning(); v.EarnedAt = v.RecordedAt.Add(time.Second); return v }, "earnedAt"},
+		{"earned within clock skew", func() *EarningDbo { v := validServiceEarning(); v.EarnedAt = v.RecordedAt.Add(time.Minute); return v }, ""},
+		{"earned at clock skew boundary", func() *EarningDbo { v := validServiceEarning(); v.EarnedAt = v.RecordedAt.Add(MaxEarningClockSkew); return v }, ""},
+		{"earned beyond clock skew", func() *EarningDbo {
+			v := validServiceEarning()
+			v.EarnedAt = v.RecordedAt.Add(MaxEarningClockSkew + time.Nanosecond)
+			return v
+		}, "earnedAt"},
 		{"release before earned", func() *EarningDbo { v := validServiceEarning(); v.ReleaseAt = v.EarnedAt.Add(-time.Second); return v }, "releaseAt"},
 		{"held with releasedAt", func() *EarningDbo { v := validServiceEarning(); v.ReleasedAt = &released; return v }, "releasedAt"},
 		{"released without releasedAt", func() *EarningDbo { v := validServiceEarning(); v.Status = EarningStatusReleased; return v }, "releasedAt"},

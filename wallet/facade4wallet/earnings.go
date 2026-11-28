@@ -15,6 +15,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/strongo/logus"
 )
 
 // Earnings enter the user's one wallet balance (owner, 2026-11-16: "Balance
@@ -218,6 +219,7 @@ func releaseEarningsTxWorker(ctx facade.ContextWithUser, tx dal.ReadwriteTransac
 		}
 		item := params.User.Data.Wallet[e.Data.Currency]
 		if item.Held < e.Data.Amount {
+			logus.Errorf(ctx, "wallet: held amount below earning (user=%s earning=%s held=%d amount=%d currency=%s)", userID, e.ID, item.Held, e.Data.Amount, e.Data.Currency)
 			return 0, fmt.Errorf("%w: earningID=%s held=%d amount=%d %s", ErrHeldBelowEarning, e.ID, item.Held, e.Data.Amount, e.Data.Currency)
 		}
 		if item.Balance > math.MaxInt-e.Data.Amount {

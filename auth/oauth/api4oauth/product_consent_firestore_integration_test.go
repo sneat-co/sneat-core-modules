@@ -195,7 +195,7 @@ func TestOrdinaryProductConsentFirestoreOriginalDeadline(t *testing.T) {
 					if phase == "stage" && db.staged != 1 {
 						t.Fatal("delay never reached actual staged write")
 					}
-					if phase == "commit" && (!db.callbackSucceeded || db.staged != 1 || !(errors.Is(db.nativeErr, context.DeadlineExceeded) || status.Code(db.nativeErr) == codes.DeadlineExceeded || status.Code(db.nativeErr) == codes.Canceled)) {
+					if phase == "commit" && (!db.callbackSucceeded || db.staged != 1 || (!errors.Is(db.nativeErr, context.DeadlineExceeded) && status.Code(db.nativeErr) != codes.DeadlineExceeded && status.Code(db.nativeErr) != codes.Canceled)) {
 						t.Fatalf("native SDK did not reject post-callback expired commit: staged=%d callback=%t grpcCode=%d", db.staged, db.callbackSucceeded, firestoreConsentErrorCode(db.nativeErr))
 					}
 				}
