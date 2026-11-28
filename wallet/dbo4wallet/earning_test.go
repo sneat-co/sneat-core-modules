@@ -144,7 +144,11 @@ func TestEarningDbo_Validate(t *testing.T) {
 		{"no earnedAt", func() *EarningDbo { v := validServiceEarning(); v.EarnedAt = time.Time{}; return v }, "earnedAt"},
 		{"no recordedAt", func() *EarningDbo { v := validServiceEarning(); v.RecordedAt = time.Time{}; return v }, "recordedAt"},
 		{"earned within clock skew", func() *EarningDbo { v := validServiceEarning(); v.EarnedAt = v.RecordedAt.Add(time.Minute); return v }, ""},
-		{"earned at clock skew boundary", func() *EarningDbo { v := validServiceEarning(); v.EarnedAt = v.RecordedAt.Add(MaxEarningClockSkew); return v }, ""},
+		{"earned at clock skew boundary", func() *EarningDbo {
+			v := validServiceEarning()
+			v.EarnedAt = v.RecordedAt.Add(MaxEarningClockSkew)
+			return v
+		}, ""},
 		{"earned beyond clock skew", func() *EarningDbo {
 			v := validServiceEarning()
 			v.EarnedAt = v.RecordedAt.Add(MaxEarningClockSkew + time.Nanosecond)

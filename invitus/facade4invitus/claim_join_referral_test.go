@@ -61,7 +61,7 @@ func TestClaimInviteTx_JoinInviteReferral_ReadsFirstWritesLast(t *testing.T) {
 	var s steps
 	SetJoinInviteReferralHook(s.hook(nil, nil))
 	t.Cleanup(func() { SetJoinInviteReferralHook(nil) })
-	if err := claimInviteTx(context.Background(), setTx(t, &s, 1), time.Now(), "newcomer", groupInvite(), accept(InviteClaimOperationAccept)); err != nil {
+	if _, err := claimInviteTx(testUserCtx("newcomer"), setTx(t, &s, 1), time.Now(), "newcomer", groupInvite(), accept(InviteClaimOperationAccept)); err != nil {
 		t.Fatal(err)
 	}
 	if len(s) != 3 || s[0] != "prepare:inviter>newcomer" || s[1] != "set" || s[2] != "referral" {
@@ -74,11 +74,11 @@ func TestClaimInviteTx_JoinInviteReferral_OnlyOnFirstAcceptance(t *testing.T) {
 	SetJoinInviteReferralHook(s.hook(nil, nil))
 	t.Cleanup(func() { SetJoinInviteReferralHook(nil) })
 	// A repeat acceptance writes nothing and tells the hook nothing.
-	if err := claimInviteTx(context.Background(), setTx(t, &s, 0), time.Now(), "member", groupInvite("member"), accept(InviteClaimOperationAccept)); err != nil {
+	if _, err := claimInviteTx(testUserCtx("member"), setTx(t, &s, 0), time.Now(), "member", groupInvite("member"), accept(InviteClaimOperationAccept)); err != nil {
 		t.Fatal(err)
 	}
 	// A decline is not a referral.
-	if err := claimInviteTx(context.Background(), setTx(t, &s, 1), time.Now(), "newcomer", groupInvite(), accept(InviteClaimOperationDecline)); err != nil {
+	if _, err := claimInviteTx(testUserCtx("newcomer"), setTx(t, &s, 1), time.Now(), "newcomer", groupInvite(), accept(InviteClaimOperationDecline)); err != nil {
 		t.Fatal(err)
 	}
 	for _, step := range s {
@@ -92,11 +92,11 @@ func TestClaimInviteTx_JoinInviteReferral_Failures(t *testing.T) {
 	var s steps
 	t.Cleanup(func() { SetJoinInviteReferralHook(nil) })
 	SetJoinInviteReferralHook(s.hook(errors.New("read failed"), nil))
-	if err := claimInviteTx(context.Background(), setTx(t, &s, 0), time.Now(), "newcomer", groupInvite(), accept(InviteClaimOperationAccept)); err == nil {
+	if _, err := claimInviteTx(testUserCtx("newcomer"), setTx(t, &s, 0), time.Now(), "newcomer", groupInvite(), accept(InviteClaimOperationAccept)); err == nil {
 		t.Fatal("a failed prepare must fail the claim before any write")
 	}
 	SetJoinInviteReferralHook(s.hook(nil, errors.New("write failed")))
-	if err := claimInviteTx(context.Background(), setTx(t, &s, 1), time.Now(), "newcomer", groupInvite(), accept(InviteClaimOperationAccept)); err == nil {
+	if _, err := claimInviteTx(testUserCtx("newcomer"), setTx(t, &s, 1), time.Now(), "newcomer", groupInvite(), accept(InviteClaimOperationAccept)); err == nil {
 		t.Fatal("a failed referral write must fail the claim")
 	}
 }
