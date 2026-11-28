@@ -59,6 +59,15 @@ func IsProductOwnedTargetType(targetType string) bool {
 	return false
 }
 
+// IsProductClaimedTargetType reports whether only the invite's own product may
+// claim it or change its status: a referral code, a discount voucher or code,
+// or a free-show code. None has a PIN, and their owners write them directly,
+// so the generic claim refuses them and they can not carry an InviteGift.
+func IsProductClaimedTargetType(targetType string) bool {
+	return targetType == TargetTypeReferral || targetType == TargetTypeQnAStageFreeShows ||
+		DiscountTargetProduct(targetType) != ""
+}
+
 // InviteDbo record - used in PersonalInviteDbo and MassInviteDbo
 type InviteDbo struct {
 	InviteBase
@@ -137,6 +146,11 @@ type InviteDbo struct {
 	// cover. Only a free-show code carries them.
 	GrantUnits int    `json:"grantUnits,omitempty" firestore:"grantUnits,omitempty"`
 	GrantBand  string `json:"grantBand,omitempty" firestore:"grantBand,omitempty"`
+
+	// Gift is an optional wallet promo credit granted once to each person who
+	// accepts this invite. Only a generic-claimable product-owned mass invite
+	// may carry one.
+	Gift *InviteGift `json:"gift,omitempty" firestore:"gift,omitempty"`
 }
 
 func (v InviteDbo) IsClaimed() bool {
@@ -275,6 +289,11 @@ func (v InviteDbo) Validate() error {
 	}
 	if v.AcceptedCount < 0 {
 		return validation.NewErrBadRecordFieldValue("acceptedCount", "can not be negative")
+	}
+	if v.Gift != nil {
+		if err := v.validateGift(); err != nil {
+			return err
+		}
 	}
 	if v.TargetType == TargetTypeQnAStageFreeShows {
 		return v.validateFreeShows()

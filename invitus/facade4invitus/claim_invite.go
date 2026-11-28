@@ -77,39 +77,42 @@ var ErrFreeShowsInviteNotClaimable = fmt.Errorf("%w: a free-show code is claimed
 // claim it or change its status: a referral code, a discount voucher or code,
 // or a free-show code. None has a PIN, and their owners write them directly.
 func productClaimedTargetType(targetType string) bool {
-	return targetType == dbo4invitus.TargetTypeReferral || targetType == dbo4invitus.TargetTypeQnAStageFreeShows ||
-		dbo4invitus.DiscountTargetProduct(targetType) != ""
+	return dbo4invitus.IsProductClaimedTargetType(targetType)
 }
 
-func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (err error) {
+func claimInviteTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (afterCommit func(), err error) {
 	if invite.Data.TargetType == dbo4invitus.TargetTypeReferral {
-		return ErrReferralInviteNotClaimable
+		return nil, ErrReferralInviteNotClaimable
 	}
 	if dbo4invitus.DiscountTargetProduct(invite.Data.TargetType) != "" {
-		return ErrDiscountInviteNotClaimable
+		return nil, ErrDiscountInviteNotClaimable
 	}
 	if invite.Data.TargetType == dbo4invitus.TargetTypeQnAStageFreeShows {
-		return ErrFreeShowsInviteNotClaimable
+		return nil, ErrFreeShowsInviteNotClaimable
 	}
 	if !invitePinMatches(invite.Data.Pin, r.Pin) {
-		return ErrInvitePinDoesNotMatch
+		return nil, ErrInvitePinDoesNotMatch
 	}
 	// The generic claim never consumes a product-gated invite: no caller of it
 	// owns a gate, so it allows none. It does not load the Space, so it relies
 	// on the gate stamped on the invite when it was minted (mass invites are
 	// refused in a gated Space, so they never carry one).
 	if err = validateInviteGate(invite.Data.Gate, claimOptions{}); err != nil {
-		return err
+		return nil, err
 	}
 	if err = validateClaimable(*invite.Data, userID, now, r.Operation); err != nil {
-		return err
+		return nil, err
 	}
-	// A first acceptance may make the inviter the person's referrer. Read
-	// now, before any write; the candidate is written after the invite.
+	// A first acceptance may make the inviter the person's referrer and/or
+	// grant an attached money gift. Both read before any claim write; the
+	// referral candidate is written after the invite.
 	var writeReferral JoinInviteReferralWriter
 	if r.Operation == InviteClaimOperationAccept && !slices.Contains(invite.Data.AcceptedByUserIDs, userID) && invite.Data.Status != dbo4invitus.InviteStatusAccepted {
 		if writeReferral, err = prepareJoinInviteReferral(ctx, tx, *invite.Data, userID, now); err != nil {
-			return err
+			return nil, err
+		}
+		if afterCommit, err = grantInviteGift(ctx, tx, invite, userID, now); err != nil {
+			return nil, err
 		}
 	}
 	if invite.Data.Type == dbo4invitus.InviteTypeMass {
@@ -139,7 +142,7 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 				// A limited (e.g. single-use) invite keeps its claimant: freeing
 				// the slot would let a second user claim what the first holds.
 				if invite.Data.Limit > 0 {
-					return ErrInviteAlreadyAccepted
+					return nil, ErrInviteAlreadyAccepted
 				}
 				invite.Data.AcceptedByUserIDs = slice.RemoveInPlaceByValue(invite.Data.AcceptedByUserIDs, userID)
 				invite.Data.AcceptedCount -= 1
@@ -163,14 +166,17 @@ func claimInviteTx(ctx context.Context, tx dal.ReadwriteTransaction, now time.Ti
 		invite.Data.ToUserID = userID
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if invite.Record.HasChanged() {
 		if err = tx.Set(ctx, invite.Record); err != nil {
-			return
+			return nil, err
 		}
 	}
-	return runJoinInviteReferral(ctx, tx, writeReferral)
+	if err = runJoinInviteReferral(ctx, tx, writeReferral); err != nil {
+		return nil, err
+	}
+	return afterCommit, nil
 }
 
 // ErrInviteLimitReached is returned when a mass invite with a Limit has been
@@ -205,16 +211,23 @@ func validateClaimable(invite dbo4invitus.InviteDbo, userID string, now time.Tim
 }
 
 func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite InviteEntry, err error) {
-	invite = NewInviteEntry(r.InviteID)
 	now := time.Now()
-	userID := ctx.User().GetUserID()
-	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
-		if err = tx.Get(ctx, invite.Record); err != nil {
-			return
+	userCtx := ctx.User()
+	userID := userCtx.GetUserID()
+	var afterCommit func()
+	if err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) (err error) {
+		afterCommit = nil
+		invite = NewInviteEntry(r.InviteID)
+		if err = tx.Get(txCtx, invite.Record); err != nil {
+			return err
 		}
-		return claimInviteTx(ctx, tx, now, userID, invite, r)
+		afterCommit, err = claimInviteTx(facade.NewContextWithUser(txCtx, userCtx), tx, now, userID, invite, r)
+		return err
 	}); err != nil {
-		return
+		return invite, err
 	}
-	return
+	if afterCommit != nil {
+		afterCommit()
+	}
+	return invite, nil
 }
