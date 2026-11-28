@@ -106,11 +106,17 @@ func claimInviteTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, now 
 	// A first acceptance may make the inviter the person's referrer and/or
 	// grant an attached money gift. Both read before any claim write; the
 	// referral candidate is written after the invite.
+	firstAccept := r.Operation == InviteClaimOperationAccept && !slices.Contains(invite.Data.AcceptedByUserIDs, userID)
 	var writeReferral JoinInviteReferralWriter
-	if r.Operation == InviteClaimOperationAccept && !slices.Contains(invite.Data.AcceptedByUserIDs, userID) && invite.Data.Status != dbo4invitus.InviteStatusAccepted {
+	if firstAccept && invite.Data.Status != dbo4invitus.InviteStatusAccepted {
 		if writeReferral, err = prepareJoinInviteReferral(ctx, tx, *invite.Data, userID, now); err != nil {
 			return nil, err
 		}
+	}
+	// A mass invite tracks acceptance per user, so its gift depends only on
+	// whether this user accepted before, never on the invite's overall status
+	// (which SetInviteStatus may set to accepted while capacity remains).
+	if firstAccept && invite.Data.Type == dbo4invitus.InviteTypeMass {
 		if afterCommit, err = grantInviteGift(ctx, tx, invite, userID, now); err != nil {
 			return nil, err
 		}

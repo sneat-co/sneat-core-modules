@@ -377,3 +377,66 @@ func TestCreateMassInviteWithID_GiftImmutableOnReplay(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+// Astra r1: a mass invite whose overall status is accepted while capacity
+// remains still grants each new claimant, and still fails closed without a granter.
+func TestClaimInvite_GiftOnAcceptedStatusMassInviteWithCapacity(t *testing.T) {
+	seedAccepted := func(t *testing.T, db dal.DB, id string) {
+		t.Helper()
+		seedGiftedInvite(t, db, id, 3, &dbo4invitus.InviteGift{Currency: dbo4invitus.InviteGiftCurrencyEUR, AmountMinor: 1500})
+		require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			inv := NewInviteEntry(id)
+			if err := tx.Get(ctx, inv.Record); err != nil {
+				return err
+			}
+			inv.Data.Status = dbo4invitus.InviteStatusAccepted
+			inv.Data.AcceptedByUserIDs = []string{"u-1"}
+			inv.Data.AcceptedCount = 1
+			return tx.Set(ctx, inv.Record)
+		}))
+	}
+	accept := func(svc *Service, userID, inviteID string) (InviteEntry, error) {
+		return svc.ClaimInvite(testUserCtx(userID), ClaimInviteRequest{
+			InviteRequest: InviteRequest{InviteID: inviteID, Pin: "1234"},
+			Operation:     InviteClaimOperationAccept,
+		})
+	}
+
+	t.Run("granter_installed", func(t *testing.T) {
+		var grants []contract4invitus.InviteGiftGrant
+		SetInviteGiftGranter(func(_ facade.ContextWithUser, _ dal.ReadwriteTransaction, g contract4invitus.InviteGiftGrant) (func(), error) {
+			grants = append(grants, g)
+			return nil, nil
+		})
+		t.Cleanup(func() { SetInviteGiftGranter(nil) })
+		db := sneatcoretesting.NewMemoryDB()
+		svc := NewService(db)
+		seedAccepted(t, db, "i-acc")
+
+		got, err := accept(svc, "u-2", "i-acc")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"u-1", "u-2"}, got.Data.AcceptedByUserIDs)
+		require.Len(t, grants, 1)
+		assert.Equal(t, "u-2", grants[0].UserID)
+		assert.Equal(t, "i-acc", grants[0].InviteID)
+
+		// The earlier claimant repeating the accept is not granted again.
+		_, err = accept(svc, "u-1", "i-acc")
+		require.NoError(t, err)
+		assert.Len(t, grants, 1)
+	})
+
+	t.Run("no_granter", func(t *testing.T) {
+		SetInviteGiftGranter(nil)
+		db := sneatcoretesting.NewMemoryDB()
+		svc := NewService(db)
+		seedAccepted(t, db, "i-acc2")
+
+		_, err := accept(svc, "u-2", "i-acc2")
+		require.ErrorIs(t, err, ErrInviteGiftGranterNotInstalled)
+		stored := NewInviteEntry("i-acc2")
+		require.NoError(t, db.Get(context.Background(), stored.Record))
+		assert.Equal(t, []string{"u-1"}, stored.Data.AcceptedByUserIDs)
+		assert.Equal(t, 1, stored.Data.AcceptedCount)
+	})
+}
