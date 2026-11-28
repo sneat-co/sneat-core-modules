@@ -35,6 +35,10 @@ const (
 // MaxRateBasisPoints is a 100% commission rate.
 const MaxRateBasisPoints = 10_000
 
+// MaxEarningClockSkew is the maximum amount by which EarnedAt may exceed
+// RecordedAt to tolerate clock skew between a reporting product and the wallet.
+const MaxEarningClockSkew = 5 * time.Minute
+
 const (
 	// MaxEarningProductLength bounds EarningDbo.Product in bytes.
 	MaxEarningProductLength = 128
@@ -137,8 +141,8 @@ func (v *EarningDbo) Validate() error {
 	if v.RecordedAt.IsZero() {
 		return validation.NewErrRecordIsMissingRequiredField("recordedAt")
 	}
-	if v.EarnedAt.After(v.RecordedAt) {
-		return validation.NewErrBadRecordFieldValue("earnedAt", "is later than recordedAt")
+	if v.EarnedAt.After(v.RecordedAt.Add(MaxEarningClockSkew)) {
+		return validation.NewErrBadRecordFieldValue("earnedAt", "is later than recordedAt beyond allowed clock skew")
 	}
 	if v.ReleaseAt.Before(v.EarnedAt) {
 		return validation.NewErrBadRecordFieldValue("releaseAt", "is before earnedAt")
