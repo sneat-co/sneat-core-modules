@@ -42,8 +42,8 @@ var (
 	// ErrPurchaseCancelled is returned when a purchase idempotency key is
 	// replayed after the purchase was cancelled.
 	ErrPurchaseCancelled = errors.New("wallet purchase was cancelled")
-	// ErrPromoCreditMissing is returned when a cancel cannot find the credit a
-	// purchase used. Credits are never removed, so this means a damaged record.
+	// ErrPromoCreditMissing is returned when a cancel finds a live credit with
+	// less redeemed amount than the purchase claims to have used (a damaged record).
 	ErrPromoCreditMissing = errors.New("promo credit used by the purchase is missing")
 )
 
@@ -62,7 +62,14 @@ func (r GrantPromoCreditRequest) validate() error {
 	if r.Amount <= 0 {
 		return validation.NewErrBadRequestFieldValue("amount", "must be a positive magnitude")
 	}
-	return dbo4wallet.ValidateDocumentID("idempotencyKey", r.IdempotencyKey)
+	if err := dbo4wallet.ValidateDocumentID("idempotencyKey", r.IdempotencyKey); err != nil {
+		return err
+	}
+	if len(r.IdempotencyKey) > dbo4wallet.MaxPromoCreditIDLength {
+		return validation.NewErrBadRequestFieldValue("idempotencyKey",
+			fmt.Sprintf("is longer than %d bytes", dbo4wallet.MaxPromoCreditIDLength))
+	}
+	return nil
 }
 
 // GrantPromoCredit adds a promo credit to the user's wallet in its own
@@ -101,13 +108,14 @@ func GrantPromoCreditTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 		return 0, validation.NewErrBadRequestFieldValue("promoCredit", err.Error())
 	}
 	item := walletItemOf(params, req.Currency)
+	pruneExpiredPromoCredits(&item, now)
 	if len(item.Promos) >= dbo4wallet.MaxPromoCreditsPerCurrency {
 		return 0, fmt.Errorf("%w: %d %s credits", ErrPromoCreditsFull, len(item.Promos), req.Currency)
 	}
 	if item.PromoAmount > math.MaxInt-req.Amount {
 		return 0, errors.New("promo grant exceeds maximum promo amount")
 	}
-	item.Promos = append(item.Promos, credit)
+	item.Promos = append(cloneCredits(item.Promos), credit)
 	item.PromoAmount += req.Amount
 	uses := []dbo4wallet.PromoUse{{CreditID: credit.ID, Amount: req.Amount}}
 	txn := &dbo4wallet.WalletTransactionDbo{
@@ -175,10 +183,14 @@ func SplitPurchase(item dbo4wallet.WalletItem, price int, now time.Time) (split 
 }
 
 // WalletPurchaseResult is the split that was applied and the wallet after it.
+// On CancelWalletPurchase, ForfeitedPromo reports any promo amount from the
+// cancelled purchase that was not restored because its credit had expired or
+// had already been pruned.
 type WalletPurchaseResult struct {
 	PurchaseSplit
-	Balance     int
-	PromoAmount int
+	Balance        int
+	PromoAmount    int
+	ForfeitedPromo int
 }
 
 // PayFromWallet pays a purchase in its own transaction. When promo credits and
@@ -217,6 +229,7 @@ func PayFromWalletTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	}
 	now := dbo4wallet.CanonicalTime(params.Started)
 	item := walletItemOf(params, req.Currency)
+	pruneExpiredPromoCredits(&item, now)
 	result.PurchaseSplit = SplitPurchase(item, req.Price, now)
 	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
 	if result.Card > 0 {
@@ -269,9 +282,13 @@ type CancelWalletPurchaseRequest struct {
 }
 
 // CancelWalletPurchase returns a purchase in its own transaction: each promo
-// use goes back onto the same credit (keeping its original expiry) and the paid
-// part goes back onto the Balance. Nothing goes to a card. A second cancel
-// returns ErrAlreadyProcessed; an unknown key returns ErrPurchaseNotFound.
+// use whose credit is still alive (not expired and not pruned) goes back onto
+// the same credit (keeping its original expiry), and the paid part goes back
+// onto the Balance. If a PromoUse's credit is gone (already pruned) or has
+// expired (ExpiresAt <= now), that promo part is forfeited: nothing is restored
+// for it, the paid part is still restored, and WalletPurchaseResult.ForfeitedPromo
+// reports the forfeited amount. Nothing goes to a card. A second cancel returns
+// ErrAlreadyProcessed; an unknown key returns ErrPurchaseNotFound.
 func CancelWalletPurchase(ctx facade.ContextWithUser, req CancelWalletPurchaseRequest) (result WalletPurchaseResult, err error) {
 	err = dal4userus.RunUserWorker(ctx, true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
 		result, err = CancelWalletPurchaseTx(ctx, tx, params, req)
@@ -308,43 +325,61 @@ func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 	if purchase.CancelledAt != nil {
 		return result, fmt.Errorf("%w: purchaseKey=%s", ErrAlreadyProcessed, req.PurchaseKey)
 	}
+	now := dbo4wallet.CanonicalTime(params.Started)
 	item := walletItemOf(params, purchase.Currency)
-	if item.PromoAmount > math.MaxInt-purchase.PromoAmount {
+	pruneExpiredPromoCredits(&item, now)
+	item.Promos = cloneCredits(item.Promos)
+	var (
+		restoredPromo  int
+		forfeitedPromo int
+		restoredUses   []dbo4wallet.PromoUse
+	)
+	for _, use := range purchase.PromoUses {
+		i := indexOfCredit(item.Promos, use.CreditID)
+		if i < 0 {
+			forfeitedPromo += use.Amount
+			continue
+		}
+		if item.Promos[i].Redeemed < use.Amount {
+			return result, fmt.Errorf("%w: credit %s, amount %d", ErrPromoCreditMissing, use.CreditID, use.Amount)
+		}
+		item.Promos[i].Redeemed -= use.Amount
+		item.Promos[i].Remaining += use.Amount
+		restoredPromo += use.Amount
+		restoredUses = append(restoredUses, use)
+	}
+	if item.PromoAmount > math.MaxInt-restoredPromo {
 		return result, errors.New("purchase cancel exceeds maximum promo amount")
 	}
 	if item.Balance > math.MaxInt-purchase.PaidAmount {
 		return result, errors.New("purchase cancel exceeds maximum balance")
 	}
-	item.Promos = cloneCredits(item.Promos)
-	for _, use := range purchase.PromoUses {
-		i := indexOfCredit(item.Promos, use.CreditID)
-		if i < 0 || item.Promos[i].Redeemed < use.Amount {
-			return result, fmt.Errorf("%w: credit %s, amount %d", ErrPromoCreditMissing, use.CreditID, use.Amount)
-		}
-		item.Promos[i].Redeemed -= use.Amount
-		item.Promos[i].Remaining += use.Amount
-	}
-	item.PromoAmount += purchase.PromoAmount
+	item.PromoAmount += restoredPromo
 	item.Balance += purchase.PaidAmount
-	txn := &dbo4wallet.WalletTransactionDbo{
-		RelatedTransactionID: purchase.TransactionID,
-		Type:                 dbo4wallet.TransactionTypeCredit,
-		Operation:            req.Operation,
-		Currency:             purchase.Currency,
-		Amount:               purchase.PaidAmount,
-		Balance:              item.Balance,
-		PromoAmount:          purchase.PromoAmount,
-		PromoUses:            purchase.PromoUses,
+	if purchase.PaidAmount > 0 || restoredPromo > 0 {
+		txn := &dbo4wallet.WalletTransactionDbo{
+			RelatedTransactionID: purchase.TransactionID,
+			Type:                 dbo4wallet.TransactionTypeCredit,
+			Operation:            req.Operation,
+			Currency:             purchase.Currency,
+			Amount:               purchase.PaidAmount,
+			Balance:              item.Balance,
+			PromoAmount:          restoredPromo,
+			PromoUses:            restoredUses,
+		}
+		if _, err = writeWalletItemAndTransaction(ctx, tx, params, purchase.Currency, item, txn); err != nil {
+			return result, err
+		}
+	} else {
+		writeWalletItem(params, purchase.Currency, item)
 	}
-	if _, err = writeWalletItemAndTransaction(ctx, tx, params, purchase.Currency, item, txn); err != nil {
-		return result, err
-	}
-	cancelledAt := dbo4wallet.CanonicalTime(params.Started)
+	cancelledAt := now
 	purchase.CancelledAt = &cancelledAt
 	if err = tx.Set(ctx, purchaseRecord); err != nil {
 		return result, fmt.Errorf("failed to record wallet purchase cancellation: %w", err)
 	}
-	result.PurchaseSplit = PurchaseSplit{Promo: purchase.PromoAmount, Paid: purchase.PaidAmount, PromoUses: purchase.PromoUses}
+	result.PurchaseSplit = PurchaseSplit{Promo: restoredPromo, Paid: purchase.PaidAmount, PromoUses: restoredUses}
+	result.ForfeitedPromo = forfeitedPromo
 	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
 	return result, nil
 }
@@ -368,12 +403,43 @@ func walletItemOf(params *dal4userus.UserWorkerParams, currency string) dbo4wall
 	return params.User.Data.Wallet[currency]
 }
 
-// writeWalletItemAndTransaction stores the item on the user record (one field
-// update, wallet.{currency}) and inserts the wallet transaction.
-func writeWalletItemAndTransaction(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, currency string, item dbo4wallet.WalletItem, txn *dbo4wallet.WalletTransactionDbo) (txnID string, err error) {
+// pruneExpiredPromoCredits drops credits whose ExpiresAt <= now and lowers
+// PromoAmount by their Remaining, preserving PromoAmount == sum(Remaining).
+// Credits with no expiry or a future expiry are kept even when fully redeemed.
+// It never mutates the caller's backing slice.
+func pruneExpiredPromoCredits(item *dbo4wallet.WalletItem, now time.Time) {
+	if len(item.Promos) == 0 {
+		return
+	}
+	kept := make([]dbo4wallet.PromoCredit, 0, len(item.Promos))
+	prunedRemaining := 0
+	for _, c := range item.Promos {
+		if c.ExpiresAt != nil && !now.Before(*c.ExpiresAt) {
+			prunedRemaining += c.Remaining
+			continue
+		}
+		kept = append(kept, c)
+	}
+	if len(kept) == len(item.Promos) {
+		return
+	}
+	if len(kept) == 0 {
+		kept = nil
+	}
+	item.Promos = kept
+	item.PromoAmount -= prunedRemaining
+}
+
+func writeWalletItem(params *dal4userus.UserWorkerParams, currency string, item dbo4wallet.WalletItem) {
 	params.User.Data.Wallet[currency] = item
 	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", currency}, item))
 	params.User.Record.MarkAsChanged()
+}
+
+// writeWalletItemAndTransaction stores the item on the user record (one field
+// update, wallet.{currency}) and inserts the wallet transaction.
+func writeWalletItemAndTransaction(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, currency string, item dbo4wallet.WalletItem, txn *dbo4wallet.WalletTransactionDbo) (txnID string, err error) {
+	writeWalletItem(params, currency, item)
 	txn.CreatedAt = dbo4wallet.CanonicalTime(params.Started)
 	txnID = dal4wallet.NewTransactionID(params.Started)
 	entry := dal4wallet.NewTransactionEntry(params.User.ID, txnID, txn)

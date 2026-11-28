@@ -68,8 +68,8 @@ func (v LastTransaction) Validate() error {
 }
 
 type WalletItem struct {
-	// PromoAmount is the sum of Promos[].Remaining, including expired credits'
-	// remaining amounts until pruning exists (spendable promo is filtered by
+	// PromoAmount is the sum of Promos[].Remaining. Expired credits are pruned
+	// on promo writes (between writes, spendable promo is filtered by
 	// PromoCredit.IsSpendableAt / SplitPurchase). It is NEVER part of Balance,
 	// so VAT, withdrawal and refund-to-card logic, which read only
 	// Balance/CashIn/CashOut, cannot touch it (owner, 2026-11-16: "2 separate
