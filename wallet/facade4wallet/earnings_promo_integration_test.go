@@ -1,0 +1,163 @@
+//go:build integration
+
+package facade4wallet
+
+import (
+	"net"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"cloud.google.com/go/firestore"
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/dalgo2firestore"
+	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
+	"github.com/stretchr/testify/require"
+	"github.com/strongo/random"
+	"google.golang.org/api/option"
+)
+
+func newWalletEmulatorDB(t *testing.T) dal.DB {
+	t.Helper()
+	emulatorHost := os.Getenv("FIRESTORE_EMULATOR_HOST")
+	if emulatorHost == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST is not set")
+	}
+	host, _, err := net.SplitHostPort(emulatorHost)
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1", host)
+	project := os.Getenv("GCLOUD_PROJECT")
+	require.True(t, strings.HasPrefix(project, "demo-"))
+	client, err := firestore.NewClient(t.Context(), project, option.WithoutAuthentication())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	return dalgo2firestore.NewDatabase("(default)", client)
+}
+
+func TestEarningsFirestoreEmulatorRoundtrip(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	userID := "earnings-emu-" + random.ID(12)
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+
+	now := time.Now().UTC()
+	req := RecordEarningRequest{
+		EarningID:    "emu-earn-1",
+		Kind:         dbo4wallet.EarningKindReferralCommission,
+		Product:      "askstage",
+		ProductRef:   "attr/emu-earn-1",
+		Currency:     dbo4wallet.EUR,
+		Amount:       1000,
+		BaseAfterVat: 10000,
+		RateBP:       1000,
+		EarnedAt:     now.Add(-2 * time.Hour),
+		ReleaseAt:    now.Add(-time.Hour),
+	}
+
+	held, err := RecordEarning(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1000, held)
+
+	afterRecord := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	require.Equal(t, 1000, afterRecord.Held)
+	require.Equal(t, 0, afterRecord.EarnedIn)
+	require.Equal(t, 0, afterRecord.Balance)
+
+	released, more, err := ReleaseDueEarnings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+	require.False(t, more)
+
+	afterRelease := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	require.Equal(t, 0, afterRelease.Held)
+	require.Equal(t, 1000, afterRelease.EarnedIn)
+	require.Equal(t, 1000, afterRelease.Balance)
+
+	stored := getEarning(t, db, userID, req.EarningID)
+	require.Equal(t, dbo4wallet.EarningStatusReleased, stored.Status)
+	require.NotNil(t, stored.ReleasedAt)
+}
+
+func TestPromoCreditFirestoreEmulatorRoundtrip(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	userID := "promo-emu-" + random.ID(12)
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+
+	_, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+		Currency:                dbo4wallet.EUR,
+		Amount:                  1000,
+		PaymentProviderChargeID: "topup-" + userID,
+		PaymentMode:             PaymentModeTest,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1000, bal)
+
+	cet := time.FixedZone("CET", 3600)
+	exp := time.Now().Add(24*time.Hour + 456*time.Nanosecond).In(cet)
+	wantExp := dbo4wallet.CanonicalTime(exp)
+	source := dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: "inv-emu-1"}
+
+	promoAmt, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{
+		Currency:       dbo4wallet.EUR,
+		Amount:         500,
+		IdempotencyKey: "promo-emu-g1",
+		ExpiresAt:      &exp,
+		Source:         source,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 500, promoAmt)
+
+	afterGrant := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	require.Equal(t, 1000, afterGrant.Balance)
+	require.Equal(t, 500, afterGrant.PromoAmount)
+	require.Len(t, afterGrant.Promos, 1)
+	require.NotNil(t, afterGrant.Promos[0].ExpiresAt)
+	require.True(t, afterGrant.Promos[0].ExpiresAt.Equal(wantExp), "after grant ExpiresAt=%v want=%v", afterGrant.Promos[0].ExpiresAt, wantExp)
+
+	payRes, err := PayFromWallet(ctx, WalletPurchaseRequest{
+		Currency:       dbo4wallet.EUR,
+		Price:          800,
+		IdempotencyKey: "promo-emu-p1",
+		Operation:      "show-fee",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 500, payRes.Promo)
+	require.Equal(t, 300, payRes.Paid)
+	require.Equal(t, 700, payRes.Balance)
+	require.Equal(t, 0, payRes.PromoAmount)
+
+	afterPay := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	require.Equal(t, 700, afterPay.Balance)
+	require.Equal(t, 0, afterPay.PromoAmount)
+	require.Len(t, afterPay.Promos, 1)
+	require.Equal(t, 500, afterPay.Promos[0].Redeemed)
+	require.Equal(t, 0, afterPay.Promos[0].Remaining)
+	require.NotNil(t, afterPay.Promos[0].ExpiresAt)
+	require.True(t, afterPay.Promos[0].ExpiresAt.Equal(wantExp), "after pay ExpiresAt=%v want=%v", afterPay.Promos[0].ExpiresAt, wantExp)
+
+	cancelRes, err := CancelWalletPurchase(ctx, CancelWalletPurchaseRequest{PurchaseKey: "promo-emu-p1"})
+	require.NoError(t, err)
+	require.Equal(t, 500, cancelRes.Promo)
+	require.Equal(t, 300, cancelRes.Paid)
+	require.Equal(t, 0, cancelRes.ForfeitedPromo)
+	require.Equal(t, 1000, cancelRes.Balance)
+	require.Equal(t, 500, cancelRes.PromoAmount)
+
+	afterCancel := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	require.Equal(t, 1000, afterCancel.Balance)
+	require.Equal(t, 500, afterCancel.PromoAmount)
+	require.Len(t, afterCancel.Promos, 1)
+	got := afterCancel.Promos[0]
+	require.Equal(t, "promo-emu-g1", got.ID)
+	require.Equal(t, 500, got.Amount)
+	require.Equal(t, 0, got.Redeemed)
+	require.Equal(t, 500, got.Remaining)
+	require.Equal(t, dbo4wallet.EUR, got.Currency)
+	require.Equal(t, source, got.Source)
+	require.NotNil(t, got.ExpiresAt)
+	require.True(t, got.ExpiresAt.Equal(wantExp), "after cancel ExpiresAt=%v want=%v", got.ExpiresAt, wantExp)
+	require.True(t, got.GrantedAt.Equal(afterGrant.Promos[0].GrantedAt))
+	require.Equal(t, afterGrant.Promos, afterCancel.Promos)
+}
