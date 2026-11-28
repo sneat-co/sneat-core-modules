@@ -4,10 +4,26 @@
     "user": [
       "creditPurchases",
       "creditReservations",
+      "earnings",
       "invoiceAdmissions",
       "walletIdempotencyKeys",
       "walletTopupChargeKeys"
     ]
   },
-  "indexes": []
+  "indexes": [
+    {
+      "collectionGroup": "earnings",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {
+          "fieldPath": "status",
+          "order": "ASCENDING"
+        },
+        {
+          "fieldPath": "releaseAt",
+          "order": "ASCENDING"
+        }
+      ]
+    }
+  ]
 }

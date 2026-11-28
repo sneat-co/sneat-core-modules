@@ -97,3 +97,26 @@ func TestTopupCeilingAfterServiceRefund(t *testing.T) {
 		t.Fatal("negative service counter")
 	}
 }
+
+// The combined ceiling (owner, 2026-11-27): top-ups plus released earnings,
+// less top-up outflows, i.e. CashIn + EarnedIn − (CashOut − ServiceNetOutMinor).
+func TestWithdrawableCombinesEarningsAndServiceRefunds(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		wallet WalletItem
+		want   int
+	}{
+		{"earnings add headroom", WalletItem{CashIn: 1000, EarnedIn: 500, CashOut: 300}, 1200},
+		{"service refunds do not consume headroom", WalletItem{CashIn: 1000, EarnedIn: 500, CashOut: 1800, ServiceNetOutMinor: 1800}, 1500},
+		{"mixed outflows", WalletItem{CashIn: 1000, EarnedIn: 500, CashOut: 1900, ServiceNetOutMinor: 1000}, 600},
+		{"earnings only", WalletItem{EarnedIn: 700}, 700},
+		{"held money is not headroom", WalletItem{CashIn: 100, Held: 900}, 100},
+		{"negative earned fails closed", WalletItem{CashIn: 1000, EarnedIn: -1}, 0},
+		{"overflowing ceiling fails closed", WalletItem{CashIn: math.MaxInt, EarnedIn: 1}, 0},
+		{"floored at zero", WalletItem{CashIn: 100, EarnedIn: 100, CashOut: 300}, 0},
+	} {
+		if got := tc.wallet.WithdrawableCents(); got != tc.want {
+			t.Errorf("%s: %+v: got %d want %d", tc.name, tc.wallet, got, tc.want)
+		}
+	}
+}

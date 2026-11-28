@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -53,7 +54,7 @@ func TestServiceOriginalPaymentWithdrawal(t *testing.T) {
 		if err := db.Get(ctx, u.Record); err != nil {
 			t.Fatal(err)
 		}
-		if got := u.Data.Wallet["EUR"]; got != want {
+		if got := u.Data.Wallet["EUR"]; !reflect.DeepEqual(got, want) {
 			t.Fatalf("wallet=%+v want=%+v", got, want)
 		}
 	}

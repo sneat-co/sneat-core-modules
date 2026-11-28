@@ -3,6 +3,7 @@ package dbo4wallet
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/strongo/validation"
@@ -67,25 +68,57 @@ func (v LastTransaction) Validate() error {
 }
 
 type WalletItem struct {
+	// PromoAmount is the sum of Promos[].Remaining, including expired credits'
+	// remaining amounts until pruning exists (spendable promo is filtered by
+	// PromoCredit.IsSpendableAt / SplitPurchase). It is NEVER part of Balance,
+	// so VAT, withdrawal and refund-to-card logic, which read only
+	// Balance/CashIn/CashOut, cannot touch it (owner, 2026-11-16: "2 separate
+	// numbers"). Validate enforces the sum.
+	PromoAmount int `json:"promoAmount,omitempty" firestore:"promoAmount,omitempty"`
+	// Promos is the bounded list of promo credits in this currency
+	// (MaxPromoCreditsPerCurrency). Purchases use them first, soonest expiry
+	// first; they are never withdrawable and never refunded to a card.
+	Promos []PromoCredit `json:"promos,omitempty" firestore:"promos,omitempty"`
+
+	// Balance is the PAID balance: top-ups and internal credits, never promo money.
 	Balance int `json:"balance" firestore:"balance"`
 	// Gross provider inflows include top-ups and matched external reversals.
 	CashIn int `json:"cashIn,omitempty" firestore:"cashIn,omitempty"`
 	// Gross provider outflows include top-up withdrawals and service-payment refunds.
 	CashOut int `json:"cashOut,omitempty" firestore:"cashOut,omitempty"`
 	// ServiceNetOutMinor tracks service-backed outflows net of their matched reversals.
-	ServiceNetOutMinor int             `json:"serviceNetOutMinor,omitempty" firestore:"serviceNetOutMinor,omitempty"`
-	LastTransaction    LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
+	ServiceNetOutMinor int `json:"serviceNetOutMinor,omitempty" firestore:"serviceNetOutMinor,omitempty"`
+	// Held is the sum of this currency's earnings still in their hold. It is not
+	// part of Balance: held money is neither spendable nor withdrawable
+	// (owner, 2026-11-16: a held amount per currency plus one record per earning).
+	Held int `json:"held,omitempty" firestore:"held,omitempty"`
+	// EarnedIn is the monotonic total of released earnings for this currency.
+	// Like CashIn it is never decremented; together they are the withdrawal
+	// ceiling (owner, 2026-11-16, "Top-ups + released"). Internal credits
+	// (bonuses, winnings, promotions) raise neither.
+	EarnedIn        int             `json:"earnedIn,omitempty" firestore:"earnedIn,omitempty"`
+	LastTransaction LastTransaction `json:"lastTransaction" firestore:"lastTransaction"`
 }
 
-// WithdrawableCents returns the remaining top-up withdrawal capacity, before the balance cap.
+// WithdrawableCents returns the remaining top-up withdrawal capacity, before
+// the balance cap: CashIn + EarnedIn − (CashOut − ServiceNetOutMinor), floored
+// at zero (owner, 2026-11-27: top-ups plus released earnings, less top-up
+// outflows). It fails closed to zero on any invalid or overflowing total.
 func (v WalletItem) WithdrawableCents() int {
-	if v.CashIn < 0 || v.ServiceNetOutMinor < 0 || v.ServiceNetOutMinor > v.CashOut {
+	if v.CashIn < 0 || v.EarnedIn < 0 || v.ServiceNetOutMinor < 0 || v.ServiceNetOutMinor > v.CashOut {
 		return 0
 	}
-	return max(0, v.CashIn-(v.CashOut-v.ServiceNetOutMinor))
+	if v.CashIn > math.MaxInt-v.EarnedIn {
+		return 0
+	}
+	return max(0, v.CashIn+v.EarnedIn-(v.CashOut-v.ServiceNetOutMinor))
 }
 
 func (v *WalletItem) Validate() error {
+	if err := validatePromoCredits(v.PromoAmount, v.Promos); err != nil {
+		return err
+	}
+
 	if v.Balance < 0 {
 		return validation.NewErrBadRequestFieldValue("balance", "must be positive or zero")
 	}
@@ -97,6 +130,12 @@ func (v *WalletItem) Validate() error {
 	}
 	if v.ServiceNetOutMinor < 0 || v.ServiceNetOutMinor > v.CashOut {
 		return validation.NewErrBadRequestFieldValue("serviceNetOutMinor", "must be between zero and gross cash out")
+	}
+	if v.Held < 0 {
+		return validation.NewErrBadRequestFieldValue("held", "must be positive or zero")
+	}
+	if v.EarnedIn < 0 {
+		return validation.NewErrBadRequestFieldValue("earnedIn", "must be positive or zero")
 	}
 	return v.LastTransaction.Validate()
 }
@@ -112,6 +151,9 @@ func (w WithWallet) Validate() error {
 		}
 		if err := value.Validate(); err != nil {
 			return validation.NewErrBadRecordFieldValue("wallet."+currency, err.Error())
+		}
+		if len(value.Promos) > 0 && value.Promos[0].Currency != currency {
+			return validation.NewErrBadRecordFieldValue("wallet."+currency+".promos", "currency differs from the wallet key: "+value.Promos[0].Currency)
 		}
 	}
 	return nil
