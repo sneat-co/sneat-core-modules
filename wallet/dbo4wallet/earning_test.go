@@ -32,9 +32,10 @@ func validReferralEarning() *EarningDbo {
 	v.Kind = EarningKindReferralCommission
 	v.Product = "askstage"
 	v.ProductRef = "attr-9/pay-41"
-	v.BaseAfterVat = 10000 // €123.00 paid, €23.00 VAT taken out
-	v.RateBP = 1000        // 10%
-	v.Amount = 1000        // €10.00
+	v.BaseMinor = 10000 // €123.00 paid, €23.00 VAT taken out
+	v.BaseKind = EarningBaseKindAfterVAT
+	v.RateBP = 1000 // 10%
+	v.Amount = 1000 // €10.00
 	return v
 }
 
@@ -43,9 +44,11 @@ func TestCommissionAmount_HalfUp(t *testing.T) {
 	cases := []struct{ base, rate, want int }{
 		{10000, 1000, 1000},
 		{9310, 1000, 931},
-		{5, 1000, 1},  // 0.5 rounds up
-		{4, 1000, 0},  // 0.4 rounds down
-		{15, 1000, 2}, // 1.5 rounds up
+		{6504, 1000, 650}, // €65.04 * 10% = €6.504 -> €6.50 (Q6)
+		{6505, 1000, 651}, // €65.05 * 10% = €6.505 -> €6.51 (Q6)
+		{5, 1000, 1},      // 0.5 rounds up
+		{4, 1000, 0},      // 0.4 rounds down
+		{15, 1000, 2},     // 1.5 rounds up
 		{10000, MaxRateBasisPoints, 10000},
 		{largeBase, MaxRateBasisPoints, largeBase},
 		{math.MaxInt, MaxRateBasisPoints, math.MaxInt},
@@ -58,7 +61,7 @@ func TestCommissionAmount_HalfUp(t *testing.T) {
 	}
 	// Validate uses the same overflow-safe commission calculation.
 	large := validReferralEarning()
-	large.BaseAfterVat = largeBase
+	large.BaseMinor = largeBase
 	large.RateBP = MaxRateBasisPoints
 	large.Amount = largeBase
 	if err := large.Validate(); err != nil {
@@ -89,6 +92,8 @@ func TestCanonicalTime(t *testing.T) {
 
 func TestEarningDbo_Validate(t *testing.T) {
 	released := testReleaseAt.Add(time.Minute)
+	cancelled := testRecordedAt.Add(time.Hour)
+	zeroTime := time.Time{}
 	early := testReleaseAt.Add(-time.Minute)
 	cases := []struct {
 		name    string
@@ -96,11 +101,41 @@ func TestEarningDbo_Validate(t *testing.T) {
 		wantErr string // empty = valid
 	}{
 		{"service valid", validServiceEarning, ""},
-		{"referral valid", validReferralEarning, ""},
+		{"referral valid after_vat", validReferralEarning, ""},
+		{"referral valid gross_paid", func() *EarningDbo {
+			v := validReferralEarning()
+			v.BaseKind = EarningBaseKindGrossPaid
+			v.BaseMinor = 5900
+			v.RateBP = 2500
+			v.Amount = 1475
+			return v
+		}, ""},
+		{"referral valid creator_earnings", func() *EarningDbo {
+			v := validReferralEarning()
+			v.BaseKind = EarningBaseKindCreatorEarnings
+			v.BaseMinor = 6505
+			v.RateBP = 1000
+			v.Amount = 651
+			return v
+		}, ""},
 		{"released valid", func() *EarningDbo {
 			v := validServiceEarning()
 			v.Status = EarningStatusReleased
 			v.ReleasedAt = &released
+			return v
+		}, ""},
+		{"cancelled valid", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusCancelled
+			v.CancelledAt = &cancelled
+			v.CancelReason = "full payment refund"
+			return v
+		}, ""},
+		{"cancelled reason max length", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusCancelled
+			v.CancelledAt = &cancelled
+			v.CancelReason = strings.Repeat("r", MaxEarningCancelReasonLength)
 			return v
 		}, ""},
 		{"release equals earned (zero hold)", func() *EarningDbo { v := validServiceEarning(); v.ReleaseAt = v.EarnedAt; return v }, ""},
@@ -135,12 +170,15 @@ func TestEarningDbo_Validate(t *testing.T) {
 		{"game currency", func() *EarningDbo { v := validServiceEarning(); v.Currency = GameCoinCurrency; return v }, "currency"},
 		{"zero amount", func() *EarningDbo { v := validServiceEarning(); v.Amount = 0; return v }, "amount"},
 		{"negative amount", func() *EarningDbo { v := validServiceEarning(); v.Amount = -1; return v }, "amount"},
-		{"service with base", func() *EarningDbo { v := validServiceEarning(); v.BaseAfterVat = 1; return v }, "baseAfterVat"},
+		{"service with baseMinor", func() *EarningDbo { v := validServiceEarning(); v.BaseMinor = 1; return v }, "baseMinor"},
+		{"service with baseKind", func() *EarningDbo { v := validServiceEarning(); v.BaseKind = EarningBaseKindAfterVAT; return v }, "baseKind"},
 		{"service with rate", func() *EarningDbo { v := validServiceEarning(); v.RateBP = 1; return v }, "rateBP"},
-		{"referral no base", func() *EarningDbo { v := validReferralEarning(); v.BaseAfterVat = 0; return v }, "baseAfterVat"},
+		{"referral no baseMinor", func() *EarningDbo { v := validReferralEarning(); v.BaseMinor = 0; return v }, "baseMinor"},
+		{"referral no baseKind", func() *EarningDbo { v := validReferralEarning(); v.BaseKind = ""; return v }, "baseKind"},
+		{"referral unknown baseKind", func() *EarningDbo { v := validReferralEarning(); v.BaseKind = "net_revenue"; return v }, "baseKind"},
 		{"referral zero rate", func() *EarningDbo { v := validReferralEarning(); v.RateBP = 0; return v }, "rateBP"},
 		{"referral rate above 100%", func() *EarningDbo { v := validReferralEarning(); v.RateBP = MaxRateBasisPoints + 1; return v }, "rateBP"},
-		{"referral on VAT-inclusive amount", func() *EarningDbo { v := validReferralEarning(); v.Amount = 1230; return v }, "amount"},
+		{"referral mismatched amount", func() *EarningDbo { v := validReferralEarning(); v.Amount = 1230; return v }, "amount"},
 		{"no earnedAt", func() *EarningDbo { v := validServiceEarning(); v.EarnedAt = time.Time{}; return v }, "earnedAt"},
 		{"no recordedAt", func() *EarningDbo { v := validServiceEarning(); v.RecordedAt = time.Time{}; return v }, "recordedAt"},
 		{"earned within clock skew", func() *EarningDbo { v := validServiceEarning(); v.EarnedAt = v.RecordedAt.Add(time.Minute); return v }, ""},
@@ -156,6 +194,8 @@ func TestEarningDbo_Validate(t *testing.T) {
 		}, "earnedAt"},
 		{"release before earned", func() *EarningDbo { v := validServiceEarning(); v.ReleaseAt = v.EarnedAt.Add(-time.Second); return v }, "releaseAt"},
 		{"held with releasedAt", func() *EarningDbo { v := validServiceEarning(); v.ReleasedAt = &released; return v }, "releasedAt"},
+		{"held with cancelledAt", func() *EarningDbo { v := validServiceEarning(); v.CancelledAt = &cancelled; return v }, "cancelledAt"},
+		{"held with cancelReason", func() *EarningDbo { v := validServiceEarning(); v.CancelReason = "oops"; return v }, "cancelReason"},
 		{"released without releasedAt", func() *EarningDbo { v := validServiceEarning(); v.Status = EarningStatusReleased; return v }, "releasedAt"},
 		{"released before releaseAt", func() *EarningDbo {
 			v := validServiceEarning()
@@ -163,6 +203,61 @@ func TestEarningDbo_Validate(t *testing.T) {
 			v.ReleasedAt = &early
 			return v
 		}, "releasedAt"},
+		{"released with cancelledAt", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusReleased
+			v.ReleasedAt = &released
+			v.CancelledAt = &cancelled
+			return v
+		}, "cancelledAt"},
+		{"released with cancelReason", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusReleased
+			v.ReleasedAt = &released
+			v.CancelReason = "late"
+			return v
+		}, "cancelReason"},
+		{"cancelled with releasedAt", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusCancelled
+			v.ReleasedAt = &released
+			v.CancelledAt = &cancelled
+			v.CancelReason = "refund"
+			return v
+		}, "releasedAt"},
+		{"cancelled without cancelledAt", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusCancelled
+			v.CancelReason = "refund"
+			return v
+		}, "cancelledAt"},
+		{"cancelled with zero cancelledAt", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusCancelled
+			v.CancelledAt = &zeroTime
+			v.CancelReason = "refund"
+			return v
+		}, "cancelledAt"},
+		{"cancelled without cancelReason", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusCancelled
+			v.CancelledAt = &cancelled
+			return v
+		}, "cancelReason"},
+		{"cancelled cancelReason spaces", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusCancelled
+			v.CancelledAt = &cancelled
+			v.CancelReason = " refund "
+			return v
+		}, "cancelReason"},
+		{"cancelled cancelReason too long", func() *EarningDbo {
+			v := validServiceEarning()
+			v.Status = EarningStatusCancelled
+			v.CancelledAt = &cancelled
+			v.CancelReason = strings.Repeat("r", MaxEarningCancelReasonLength+1)
+			return v
+		}, "cancelReason"},
 		{"no status", func() *EarningDbo { v := validServiceEarning(); v.Status = ""; return v }, "status"},
 		{"unknown status", func() *EarningDbo { v := validServiceEarning(); v.Status = "paid"; return v }, "status"},
 	}
@@ -188,7 +283,15 @@ func TestEarningDbo_SameFact(t *testing.T) {
 	b.RecordedAt = b.RecordedAt.Add(time.Hour) // recording time is not part of the fact
 	b.Status = EarningStatusReleased
 	if !a.SameFact(b) {
-		t.Fatal("equal facts must match")
+		t.Fatal("equal facts must match after release")
+	}
+	cancelledAt := testRecordedAt.Add(time.Hour)
+	cancelled := validReferralEarning()
+	cancelled.Status = EarningStatusCancelled
+	cancelled.CancelledAt = &cancelledAt
+	cancelled.CancelReason = "refund"
+	if !a.SameFact(cancelled) {
+		t.Fatal("equal facts must match after cancel")
 	}
 	// Sub-microsecond nanoseconds and non-UTC zones match at Firestore precision.
 	ns := validReferralEarning()
@@ -208,7 +311,8 @@ func TestEarningDbo_SameFact(t *testing.T) {
 		func(v *EarningDbo) { v.ProductRef = "other" },
 		func(v *EarningDbo) { v.Currency = USD },
 		func(v *EarningDbo) { v.Amount++ },
-		func(v *EarningDbo) { v.BaseAfterVat++ },
+		func(v *EarningDbo) { v.BaseMinor++ },
+		func(v *EarningDbo) { v.BaseKind = EarningBaseKindGrossPaid },
 		func(v *EarningDbo) { v.RateBP++ },
 		func(v *EarningDbo) { v.EarnedAt = v.EarnedAt.Add(time.Second) },
 		func(v *EarningDbo) { v.ReleaseAt = v.ReleaseAt.Add(time.Second) },

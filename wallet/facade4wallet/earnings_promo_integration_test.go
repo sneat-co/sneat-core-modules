@@ -3,9 +3,11 @@
 package facade4wallet
 
 import (
+	"context"
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,7 +15,9 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
+	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/stretchr/testify/require"
 	"github.com/strongo/random"
 	"google.golang.org/api/option"
@@ -44,16 +48,17 @@ func TestEarningsFirestoreEmulatorRoundtrip(t *testing.T) {
 
 	now := time.Now().UTC()
 	req := RecordEarningRequest{
-		EarningID:    "emu-earn-1",
-		Kind:         dbo4wallet.EarningKindReferralCommission,
-		Product:      "askstage",
-		ProductRef:   "attr/emu-earn-1",
-		Currency:     dbo4wallet.EUR,
-		Amount:       1000,
-		BaseAfterVat: 10000,
-		RateBP:       1000,
-		EarnedAt:     now.Add(-2 * time.Hour),
-		ReleaseAt:    now.Add(-time.Hour),
+		EarningID:  "emu-earn-1",
+		Kind:       dbo4wallet.EarningKindReferralCommission,
+		Product:    "askstage",
+		ProductRef: "attr/emu-earn-1",
+		Currency:   dbo4wallet.EUR,
+		Amount:     1000,
+		BaseMinor:  10000,
+		BaseKind:   dbo4wallet.EarningBaseKindAfterVAT,
+		RateBP:     1000,
+		EarnedAt:   now.Add(-2 * time.Hour),
+		ReleaseAt:  now.Add(-time.Hour),
 	}
 
 	held, err := RecordEarning(ctx, req)
@@ -83,6 +88,430 @@ func TestEarningsFirestoreEmulatorRoundtrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 0, released)
 	require.False(t, more)
+}
+
+func TestEarningsCancelFirestoreEmulator(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+
+	t.Run("SwitchOffPastReleaseAt", func(t *testing.T) {
+		userID := "earn-can-off-" + random.ID(12)
+		seedInvoiceUser(t, db, userID)
+		ctx := invoiceContext(db, userID)
+
+		now := time.Now().UTC()
+		req := RecordEarningRequest{
+			EarningID:  "emu-off-1",
+			Kind:       dbo4wallet.EarningKindReferralCommission,
+			Product:    "qnastage",
+			ProductRef: "show/emu-off-1",
+			Currency:   dbo4wallet.EUR,
+			Amount:     1475,
+			BaseMinor:  5900,
+			BaseKind:   dbo4wallet.EarningBaseKindGrossPaid,
+			RateBP:     2500,
+			EarnedAt:   now.Add(-48 * time.Hour),
+			ReleaseAt:  now.Add(-24 * time.Hour),
+		}
+		held, err := RecordEarning(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, 1475, held)
+
+		res, err := CancelEarning(ctx, CancelEarningRequest{
+			EarningID:      req.EarningID,
+			Reason:         "full payment reversal while switch off",
+			ReleaseEnabled: false,
+		})
+		require.NoError(t, err)
+		require.False(t, res.Released)
+		require.Equal(t, 0, res.Held)
+
+		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		require.Equal(t, 0, after.Held)
+		require.Equal(t, 0, after.Balance)
+		require.Equal(t, 0, after.EarnedIn)
+
+		stored := getEarning(t, db, userID, req.EarningID)
+		require.Equal(t, dbo4wallet.EarningStatusCancelled, stored.Status)
+		require.NotNil(t, stored.CancelledAt)
+		require.Nil(t, stored.ReleasedAt)
+		require.Equal(t, "full payment reversal while switch off", stored.CancelReason)
+		require.Equal(t, 5900, stored.BaseMinor)
+		require.Equal(t, dbo4wallet.EarningBaseKindGrossPaid, stored.BaseKind)
+		require.NoError(t, stored.Validate())
+
+		txns, err := ListUserTransactions(ctx, 0)
+		require.NoError(t, err)
+		require.Empty(t, txns)
+
+		// ReleaseDueEarnings must never release the cancelled earning.
+		released, more, err := ReleaseDueEarnings(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 0, released)
+		require.False(t, more)
+
+		// Second cancel returns ErrAlreadyProcessed.
+		_, err = CancelEarning(ctx, CancelEarningRequest{
+			EarningID:      req.EarningID,
+			Reason:         "duplicate",
+			ReleaseEnabled: false,
+		})
+		require.ErrorIs(t, err, ErrAlreadyProcessed)
+	})
+
+	t.Run("SwitchOnBeforeReleaseAt", func(t *testing.T) {
+		userID := "earn-can-on-pre-" + random.ID(12)
+		seedInvoiceUser(t, db, userID)
+		ctx := invoiceContext(db, userID)
+
+		now := time.Now().UTC()
+		req := RecordEarningRequest{
+			EarningID:  "emu-on-pre-1",
+			Kind:       dbo4wallet.EarningKindService,
+			Product:    "committedme",
+			ProductRef: "session/emu-on-pre-1",
+			Currency:   dbo4wallet.EUR,
+			Amount:     5000,
+			EarnedAt:   now.Add(-time.Hour),
+			ReleaseAt:  now.Add(24 * time.Hour),
+		}
+		held, err := RecordEarning(ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, 5000, held)
+
+		res, err := CancelEarning(ctx, CancelEarningRequest{
+			EarningID:      req.EarningID,
+			Reason:         "cancelled before hold end",
+			ReleaseEnabled: true,
+		})
+		require.NoError(t, err)
+		require.False(t, res.Released)
+		require.Equal(t, 0, res.Held)
+
+		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		require.Equal(t, 0, after.Held)
+		require.Equal(t, 0, after.Balance)
+		require.Equal(t, 0, after.EarnedIn)
+
+		stored := getEarning(t, db, userID, req.EarningID)
+		require.Equal(t, dbo4wallet.EarningStatusCancelled, stored.Status)
+		require.NotNil(t, stored.CancelledAt)
+		require.Nil(t, stored.ReleasedAt)
+	})
+
+	t.Run("SwitchOnAfterReleaseAtAlreadyReleased", func(t *testing.T) {
+		userID := "earn-can-on-rel-" + random.ID(12)
+		seedInvoiceUser(t, db, userID)
+		ctx := invoiceContext(db, userID)
+
+		now := time.Now().UTC()
+		req := RecordEarningRequest{
+			EarningID:  "emu-on-rel-1",
+			Kind:       dbo4wallet.EarningKindService,
+			Product:    "committedme",
+			ProductRef: "session/emu-on-rel-1",
+			Currency:   dbo4wallet.EUR,
+			Amount:     3000,
+			EarnedAt:   now.Add(-2 * time.Hour),
+			ReleaseAt:  now.Add(-time.Hour),
+		}
+		_, err := RecordEarning(ctx, req)
+		require.NoError(t, err)
+
+		released, more, err := ReleaseDueEarnings(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, released)
+		require.False(t, more)
+
+		_, err = CancelEarning(ctx, CancelEarningRequest{
+			EarningID:      req.EarningID,
+			Reason:         "late dispute",
+			ReleaseEnabled: true,
+		})
+		require.ErrorIs(t, err, ErrEarningNotCancellable)
+
+		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		require.Equal(t, 0, after.Held)
+		require.Equal(t, 3000, after.Balance)
+		require.Equal(t, 3000, after.EarnedIn)
+	})
+
+	t.Run("SwitchOnDormantReleaseThenRefuse", func(t *testing.T) {
+		userID := "earn-can-dormant-" + random.ID(12)
+		seedInvoiceUser(t, db, userID)
+		ctx := invoiceContext(db, userID)
+
+		now := time.Now().UTC()
+		req := RecordEarningRequest{
+			EarningID:  "emu-dormant-1",
+			Kind:       dbo4wallet.EarningKindService,
+			Product:    "committedme",
+			ProductRef: "session/emu-dormant-1",
+			Currency:   dbo4wallet.EUR,
+			Amount:     4200,
+			EarnedAt:   now.Add(-2 * time.Hour),
+			ReleaseAt:  now.Add(-time.Hour),
+		}
+		_, err := RecordEarning(ctx, req)
+		require.NoError(t, err)
+
+		// Dormant payee: never called ReleaseDueEarnings; cancel with switch ON must release and commit.
+		res, err := CancelEarning(ctx, CancelEarningRequest{
+			EarningID:      req.EarningID,
+			Reason:         "late complaint",
+			ReleaseEnabled: true,
+		})
+		require.NoError(t, err)
+		require.True(t, res.Released)
+		require.Equal(t, 0, res.Held)
+
+		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		require.Equal(t, 0, after.Held)
+		require.Equal(t, 4200, after.Balance)
+		require.Equal(t, 4200, after.EarnedIn)
+
+		stored := getEarning(t, db, userID, req.EarningID)
+		require.Equal(t, dbo4wallet.EarningStatusReleased, stored.Status)
+		require.NotNil(t, stored.ReleasedAt)
+		require.Nil(t, stored.CancelledAt)
+		require.Empty(t, stored.CancelReason)
+		require.NoError(t, stored.Validate())
+
+		txns, err := ListUserTransactions(ctx, 0)
+		require.NoError(t, err)
+		require.Len(t, txns, 1)
+		require.Equal(t, EarningReleaseOperation, txns[0].Data.Operation)
+		require.Equal(t, dbo4wallet.TransactionTypeCredit, txns[0].Data.Type)
+		require.Equal(t, 4200, txns[0].Data.Amount)
+		require.Equal(t, 4200, txns[0].Data.Balance)
+
+		// Follow-up cancel sees released and returns ErrEarningNotCancellable.
+		_, err = CancelEarning(ctx, CancelEarningRequest{
+			EarningID:      req.EarningID,
+			Reason:         "retry",
+			ReleaseEnabled: true,
+		})
+		require.ErrorIs(t, err, ErrEarningNotCancellable)
+	})
+
+	t.Run("ThreePhaseTxReadsBeforeWrites", func(t *testing.T) {
+		userID := "earn-can-3phase-" + random.ID(12)
+		seedInvoiceUser(t, db, userID)
+		ctx := invoiceContext(db, userID)
+
+		type callerDoc struct {
+			State string `firestore:"state"`
+		}
+		callerKey := dal4userus.NewUserExtKey(userID, "paymentus")
+		now := time.Now().UTC()
+		req := RecordEarningRequest{
+			EarningID:  "emu-3phase-1",
+			Kind:       dbo4wallet.EarningKindReferralCommission,
+			Product:    "qnastage",
+			ProductRef: "show/emu-3phase-1",
+			Currency:   dbo4wallet.EUR,
+			Amount:     651,
+			BaseMinor:  6505,
+			BaseKind:   dbo4wallet.EarningBaseKindCreatorEarnings,
+			RateBP:     1000,
+			EarnedAt:   now.Add(-time.Hour),
+			ReleaseAt:  now.Add(24 * time.Hour),
+		}
+
+		// RecordEarningTx inside a 3-phase Firestore transaction:
+		// Phase 1 read -> Phase 2 RecordEarningTx -> Phase 3 write-only close.
+		var held int
+		err := facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			// Phase 1: read non-wallet record (not found yet).
+			doc := new(callerDoc)
+			if getErr := tx.Get(txCtx, record.NewRecordWithData(callerKey, doc)); getErr != nil && !record.IsNotFound(getErr) {
+				return getErr
+			}
+			// Phase 2: single wallet op.
+			ctxWithUser := facade.NewContextWithUser(txCtx, ctx.User())
+			if wErr := dal4userus.RunUserWorkerTx(ctxWithUser, tx, ctx.User(), true, func(wCtx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
+				var rErr error
+				held, rErr = RecordEarningTx(wCtx, tx, params, req)
+				return rErr
+			}); wErr != nil {
+				return wErr
+			}
+			// Phase 3: write-only close.
+			return tx.Set(txCtx, record.NewRecordWithData(callerKey, &callerDoc{State: "claimed"}))
+		})
+		require.NoError(t, err)
+		require.Equal(t, 651, held)
+
+		// CancelEarningTx inside a 3-phase Firestore transaction:
+		// Phase 1 read -> Phase 2 CancelEarningTx -> Phase 3 write-only close.
+		var cancelRes CancelEarningResult
+		err = facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			doc := new(callerDoc)
+			if getErr := tx.Get(txCtx, record.NewRecordWithData(callerKey, doc)); getErr != nil {
+				return getErr
+			}
+			require.Equal(t, "claimed", doc.State)
+
+			ctxWithUser := facade.NewContextWithUser(txCtx, ctx.User())
+			if wErr := dal4userus.RunUserWorkerTx(ctxWithUser, tx, ctx.User(), true, func(wCtx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
+				var cErr error
+				cancelRes, cErr = CancelEarningTx(wCtx, tx, params, CancelEarningRequest{
+					EarningID:      req.EarningID,
+					Reason:         "3-phase cancel",
+					ReleaseEnabled: true,
+				})
+				return cErr
+			}); wErr != nil {
+				return wErr
+			}
+			return tx.Set(txCtx, record.NewRecordWithData(callerKey, &callerDoc{State: "cancelled"}))
+		})
+		require.NoError(t, err)
+		require.False(t, cancelRes.Released)
+		require.Equal(t, 0, cancelRes.Held)
+
+		doc := new(callerDoc)
+		require.NoError(t, db.Get(t.Context(), record.NewRecordWithData(callerKey, doc)))
+		require.Equal(t, "cancelled", doc.State)
+		require.Equal(t, dbo4wallet.EarningStatusCancelled, getEarning(t, db, userID, req.EarningID).Status)
+	})
+
+	t.Run("ConcurrentReleaseAndCancelRace_SwitchOn", func(t *testing.T) {
+		userID := "earn-race-on-" + random.ID(12)
+		seedInvoiceUser(t, db, userID)
+		ctx := invoiceContext(db, userID)
+
+		now := time.Now().UTC()
+		req := RecordEarningRequest{
+			EarningID:  "emu-race-on-1",
+			Kind:       dbo4wallet.EarningKindService,
+			Product:    "committedme",
+			ProductRef: "session/emu-race-on-1",
+			Currency:   dbo4wallet.EUR,
+			Amount:     2500,
+			EarnedAt:   now.Add(-2 * time.Hour),
+			ReleaseAt:  now.Add(-time.Hour),
+		}
+		_, err := RecordEarning(ctx, req)
+		require.NoError(t, err)
+
+		start := make(chan struct{})
+		var (
+			wg          sync.WaitGroup
+			releasedN   int
+			releaseErr  error
+			cancelRes   CancelEarningResult
+			cancelErr   error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			releasedN, _, releaseErr = ReleaseDueEarnings(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			cancelRes, cancelErr = CancelEarning(ctx, CancelEarningRequest{
+				EarningID:      req.EarningID,
+				Reason:         "concurrent dispute",
+				ReleaseEnabled: true,
+			})
+		}()
+		close(start)
+		wg.Wait()
+
+		require.NoError(t, releaseErr)
+		// Exactly one transaction performed the release.
+		if releasedN == 1 {
+			require.ErrorIs(t, cancelErr, ErrEarningNotCancellable)
+		} else {
+			require.Equal(t, 0, releasedN)
+			require.NoError(t, cancelErr)
+			require.True(t, cancelRes.Released)
+		}
+
+		// Final state is identical in both interleavings: released once, 1 credit txn.
+		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		require.Equal(t, 0, after.Held)
+		require.Equal(t, 2500, after.Balance)
+		require.Equal(t, 2500, after.EarnedIn)
+		stored := getEarning(t, db, userID, req.EarningID)
+		require.Equal(t, dbo4wallet.EarningStatusReleased, stored.Status)
+		require.NotNil(t, stored.ReleasedAt)
+		txns, err := ListUserTransactions(ctx, 0)
+		require.NoError(t, err)
+		require.Len(t, txns, 1)
+	})
+
+	t.Run("ConcurrentReleaseAndCancelRace_SwitchOff", func(t *testing.T) {
+		userID := "earn-race-off-" + random.ID(12)
+		seedInvoiceUser(t, db, userID)
+		ctx := invoiceContext(db, userID)
+
+		now := time.Now().UTC()
+		req := RecordEarningRequest{
+			EarningID:  "emu-race-off-1",
+			Kind:       dbo4wallet.EarningKindService,
+			Product:    "committedme",
+			ProductRef: "session/emu-race-off-1",
+			Currency:   dbo4wallet.EUR,
+			Amount:     2500,
+			EarnedAt:   now.Add(-2 * time.Hour),
+			ReleaseAt:  now.Add(-time.Hour),
+		}
+		_, err := RecordEarning(ctx, req)
+		require.NoError(t, err)
+
+		start := make(chan struct{})
+		var (
+			wg         sync.WaitGroup
+			releasedN  int
+			releaseErr error
+			cancelRes  CancelEarningResult
+			cancelErr  error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			releasedN, _, releaseErr = ReleaseDueEarnings(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			cancelRes, cancelErr = CancelEarning(ctx, CancelEarningRequest{
+				EarningID:      req.EarningID,
+				Reason:         "concurrent switch-off cancel",
+				ReleaseEnabled: false,
+			})
+		}()
+		close(start)
+		wg.Wait()
+
+		require.NoError(t, releaseErr)
+		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		stored := getEarning(t, db, userID, req.EarningID)
+		txns, err := ListUserTransactions(ctx, 0)
+		require.NoError(t, err)
+
+		if releasedN == 1 {
+			require.ErrorIs(t, cancelErr, ErrEarningNotCancellable)
+			require.Equal(t, 0, after.Held)
+			require.Equal(t, 2500, after.Balance)
+			require.Equal(t, 2500, after.EarnedIn)
+			require.Equal(t, dbo4wallet.EarningStatusReleased, stored.Status)
+			require.Len(t, txns, 1)
+		} else {
+			require.Equal(t, 0, releasedN)
+			require.NoError(t, cancelErr)
+			require.False(t, cancelRes.Released)
+			require.Equal(t, 0, after.Held)
+			require.Equal(t, 0, after.Balance)
+			require.Equal(t, 0, after.EarnedIn)
+			require.Equal(t, dbo4wallet.EarningStatusCancelled, stored.Status)
+			require.Empty(t, txns)
+		}
+	})
 }
 
 func TestPromoCreditFirestoreEmulatorRoundtrip(t *testing.T) {
