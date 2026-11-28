@@ -173,6 +173,10 @@ func (r CancelEarningRequest) validate() error {
 // When Released is true, ReleaseEnabled was true and now >= ReleaseAt for a
 // still-held (dormant) earning: the earning was released in the same
 // transaction (committing with a nil error) instead of being cancelled.
+// Past the hold with ReleaseEnabled == true, an already-released earning
+// returns ErrEarningNotCancellable while a dormant one returns
+// CancelEarningResult{Released: true} with a nil error; callers must treat both
+// as "cancel refused".
 // Held is the user's resulting wallet Held amount for the earning's currency.
 type CancelEarningResult struct {
 	Held     int
@@ -210,6 +214,12 @@ func CancelEarning(ctx facade.ContextWithUser, req CancelEarningRequest) (result
 //     ReleaseEnabled == true and now < releaseAt: cancels the earning
 //     (Held -= Amount, status = cancelled, cancelledAt = now, cancelReason = req.Reason;
 //     Balance and EarnedIn unchanged; no wallet transaction, mirroring RecordEarning).
+//
+// Past the hold with ReleaseEnabled == true, an already-released earning
+// returns ErrEarningNotCancellable, while a dormant one returns
+// CancelEarningResult{Released: true} with a nil error. Callers must treat both
+// as "cancel refused" and must not mark their own state as cancelled when
+// Released is true.
 func CancelEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req CancelEarningRequest) (result CancelEarningResult, err error) {
 	if err = req.validate(); err != nil {
 		return result, err
@@ -231,6 +241,10 @@ func CancelEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	default:
 		return result, fmt.Errorf("unexpected earning status %q: earningID=%s", entry.Data.Status, req.EarningID)
 	}
+	if entry.Data.Amount <= 0 {
+		logus.Errorf(ctx, "wallet: non-positive earning amount on cancel (user=%s earning=%s amount=%d currency=%s)", userID, entry.ID, entry.Data.Amount, entry.Data.Currency)
+		return result, fmt.Errorf("earning has non-positive amount %d: earningID=%s", entry.Data.Amount, req.EarningID)
+	}
 
 	now := dbo4wallet.CanonicalTime(params.Started)
 	if req.ReleaseEnabled && !now.Before(dbo4wallet.CanonicalTime(entry.Data.ReleaseAt)) {
@@ -250,6 +264,9 @@ func CancelEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		return CancelEarningResult{Held: item.Held, Released: true}, nil
 	}
 
+	if params.User.Data.Wallet == nil {
+		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
+	}
 	item := params.User.Data.Wallet[entry.Data.Currency]
 	if item.Held < entry.Data.Amount {
 		logus.Errorf(ctx, "wallet: held amount below earning on cancel (user=%s earning=%s held=%d amount=%d currency=%s)", userID, entry.ID, item.Held, entry.Data.Amount, entry.Data.Currency)
@@ -343,6 +360,13 @@ func applyEarningRelease(
 	e dal4wallet.EarningEntry,
 	now time.Time,
 ) (record.Record, error) {
+	if e.Data.Amount <= 0 {
+		logus.Errorf(ctx, "wallet: non-positive earning amount on release (user=%s earning=%s amount=%d currency=%s)", params.User.ID, e.ID, e.Data.Amount, e.Data.Currency)
+		return nil, fmt.Errorf("earning has non-positive amount %d: earningID=%s", e.Data.Amount, e.ID)
+	}
+	if params.User.Data.Wallet == nil {
+		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
+	}
 	item := params.User.Data.Wallet[e.Data.Currency]
 	if item.Held < e.Data.Amount {
 		logus.Errorf(ctx, "wallet: held amount below earning (user=%s earning=%s held=%d amount=%d currency=%s)", params.User.ID, e.ID, item.Held, e.Data.Amount, e.Data.Currency)

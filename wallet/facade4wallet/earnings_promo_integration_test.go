@@ -363,6 +363,12 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 			}); wErr != nil {
 				return wErr
 			}
+			// Phase 3: write-only close. When Released is true, the cancel was
+			// refused (dormant earning released instead), so do not mark the
+			// caller state as cancelled.
+			if cancelRes.Released {
+				return nil
+			}
 			return tx.Set(txCtx, record.NewRecordWithData(callerKey, &callerDoc{State: "cancelled"}))
 		})
 		require.NoError(t, err)
@@ -373,6 +379,106 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		require.NoError(t, db.Get(t.Context(), record.NewRecordWithData(callerKey, doc)))
 		require.Equal(t, "cancelled", doc.State)
 		require.Equal(t, dbo4wallet.EarningStatusCancelled, getEarning(t, db, userID, req.EarningID).Status)
+	})
+
+	t.Run("ThreePhaseTxDormantRelease", func(t *testing.T) {
+		userID := "earn-can-3phase-dormant-" + random.ID(12)
+		seedInvoiceUser(t, db, userID)
+		ctx := invoiceContext(db, userID)
+
+		type callerDoc struct {
+			State string `firestore:"state"`
+		}
+		callerKey := dal4userus.NewUserExtKey(userID, "paymentus")
+		now := time.Now().UTC()
+		req := RecordEarningRequest{
+			EarningID:  "emu-3phase-dormant-1",
+			Kind:       dbo4wallet.EarningKindReferralCommission,
+			Product:    "qnastage",
+			ProductRef: "show/emu-3phase-dormant-1",
+			Currency:   dbo4wallet.EUR,
+			Amount:     651,
+			BaseMinor:  6505,
+			BaseKind:   dbo4wallet.EarningBaseKindCreatorEarnings,
+			RateBP:     1000,
+			EarnedAt:   now.Add(-2 * time.Hour),
+			ReleaseAt:  now.Add(-time.Hour),
+		}
+
+		// RecordEarningTx inside a 3-phase Firestore transaction.
+		var held int
+		err := facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			doc := new(callerDoc)
+			if getErr := tx.Get(txCtx, record.NewRecordWithData(callerKey, doc)); getErr != nil && !record.IsNotFound(getErr) {
+				return getErr
+			}
+			ctxWithUser := facade.NewContextWithUser(txCtx, ctx.User())
+			if wErr := dal4userus.RunUserWorkerTx(ctxWithUser, tx, ctx.User(), true, func(wCtx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
+				var rErr error
+				held, rErr = RecordEarningTx(wCtx, tx, params, req)
+				return rErr
+			}); wErr != nil {
+				return wErr
+			}
+			return tx.Set(txCtx, record.NewRecordWithData(callerKey, &callerDoc{State: "claimed"}))
+		})
+		require.NoError(t, err)
+		require.Equal(t, 651, held)
+
+		// CancelEarningTx on a dormant earning (ReleaseAt in the past, switch ON):
+		// Phase 3 branches on cancelRes.Released and does NOT mark caller cancelled.
+		var cancelRes CancelEarningResult
+		err = facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			doc := new(callerDoc)
+			if getErr := tx.Get(txCtx, record.NewRecordWithData(callerKey, doc)); getErr != nil {
+				return getErr
+			}
+			require.Equal(t, "claimed", doc.State)
+
+			ctxWithUser := facade.NewContextWithUser(txCtx, ctx.User())
+			if wErr := dal4userus.RunUserWorkerTx(ctxWithUser, tx, ctx.User(), true, func(wCtx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
+				var cErr error
+				cancelRes, cErr = CancelEarningTx(wCtx, tx, params, CancelEarningRequest{
+					EarningID:      req.EarningID,
+					Reason:         "3-phase dormant cancel",
+					ReleaseEnabled: true,
+				})
+				return cErr
+			}); wErr != nil {
+				return wErr
+			}
+			if cancelRes.Released {
+				return nil
+			}
+			return tx.Set(txCtx, record.NewRecordWithData(callerKey, &callerDoc{State: "cancelled"}))
+		})
+		require.NoError(t, err)
+		require.True(t, cancelRes.Released)
+		require.Equal(t, 0, cancelRes.Held)
+
+		doc := new(callerDoc)
+		require.NoError(t, db.Get(t.Context(), record.NewRecordWithData(callerKey, doc)))
+		require.Equal(t, "claimed", doc.State)
+
+		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		require.Equal(t, 0, after.Held)
+		require.Equal(t, 651, after.Balance)
+		require.Equal(t, 651, after.EarnedIn)
+
+		stored := getEarning(t, db, userID, req.EarningID)
+		require.Equal(t, dbo4wallet.EarningStatusReleased, stored.Status)
+		require.NotNil(t, stored.ReleasedAt)
+		require.Nil(t, stored.CancelledAt)
+		require.Empty(t, stored.CancelReason)
+		require.NoError(t, stored.Validate())
+
+		txns, err := ListUserTransactions(ctx, 0)
+		require.NoError(t, err)
+		require.Len(t, txns, 1)
+		require.Equal(t, dbo4wallet.TransactionTypeCredit, txns[0].Data.Type)
+		require.Equal(t, EarningReleaseOperation, txns[0].Data.Operation)
+		require.Equal(t, 651, txns[0].Data.Amount)
+		require.Equal(t, 651, txns[0].Data.Balance)
 	})
 
 	t.Run("ConcurrentReleaseAndCancelRace_SwitchOn", func(t *testing.T) {
@@ -396,11 +502,11 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 
 		start := make(chan struct{})
 		var (
-			wg          sync.WaitGroup
-			releasedN   int
-			releaseErr  error
-			cancelRes   CancelEarningResult
-			cancelErr   error
+			wg         sync.WaitGroup
+			releasedN  int
+			releaseErr error
+			cancelRes  CancelEarningResult
+			cancelErr  error
 		)
 		wg.Add(2)
 		go func() {
