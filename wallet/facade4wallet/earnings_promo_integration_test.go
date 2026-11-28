@@ -12,6 +12,7 @@ import (
 	"cloud.google.com/go/firestore"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo2firestore"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/stretchr/testify/require"
 	"github.com/strongo/random"
@@ -167,6 +168,8 @@ func TestPromoCreditFirestoreEmulatorRoundtrip(t *testing.T) {
 	require.Equal(t, afterGrant.Promos, afterCancel.Promos)
 }
 
+const emulatorPromoExpiryTTL = 5 * time.Second
+
 func TestPromoCreditFirestoreEmulatorExpiredCancelForfeit(t *testing.T) {
 	db := newWalletEmulatorDB(t)
 	userID := "promo-exp-emu-" + random.ID(12)
@@ -182,7 +185,7 @@ func TestPromoCreditFirestoreEmulatorExpiredCancelForfeit(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1000, bal)
 
-	exp := time.Now().UTC().Add(2 * time.Second)
+	exp := time.Now().UTC().Add(emulatorPromoExpiryTTL)
 	promoAmt, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{
 		Currency:       dbo4wallet.EUR,
 		Amount:         500,
@@ -215,6 +218,8 @@ func TestPromoCreditFirestoreEmulatorExpiredCancelForfeit(t *testing.T) {
 	require.Equal(t, 0, cancelRes.Promo)
 	require.Equal(t, 300, cancelRes.Paid)
 	require.Empty(t, cancelRes.MissingPromoCredits)
+	require.Empty(t, cancelRes.MissingPromoUses)
+	require.Equal(t, []PrunedPromoCredit{{CreditID: "promo-emu-exp-g1", Remaining: 0}}, cancelRes.PrunedPromoCredits)
 	require.Equal(t, 1000, cancelRes.Balance)
 	require.Equal(t, 0, cancelRes.PromoAmount)
 
@@ -222,4 +227,91 @@ func TestPromoCreditFirestoreEmulatorExpiredCancelForfeit(t *testing.T) {
 	require.Empty(t, afterCancel.Promos)
 	require.Equal(t, 0, afterCancel.PromoAmount)
 	require.Equal(t, 1000, afterCancel.Balance)
+}
+
+func TestPromoCreditFirestoreEmulatorPrunedCancelGrantRecord(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	userID := "promo-pruned-emu-" + random.ID(12)
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+
+	_, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+		Currency:                dbo4wallet.EUR,
+		Amount:                  1000,
+		PaymentProviderChargeID: "topup-" + userID,
+		PaymentMode:             PaymentModeTest,
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1000, bal)
+
+	exp := time.Now().UTC().Add(emulatorPromoExpiryTTL)
+	promoAmt, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{
+		Currency:       dbo4wallet.EUR,
+		Amount:         500,
+		IdempotencyKey: "promo-emu-pruned-g1",
+		ExpiresAt:      &exp,
+		Source:         dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: "inv-emu-pruned-1"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 500, promoAmt)
+
+	payRes, err := PayFromWallet(ctx, WalletPurchaseRequest{
+		Currency:       dbo4wallet.EUR,
+		Price:          800,
+		IdempotencyKey: "promo-emu-pruned-p1",
+		Operation:      "show-fee",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 500, payRes.Promo)
+	require.Equal(t, 300, payRes.Paid)
+	require.Equal(t, 700, payRes.Balance)
+	require.Equal(t, 0, payRes.PromoAmount)
+
+	if wait := time.Until(exp.Add(200 * time.Millisecond)); wait > 0 {
+		time.Sleep(wait)
+	}
+
+	// Second promo write after expiry prunes promo-emu-pruned-g1 from the user's wallet.
+	promoAmt, err = GrantPromoCredit(ctx, GrantPromoCreditRequest{
+		Currency:       dbo4wallet.EUR,
+		Amount:         200,
+		IdempotencyKey: "promo-emu-pruned-g2",
+		Source:         dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op-emu-pruned-2"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 200, promoAmt)
+
+	afterPrune := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	require.Equal(t, 700, afterPrune.Balance)
+	require.Equal(t, 200, afterPrune.PromoAmount)
+	require.Len(t, afterPrune.Promos, 1)
+	require.Equal(t, "promo-emu-pruned-g2", afterPrune.Promos[0].ID)
+
+	// Cancel the first purchase: promo-emu-pruned-g1 is absent on entry, so
+	// CancelWalletPurchaseTx must read its grant idempotency record in Firestore
+	// before any write, forfeit the promo part, and restore the paid part.
+	cancelRes, err := CancelWalletPurchase(ctx, CancelWalletPurchaseRequest{PurchaseKey: "promo-emu-pruned-p1"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"promo-emu-pruned-g1"}, cancelRes.MissingPromoCredits)
+	require.Equal(t, []dbo4wallet.PromoUse{{CreditID: "promo-emu-pruned-g1", Amount: 500}}, cancelRes.MissingPromoUses)
+	require.Equal(t, 500, cancelRes.ForfeitedPromo)
+	require.Equal(t, 0, cancelRes.Promo)
+	require.Equal(t, 300, cancelRes.Paid)
+	require.Empty(t, cancelRes.PrunedPromoCredits)
+	require.Equal(t, 1000, cancelRes.Balance)
+	require.Equal(t, 200, cancelRes.PromoAmount)
+
+	afterCancel := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	require.NoError(t, afterCancel.Validate())
+	require.Equal(t, 1000, afterCancel.Balance)
+	require.Equal(t, 200, afterCancel.PromoAmount)
+	require.Len(t, afterCancel.Promos, 1)
+	require.Equal(t, "promo-emu-pruned-g2", afterCancel.Promos[0].ID)
+	require.Equal(t, 200, afterCancel.Promos[0].Remaining)
+	require.Equal(t, 0, afterCancel.Promos[0].Redeemed)
+
+	purchase := new(dbo4wallet.WalletPurchaseDbo)
+	err = db.Get(t.Context(), record.NewRecordWithData(newWalletIdempotencyKey(userID, "promo-emu-pruned-p1"), purchase))
+	require.NoError(t, err)
+	require.NotNil(t, purchase.CancelledAt)
 }
