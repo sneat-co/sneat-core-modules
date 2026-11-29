@@ -93,10 +93,10 @@ func (r WalletMoveRequest) resolve() (walletKey string, err error) {
 var ErrIdempotencyConflict = errors.New("wallet idempotency key already used with different details")
 
 // refuseMoveReplay returns nil when the key is unused, ErrAlreadyProcessed when
-// the stored marker has the same kind, product, currency and amount, and
+// the stored marker has the same kind, operation, product, currency and amount, and
 // ErrIdempotencyConflict otherwise. A marker without a product field (an old
 // marker) never equals a request, so it is always a conflict.
-func refuseMoveReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, id, idemKind, product, currency string, amount int) error {
+func refuseMoveReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, id, idemKind, operation, product, currency string, amount int) error {
 	marker := new(walletMoveIdempotencyDbo)
 	err := tx.Get(ctx, record.NewRecordWithData(key, marker))
 	if record.IsNotFound(err) {
@@ -105,7 +105,7 @@ func refuseMoveReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, k
 	if err != nil {
 		return fmt.Errorf("failed to check wallet idempotency key: %w", err)
 	}
-	if marker.Kind != idemKind || marker.Product != product || marker.Currency != currency || marker.Amount != amount {
+	if marker.Kind != idemKind || marker.Operation != operation || marker.Product != product || marker.Currency != currency || marker.Amount != amount {
 		return fmt.Errorf("%w: idempotencyKey=%s", ErrIdempotencyConflict, id)
 	}
 	return fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
@@ -249,7 +249,7 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	userID := params.User.ID
 	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
 
-	err := refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, moveIdempotencyKind(kind), req.Product, req.Currency, req.Amount)
+	err := refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, moveIdempotencyKind(kind), req.Operation, req.Product, req.Currency, req.Amount)
 	if err != nil {
 		return dbo4wallet.WalletItem{}, err
 	}

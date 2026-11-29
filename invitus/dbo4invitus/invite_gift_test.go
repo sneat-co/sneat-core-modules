@@ -249,3 +249,21 @@ func TestInviteDbo_Validate_GiftRefused(t *testing.T) {
 		}
 	})
 }
+
+func TestGiftTargetProduct(t *testing.T) {
+	for targetType, want := range map[string]string{
+		TargetTypeCMReferral:           "committedme",
+		TargetTypeCMGroup:              "committedme",
+		TargetTypeCMVoucher:            "committedme",
+		TargetTypeQnAStageGuest:        "qnastage",
+		TargetTypeReferral:             "",
+		TargetTypeQnAStageVoucher:      "",
+		TargetTypeQnAStageDiscountCode: "",
+		TargetTypeQnAStageFreeShows:    "",
+		"mystery":                      "",
+	} {
+		if got := GiftTargetProduct(targetType); got != want {
+			t.Errorf("GiftTargetProduct(%q) = %q, want %q", targetType, got, want)
+		}
+	}
+}

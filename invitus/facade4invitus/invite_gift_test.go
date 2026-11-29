@@ -126,6 +126,7 @@ func TestClaimInviteTx_GiftExpiresAtCalculation(t *testing.T) {
 		var s steps
 		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
 		require.NoError(t, err)
+		assert.Equal(t, "committedme", got.Product)
 		assert.Equal(t, "u-1", got.UserID)
 		assert.Equal(t, "mi_group", got.InviteID)
 		assert.Equal(t, "EUR", got.Currency)
@@ -456,4 +457,42 @@ func TestClaimInviteTx_GiftOnNonMassInviteRefused(t *testing.T) {
 	_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 0), time.Now(), "u-1", inv, accept(InviteClaimOperationAccept))
 	require.ErrorIs(t, err, ErrInviteGiftOnNonMassInvite)
 	assert.Empty(t, s)
+}
+
+// The gift's product comes from the invite's target type; an unmapped type is refused.
+func TestClaimInviteTx_GiftProductFromTargetType(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	t.Cleanup(func() { SetInviteGiftGranter(nil) })
+	var got contract4invitus.InviteGiftGrant
+	called := false
+	SetInviteGiftGranter(func(_ facade.ContextWithUser, _ dal.ReadwriteTransaction, g contract4invitus.InviteGiftGrant) (func(), error) {
+		got, called = g, true
+		return nil, nil
+	})
+	for targetType, want := range map[string]string{
+		dbo4invitus.TargetTypeCMReferral:    "committedme",
+		dbo4invitus.TargetTypeCMGroup:       "committedme",
+		dbo4invitus.TargetTypeCMVoucher:     "committedme",
+		dbo4invitus.TargetTypeQnAStageGuest: "qnastage",
+	} {
+		called = false
+		inv := groupInvite()
+		inv.Data.TargetType = targetType
+		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 100}
+		var s steps
+		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
+		require.NoError(t, err, targetType)
+		assert.True(t, called)
+		assert.Equal(t, want, got.Product, targetType)
+	}
+	for _, targetType := range []string{"mystery", ""} {
+		called = false
+		inv := groupInvite()
+		inv.Data.TargetType = targetType
+		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 100}
+		var s steps
+		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 0), now, "u-1", inv, accept(InviteClaimOperationAccept))
+		require.ErrorIs(t, err, ErrInviteGiftUnmappedTarget, targetType)
+		assert.False(t, called, "the granter must not run")
+	}
 }

@@ -2,15 +2,21 @@ package facade4invitus
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/contract4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 // ErrInviteGiftGranterNotInstalled is returned when a user accepts a gifted
 // invite while no InviteGiftGranter has been wired by the host.
+// ErrInviteGiftUnmappedTarget refuses a gift on an invite whose target type has
+// no wallet product (the gift would have no wallet to land in).
+var ErrInviteGiftUnmappedTarget = errors.New("invite target type can not carry a gift")
+
 var ErrInviteGiftGranterNotInstalled = errors.New("invite gift granter is not installed")
 
 // ErrInviteGiftOnNonMassInvite refuses accepting a damaged record: Validate
@@ -41,12 +47,17 @@ func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, in
 	if granter == nil {
 		return nil, ErrInviteGiftGranterNotInstalled
 	}
+	product := dbo4invitus.GiftTargetProduct(invite.Data.TargetType)
+	if product == "" {
+		return nil, fmt.Errorf("%w: %q", ErrInviteGiftUnmappedTarget, invite.Data.TargetType)
+	}
 	var expiresAt *time.Time
 	if gift.ExpiresDays > 0 {
 		t := now.Add(time.Duration(gift.ExpiresDays) * 24 * time.Hour)
 		expiresAt = &t
 	}
 	return granter(ctx, tx, contract4invitus.InviteGiftGrant{
+		Product:     product,
 		UserID:      userID,
 		InviteID:    invite.ID,
 		Currency:    gift.Currency,

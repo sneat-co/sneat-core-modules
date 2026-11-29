@@ -705,3 +705,20 @@ func TestProductWallets_ReplayBindsKind(t *testing.T) {
 	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "kind-k", Operation: "gift"})
 	require.ErrorIs(t, err, ErrAlreadyProcessed)
 }
+
+// Same kind, product, currency and amount but another operation is a collision
+// (a daily grant must not swallow an award that reuses its key); the exact
+// replay is still "already processed". Promo grants always carry the same
+// operation, and top-up markers have a single operation, so neither has this gap.
+func TestProductWallets_ReplayBindsOperation(t *testing.T) {
+	_, ctx := ppUser(t, "pp-op")
+	credit := func(op string) error {
+		_, err := CreditUserWallet(ctx, WalletMoveRequest{Product: "games", Currency: "COIN", Amount: 100, IdempotencyKey: "same-key", Operation: op})
+		return err
+	}
+	require.NoError(t, credit("coin_daily_grant"))
+	require.ErrorIs(t, credit("coin_daily_grant"), ErrAlreadyProcessed)
+	err := credit("coin_award")
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+	require.NotErrorIs(t, err, ErrAlreadyProcessed)
+}
