@@ -93,10 +93,10 @@ func (r WalletMoveRequest) resolve() (walletKey string, err error) {
 var ErrIdempotencyConflict = errors.New("wallet idempotency key already used with different details")
 
 // refuseMoveReplay returns nil when the key is unused, ErrAlreadyProcessed when
-// the stored marker has the same product, currency and amount, and
+// the stored marker has the same kind, product, currency and amount, and
 // ErrIdempotencyConflict otherwise. A marker without a product field (an old
 // marker) never equals a request, so it is always a conflict.
-func refuseMoveReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, id, product, currency string, amount int) error {
+func refuseMoveReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, id, idemKind, product, currency string, amount int) error {
 	marker := new(walletMoveIdempotencyDbo)
 	err := tx.Get(ctx, record.NewRecordWithData(key, marker))
 	if record.IsNotFound(err) {
@@ -105,10 +105,22 @@ func refuseMoveReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, k
 	if err != nil {
 		return fmt.Errorf("failed to check wallet idempotency key: %w", err)
 	}
-	if marker.Product != product || marker.Currency != currency || marker.Amount != amount {
+	if marker.Kind != idemKind || marker.Product != product || marker.Currency != currency || marker.Amount != amount {
 		return fmt.Errorf("%w: idempotencyKey=%s", ErrIdempotencyConflict, id)
 	}
 	return fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
+}
+
+// moveIdempotencyKind is the marker Kind a move leaves behind.
+func moveIdempotencyKind(kind moveKind) string {
+	switch kind {
+	case moveSpend:
+		return "debit"
+	case moveWithdraw:
+		return "withdraw"
+	default:
+		return "credit"
+	}
 }
 
 // walletMoveIdempotencyDbo is the dedup marker stored under IdempotencyKeysCollection.
@@ -237,7 +249,7 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	userID := params.User.ID
 	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
 
-	err := refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, req.Product, req.Currency, req.Amount)
+	err := refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, moveIdempotencyKind(kind), req.Product, req.Currency, req.Amount)
 	if err != nil {
 		return dbo4wallet.WalletItem{}, err
 	}
@@ -245,7 +257,6 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	walletItem := params.User.Data.Wallet[walletKey]
 	txnType := dbo4wallet.TransactionTypeCredit
 	txnAmount := req.Amount
-	idemKind := "credit"
 	switch kind {
 	case moveCredit:
 		if walletItem.Balance > math.MaxInt-req.Amount {
@@ -259,7 +270,6 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		walletItem.Balance -= req.Amount
 		txnType = dbo4wallet.TransactionTypeDebit
 		txnAmount = -req.Amount
-		idemKind = "debit"
 	case moveWithdraw:
 		if walletItem.Balance < req.Amount {
 			return dbo4wallet.WalletItem{}, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
@@ -273,7 +283,6 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		walletItem.CashOut += req.Amount
 		txnType = dbo4wallet.TransactionTypeDebit
 		txnAmount = -req.Amount
-		idemKind = "withdraw"
 	}
 
 	txnDbo := &dbo4wallet.WalletTransactionDbo{
@@ -290,7 +299,7 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to insert wallet transaction: %w", err)
 	}
 
-	idemDbo := &walletMoveIdempotencyDbo{Kind: idemKind, Operation: req.Operation, Currency: req.Currency, Product: req.Product, Amount: req.Amount}
+	idemDbo := &walletMoveIdempotencyDbo{Kind: moveIdempotencyKind(kind), Operation: req.Operation, Currency: req.Currency, Product: req.Product, Amount: req.Amount}
 	idemDbo.CreatedAt = params.Started
 	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idemDbo)); err != nil {
 		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to record wallet idempotency key: %w", err)

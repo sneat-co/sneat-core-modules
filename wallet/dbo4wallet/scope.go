@@ -115,6 +115,13 @@ func RegisterScope(spec ScopeSpec) error {
 	if spec.Product == ProductGames && (len(spec.Currencies) != 1 || spec.Currencies[0] != GameCoinCurrency || spec.TopUpAllowed) {
 		return fmt.Errorf("product %s offers only %s and is never top-up-able", ProductGames, GameCoinCurrency)
 	}
+	if spec.TopUpAllowed {
+		for _, c := range spec.Currencies {
+			if IsGameCurrency(c) {
+				return fmt.Errorf("%w: %s is never top-up-able", ErrGameCurrencyNotAllowed, c)
+			}
+		}
+	}
 	stored := spec
 	stored.Currencies = append([]string(nil), spec.Currencies...)
 	scopeRegistryMu.Lock()
@@ -210,8 +217,8 @@ func (w WithWallet) WalletItemOf(product, currency string) (WalletItem, error) {
 	return w.Wallet[key], nil
 }
 
-// GetProductBalance is GetBalance for a product wallet. An invalid or
-// unregistered product has no balance.
+// GetProductBalance returns the balance of a product wallet. An empty,
+// invalid or unregistered product has no balance.
 func (w WithWallet) GetProductBalance(product, currency string) int {
 	item, err := w.WalletItemOf(product, currency)
 	if err != nil {
@@ -221,7 +228,7 @@ func (w WithWallet) GetProductBalance(product, currency string) int {
 }
 
 // validateOptionalProduct checks the optional product field of a stored side
-// record: empty (general wallet) or a valid slug.
+// record: empty (old rows and direct payments, which touch no wallet) or a valid slug.
 func validateOptionalProduct(product string) error {
 	if product == "" {
 		return nil

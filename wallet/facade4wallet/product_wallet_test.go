@@ -667,3 +667,19 @@ func TestProductWallets_PurchaseRequestValidation(t *testing.T) {
 		require.Error(t, err, name)
 	}
 }
+
+// The replay check also binds the move kind: a credit replayed as a spend (or
+// as a promo grant) is a conflict, not "already processed".
+func TestProductWallets_ReplayBindsKind(t *testing.T) {
+	_, ctx := ppUser(t, "pp-kind")
+	_, err := CreditUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "kind-k", Operation: "gift"})
+	require.NoError(t, err)
+	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "kind-k", Operation: "fee"})
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+	_, err = WithdrawFromUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "kind-k", Operation: "cash"})
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+	_, err = GrantPromoCredit(ctx, GrantPromoCreditRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "kind-k", Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: "x"}})
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "kind-k", Operation: "gift"})
+	require.ErrorIs(t, err, ErrAlreadyProcessed)
+}

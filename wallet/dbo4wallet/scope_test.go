@@ -59,6 +59,15 @@ func TestRegisterScope(t *testing.T) {
 	require.Error(t, RegisterScope(ScopeSpec{Product: ProductGames, Currencies: []string{"EUR"}}))
 	require.Error(t, RegisterScope(ScopeSpec{Product: ProductGames, Currencies: []string{"COIN", "EUR"}}))
 	require.Error(t, RegisterScope(ScopeSpec{Product: ProductGames, Currencies: []string{"COIN"}, TopUpAllowed: true}))
+	// A scope listing a game currency is never top-up-able.
+	for _, c := range []string{TestXTRCurrency, "EUR"} {
+		err = RegisterScope(ScopeSpec{Product: "gamey", Currencies: []string{"USD", c}, TopUpAllowed: true})
+		if c == "EUR" {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, ErrGameCurrencyNotAllowed)
+		}
+	}
 	// TEST_XTR may be offered by a host.
 	require.NoError(t, RegisterScope(ScopeSpec{Product: "testbed", Currencies: []string{TestXTRCurrency}}))
 
