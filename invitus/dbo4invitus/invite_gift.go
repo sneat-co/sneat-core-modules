@@ -2,6 +2,7 @@ package dbo4invitus
 
 import (
 	"fmt"
+	"regexp"
 
 	"github.com/strongo/validation"
 )
@@ -14,6 +15,8 @@ const (
 	// MaxInviteGiftExpiresDays caps an InviteGift credit expiry at 365 days (0 = never expires).
 	MaxInviteGiftExpiresDays = 365
 )
+
+var productSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // InviteGift is an optional wallet promo credit granted once to each person
 // who accepts a generic-claimable product-owned mass invite.
@@ -39,30 +42,13 @@ func (v InviteGift) Validate() error {
 	return nil
 }
 
-// CommittedMeProductID is the wallet product of the CommittedMe invite target types.
-const CommittedMeProductID = "committedme"
-
-// GiftTargetProduct names the wallet product a gift on an invite of targetType
-// is credited to (the same slugs as the wallet products), or "" when that
-// target type can not carry a gift. It derives the product from the target
-// type, so no field is stored.
-func GiftTargetProduct(targetType string) string {
-	switch targetType {
-	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher:
-		return CommittedMeProductID
-	case TargetTypeQnAStageGuest:
-		return QnAStageProductID
-	}
-	return ""
-}
-
 // validateGift checks that this invite is allowed to carry a gift and that the
 // gift itself is valid.
 func (v InviteDbo) validateGift() error {
 	if v.Type != InviteTypeMass {
 		return validation.NewErrBadRecordFieldValue("gift", "only a mass invite can carry a gift")
 	}
-	if GiftTargetProduct(v.TargetType) == "" {
+	if !IsProductOwnedTargetType(v.TargetType) || IsProductClaimedTargetType(v.TargetType) {
 		return validation.NewErrBadRecordFieldValue("gift", fmt.Sprintf("targetType %q can not carry a gift", v.TargetType))
 	}
 	// An unlimited link would be a bearer token for money: anyone holding it

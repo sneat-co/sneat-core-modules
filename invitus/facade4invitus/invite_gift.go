@@ -2,20 +2,18 @@ package facade4invitus
 
 import (
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/contract4invitus"
-	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
 // ErrInviteGiftGranterNotInstalled is returned when a user accepts a gifted
 // invite while no InviteGiftGranter has been wired by the host.
-// ErrInviteGiftUnmappedTarget refuses a gift on an invite whose target type has
-// no wallet product (the gift would have no wallet to land in).
-var ErrInviteGiftUnmappedTarget = errors.New("invite target type can not carry a gift")
+// ErrInviteGiftNeedsProduct refuses creating a gifted invite that names no
+// product: the gift is credited to that product's wallet.
+var ErrInviteGiftNeedsProduct = errors.New("a gifted invite needs a product")
 
 var ErrInviteGiftGranterNotInstalled = errors.New("invite gift granter is not installed")
 
@@ -43,13 +41,14 @@ func SetInviteGiftGranter(granter InviteGiftGranter) {
 
 func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, invite InviteEntry, userID string, now time.Time) (func(), error) {
 	gift := invite.Data.Gift // non-nil: the caller grants only a gifted invite
+	if invite.Data.Product == "" {
+		// A legacy invite (it predates the product field): the claim succeeds and
+		// carries no gift, because there is no product wallet to credit.
+		return nil, nil
+	}
 	granter := inviteGiftGranter
 	if granter == nil {
 		return nil, ErrInviteGiftGranterNotInstalled
-	}
-	product := dbo4invitus.GiftTargetProduct(invite.Data.TargetType)
-	if product == "" {
-		return nil, fmt.Errorf("%w: %q", ErrInviteGiftUnmappedTarget, invite.Data.TargetType)
 	}
 	var expiresAt *time.Time
 	if gift.ExpiresDays > 0 {
@@ -57,7 +56,7 @@ func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, in
 		expiresAt = &t
 	}
 	return granter(ctx, tx, contract4invitus.InviteGiftGrant{
-		Product:     product,
+		Product:     invite.Data.Product,
 		UserID:      userID,
 		InviteID:    invite.ID,
 		Currency:    gift.Currency,

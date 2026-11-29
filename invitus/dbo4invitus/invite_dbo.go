@@ -120,6 +120,13 @@ type InviteDbo struct {
 	// employee and can manage venue content).
 	MemberRole string `json:"memberRole,omitempty" firestore:"memberRole,omitempty"`
 
+	// Product is the product the invite was minted for (a wallet product slug,
+	// e.g. "committedme"). Invite types stay product-neutral and one type can
+	// serve two products, so the creating product states it. An attached Gift is
+	// credited to this product's wallet and requires it at creation. Empty means
+	// the invite predates this field: it can still be accepted but carries no gift.
+	Product string `json:"product,omitempty" firestore:"product,omitempty"`
+
 	// Gate is the invite gate of the Space (dbo4spaceus.SpaceDbo.InviteGate)
 	// stamped when the invite was minted. Empty means ungated. A claim treats
 	// the invite as gated by Gate, or by its Space's current InviteGate when
@@ -289,6 +296,9 @@ func (v InviteDbo) Validate() error {
 	}
 	if v.AcceptedCount < 0 {
 		return validation.NewErrBadRecordFieldValue("acceptedCount", "can not be negative")
+	}
+	if v.Product != "" && !productSlugPattern.MatchString(v.Product) {
+		return validation.NewErrBadRecordFieldValue("product", "must be a lowercase slug like committedme")
 	}
 	if v.Gift != nil {
 		if err := v.validateGift(); err != nil {

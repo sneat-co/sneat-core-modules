@@ -250,20 +250,18 @@ func TestInviteDbo_Validate_GiftRefused(t *testing.T) {
 	})
 }
 
-func TestGiftTargetProduct(t *testing.T) {
-	for targetType, want := range map[string]string{
-		TargetTypeCMReferral:           "committedme",
-		TargetTypeCMGroup:              "committedme",
-		TargetTypeCMVoucher:            "committedme",
-		TargetTypeQnAStageGuest:        "qnastage",
-		TargetTypeReferral:             "",
-		TargetTypeQnAStageVoucher:      "",
-		TargetTypeQnAStageDiscountCode: "",
-		TargetTypeQnAStageFreeShows:    "",
-		"mystery":                      "",
-	} {
-		if got := GiftTargetProduct(targetType); got != want {
-			t.Errorf("GiftTargetProduct(%q) = %q, want %q", targetType, got, want)
+func TestInviteDbo_ProductSlug(t *testing.T) {
+	inv := giftBaseMassInvite()
+	for _, bad := range []string{"Committed Me", "1app", "a_b", "COMMITTEDME"} {
+		inv.Product = bad
+		if err := inv.Validate(); err == nil {
+			t.Errorf("product %q accepted", bad)
+		}
+	}
+	for _, ok := range []string{"", "committedme", "qna-stage2"} {
+		inv.Product = ok
+		if err := inv.Validate(); err != nil {
+			t.Errorf("product %q refused: %v", ok, err)
 		}
 	}
 }

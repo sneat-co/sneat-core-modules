@@ -35,6 +35,7 @@ func seedGiftedInvite(t *testing.T, db dal.DB, id string, limit int, gift *dbo4i
 		CreatedAt:  time.Now(),
 		Created:    dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "commitius", RemoteAddr: "server"}},
 		Gift:       gift,
+		Product:    "committedme",
 	}
 	require.NoError(t, inv.Validate())
 	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -122,6 +123,7 @@ func TestClaimInviteTx_GiftExpiresAtCalculation(t *testing.T) {
 			return nil, nil
 		})
 		inv := groupInvite()
+		inv.Data.Product = "committedme"
 		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500, ExpiresDays: 90}
 		var s steps
 		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
@@ -142,6 +144,7 @@ func TestClaimInviteTx_GiftExpiresAtCalculation(t *testing.T) {
 			return nil, nil
 		})
 		inv := groupInvite()
+		inv.Data.Product = "committedme"
 		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 500, ExpiresDays: 0}
 		var s steps
 		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
@@ -164,6 +167,7 @@ func TestClaimInviteTx_GiftOrderWithJoinReferral(t *testing.T) {
 	})
 
 	inv := groupInvite()
+	inv.Data.Product = "committedme"
 	inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500, ExpiresDays: 30}
 	afterCommit, err := claimInviteTx(testUserCtx("newcomer"), setTx(t, &s, 1), time.Now(), "newcomer", inv, accept(InviteClaimOperationAccept))
 	require.NoError(t, err)
@@ -313,6 +317,7 @@ func TestCreateMassInviteWithID_GiftImmutableOnReplay(t *testing.T) {
 	request.Invite.TargetType = dbo4invitus.TargetTypeCMVoucher
 	request.Invite.TargetIDs = []string{"v1", "1"}
 	request.Invite.Limit = 1
+	request.Invite.Product = "committedme"
 	request.Invite.Gift = &dbo4invitus.InviteGift{
 		Currency:    dbo4invitus.InviteGiftCurrencyEUR,
 		AmountMinor: 1500,
@@ -345,6 +350,12 @@ func TestCreateMassInviteWithID_GiftImmutableOnReplay(t *testing.T) {
 		"no expiry":             {Currency: "EUR", AmountMinor: 1500, ExpiresDays: 0},
 		"gift removed":          nil,
 	}
+	// The product is part of the binding: a replay naming another product conflicts.
+	otherProduct := request
+	otherProduct.Invite.Product = "qnastage"
+	_, err = s.CreateMassInviteWithID(ctx, id, otherProduct, remoteClientInfo)
+	require.ErrorIs(t, err, ErrReservedInviteConflict)
+
 	for name, gift := range conflicts {
 		t.Run(name, func(t *testing.T) {
 			changed := request
@@ -452,6 +463,7 @@ func TestClaimInviteTx_GiftOnNonMassInviteRefused(t *testing.T) {
 	t.Cleanup(func() { SetInviteGiftGranter(nil) })
 	inv := groupInvite()
 	inv.Data.Type = dbo4invitus.InviteTypePersonal
+	inv.Data.Product = "committedme"
 	inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500}
 	var s steps
 	_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 0), time.Now(), "u-1", inv, accept(InviteClaimOperationAccept))
@@ -459,40 +471,48 @@ func TestClaimInviteTx_GiftOnNonMassInviteRefused(t *testing.T) {
 	assert.Empty(t, s)
 }
 
-// The gift's product comes from the invite's target type; an unmapped type is refused.
-func TestClaimInviteTx_GiftProductFromTargetType(t *testing.T) {
+// A gift is credited to the product named on the invite, whatever its type.
+func TestClaimInviteTx_GiftProductComesFromTheInvite(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	t.Cleanup(func() { SetInviteGiftGranter(nil) })
 	var got contract4invitus.InviteGiftGrant
-	called := false
+	calls := 0
 	SetInviteGiftGranter(func(_ facade.ContextWithUser, _ dal.ReadwriteTransaction, g contract4invitus.InviteGiftGrant) (func(), error) {
-		got, called = g, true
+		got, calls = g, calls+1
 		return nil, nil
 	})
-	for targetType, want := range map[string]string{
-		dbo4invitus.TargetTypeCMReferral:    "committedme",
-		dbo4invitus.TargetTypeCMGroup:       "committedme",
-		dbo4invitus.TargetTypeCMVoucher:     "committedme",
-		dbo4invitus.TargetTypeQnAStageGuest: "qnastage",
-	} {
-		called = false
-		inv := groupInvite()
-		inv.Data.TargetType = targetType
+	for _, product := range []string{"committedme", "qnastage"} {
+		inv := groupInvite() // one type, two products
+		inv.Data.Product = product
 		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 100}
 		var s steps
 		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
-		require.NoError(t, err, targetType)
-		assert.True(t, called)
-		assert.Equal(t, want, got.Product, targetType)
+		require.NoError(t, err)
+		assert.Equal(t, product, got.Product)
 	}
-	for _, targetType := range []string{"mystery", ""} {
-		called = false
-		inv := groupInvite()
-		inv.Data.TargetType = targetType
-		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 100}
-		var s steps
-		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 0), now, "u-1", inv, accept(InviteClaimOperationAccept))
-		require.ErrorIs(t, err, ErrInviteGiftUnmappedTarget, targetType)
-		assert.False(t, called, "the granter must not run")
-	}
+	assert.Equal(t, 2, calls)
+
+	// A legacy invite (no product) is accepted and carries no gift, even with
+	// no granter installed.
+	SetInviteGiftGranter(nil)
+	inv := groupInvite()
+	inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 100}
+	var s steps
+	afterCommit, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
+	require.NoError(t, err)
+	assert.Nil(t, afterCommit)
+	assert.Equal(t, steps{"set"}, s)
+	assert.Equal(t, 2, calls, "no gift for a legacy invite")
+}
+
+// A gifted invite without a product is refused at creation.
+func TestCreateMassInviteRequest_GiftNeedsProduct(t *testing.T) {
+	req := CreateMassInviteRequest{Invite: dbo4invitus.InviteDbo{
+		InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypeMass, Channel: "link"},
+		Gift:       &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 100},
+	}}
+	err := req.Validate()
+	require.ErrorIs(t, err, ErrInviteGiftNeedsProduct)
+	req.Invite.Product = "committedme"
+	require.NotErrorIs(t, req.Validate(), ErrInviteGiftNeedsProduct)
 }
