@@ -44,6 +44,10 @@ type botWalletInvoiceAdmission struct {
 }
 
 type BotWalletInvoiceSettlement struct {
+	// Product names the product wallet the settled top-up credits (empty: the
+	// general wallet). It is a trusted host input and is not part of the stored
+	// admission binding.
+	Product                 string
 	Binding                 BotWalletInvoiceBinding
 	InvoicePayload          string
 	MessengerChargeID       string
@@ -183,7 +187,7 @@ func SettleBotWalletInvoice(ctx facade.ContextWithUser, request BotWalletInvoice
 			return ErrBotWalletInvoiceUnavailable
 		}
 		b := request.Binding
-		id, balance, err := topupUserWalletTxWorker(ctx, tx, p, TopupUserWalletRequest{Currency: b.Currency, Amount: b.Amount, InvoicePayload: request.InvoicePayload, MessengerChargeID: request.MessengerChargeID, PaymentProviderChargeID: request.PaymentProviderChargeID, BotPlatform: b.BotPlatform, BotCode: b.BotCode, MessengerUserID: b.MessengerUserID, PaymentMode: b.PaymentMode})
+		id, balance, err := topupUserWalletTxWorker(ctx, tx, p, TopupUserWalletRequest{Product: request.Product, Currency: b.Currency, Amount: b.Amount, InvoicePayload: request.InvoicePayload, MessengerChargeID: request.MessengerChargeID, PaymentProviderChargeID: request.PaymentProviderChargeID, BotPlatform: b.BotPlatform, BotCode: b.BotCode, MessengerUserID: b.MessengerUserID, PaymentMode: b.PaymentMode})
 		if err != nil {
 			return err
 		}

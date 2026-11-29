@@ -30,8 +30,11 @@ type WalletTransactionDbo struct {
 	Type                 TransactionType `json:"type" firestore:"type"`
 	Operation            string          `json:"operation" firestore:"operation"`
 	Currency             string          `json:"currency" firestore:"currency"`
-	Amount               int             `json:"amount" firestore:"amount"`
-	Balance              int             `json:"balance" firestore:"balance"`
+	// Product names the product wallet this row belongs to; empty is the
+	// general (plain-key) wallet. Currency stays the ISO code.
+	Product string `json:"product,omitempty" firestore:"product,omitempty"`
+	Amount  int    `json:"amount" firestore:"amount"`
+	Balance int    `json:"balance" firestore:"balance"`
 	// PromoAmount is the promo part of this transaction, kept apart from the
 	// paid Amount (owner, 2026-11-16): positive for a promo grant or a cancel
 	// restore, negative for a purchase. VAT, withdrawal and refund logic read
@@ -81,6 +84,9 @@ func (v *WalletTransactionDbo) Validate() error {
 		}
 	case "":
 		return validation.NewErrRecordIsMissingRequiredField("type")
+	}
+	if err := validateOptionalProduct(v.Product); err != nil {
+		return err
 	}
 	if !IsGameCurrency(v.Currency) { // game currencies are intentionally non-ISO
 		switch currencyLength := len(v.Currency); currencyLength {

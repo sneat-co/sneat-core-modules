@@ -24,14 +24,15 @@ func CreditAndReserveServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.Read
 	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" || tx == nil {
 		return errors.New("combined return requires a payer and a transaction")
 	}
-	if err := credit.validate(); err != nil {
+	walletKey, err := credit.resolve()
+	if err != nil {
 		return err
 	}
 	if credit.Currency != dbo4wallet.EUR || credit.Operation != "purchase-return" || !serviceWithdrawalID.MatchString(withdrawalID) || strings.HasPrefix(credit.IdempotencyKey, "wd_") {
 		return errors.New("invalid combined purchase return or withdrawal identity")
 	}
 	return dal4userus.RunUserWorkerTx(ctx, tx, ctx.User(), true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams) error {
-		phases, err := readServiceWithdrawalPhases(ctx, tx, p.User.ID, withdrawalID, credit.Currency, credit.Amount)
+		phases, err := readServiceWithdrawalPhases(ctx, tx, p.User.ID, withdrawalID, credit.Product, credit.Currency, credit.Amount)
 		if err != nil {
 			return err
 		}
@@ -41,13 +42,13 @@ func CreditAndReserveServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.Read
 		// Both entries share an instant. Firestore orders equal timestamps by
 		// document ID, so the reserve follows its credit in journal order.
 		journalID := dal4wallet.NewTransactionID(p.Started)
-		credited, err := writeWalletMove(ctx, tx, p, credit, moveCredit, journalID+"-0")
+		credited, err := writeWalletMove(ctx, tx, p, credit, walletKey, moveCredit, journalID+"-0")
 		if errors.Is(err, ErrAlreadyProcessed) {
 			return ErrCombinedReturnConflict
 		}
 		if err != nil {
 			return err
 		}
-		return writeServiceWithdrawal(ctx, tx, p, withdrawalID, credit.Currency, credit.Amount, ReserveServiceWithdrawal, phases, credited, journalID+"-1")
+		return writeServiceWithdrawal(ctx, tx, p, withdrawalID, credit.Product, credit.Currency, walletKey, credit.Amount, ReserveServiceWithdrawal, phases, credited, journalID+"-1")
 	})
 }

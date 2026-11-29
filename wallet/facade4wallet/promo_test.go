@@ -40,7 +40,23 @@ func (guardTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return nil, fmt.Errorf("%w: %s", errNetworkGuard, r.URL.Host)
 }
 
+// registerTestProducts registers the product wallets used by this package's
+// tests: top-ups are allowed for committedme and qnastage; askstage has top-ups
+// disabled.
+func registerTestProducts() {
+	for _, spec := range []dbo4wallet.ScopeSpec{
+		{Product: "committedme", Currencies: []string{"EUR", "USD", "XTR"}, TopUpAllowed: true},
+		{Product: "qnastage", Currencies: []string{"EUR"}, TopUpAllowed: true},
+		{Product: "askstage", Currencies: []string{"EUR", "XTR"}},
+	} {
+		if err := dbo4wallet.RegisterScope(spec); err != nil {
+			panic(err)
+		}
+	}
+}
+
 func TestMain(m *testing.M) {
+	registerTestProducts()
 	http.DefaultTransport = guardTransport{}
 	http.DefaultClient = &http.Client{Transport: guardTransport{}}
 	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(context.Context, string, string) (net.Conn, error) {

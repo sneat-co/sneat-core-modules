@@ -50,7 +50,7 @@ func TestEarningsFirestoreEmulatorRoundtrip(t *testing.T) {
 	req := RecordEarningRequest{
 		EarningID:  "emu-earn-1",
 		Kind:       dbo4wallet.EarningKindReferralCommission,
-		Product:    "askstage",
+		Product:    "committedme",
 		ProductRef: "attr/emu-earn-1",
 		Currency:   dbo4wallet.EUR,
 		Amount:     1000,
@@ -65,7 +65,7 @@ func TestEarningsFirestoreEmulatorRoundtrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1000, held)
 
-	afterRecord := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	afterRecord := readCommittedWallet(t, db, userID, "committedme:EUR")
 	require.Equal(t, 1000, afterRecord.Held)
 	require.Equal(t, 0, afterRecord.EarnedIn)
 	require.Equal(t, 0, afterRecord.Balance)
@@ -75,7 +75,7 @@ func TestEarningsFirestoreEmulatorRoundtrip(t *testing.T) {
 	require.Equal(t, 1, released)
 	require.False(t, more)
 
-	afterRelease := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	afterRelease := readCommittedWallet(t, db, userID, "committedme:EUR")
 	require.Equal(t, 0, afterRelease.Held)
 	require.Equal(t, 1000, afterRelease.EarnedIn)
 	require.Equal(t, 1000, afterRelease.Balance)
@@ -102,7 +102,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		req := RecordEarningRequest{
 			EarningID:  "emu-off-1",
 			Kind:       dbo4wallet.EarningKindReferralCommission,
-			Product:    "qnastage",
+			Product:    "committedme",
 			ProductRef: "show/emu-off-1",
 			Currency:   dbo4wallet.EUR,
 			Amount:     1475,
@@ -125,7 +125,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		require.False(t, res.Released)
 		require.Equal(t, 0, res.Held)
 
-		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		after := readCommittedWallet(t, db, userID, "committedme:EUR")
 		require.Equal(t, 0, after.Held)
 		require.Equal(t, 0, after.Balance)
 		require.Equal(t, 0, after.EarnedIn)
@@ -187,7 +187,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		require.False(t, res.Released)
 		require.Equal(t, 0, res.Held)
 
-		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		after := readCommittedWallet(t, db, userID, "committedme:EUR")
 		require.Equal(t, 0, after.Held)
 		require.Equal(t, 0, after.Balance)
 		require.Equal(t, 0, after.EarnedIn)
@@ -229,7 +229,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		})
 		require.ErrorIs(t, err, ErrEarningNotCancellable)
 
-		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		after := readCommittedWallet(t, db, userID, "committedme:EUR")
 		require.Equal(t, 0, after.Held)
 		require.Equal(t, 3000, after.Balance)
 		require.Equal(t, 3000, after.EarnedIn)
@@ -264,7 +264,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		require.True(t, res.Released)
 		require.Equal(t, 0, res.Held)
 
-		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		after := readCommittedWallet(t, db, userID, "committedme:EUR")
 		require.Equal(t, 0, after.Held)
 		require.Equal(t, 4200, after.Balance)
 		require.Equal(t, 4200, after.EarnedIn)
@@ -306,7 +306,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		req := RecordEarningRequest{
 			EarningID:  "emu-3phase-1",
 			Kind:       dbo4wallet.EarningKindReferralCommission,
-			Product:    "qnastage",
+			Product:    "committedme",
 			ProductRef: "show/emu-3phase-1",
 			Currency:   dbo4wallet.EUR,
 			Amount:     651,
@@ -394,7 +394,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		req := RecordEarningRequest{
 			EarningID:  "emu-3phase-dormant-1",
 			Kind:       dbo4wallet.EarningKindReferralCommission,
-			Product:    "qnastage",
+			Product:    "committedme",
 			ProductRef: "show/emu-3phase-dormant-1",
 			Currency:   dbo4wallet.EUR,
 			Amount:     651,
@@ -460,7 +460,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		require.NoError(t, db.Get(t.Context(), record.NewRecordWithData(callerKey, doc)))
 		require.Equal(t, "claimed", doc.State)
 
-		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		after := readCommittedWallet(t, db, userID, "committedme:EUR")
 		require.Equal(t, 0, after.Held)
 		require.Equal(t, 651, after.Balance)
 		require.Equal(t, 651, after.EarnedIn)
@@ -537,7 +537,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		}
 
 		// Final state is identical in both interleavings: released once, 1 credit txn.
-		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		after := readCommittedWallet(t, db, userID, "committedme:EUR")
 		require.Equal(t, 0, after.Held)
 		require.Equal(t, 2500, after.Balance)
 		require.Equal(t, 2500, after.EarnedIn)
@@ -595,7 +595,7 @@ func TestEarningsCancelFirestoreEmulator(t *testing.T) {
 		wg.Wait()
 
 		require.NoError(t, releaseErr)
-		after := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+		after := readCommittedWallet(t, db, userID, "committedme:EUR")
 		stored := getEarning(t, db, userID, req.EarningID)
 		txns, err := ListUserTransactions(ctx, 0)
 		require.NoError(t, err)

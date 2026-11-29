@@ -71,7 +71,8 @@ func runWorker(t *testing.T, db dal.DB, params *dal4userus.UserWorkerParams, req
 		if wrap != nil {
 			tx = wrap(tx)
 		}
-		bal, err = walletMoveTxWorker(fctx, tx, params, req, kind)
+		walletKey, _ := dbo4wallet.WalletKey(req.Product, req.Currency)
+		bal, err = walletMoveTxWorker(fctx, tx, params, req, walletKey, kind)
 		return err
 	})
 	return bal, err

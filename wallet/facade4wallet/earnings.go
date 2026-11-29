@@ -20,8 +20,9 @@ import (
 	"github.com/strongo/validation"
 )
 
-// Earnings enter the user's one wallet balance (owner, 2026-11-16: "Balance
-// doesn't know where money came from"). An earning is first Held, then released
+// Earnings enter the wallet of the product named by EarningDbo.Product
+// (founder, 2026-11-29: "{product}:{CUR}"; owner, 2026-11-16: "Balance doesn't
+// know where money came from", so within a wallet Balance has no source). An earning is first Held, then released
 // into Balance and EarnedIn once its hold has passed. Only Paymentus calls these
 // functions, behind its contract; products never import the wallet
 // (rule money-belongs-to-paymentus). Paymentus computes ReleaseAt from the
@@ -111,6 +112,10 @@ func RecordEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	if err := dbo.Validate(); err != nil {
 		return 0, err
 	}
+	walletKey, err := dbo4wallet.WalletKey(req.Product, req.Currency)
+	if err != nil {
+		return 0, err
+	}
 	userID := params.User.ID
 	existing := dal4wallet.NewEarningEntry(userID, req.EarningID, new(dbo4wallet.EarningDbo))
 	if err := tx.Get(ctx, existing.Record); err == nil {
@@ -125,13 +130,13 @@ func RecordEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	if params.User.Data.Wallet == nil {
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
-	item := params.User.Data.Wallet[req.Currency]
+	item := params.User.Data.Wallet[walletKey]
 	if item.Held > math.MaxInt-req.Amount {
 		return 0, errors.New("wallet earning exceeds maximum held amount")
 	}
 	item.Held += req.Amount
-	params.User.Data.Wallet[req.Currency] = item
-	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", req.Currency}, item))
+	params.User.Data.Wallet[walletKey] = item
+	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", walletKey}, item))
 	params.User.Record.MarkAsChanged()
 
 	entry := dal4wallet.NewEarningEntry(userID, req.EarningID, dbo)
@@ -246,14 +251,18 @@ func CancelEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		return result, fmt.Errorf("earning has non-positive amount %d: earningID=%s", entry.Data.Amount, req.EarningID)
 	}
 
+	walletKey, err := dbo4wallet.WalletKey(entry.Data.Product, entry.Data.Currency)
+	if err != nil {
+		return result, fmt.Errorf("earningID=%s: %w", req.EarningID, err)
+	}
 	now := dbo4wallet.CanonicalTime(params.Started)
 	if req.ReleaseEnabled && !now.Before(dbo4wallet.CanonicalTime(entry.Data.ReleaseAt)) {
-		txnRecord, releaseErr := applyEarningRelease(ctx, params, entry, now)
+		txnRecord, releaseErr := applyEarningRelease(ctx, params, entry, walletKey, now)
 		if releaseErr != nil {
 			return result, releaseErr
 		}
-		item := params.User.Data.Wallet[entry.Data.Currency]
-		params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", entry.Data.Currency}, item))
+		item := params.User.Data.Wallet[walletKey]
+		params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", walletKey}, item))
 		params.User.Record.MarkAsChanged()
 		if err = tx.Set(ctx, entry.Record); err != nil {
 			return result, fmt.Errorf("failed to update earning: %w", err)
@@ -267,14 +276,14 @@ func CancelEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	if params.User.Data.Wallet == nil {
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
-	item := params.User.Data.Wallet[entry.Data.Currency]
+	item := params.User.Data.Wallet[walletKey]
 	if item.Held < entry.Data.Amount {
 		logus.Errorf(ctx, "wallet: held amount below earning on cancel (user=%s earning=%s held=%d amount=%d currency=%s)", userID, entry.ID, item.Held, entry.Data.Amount, entry.Data.Currency)
 		return result, fmt.Errorf("%w: earningID=%s held=%d amount=%d %s", ErrHeldBelowEarning, entry.ID, item.Held, entry.Data.Amount, entry.Data.Currency)
 	}
 	item.Held -= entry.Data.Amount
-	params.User.Data.Wallet[entry.Data.Currency] = item
-	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", entry.Data.Currency}, item))
+	params.User.Data.Wallet[walletKey] = item
+	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", walletKey}, item))
 	params.User.Record.MarkAsChanged()
 
 	cancelledAt := now
@@ -358,6 +367,7 @@ func applyEarningRelease(
 	ctx facade.ContextWithUser,
 	params *dal4userus.UserWorkerParams,
 	e dal4wallet.EarningEntry,
+	walletKey string,
 	now time.Time,
 ) (record.Record, error) {
 	if e.Data.Amount <= 0 {
@@ -367,7 +377,7 @@ func applyEarningRelease(
 	if params.User.Data.Wallet == nil {
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
-	item := params.User.Data.Wallet[e.Data.Currency]
+	item := params.User.Data.Wallet[walletKey]
 	if item.Held < e.Data.Amount {
 		logus.Errorf(ctx, "wallet: held amount below earning (user=%s earning=%s held=%d amount=%d currency=%s)", params.User.ID, e.ID, item.Held, e.Data.Amount, e.Data.Currency)
 		return nil, fmt.Errorf("%w: earningID=%s held=%d amount=%d %s", ErrHeldBelowEarning, e.ID, item.Held, e.Data.Amount, e.Data.Currency)
@@ -381,7 +391,7 @@ func applyEarningRelease(
 	item.Held -= e.Data.Amount
 	item.Balance += e.Data.Amount
 	item.EarnedIn += e.Data.Amount
-	params.User.Data.Wallet[e.Data.Currency] = item
+	params.User.Data.Wallet[walletKey] = item
 
 	releasedAt := now
 	e.Data.Status = dbo4wallet.EarningStatusReleased
@@ -391,6 +401,7 @@ func applyEarningRelease(
 		Type:      dbo4wallet.TransactionTypeCredit,
 		Operation: EarningReleaseOperation,
 		Currency:  e.Data.Currency,
+		Product:   e.Data.Product,
 		Amount:    e.Data.Amount,
 		Balance:   item.Balance,
 	}
@@ -422,16 +433,20 @@ func releaseEarningsTxWorker(ctx facade.ContextWithUser, tx dal.ReadwriteTransac
 		if !e.Record.Exists() || e.Data.Status != dbo4wallet.EarningStatusHeld || now.Before(dbo4wallet.CanonicalTime(e.Data.ReleaseAt)) {
 			continue
 		}
-		txnRecord, err := applyEarningRelease(ctx, params, e, now)
+		walletKey, err := dbo4wallet.WalletKey(e.Data.Product, e.Data.Currency)
+		if err != nil {
+			return 0, fmt.Errorf("earningID=%s: %w", e.ID, err)
+		}
+		txnRecord, err := applyEarningRelease(ctx, params, e, walletKey, now)
 		if err != nil {
 			return 0, err
 		}
-		changed[e.Data.Currency] = true
+		changed[walletKey] = true
 		released = append(released, e)
 		ledger = append(ledger, txnRecord)
 	}
-	for currency := range changed {
-		params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", currency}, params.User.Data.Wallet[currency]))
+	for walletKey := range changed {
+		params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", walletKey}, params.User.Data.Wallet[walletKey]))
 	}
 	if len(released) > 0 {
 		params.User.Record.MarkAsChanged()

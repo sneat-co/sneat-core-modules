@@ -48,6 +48,9 @@ const IdempotencyKeysCollection = "walletIdempotencyKeys"
 // against the user's spendable balance for one currency. Amount is a positive
 // magnitude in the currency's minor units; the direction is the function called.
 type WalletMoveRequest struct {
+	// Product names the product wallet to move; empty is the general
+	// (plain-key) wallet and game coins. Core builds the wallet key.
+	Product        string
 	Currency       string
 	Amount         int
 	IdempotencyKey string // durable dedup; a replay is a no-op (ErrAlreadyProcessed)
@@ -55,16 +58,32 @@ type WalletMoveRequest struct {
 }
 
 func (r WalletMoveRequest) validate() error {
+	_, err := r.resolve()
+	return err
+}
+
+// errBadProduct reports a refused product wallet as a bad "product" field while
+// keeping the cause (dbo4wallet.ErrScopedCurrencyNotAllowed, ErrGameCurrencyNotAllowed)
+// matchable with errors.Is.
+func errBadProduct(cause error) error {
+	return fmt.Errorf("%w: %w", validation.NewErrBadRequestFieldValue("product", cause.Error()), cause)
+}
+
+// resolve validates the request and returns the wallet key it moves.
+func (r WalletMoveRequest) resolve() (walletKey string, err error) {
 	if r.Currency == "" {
-		return validation.NewErrRequestIsMissingRequiredField("currency")
+		return "", validation.NewErrRequestIsMissingRequiredField("currency")
+	}
+	if walletKey, err = dbo4wallet.WalletKey(r.Product, r.Currency); err != nil {
+		return "", errBadProduct(err)
 	}
 	if r.Amount <= 0 {
-		return validation.NewErrBadRequestFieldValue("amount", "must be a positive magnitude")
+		return "", validation.NewErrBadRequestFieldValue("amount", "must be a positive magnitude")
 	}
 	if r.IdempotencyKey == "" {
-		return validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
+		return "", validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
 	}
-	return nil
+	return walletKey, nil
 }
 
 // walletMoveIdempotencyDbo is the dedup marker stored under IdempotencyKeysCollection.
@@ -73,12 +92,19 @@ type walletMoveIdempotencyDbo struct {
 	Kind      string `json:"kind" firestore:"kind"` // "debit" | "credit"
 	Operation string `json:"operation,omitempty" firestore:"operation,omitempty"`
 	Currency  string `json:"currency" firestore:"currency"`
-	Amount    int    `json:"amount" firestore:"amount"`
+	// Product names the product wallet that moved (empty: general wallet).
+	Product string `json:"product,omitempty" firestore:"product,omitempty"`
+	Amount  int    `json:"amount" firestore:"amount"`
 }
 
 func (v *walletMoveIdempotencyDbo) Validate() error {
 	if v.Currency == "" {
 		return validation.NewErrRecordIsMissingRequiredField("currency")
+	}
+	if v.Product != "" {
+		if err := dbo4wallet.ValidateProductSlug(v.Product); err != nil {
+			return validation.NewErrBadRecordFieldValue("product", err.Error())
+		}
 	}
 	if v.Amount == 0 {
 		return validation.NewErrRecordIsMissingRequiredField("amount")
@@ -137,11 +163,12 @@ func WithdrawFromUserWallet(ctx facade.ContextWithUser, req WalletMoveRequest) (
 }
 
 func applyWalletMove(ctx facade.ContextWithUser, req WalletMoveRequest, kind moveKind, transaction dal.ReadwriteTransaction) (balance int, err error) {
-	if err = req.validate(); err != nil {
+	walletKey, err := req.resolve()
+	if err != nil {
 		return 0, err
 	}
 	worker := func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams) error {
-		balance, err = walletMoveTxWorker(ctx, tx, params, req, kind)
+		balance, err = walletMoveTxWorker(ctx, tx, params, req, walletKey, kind)
 		return err
 	}
 	if transaction == nil {
@@ -157,29 +184,31 @@ func walletMoveTxWorker(
 	tx dal.ReadwriteTransaction,
 	params *dal4userus.UserWorkerParams,
 	req WalletMoveRequest,
+	walletKey string,
 	kind moveKind,
 ) (balance int, err error) {
-	item, err := writeWalletMove(ctx, tx, params, req, kind, dal4wallet.NewTransactionID(params.Started))
+	item, err := writeWalletMove(ctx, tx, params, req, walletKey, kind, dal4wallet.NewTransactionID(params.Started))
 	if err != nil {
 		return 0, err
 	}
-	stageWalletBalance(params, req.Currency, item)
+	stageWalletBalance(params, walletKey, item)
 	return item.Balance, nil
 }
 
-func stageWalletBalance(params *dal4userus.UserWorkerParams, currency string, item dbo4wallet.WalletItem) {
+// stageWalletBalance stores item under walletKey (built by dbo4wallet.WalletKey).
+func stageWalletBalance(params *dal4userus.UserWorkerParams, walletKey string, item dbo4wallet.WalletItem) {
 	if params.User.Data.Wallet == nil {
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
-	params.User.Data.Wallet[currency] = item
-	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", currency}, item))
+	params.User.Data.Wallet[walletKey] = item
+	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", walletKey}, item))
 	params.User.Record.MarkAsChanged()
 }
 
 // writeWalletMove inserts the journal entry and its receipt. The caller stages the
 // closing wallet balance once, after all movements in the transaction are known.
 func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams,
-	req WalletMoveRequest, kind moveKind, journalID string) (dbo4wallet.WalletItem, error) {
+	req WalletMoveRequest, walletKey string, kind moveKind, journalID string) (dbo4wallet.WalletItem, error) {
 	userID := params.User.ID
 	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
 
@@ -191,7 +220,7 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		return dbo4wallet.WalletItem{}, fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, req.IdempotencyKey)
 	}
 
-	walletItem := params.User.Data.Wallet[req.Currency]
+	walletItem := params.User.Data.Wallet[walletKey]
 
 	txnType := dbo4wallet.TransactionTypeCredit
 	txnAmount := req.Amount
@@ -230,6 +259,7 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		Type:      txnType,
 		Operation: req.Operation,
 		Currency:  req.Currency,
+		Product:   req.Product,
 		Amount:    txnAmount,
 		Balance:   walletItem.Balance,
 	}
@@ -239,7 +269,7 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to insert wallet transaction: %w", err)
 	}
 
-	idemDbo := &walletMoveIdempotencyDbo{Kind: idemKind, Operation: req.Operation, Currency: req.Currency, Amount: req.Amount}
+	idemDbo := &walletMoveIdempotencyDbo{Kind: idemKind, Operation: req.Operation, Currency: req.Currency, Product: req.Product, Amount: req.Amount}
 	idemDbo.CreatedAt = params.Started
 	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idemDbo)); err != nil {
 		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to record wallet idempotency key: %w", err)

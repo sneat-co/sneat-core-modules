@@ -1,0 +1,102 @@
+//go:build integration
+
+package facade4wallet
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
+	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
+	"github.com/stretchr/testify/require"
+	"github.com/strongo/random"
+)
+
+// TestProductKeyColonMapKeyFirestoreEmulator is the step-0 proof of the
+// per-product wallet design: a map key containing ':' (wallet["committedme:EUR"])
+// must survive dalgo Set, field-path updates and whole-item updates on the
+// real Firestore emulator.
+func TestProductKeyColonMapKeyFirestoreEmulator(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	ctx := t.Context()
+	type doc struct {
+		Wallet map[string]dbo4wallet.WalletItem `firestore:"wallet"`
+	}
+	key := record.NewKeyWithID("ppw_colon_proof", "u-"+random.ID(10))
+	const pk = "committedme:EUR"
+
+	// Set (insert) with a colon key beside a plain key.
+	rec := record.NewRecordWithData(key, &doc{Wallet: map[string]dbo4wallet.WalletItem{
+		"EUR": {Balance: 7},
+		pk:    {Balance: 100, CashIn: 100},
+	}})
+	require.NoError(t, db.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, rec)
+	}))
+	read := func() map[string]dbo4wallet.WalletItem {
+		out := record.NewRecordWithData(key, &doc{})
+		require.NoError(t, db.Get(ctx, out))
+		return out.Data().(*doc).Wallet
+	}
+	w := read()
+	require.Equal(t, 100, w[pk].Balance)
+	require.Equal(t, 7, w["EUR"].Balance)
+
+	// Field-path update of a leaf inside the colon key.
+	require.NoError(t, db.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(c, key, []update.Update{update.ByFieldPath([]string{"wallet", pk, "balance"}, 250)})
+	}))
+	w = read()
+	require.Equal(t, 250, w[pk].Balance)
+	require.Equal(t, 100, w[pk].CashIn)
+	require.Equal(t, 7, w["EUR"].Balance)
+
+	// Dotted-string field name, as written in the brief.
+	require.NoError(t, db.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(c, key, []update.Update{update.ByFieldName("wallet."+pk+".balance", 300)})
+	}))
+	require.Equal(t, 300, read()[pk].Balance)
+
+	// Whole-item update, then a new colon key created by field path.
+	require.NoError(t, db.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(c, key, []update.Update{
+			update.ByFieldPath([]string{"wallet", pk}, dbo4wallet.WalletItem{Balance: 5, Held: 2}),
+			update.ByFieldPath([]string{"wallet", "askstage:EUR"}, dbo4wallet.WalletItem{Balance: 9}),
+		})
+	}))
+	w = read()
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 5, Held: 2}, w[pk])
+	require.Equal(t, 9, w["askstage:EUR"].Balance)
+	require.Equal(t, 7, w["EUR"].Balance)
+}
+
+// TestProductWalletPrimitivesFirestoreEmulator drives the real primitives with
+// a product key through dalgo's field-path updates on the Firestore emulator.
+func TestProductWalletPrimitivesFirestoreEmulator(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	userID := "ppw-emu-" + random.ID(10)
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+
+	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: "committedme", Currency: "EUR", Amount: 2000, PaymentProviderChargeID: "emu-" + userID})
+	require.NoError(t, err)
+	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "qnastage", Currency: "EUR", Amount: 300, IdempotencyKey: "credit-" + userID, Operation: "gift"})
+	require.NoError(t, err)
+	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Product: "committedme", Currency: "EUR", Amount: 500, IdempotencyKey: "spend-" + userID, Operation: "fee"})
+	require.NoError(t, err)
+	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Product: "committedme", Currency: "EUR", Amount: 1600, IdempotencyKey: "over-" + userID, Operation: "fee"})
+	require.ErrorIs(t, err, ErrInsufficientFunds)
+	past := time.Now().Add(-time.Hour)
+	_, err = RecordEarning(ctx, ppEarning("emu-e-"+userID, "committedme", 700, past))
+	require.NoError(t, err)
+	released, _, err := ReleaseDueEarnings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 2200, CashIn: 2000, EarnedIn: 700, LastTransaction: dbo4wallet.LastTransaction{ProviderPaymentChargeID: "emu-" + userID}}, readCommittedWallet(t, db, userID, "committedme:EUR"))
+	require.Equal(t, 300, readCommittedWallet(t, db, userID, "qnastage:EUR").Balance)
+	require.Zero(t, readCommittedWallet(t, db, userID, "EUR").Balance)
+}

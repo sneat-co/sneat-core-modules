@@ -14,6 +14,9 @@ import (
 )
 
 type DirectPaymentRequest struct {
+	// Product must be empty: a direct payment records real money moving through
+	// the app and never touches a product wallet.
+	Product                 string `json:"product,omitempty"`
 	Operation               string `json:"operation"`
 	Currency                string `json:"currency"`
 	Amount                  int    `json:"amount"`
@@ -32,6 +35,9 @@ func (v DirectPaymentRequest) Validate() error {
 		// Direct payments record real money moving through the app; a free game
 		// currency is never a real payment.
 		return validation.NewErrBadRequestFieldValue("currency", dbo4wallet.ErrGameCurrencyNotAllowed.Error())
+	}
+	if v.Product != "" {
+		return validation.NewErrBadRequestFieldValue("product", dbo4wallet.ErrScopedCurrencyNotAllowed.Error())
 	}
 	if v.Amount == 0 {
 		return validation.NewErrRequestIsMissingRequiredField("amount")
