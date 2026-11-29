@@ -84,11 +84,10 @@ type RecordEarningResult struct {
 	Credit     int
 }
 
+// dbo builds the reported fact. It carries no VAT: the supplier VAT is
+// computed only for a new earning (see RecordEarningResultTx).
 func (r RecordEarningRequest) dbo(recordedAt time.Time) *dbo4wallet.EarningDbo {
-	vatMinor, _ := dbo4wallet.VatAmount(r.Amount, r.VatPercent) // an invalid rate is refused by Validate
 	return &dbo4wallet.EarningDbo{
-		VatPercent: r.VatPercent,
-		VatMinor:   vatMinor,
 		Kind:       r.Kind,
 		Product:    r.Product,
 		ProductRef: r.ProductRef,
@@ -137,8 +136,14 @@ func RecordEarningResultTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransacti
 	if err := dbo4wallet.ValidateDocumentID("earningID", req.EarningID); err != nil {
 		return zero, err
 	}
+	// Only the arithmetic happens here (it never exceeds the amount); the credit
+	// is validated, and the VAT applied, only for a new earning below.
+	vatPercent, vatMinor, err := dbo4wallet.VatFor(req.Amount, req.VatPercent)
+	if err != nil {
+		return zero, validation.NewErrBadRequestFieldValue("vatPercent", err.Error())
+	}
 	dbo := req.dbo(params.Started)
-	if err := dbo.Validate(); err != nil {
+	if err := dbo.Validate(); err != nil { // the reported fact, without VAT
 		return zero, err
 	}
 	walletKey, err := dbo4wallet.WalletKey(req.Product, req.Currency)
@@ -155,6 +160,12 @@ func RecordEarningResultTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransacti
 		return zero, fmt.Errorf("%w: earningID=%s", ErrEarningConflict, req.EarningID)
 	} else if !record.IsNotFound(err) {
 		return zero, fmt.Errorf("failed to read earning: %w", err)
+	}
+
+	// A new earning: only now compute and validate the VAT and the credit.
+	dbo.VatPercent, dbo.VatMinor = vatPercent, vatMinor
+	if err := dbo.Validate(); err != nil {
+		return zero, err
 	}
 
 	if params.User.Data.Wallet == nil {
@@ -282,6 +293,9 @@ func CancelEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		return result, fmt.Errorf("earning has non-positive amount %d: earningID=%s", entry.Data.Amount, req.EarningID)
 	}
 
+	if err = checkStoredVat(ctx, userID, entry.ID, entry.Data); err != nil {
+		return result, err
+	}
 	walletKey, err := dbo4wallet.WalletKey(entry.Data.Product, entry.Data.Currency)
 	if err != nil {
 		return result, fmt.Errorf("earningID=%s: %w", req.EarningID, err)
@@ -391,6 +405,21 @@ func dueHeldEarningIDs(ctx facade.ContextWithUser, userID string, asOf time.Time
 	return ids, more, nil
 }
 
+// checkStoredVat refuses, fail-closed, a stored earning whose VAT fields are
+// inconsistent (negative or above the amount, a bad rate, or a vatMinor that
+// is not amount x rate) before a credit is computed from it.
+func checkStoredVat(ctx facade.ContextWithUser, userID, id string, e *dbo4wallet.EarningDbo) error {
+	if e.VatMinor < 0 || e.VatMinor > e.Amount {
+		logus.Errorf(ctx, "wallet: earning vatMinor out of range (user=%s earning=%s vatMinor=%d amount=%d)", userID, id, e.VatMinor, e.Amount)
+		return fmt.Errorf("earning has invalid vatMinor %d for amount %d: earningID=%s", e.VatMinor, e.Amount, id)
+	}
+	if err := e.ValidateVat(); err != nil {
+		logus.Errorf(ctx, "wallet: earning has inconsistent VAT (user=%s earning=%s vatPercent=%q vatMinor=%d amount=%d)", userID, id, e.VatPercent, e.VatMinor, e.Amount)
+		return fmt.Errorf("earning has inconsistent VAT: earningID=%s: %w", id, err)
+	}
+	return nil
+}
+
 // applyEarningRelease mutates the user's wallet item and earning record in
 // memory for releasing one held earning, and builds its credit wallet
 // transaction record. Callers must verify e.Data.Status == EarningStatusHeld
@@ -405,6 +434,9 @@ func applyEarningRelease(
 	if e.Data.Amount <= 0 {
 		logus.Errorf(ctx, "wallet: non-positive earning amount on release (user=%s earning=%s amount=%d currency=%s)", params.User.ID, e.ID, e.Data.Amount, e.Data.Currency)
 		return nil, fmt.Errorf("earning has non-positive amount %d: earningID=%s", e.Data.Amount, e.ID)
+	}
+	if err := checkStoredVat(ctx, params.User.ID, e.ID, e.Data); err != nil {
+		return nil, err
 	}
 	if params.User.Data.Wallet == nil {
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)

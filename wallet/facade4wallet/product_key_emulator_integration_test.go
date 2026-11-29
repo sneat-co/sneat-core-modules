@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/stretchr/testify/require"
@@ -161,4 +162,31 @@ func TestEarningVatFieldsFirestoreEmulator(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, released)
 	require.Equal(t, dbo4wallet.WalletItem{Balance: 4920, EarnedIn: 4920}, readCommittedWallet(t, db, userID, "committedme:EUR"))
+}
+
+// TestLegacyEarningWithoutVatFieldsFirestoreEmulator releases an earning stored
+// before the VAT fields existed: it reads as unconfirmed, credit = amount.
+func TestLegacyEarningWithoutVatFieldsFirestoreEmulator(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	userID := "vat-legacy-" + random.ID(10)
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+	past := time.Now().Add(-time.Hour)
+	legacy := &dbo4wallet.EarningDbo{
+		Kind: dbo4wallet.EarningKindService, Product: "committedme", ProductRef: "session/legacy", Currency: dbo4wallet.EUR,
+		Amount: 700, EarnedAt: past.Add(-48 * time.Hour), ReleaseAt: past, RecordedAt: past.Add(-47 * time.Hour), Status: dbo4wallet.EarningStatusHeld,
+	}
+	entry := dal4wallet.NewEarningEntry(userID, "legacy-"+userID, legacy)
+	require.NoError(t, db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Insert(c, entry.Record); err != nil {
+			return err
+		}
+		return tx.Update(c, dbo4userus.NewUserKey(userID), []update.Update{
+			update.ByFieldPath([]string{"wallet", "committedme:EUR"}, dbo4wallet.WalletItem{Held: 700}),
+		})
+	}))
+	released, _, err := ReleaseDueEarnings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 700, EarnedIn: 700}, readCommittedWallet(t, db, userID, "committedme:EUR"))
 }

@@ -103,3 +103,39 @@ func TestEarningDbo_SameFact_IgnoresVat(t *testing.T) {
 		t.Fatal("VAT is not part of the reported fact")
 	}
 }
+
+func TestCanonicalVatPercent(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", "0": "0", "0.0": "0", "0.00": "0", "23": "23", "23.0": "23", "23.00": "23",
+		"13.5": "13.5", "13.50": "13.5", "13.55": "13.55", "0.05": "0.05", "100.00": "100",
+	} {
+		got, err := CanonicalVatPercent(in)
+		if err != nil || got != want {
+			t.Errorf("CanonicalVatPercent(%q)=%q,%v want %q", in, got, err, want)
+		}
+	}
+	if _, err := CanonicalVatPercent("100.01"); err == nil {
+		t.Fatal("must refuse")
+	}
+}
+
+func TestEarningDbo_ValidateVat(t *testing.T) {
+	e := validServiceEarning()
+	if err := e.ValidateVat(); err != nil {
+		t.Fatal(err)
+	}
+	e.VatMinor = 1
+	if err := e.ValidateVat(); err == nil {
+		t.Fatal("must refuse")
+	}
+}
+
+func TestVatFor(t *testing.T) {
+	c, v, err := VatFor(4000, "23.00")
+	if err != nil || c != "23" || v != 920 {
+		t.Fatalf("%q %d %v", c, v, err)
+	}
+	if _, _, err = VatFor(4000, "x"); err == nil {
+		t.Fatal("must refuse")
+	}
+}
