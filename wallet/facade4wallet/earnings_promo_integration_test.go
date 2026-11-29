@@ -850,3 +850,145 @@ func TestPromoCreditFirestoreEmulatorPrunedCancelGrantRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, purchase.CancelledAt)
 }
+
+func TestListEarningsFirestoreEmulator(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	userID := "earn-list-emu-" + random.ID(12)
+	otherUserID := "earn-list-other-" + random.ID(12)
+	seedInvoiceUser(t, db, userID)
+	seedInvoiceUser(t, db, otherUserID)
+	ctx := invoiceContext(db, userID)
+	otherCtx := invoiceContext(db, otherUserID)
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	tOld := now.Add(-6 * time.Hour)
+	tMid := now.Add(-4 * time.Hour)
+	tTie := now.Add(-2 * time.Hour)
+
+	// 1. Oldest committedme earning -> released.
+	_, err := RecordEarning(ctx, RecordEarningRequest{
+		EarningID:  "cm-1-released",
+		Kind:       dbo4wallet.EarningKindService,
+		Product:    "committedme",
+		ProductRef: "session/s1",
+		Currency:   dbo4wallet.EUR,
+		Amount:     1713,
+		EarnedAt:   tOld,
+		ReleaseAt:  now.Add(-time.Hour),
+	})
+	require.NoError(t, err)
+	released, more, err := ReleaseDueEarnings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+	require.False(t, more)
+
+	// 2. Middle committedme earning -> cancelled.
+	_, err = RecordEarning(ctx, RecordEarningRequest{
+		EarningID:  "cm-2-cancelled",
+		Kind:       dbo4wallet.EarningKindService,
+		Product:    "committedme",
+		ProductRef: "session/s2",
+		Currency:   dbo4wallet.EUR,
+		Amount:     2500,
+		EarnedAt:   tMid,
+		ReleaseAt:  now.Add(30 * 24 * time.Hour),
+	})
+	require.NoError(t, err)
+	_, err = CancelEarning(ctx, CancelEarningRequest{
+		EarningID:      "cm-2-cancelled",
+		Reason:         "complaint upheld",
+		ReleaseEnabled: true,
+	})
+	require.NoError(t, err)
+
+	// 3. Three committedme held earnings sharing the exact same earnedAt (tTie)
+	//    to exercise both Part 1 (same-timestamp StartAfter) and Part 2 (older)
+	//    against the real Firestore emulator.
+	for _, id := range []string{"cm-3-tie-a", "cm-3-tie-b", "cm-3-tie-c"} {
+		_, err = RecordEarning(ctx, RecordEarningRequest{
+			EarningID:  id,
+			Kind:       dbo4wallet.EarningKindService,
+			Product:    "committedme",
+			ProductRef: "session/" + id,
+			Currency:   dbo4wallet.EUR,
+			Amount:     3000,
+			EarnedAt:   tTie,
+			ReleaseAt:  now.Add(30 * 24 * time.Hour),
+		})
+		require.NoError(t, err)
+	}
+
+	// 4. Other product (qnastage referral commission) for same user.
+	_, err = RecordEarning(ctx, RecordEarningRequest{
+		EarningID:  "qna-ref-1",
+		Kind:       dbo4wallet.EarningKindReferralCommission,
+		Product:    "qnastage",
+		ProductRef: "show/qna-1",
+		Currency:   dbo4wallet.EUR,
+		Amount:     1475,
+		BaseMinor:  5900,
+		BaseKind:   dbo4wallet.EarningBaseKindGrossPaid,
+		RateBP:     2500,
+		EarnedAt:   now.Add(-time.Hour),
+		ReleaseAt:  now.Add(120 * 24 * time.Hour),
+	})
+	require.NoError(t, err)
+
+	// 5. Same product (committedme) for a different user.
+	_, err = RecordEarning(otherCtx, RecordEarningRequest{
+		EarningID:  "cm-other-user",
+		Kind:       dbo4wallet.EarningKindService,
+		Product:    "committedme",
+		ProductRef: "session/other",
+		Currency:   dbo4wallet.EUR,
+		Amount:     4000,
+		EarnedAt:   now.Add(-30 * time.Minute),
+		ReleaseAt:  now.Add(30 * 24 * time.Hour),
+	})
+	require.NoError(t, err)
+
+	// Paginate committedme with limit=2 across 3 pages:
+	//   Page 1: [cm-3-tie-c, cm-3-tie-b]
+	//   Page 2: [cm-3-tie-a, cm-2-cancelled]
+	//   Page 3: [cm-1-released], NextCursor == nil
+	p1, err := ListEarnings(ctx, ListEarningsRequest{Product: "committedme", Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, p1.Items, 2)
+	require.Equal(t, "cm-3-tie-c", p1.Items[0].ID)
+	require.Equal(t, "cm-3-tie-b", p1.Items[1].ID)
+	require.Equal(t, dbo4wallet.EarningStatusHeld, p1.Items[0].Data.Status)
+	require.NotNil(t, p1.NextCursor)
+	require.Equal(t, "cm-3-tie-b", p1.NextCursor.ID)
+	require.True(t, p1.NextCursor.EarnedAt.Equal(tTie))
+
+	p2, err := ListEarnings(ctx, ListEarningsRequest{Product: "committedme", Cursor: p1.NextCursor, Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, p2.Items, 2)
+	require.Equal(t, "cm-3-tie-a", p2.Items[0].ID)
+	require.Equal(t, "cm-2-cancelled", p2.Items[1].ID)
+	require.Equal(t, dbo4wallet.EarningStatusCancelled, p2.Items[1].Data.Status)
+	require.NotNil(t, p2.Items[1].Data.CancelledAt)
+	require.Equal(t, "complaint upheld", p2.Items[1].Data.CancelReason)
+	require.NotNil(t, p2.NextCursor)
+	require.Equal(t, "cm-2-cancelled", p2.NextCursor.ID)
+
+	p3, err := ListEarnings(ctx, ListEarningsRequest{Product: "committedme", Cursor: p2.NextCursor, Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, p3.Items, 1)
+	require.Equal(t, "cm-1-released", p3.Items[0].ID)
+	require.Equal(t, dbo4wallet.EarningStatusReleased, p3.Items[0].Data.Status)
+	require.NotNil(t, p3.Items[0].Data.ReleasedAt)
+	require.Equal(t, 1713, p3.Items[0].Data.Amount)
+	require.Equal(t, "session/s1", p3.Items[0].Data.ProductRef)
+	require.Nil(t, p3.NextCursor)
+
+	// Verify qnastage product filter returns only the referral commission row.
+	qnaPage, err := ListEarnings(ctx, ListEarningsRequest{Product: "qnastage"})
+	require.NoError(t, err)
+	require.Len(t, qnaPage.Items, 1)
+	require.Equal(t, "qna-ref-1", qnaPage.Items[0].ID)
+	require.Equal(t, 5900, qnaPage.Items[0].Data.BaseMinor)
+	require.Equal(t, dbo4wallet.EarningBaseKindGrossPaid, qnaPage.Items[0].Data.BaseKind)
+	require.Equal(t, 2500, qnaPage.Items[0].Data.RateBP)
+	require.Nil(t, qnaPage.NextCursor)
+}
