@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dal-go/dalgo/adapters/dalgo2memory"
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/aicloud"
@@ -1525,7 +1524,7 @@ func TestQuestionStore_noDatabaseIsAnError(t *testing.T) {
 }
 
 func TestQuestionStore_aLostRaceIsContention(t *testing.T) {
-	conflict := dalgo2memory.ErrTransactionConflict
+	conflict := sneatcoretesting.ErrTransactionConflict
 	f := newFixture(t)
 	f.s.run = func(context.Context, dal.RWTxWorker) error { return conflict }
 
@@ -1535,7 +1534,7 @@ func TestQuestionStore_aLostRaceIsContention(t *testing.T) {
 		t.Errorf("unrecognised: %v", err)
 	}
 	// The host that knows its backend says which error is a lost race, when it builds the store.
-	f.s = NewQuestionStore(dalgo2memory.IsTransactionConflict)
+	f.s = NewQuestionStore(sneatcoretesting.IsTransactionConflict)
 	f.s.run = func(context.Context, dal.RWTxWorker) error { return conflict }
 	if _, err := f.s.Admit(f.ctx, admitReq("u1", "k1")); !errors.Is(err, aicloud.ErrContended) {
 		t.Errorf("Admit: %v", err)
@@ -1601,7 +1600,7 @@ func TestQuestionStore_counterConcurrency(t *testing.T) {
 // answered uncounted.
 func TestQuestionStore_aBurstNeverOvershoots(t *testing.T) {
 	f := newFixture(t)
-	f.s = NewQuestionStore(dalgo2memory.IsTransactionConflict)
+	f.s = NewQuestionStore(sneatcoretesting.IsTransactionConflict)
 	const limit = 25
 	var admitted, refused, contended int
 	var outcomes sync.Mutex
