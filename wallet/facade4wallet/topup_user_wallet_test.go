@@ -304,9 +304,15 @@ func TestTopupWorker_BotChargeAlreadyProcessed(t *testing.T) {
 		t.Fatalf("first bot topup: %v", err)
 	}
 	// A fresh user (clean LastTransaction) replaying the same bot chargeID hits the
-	// durable botcharges index → ErrAlreadyProcessed.
-	if _, _, err := runTopup(t, db, seedParams("ub", "EUR", 0), req); !errors.Is(err, ErrAlreadyProcessed) {
-		t.Fatalf("bot replay: want ErrAlreadyProcessed, got %v", err)
+	// durable botcharges index. The charge is bound to no verifiable owner or
+	// product here, so it is a conflict, never an acknowledgement, and the
+	// second user is not credited.
+	params := seedParams("ub", "EUR", 0)
+	if _, _, err := runTopup(t, db, params, req); !errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrAlreadyProcessed) {
+		t.Fatalf("bot replay: want ErrIdempotencyConflict, got %v", err)
+	}
+	if got := params.User.Data.Wallet["sneat:EUR"].Balance; got != 0 {
+		t.Fatalf("second user credited %d", got)
 	}
 }
 

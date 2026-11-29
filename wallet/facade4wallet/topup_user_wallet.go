@@ -208,7 +208,11 @@ func topupUserWalletTxWorker(
 			return
 		}
 		if isProcessedCharge {
-			err = ErrAlreadyProcessed
+			// The global charge is bound to no product and, since this user has no
+			// per-user marker, to no verifiable owner here: never acknowledge it as
+			// "already processed" (the money may sit in another user or wallet).
+			// Duplicate prevention stays: nothing is credited.
+			err = fmt.Errorf("%w: chargeID=%s is recorded globally without a matching per-user marker", ErrIdempotencyConflict, chargeID)
 			return
 		}
 	}

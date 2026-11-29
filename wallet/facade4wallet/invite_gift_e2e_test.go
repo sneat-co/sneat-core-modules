@@ -12,6 +12,7 @@ import (
 	"github.com/dal-go/dalgo/recordset"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/invitus/contract4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/referral4invitus"
@@ -282,11 +283,18 @@ func createGiftedInvite(t *testing.T, svc *facade4invitus.Service, inviterUID st
 	return resp.Invite.ID, pin
 }
 
+// committedmeGranter stands in for the invitus caller, which will pass the
+// invite's own product: the invite here belongs to CommittedMe.
+func committedmeGranter(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, grant contract4invitus.InviteGiftGrant) (func(), error) {
+	grant.Product = "committedme"
+	return facade4wallet.GrantInviteGiftTx(ctx, tx, grant)
+}
+
 func readWallet(t *testing.T, db dal.DB, uid, currency string) dbo4wallet.WalletItem {
 	t.Helper()
 	u := dbo4userus.NewUserEntry(uid)
 	require.NoError(t, db.Get(t.Context(), u.Record))
-	return u.Data.Wallet[dbo4wallet.ProductSneat+":"+currency]
+	return u.Data.Wallet["committedme:"+currency]
 }
 
 // AC2, AC3, AC8, AC9: End-to-end single-use gifted invite with real invitus + real wallet granter
@@ -296,7 +304,7 @@ func TestInviteGiftE2E_SingleUseAndReadBeforeWrite(t *testing.T) {
 	strictDB := &strictFirestoreTxDB{DB: rawDB, t: t}
 	svc := facade4invitus.NewService(strictDB)
 
-	facade4invitus.SetInviteGiftGranter(facade4wallet.GrantInviteGiftTx)
+	facade4invitus.SetInviteGiftGranter(committedmeGranter)
 	t.Cleanup(func() {
 		facade4invitus.SetInviteGiftGranter(nil)
 		facade4invitus.SetJoinInviteReferralHook(nil)
@@ -397,7 +405,7 @@ func TestInviteGiftE2E_LimitThree(t *testing.T) {
 	strictDB := &strictFirestoreTxDB{DB: rawDB, t: t}
 	svc := facade4invitus.NewService(strictDB)
 
-	facade4invitus.SetInviteGiftGranter(facade4wallet.GrantInviteGiftTx)
+	facade4invitus.SetInviteGiftGranter(committedmeGranter)
 	t.Cleanup(func() { facade4invitus.SetInviteGiftGranter(nil) })
 
 	users := []string{"u-1", "u-2", "u-3", "u-4"}
@@ -440,7 +448,7 @@ func TestInviteGiftE2E_RepeatAcceptAndDeclineAfterAccept(t *testing.T) {
 	strictDB := &strictFirestoreTxDB{DB: rawDB, t: t}
 	svc := facade4invitus.NewService(strictDB)
 
-	facade4invitus.SetInviteGiftGranter(facade4wallet.GrantInviteGiftTx)
+	facade4invitus.SetInviteGiftGranter(committedmeGranter)
 	t.Cleanup(func() { facade4invitus.SetInviteGiftGranter(nil) })
 
 	seedUser(t, rawDB, "u-alice")
@@ -485,7 +493,7 @@ func TestInviteGiftE2E_FailureAfterWalletWritesRollsBack(t *testing.T) {
 	svc := facade4invitus.NewService(strictDB)
 
 	boom := errors.New("referral write failed")
-	facade4invitus.SetInviteGiftGranter(facade4wallet.GrantInviteGiftTx)
+	facade4invitus.SetInviteGiftGranter(committedmeGranter)
 	facade4invitus.SetJoinInviteReferralHook(func(context.Context, dal.ReadSession, dbo4invitus.InviteDbo, string, time.Time) (facade4invitus.JoinInviteReferralWriter, error) {
 		return func(context.Context, dal.ReadwriteTransaction) error { return boom }, nil
 	})
@@ -529,7 +537,7 @@ func TestInviteGiftE2E_WalletFullAbortsClaim(t *testing.T) {
 	strictDB := &strictFirestoreTxDB{DB: rawDB, t: t}
 	svc := facade4invitus.NewService(strictDB)
 
-	facade4invitus.SetInviteGiftGranter(facade4wallet.GrantInviteGiftTx)
+	facade4invitus.SetInviteGiftGranter(committedmeGranter)
 	t.Cleanup(func() { facade4invitus.SetInviteGiftGranter(nil) })
 
 	seedUser(t, rawDB, "u-full")
@@ -548,7 +556,7 @@ func TestInviteGiftE2E_WalletFullAbortsClaim(t *testing.T) {
 	require.NoError(t, rawDB.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		u := dbo4userus.NewUserEntry("u-full")
 		return tx.Update(ctx, u.Record.Key(), []update.Update{
-			update.ByFieldPath([]string{"wallet", "sneat:EUR"}, dbo4wallet.WalletItem{
+			update.ByFieldPath([]string{"wallet", "committedme:EUR"}, dbo4wallet.WalletItem{
 				PromoAmount: 100 * dbo4wallet.MaxPromoCreditsPerCurrency,
 				Promos:      promos,
 			}),

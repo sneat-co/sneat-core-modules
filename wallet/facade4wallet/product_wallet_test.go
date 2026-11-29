@@ -10,6 +10,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
+	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
@@ -619,16 +620,37 @@ func TestProductWallets_TwoProductKeysInOneTransaction(t *testing.T) {
 }
 
 // An unregistered host (a process that never called RegisterScope) cannot run
-// the user worker for a user holding a product key: pinned expected behaviour.
+// the user worker for a user holding a product key: the stored product is
+// rejected on load, before the callback. Pinned expected behaviour.
 func TestProductWallets_UnregisteredHostFailsUserWorker(t *testing.T) {
-	db, ctx := ppUser(t, "pp-host")
+	_, ctx := ppUser(t, "pp-host")
 	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: "committedme", Currency: "EUR", Amount: 500, PaymentProviderChargeID: "a"})
 	require.NoError(t, err)
 	dbo4wallet.ResetScopeRegistry()
 	t.Cleanup(registerTestProducts)
-	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 1, IdempotencyKey: "h1", Operation: "fee"})
-	require.Error(t, err, "a host that has not registered the product cannot touch the user")
-	require.NotNil(t, db)
+	ran := false
+	err = dal4userus.RunUserWorker(ctx, true, func(facade.ContextWithUser, dal.ReadwriteTransaction, *dal4userus.UserWorkerParams) error {
+		ran = true
+		return nil
+	})
+	require.Error(t, err)
+	require.ErrorContains(t, err, "user record loaded from DB is not valid", "the stored product is rejected on load")
+	require.ErrorContains(t, err, "fields=[wallet]")
+	require.False(t, ran, "the callback never runs")
+}
+
+// A cancelled purchase whose stored product is missing is a failure, never
+// "already processed" (the stored wallet cannot be resolved).
+func TestProductWallets_CancelledPurchaseWithoutProductIsNotAlreadyProcessed(t *testing.T) {
+	db, ctx := ppUser(t, "pp-cancelled")
+	cancelledAt := time.Now()
+	p := &dbo4wallet.WalletPurchaseDbo{CreatedAt: cancelledAt.Add(-time.Hour), Kind: dbo4wallet.WalletPurchaseKind, Currency: "EUR", Amount: 10, PaidAmount: 10, TransactionID: "t", CancelledAt: &cancelledAt}
+	require.NoError(t, db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(c, record.NewRecordWithData(newWalletIdempotencyKey("pp-cancelled", "old-p"), p))
+	}))
+	_, err := CancelWalletPurchase(ctx, CancelWalletPurchaseRequest{PurchaseKey: "old-p"})
+	require.ErrorIs(t, err, dbo4wallet.ErrProductRequired)
+	require.NotErrorIs(t, err, ErrAlreadyProcessed)
 }
 
 // A release batch holding an earning of an unregistered product fails closed

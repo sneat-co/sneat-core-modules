@@ -416,16 +416,18 @@ func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 	if err = purchase.Validate(); err != nil {
 		return result, fmt.Errorf("invalid wallet purchase %s: %w", req.PurchaseKey, err)
 	}
-	if purchase.CancelledAt != nil {
-		return result, fmt.Errorf("%w: purchaseKey=%s", ErrAlreadyProcessed, req.PurchaseKey)
-	}
-	now := dbo4wallet.CanonicalTime(params.Started)
 	// The wallet is named by the stored purchase, never by the caller: a cancel
-	// restores into exactly the wallet that paid.
+	// restores into exactly the wallet that paid. It is resolved before the
+	// cancelled-replay branch, so a stored purchase without a registered product
+	// is a failure, never "already processed".
 	walletKey, err := dbo4wallet.WalletKey(purchase.Product, purchase.Currency)
 	if err != nil {
 		return result, fmt.Errorf("invalid wallet purchase %s: %w", req.PurchaseKey, err)
 	}
+	if purchase.CancelledAt != nil {
+		return result, fmt.Errorf("%w: purchaseKey=%s", ErrAlreadyProcessed, req.PurchaseKey)
+	}
+	now := dbo4wallet.CanonicalTime(params.Started)
 	item := walletItemOf(params, walletKey)
 	pruned := pruneExpiredPromoCredits(&item, now)
 	prunedIDs := make(map[string]struct{}, len(pruned))

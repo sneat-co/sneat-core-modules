@@ -34,7 +34,7 @@ func GrantInviteGiftTx(
 		userID = params.User.ID
 		var grantErr error
 		result, grantErr = GrantPromoCreditTx(ctx, tx, params, GrantPromoCreditRequest{
-			Product:        dbo4wallet.ProductSneat, // invite gifts are general Sneat money
+			Product:        grant.Product, // the invite's own product; empty is refused
 			Currency:       grant.Currency,
 			Amount:         grant.AmountMinor,
 			Source:         dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: grant.InviteID},

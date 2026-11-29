@@ -6,6 +6,10 @@ import "time"
 // the installed wallet granter when a user accepts the invite for the first
 // time.
 type InviteGiftGrant struct {
+	// Product is the product the invite is bound to; the gift is credited to
+	// that product's wallet (a funnel into one product, never a generic Sneat
+	// account). Mandatory: an empty product is refused by the granter.
+	Product     string
 	UserID      string
 	InviteID    string
 	Currency    string

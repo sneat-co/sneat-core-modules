@@ -14,6 +14,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
+	"github.com/stretchr/testify/require"
 	"github.com/strongo/logus"
 )
 
@@ -39,7 +40,7 @@ func TestGrantInviteGiftTx_GrantsCreditAndLogsPrunedAfterCommit(t *testing.T) {
 	}
 	if err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 		u := dbo4userus.NewUserEntry(userID)
-		return tx.Update(c, u.Record.Key(), []update.Update{update.ByFieldPath([]string{"wallet", "sneat:EUR"}, seeded)})
+		return tx.Update(c, u.Record.Key(), []update.Update{update.ByFieldPath([]string{"wallet", "committedme:EUR"}, seeded)})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +51,7 @@ func TestGrantInviteGiftTx_GrantsCreditAndLogsPrunedAfterCommit(t *testing.T) {
 	if err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 		var err error
 		afterCommit, err = GrantInviteGiftTx(facade.NewContextWithUserID(c, userID), tx, contract4invitus.InviteGiftGrant{
+			Product:     "committedme",
 			UserID:      userID,
 			InviteID:    "mi_gift1",
 			Currency:    dbo4wallet.EUR,
@@ -70,7 +72,7 @@ func TestGrantInviteGiftTx_GrantsCreditAndLogsPrunedAfterCommit(t *testing.T) {
 	}
 
 	// Verify wallet state.
-	item := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	item := readCommittedWallet(t, db, userID, "committedme:EUR")
 	if item.PromoAmount != 1500 || len(item.Promos) != 1 {
 		t.Fatalf("wallet item = %+v, want PromoAmount=1500 and 1 credit", item)
 	}
@@ -100,6 +102,7 @@ func TestGrantInviteGiftTx_ReplayIsNoOp(t *testing.T) {
 	seedInvoiceUser(t, db, userID)
 
 	grant := contract4invitus.InviteGiftGrant{
+		Product:     "committedme",
 		UserID:      userID,
 		InviteID:    "mi_replay1",
 		Currency:    dbo4wallet.EUR,
@@ -130,7 +133,7 @@ func TestGrantInviteGiftTx_ReplayIsNoOp(t *testing.T) {
 		t.Fatal("replay must return nil afterCommit")
 	}
 
-	item := readCommittedWallet(t, db, userID, dbo4wallet.EUR)
+	item := readCommittedWallet(t, db, userID, "committedme:EUR")
 	if item.PromoAmount != 1500 || len(item.Promos) != 1 {
 		t.Fatalf("replay altered wallet: %+v", item)
 	}
@@ -144,6 +147,7 @@ func TestGrantInviteGiftTx_Errors(t *testing.T) {
 	t.Run("user ID mismatch fails closed", func(t *testing.T) {
 		err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 			_, err := GrantInviteGiftTx(facade.NewContextWithUserID(c, userID), tx, contract4invitus.InviteGiftGrant{
+				Product:     "committedme",
 				UserID:      "u-other",
 				InviteID:    "mi_mismatch",
 				Currency:    dbo4wallet.EUR,
@@ -159,6 +163,7 @@ func TestGrantInviteGiftTx_Errors(t *testing.T) {
 	t.Run("missing user fails closed", func(t *testing.T) {
 		err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 			_, err := GrantInviteGiftTx(facade.NewContextWithUserID(c, "u-nonexistent"), tx, contract4invitus.InviteGiftGrant{
+				Product:     "committedme",
 				UserID:      "u-nonexistent",
 				InviteID:    "mi_nouser",
 				Currency:    dbo4wallet.EUR,
@@ -187,7 +192,7 @@ func TestGrantInviteGiftTx_Errors(t *testing.T) {
 		if err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 			u := dbo4userus.NewUserEntry(userID)
 			return tx.Update(c, u.Record.Key(), []update.Update{
-				update.ByFieldPath([]string{"wallet", "sneat:EUR"}, dbo4wallet.WalletItem{
+				update.ByFieldPath([]string{"wallet", "committedme:EUR"}, dbo4wallet.WalletItem{
 					PromoAmount: 100 * dbo4wallet.MaxPromoCreditsPerCurrency,
 					Promos:      promos,
 				}),
@@ -198,6 +203,7 @@ func TestGrantInviteGiftTx_Errors(t *testing.T) {
 
 		err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 			_, err := GrantInviteGiftTx(facade.NewContextWithUserID(c, userID), tx, contract4invitus.InviteGiftGrant{
+				Product:     "committedme",
 				UserID:      userID,
 				InviteID:    "mi_full",
 				Currency:    dbo4wallet.EUR,
@@ -209,4 +215,27 @@ func TestGrantInviteGiftTx_Errors(t *testing.T) {
 			t.Fatalf("err = %v, want ErrPromoCreditsFull", err)
 		}
 	})
+}
+
+func TestGrantInviteGiftTx_ProductIsMandatoryAndPicksTheWallet(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	seedInvoiceUser(t, db, "u-gift-product")
+	grant := func(product, invite string) error {
+		return db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+			_, err := GrantInviteGiftTx(facade.NewContextWithUserID(c, "u-gift-product"), tx, contract4invitus.InviteGiftGrant{
+				Product: product, UserID: "u-gift-product", InviteID: invite, Currency: dbo4wallet.EUR, AmountMinor: 700,
+			})
+			return err
+		})
+	}
+	// An empty product is refused: no generic Sneat account.
+	require.ErrorIs(t, grant("", "mi_noproduct"), dbo4wallet.ErrProductRequired)
+	require.Empty(t, ppWallet(t, db, "u-gift-product"))
+	// A gift to committedme lands in committedme:EUR only.
+	require.NoError(t, grant("committedme", "mi_cm"))
+	w := ppWallet(t, db, "u-gift-product")
+	require.Equal(t, 700, w["committedme:EUR"].PromoAmount)
+	require.Len(t, w, 1)
+	// An unregistered product is refused.
+	require.ErrorIs(t, grant("nobody", "mi_nobody"), dbo4wallet.ErrScopedCurrencyNotAllowed)
 }
