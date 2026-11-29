@@ -49,19 +49,23 @@ func TestLastTransaction_Validate(t *testing.T) {
 	}
 }
 
-func TestWithWallet_GetBalanceAndValidate(t *testing.T) {
-	w := WithWallet{Wallet: map[string]WalletItem{"EUR": {Balance: 42, CashIn: 42}}}
-	if w.GetBalance("EUR") != 42 || w.GetBalance("XTR") != 0 {
-		t.Fatalf("GetBalance wrong: %d / %d", w.GetBalance("EUR"), w.GetBalance("XTR"))
-	}
+func TestWithWallet_Validate(t *testing.T) {
+	withCore(t)
+	w := WithWallet{Wallet: map[string]WalletItem{"sneat:EUR": {Balance: 42, CashIn: 42}}}
 	if err := w.Validate(); err != nil {
 		t.Fatalf("valid wallet: %v", err)
 	}
-	if err := (WithWallet{Wallet: map[string]WalletItem{"eur": {}}}).Validate(); err == nil {
+	if w.GetProductBalance(ProductSneat, "EUR") != 42 {
+		t.Fatal("balance")
+	}
+	if err := (WithWallet{Wallet: map[string]WalletItem{"sneat:eur": {}}}).Validate(); err == nil {
 		t.Fatal("want error for bad currency code")
 	}
-	if err := (WithWallet{Wallet: map[string]WalletItem{"EUR": {Balance: -1}}}).Validate(); err == nil {
+	if err := (WithWallet{Wallet: map[string]WalletItem{"sneat:EUR": {Balance: -1}}}).Validate(); err == nil {
 		t.Fatal("want error for bad wallet item")
+	}
+	if err := (WithWallet{Wallet: map[string]WalletItem{"EUR": {Balance: 1}}}).Validate(); err == nil {
+		t.Fatal("a plain key must be refused")
 	}
 }
 

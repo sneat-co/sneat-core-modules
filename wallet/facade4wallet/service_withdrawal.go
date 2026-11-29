@@ -26,11 +26,13 @@ const (
 
 var serviceWithdrawalID = regexp.MustCompile("^wd_[0-9a-f]{64}$")
 
-// ApplyServiceWithdrawalTx joins Paymentus's source and operation transaction.
+// ApplyProductServiceWithdrawalTx joins Paymentus's source and operation transaction.
 // The caller verifies the source and provider evidence before requesting an effect.
 // A replay succeeds only while that phase is still current. A completed or
 // released hold cannot authorize another dispatch.
-func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, operationID, currency string, amountMinor int64, movement ServiceWithdrawalMovement) error {
+// It acts on the wallet of product, which is mandatory. The receipts bind the
+// product, so a replay with another product is refused.
+func ApplyProductServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, product, operationID, currency string, amountMinor int64, movement ServiceWithdrawalMovement) error {
 	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" || tx == nil {
 		return errors.New("service withdrawal requires a payer and a transaction")
 	}
@@ -42,9 +44,13 @@ func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransa
 	default:
 		return errors.New("unknown service withdrawal movement")
 	}
+	walletKey, err := dbo4wallet.WalletKey(product, currency)
+	if err != nil {
+		return err
+	}
 	return dal4userus.RunUserWorkerTx(ctx, tx, ctx.User(), true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams) error {
 		amount := int(amountMinor)
-		phases, err := readServiceWithdrawalPhases(ctx, tx, p.User.ID, operationID, currency, amount)
+		phases, err := readServiceWithdrawalPhases(ctx, tx, p.User.ID, operationID, product, currency, amount)
 		if err != nil {
 			return err
 		}
@@ -61,15 +67,15 @@ func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransa
 			}
 			return nil
 		}
-		w, exists := p.User.Data.Wallet[currency]
+		w, exists := p.User.Data.Wallet[walletKey]
 		if !exists {
 			return ErrInsufficientFunds
 		}
-		return writeServiceWithdrawal(ctx, tx, p, operationID, currency, amount, movement, phases, w, dal4wallet.NewTransactionID(p.Started))
+		return writeServiceWithdrawal(ctx, tx, p, operationID, product, currency, walletKey, amount, movement, phases, w, dal4wallet.NewTransactionID(p.Started))
 	})
 }
 
-func readServiceWithdrawalPhases(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, userID, operationID, currency string, amount int) (map[ServiceWithdrawalMovement]bool, error) {
+func readServiceWithdrawalPhases(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, userID, operationID, product, currency string, amount int) (map[ServiceWithdrawalMovement]bool, error) {
 	phases := make(map[ServiceWithdrawalMovement]bool)
 	for _, phase := range []ServiceWithdrawalMovement{ReserveServiceWithdrawal, BookServiceWithdrawal, ReleaseServiceWithdrawal, ReverseServiceWithdrawal} {
 		marker := new(walletMoveIdempotencyDbo)
@@ -81,7 +87,7 @@ func readServiceWithdrawalPhases(ctx facade.ContextWithUser, tx dal.ReadwriteTra
 		if err != nil {
 			return nil, fmt.Errorf("read service withdrawal receipt: %w", err)
 		}
-		if marker.Kind != "service-withdrawal-"+string(phase) || marker.Operation != operationID || marker.Currency != currency || marker.Amount != amount {
+		if marker.Kind != "service-withdrawal-"+string(phase) || marker.Operation != operationID || marker.Currency != currency || marker.Product != product || marker.Amount != amount {
 			return nil, errors.New("service withdrawal receipt binding differs")
 		}
 		phases[phase] = true
@@ -90,7 +96,7 @@ func readServiceWithdrawalPhases(ctx facade.ContextWithUser, tx dal.ReadwriteTra
 }
 
 func writeServiceWithdrawal(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams,
-	operationID, currency string, amount int, movement ServiceWithdrawalMovement, phases map[ServiceWithdrawalMovement]bool, w dbo4wallet.WalletItem, journalID string) error {
+	operationID, product, currency, walletKey string, amount int, movement ServiceWithdrawalMovement, phases map[ServiceWithdrawalMovement]bool, w dbo4wallet.WalletItem, journalID string) error {
 	if err := applyServiceWithdrawalMovement(&w, amount, movement, phases); err != nil {
 		return err
 	}
@@ -101,6 +107,7 @@ func writeServiceWithdrawal(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 		entry := &dbo4wallet.WalletTransactionDbo{
 			Operation: kind + "." + operationID,
 			Currency:  currency,
+			Product:   product,
 			Balance:   w.Balance,
 			Amount:    amount,
 			Type:      dbo4wallet.TransactionTypeCredit,
@@ -114,12 +121,12 @@ func writeServiceWithdrawal(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 			return err
 		}
 	}
-	marker := &walletMoveIdempotencyDbo{Kind: kind, Operation: operationID, Currency: currency, Amount: amount}
+	marker := &walletMoveIdempotencyDbo{Kind: kind, Operation: operationID, Currency: currency, Product: product, Amount: amount}
 	marker.CreatedAt = p.Started
 	if err := tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey(p.User.ID, operationID+"."+string(movement)), marker)); err != nil {
 		return err
 	}
-	stageWalletBalance(p, currency, w)
+	stageWalletBalance(p, walletKey, w)
 	return nil
 }
 

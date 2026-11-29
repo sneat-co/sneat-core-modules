@@ -11,6 +11,10 @@ import (
 
 // ErrInviteGiftGranterNotInstalled is returned when a user accepts a gifted
 // invite while no InviteGiftGranter has been wired by the host.
+// ErrInviteGiftNeedsProduct refuses creating a gifted invite that names no
+// product: the gift is credited to that product's wallet.
+var ErrInviteGiftNeedsProduct = errors.New("a gifted invite needs a product")
+
 var ErrInviteGiftGranterNotInstalled = errors.New("invite gift granter is not installed")
 
 // ErrInviteGiftOnNonMassInvite refuses accepting a damaged record: Validate
@@ -37,6 +41,11 @@ func SetInviteGiftGranter(granter InviteGiftGranter) {
 
 func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, invite InviteEntry, userID string, now time.Time) (func(), error) {
 	gift := invite.Data.Gift // non-nil: the caller grants only a gifted invite
+	if invite.Data.Product == "" {
+		// A legacy invite (it predates the product field): the claim succeeds and
+		// carries no gift, because there is no product wallet to credit.
+		return nil, nil
+	}
 	granter := inviteGiftGranter
 	if granter == nil {
 		return nil, ErrInviteGiftGranterNotInstalled
@@ -47,6 +56,7 @@ func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, in
 		expiresAt = &t
 	}
 	return granter(ctx, tx, contract4invitus.InviteGiftGrant{
+		Product:     invite.Data.Product,
 		UserID:      userID,
 		InviteID:    invite.ID,
 		Currency:    gift.Currency,

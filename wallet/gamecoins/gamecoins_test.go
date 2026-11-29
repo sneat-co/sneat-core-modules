@@ -310,9 +310,12 @@ func TestBalance(t *testing.T) {
 	dal4userus.GetUserByID = func(ctx context.Context, tx dal.ReadSession, userID string) (dbo4userus.UserEntry, error) {
 		user := dbo4userus.NewUserEntry(userID)
 		user.Data.Wallet = map[string]dbo4wallet.WalletItem{
-			Currency: {Balance: 420},
+			Product + ":" + Currency: {Balance: 420},
 		}
 		return user, nil
+	}
+	if err := dbo4wallet.RegisterCoreScopes(); err != nil {
+		t.Fatal(err)
 	}
 	bal, err := Balance(ctx, "u1")
 	if err != nil || bal != 420 {

@@ -16,7 +16,7 @@ func TestCreditUserWalletTxRollbackAndReplay(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	const userID = "payer"
 	seedInvoiceUser(t, db, userID)
-	req := WalletMoveRequest{Currency: "EUR", Amount: 1800, IdempotencyKey: "return:sale1", Operation: "return"}
+	req := WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 1800, IdempotencyKey: "return:sale1", Operation: "return"}
 	abort := errors.New("purchase close failed")
 	credit := func(after error) error {
 		return db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -32,7 +32,7 @@ func TestCreditUserWalletTxRollbackAndReplay(t *testing.T) {
 		if err := db.Get(t.Context(), u.Record); err != nil {
 			t.Fatal(err)
 		}
-		w := u.Data.Wallet["EUR"]
+		w := u.Data.Wallet["sneat:EUR"]
 		if w.Balance != want || w.CashIn != 0 || w.CashOut != 0 {
 			t.Fatalf("wallet=%+v want=%d", w, want)
 		}

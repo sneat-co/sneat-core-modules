@@ -24,9 +24,9 @@ func exerciseCombinedReturn(t *testing.T, db dal.DB, verifyFirestoreOrder bool) 
 	payer := "pack-buyer-" + random.ID(12)
 	seedInvoiceUser(t, db, payer)
 	ctx := invoiceContext(db, payer)
-	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Currency: "EUR", Amount: 1700, PaymentProviderChargeID: "topup-" + payer, PaymentMode: PaymentModeTest})
+	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 1700, PaymentProviderChargeID: "topup-" + payer, PaymentMode: PaymentModeTest})
 	require.NoError(t, err)
-	req := WalletMoveRequest{Currency: "EUR", Amount: 1800, IdempotencyKey: "purchase-return-original", Operation: "purchase-return"}
+	req := WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 1800, IdempotencyKey: "purchase-return-original", Operation: "purchase-return"}
 	id := "wd_" + strings.Repeat("a", 64)
 	run := func(req WalletMoveRequest, id string, readFault bool, insertFault int, after error) error {
 		return db.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
@@ -46,11 +46,11 @@ func exerciseCombinedReturn(t *testing.T, db dal.DB, verifyFirestoreOrder bool) 
 		t.Helper()
 		u := dbo4userus.NewUserEntry(payer)
 		require.NoError(t, db.Get(ctx, u.Record))
-		return u.Data.Wallet["EUR"]
+		return u.Data.Wallet["sneat:EUR"]
 	}
 	applyPhase := func(phase ServiceWithdrawalMovement) error {
 		return db.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
-			return ApplyServiceWithdrawalTx(facade.NewContextWithUserID(c, payer), tx, id, req.Currency, int64(req.Amount), phase)
+			return ApplyProductServiceWithdrawalTx(facade.NewContextWithUserID(c, payer), tx, "sneat", id, req.Currency, int64(req.Amount), phase)
 		})
 	}
 	starting := wallet()

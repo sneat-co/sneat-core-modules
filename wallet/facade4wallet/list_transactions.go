@@ -52,3 +52,17 @@ func ListUserTransactions(ctx facade.ContextWithUser, limit int) ([]dal4wallet.T
 	}
 	return entries, nil
 }
+
+// TransactionsOfProduct keeps the entries that belong to a product wallet;
+// an empty product keeps the entries that belong to no wallet (old rows, direct payments). The query
+// itself stays unfiltered because a product filter would need a new composite
+// index; every row carries its Product.
+func TransactionsOfProduct(entries []dal4wallet.TransactionEntry, product string) []dal4wallet.TransactionEntry {
+	var out []dal4wallet.TransactionEntry
+	for _, e := range entries {
+		if e.Data.Product == product {
+			out = append(out, e)
+		}
+	}
+	return out
+}

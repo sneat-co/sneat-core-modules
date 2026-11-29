@@ -174,11 +174,12 @@ func TestWalletItem_Validate_PromoAmountIsSeparateFromBalance(t *testing.T) {
 }
 
 func TestWithWallet_Validate_PromoCurrencyMatchesKey(t *testing.T) {
-	w := WithWallet{Wallet: map[string]WalletItem{EUR: {PromoAmount: 100, Promos: []PromoCredit{credit("a", 100, 0, nil)}}}}
+	withCore(t)
+	w := WithWallet{Wallet: map[string]WalletItem{"sneat:EUR": {PromoAmount: 100, Promos: []PromoCredit{credit("a", 100, 0, nil)}}}}
 	if err := w.Validate(); err != nil {
 		t.Fatalf("valid: %v", err)
 	}
-	w.Wallet = map[string]WalletItem{USD: {PromoAmount: 100, Promos: []PromoCredit{credit("a", 100, 0, nil)}}}
+	w.Wallet = map[string]WalletItem{"sneat:USD": {PromoAmount: 100, Promos: []PromoCredit{credit("a", 100, 0, nil)}}}
 	if err := w.Validate(); err == nil {
 		t.Fatal("an EUR credit under the USD key must be refused")
 	}

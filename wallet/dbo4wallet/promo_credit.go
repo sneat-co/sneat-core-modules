@@ -273,10 +273,13 @@ const WalletPurchaseKind = "purchase"
 // It dedups the purchase and is what a cancel reads to put each part back: the
 // promo part onto the same credits, the paid part onto the balance.
 type WalletPurchaseDbo struct {
-	CreatedAt     time.Time  `json:"createdAt" firestore:"createdAt"`
-	Kind          string     `json:"kind" firestore:"kind"` // WalletPurchaseKind
-	Operation     string     `json:"operation,omitempty" firestore:"operation,omitempty"`
-	Currency      string     `json:"currency" firestore:"currency"`
+	CreatedAt time.Time `json:"createdAt" firestore:"createdAt"`
+	Kind      string    `json:"kind" firestore:"kind"` // WalletPurchaseKind
+	Operation string    `json:"operation,omitempty" firestore:"operation,omitempty"`
+	Currency  string    `json:"currency" firestore:"currency"`
+	// Product names the product wallet the purchase was paid from; required
+	// for new purchases (an old record may have none). A cancel restores into the same wallet.
+	Product       string     `json:"product,omitempty" firestore:"product,omitempty"`
 	Amount        int        `json:"amount" firestore:"amount"` // the price: PaidAmount + PromoAmount
 	PaidAmount    int        `json:"paidAmount" firestore:"paidAmount"`
 	PromoAmount   int        `json:"promoAmount" firestore:"promoAmount"`
@@ -294,6 +297,9 @@ func (v *WalletPurchaseDbo) Validate() error {
 	}
 	if v.Currency == "" {
 		return validation.NewErrRecordIsMissingRequiredField("currency")
+	}
+	if err := validateOptionalProduct(v.Product); err != nil {
+		return err
 	}
 	if v.Amount <= 0 {
 		return validation.NewErrBadRecordFieldValue("amount", "must be positive")

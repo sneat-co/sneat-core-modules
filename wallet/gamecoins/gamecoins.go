@@ -27,6 +27,9 @@ import (
 // Currency is the wallet currency code coins are ledgered under.
 const Currency = dbo4wallet.GameCoinCurrency
 
+// Product is the wallet product coins live in: one games:COIN pile for all games.
+const Product = dbo4wallet.ProductGames
+
 // Free grant amounts. Coins are non-purchasable, so these are the only way in.
 const (
 	// StarterGrant is granted once, the first time a user enters a game.
@@ -134,7 +137,7 @@ func Balance(ctx context.Context, userID string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	return user.Data.GetBalance(Currency), nil
+	return user.Data.GetProductBalance(Product, Currency), nil
 }
 
 func doCredit(ctx context.Context, userID string, amount int, idemKey, op string) error {
@@ -152,6 +155,7 @@ func doCreditWithOutcome(ctx context.Context, userID string, amount int, idemKey
 
 func moveReq(amount int, idemKey, op string) facade4wallet.WalletMoveRequest {
 	return facade4wallet.WalletMoveRequest{
+		Product:        Product,
 		Currency:       Currency,
 		Amount:         amount,
 		IdempotencyKey: idemKey,

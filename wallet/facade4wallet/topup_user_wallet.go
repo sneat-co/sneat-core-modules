@@ -3,6 +3,7 @@ package facade4wallet
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -27,6 +28,10 @@ const (
 )
 
 type TopupUserWalletRequest struct {
+	// Product names the product wallet to credit; is mandatory (use
+	// dbo4wallet.ProductSneat for the general wallet). Core builds the wallet key; the product must be
+	// registered and allow top-ups (dbo4wallet.TopUpWalletKey).
+	Product                 string `json:"product,omitempty"`
 	Currency                string `json:"currency"`
 	Amount                  int    `json:"amount"`
 	InvoicePayload          string `json:"invoicePayload,omitempty"`
@@ -52,6 +57,9 @@ func (v TopupUserWalletRequest) Validate() error {
 		// be credited via a payment provider (this is the only path that raises
 		// CashIn, which would in turn make it withdrawable).
 		return validation.NewErrBadRequestFieldValue("currency", dbo4wallet.ErrGameCurrencyNotAllowed.Error())
+	}
+	if _, err := dbo4wallet.TopUpWalletKey(v.Product, v.Currency); err != nil {
+		return errBadProduct(err)
 	}
 	if v.Amount == 0 {
 		return validation.NewErrRequestIsMissingRequiredField("amount")
@@ -89,7 +97,10 @@ const TopupChargeKeysCollection = "walletTopupChargeKeys"
 // topupChargeDbo is the dedup marker stored under TopupChargeKeysCollection.
 type topupChargeDbo struct {
 	with.CreatedAtField
-	Currency      string `json:"currency" firestore:"currency"`
+	Currency string `json:"currency" firestore:"currency"`
+	// Product names the product wallet the top-up credited (an old marker
+	// has none, and a replay against it is a conflict). A refund to the card must debit this wallet.
+	Product       string `json:"product,omitempty" firestore:"product,omitempty"`
 	Amount        int    `json:"amount" firestore:"amount"`
 	TransactionID string `json:"transactionID,omitempty" firestore:"transactionID,omitempty"`
 	// PaymentMode mirrors TopupUserWalletRequest.PaymentMode for audit purposes.
@@ -100,10 +111,33 @@ func (v *topupChargeDbo) Validate() error {
 	if v.Currency == "" {
 		return validation.NewErrRecordIsMissingRequiredField("currency")
 	}
+	if v.Product != "" {
+		if err := dbo4wallet.ValidateProductSlug(v.Product); err != nil {
+			return validation.NewErrBadRecordFieldValue("product", err.Error())
+		}
+	}
 	if v.Amount == 0 {
 		return validation.NewErrRecordIsMissingRequiredField("amount")
 	}
 	return v.CreatedAtField.Validate()
+}
+
+// refuseTopupReplay returns nil when the charge is new, ErrAlreadyProcessed when
+// the stored marker has the same product, currency and amount, and
+// ErrIdempotencyConflict otherwise. A marker without a product (an old marker) is always a conflict.
+func refuseTopupReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, chargeID, product, currency string, amount int) error {
+	marker := new(topupChargeDbo)
+	err := tx.Get(ctx, record.NewRecordWithData(key, marker))
+	if record.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to check wallet topup charge key: %w", err)
+	}
+	if marker.Product != product || marker.Currency != currency || marker.Amount != amount {
+		return fmt.Errorf("%w: chargeID=%s", ErrIdempotencyConflict, chargeID)
+	}
+	return fmt.Errorf("%w: chargeID=%s", ErrAlreadyProcessed, chargeID)
 }
 
 func newTopupChargeKey(userID, chargeID string) *record.Key {
@@ -130,10 +164,15 @@ func topupUserWalletTxWorker(
 	userWorkerParams *dal4userus.UserWorkerParams,
 	request TopupUserWalletRequest,
 ) (transactionID string, balance int, err error) {
+	walletKey, err := dbo4wallet.TopUpWalletKey(request.Product, request.Currency)
+	if err != nil {
+		err = errBadProduct(err)
+		return
+	}
 	if userWorkerParams.User.Data.Wallet == nil {
 		userWorkerParams.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
-	walletItem := userWorkerParams.User.Data.Wallet[request.Currency]
+	walletItem := userWorkerParams.User.Data.Wallet[walletKey]
 	userID := userWorkerParams.User.ID
 
 	chargeID := request.PaymentProviderChargeID
@@ -149,13 +188,7 @@ func topupUserWalletTxWorker(
 	var topupChargeKey *record.Key
 	if chargeID != "" {
 		topupChargeKey = newTopupChargeKey(userID, chargeID)
-		var alreadyProcessed bool
-		if alreadyProcessed, err = tx.Exists(ctx, topupChargeKey); err != nil {
-			err = fmt.Errorf("failed to check wallet topup charge key: %w", err)
-			return
-		}
-		if alreadyProcessed {
-			err = fmt.Errorf("%w: chargeID=%s", ErrAlreadyProcessed, chargeID)
+		if err = refuseTopupReplay(ctx, tx, topupChargeKey, chargeID, request.Product, request.Currency, request.Amount); err != nil {
 			return
 		}
 	}
@@ -175,25 +208,40 @@ func topupUserWalletTxWorker(
 			return
 		}
 		if isProcessedCharge {
-			err = ErrAlreadyProcessed
+			// The global charge is bound to no product and, since this user has no
+			// per-user marker, to no verifiable owner here: never acknowledge it as
+			// "already processed" (the money may sit in another user or wallet).
+			// Duplicate prevention stays: nothing is credited.
+			err = fmt.Errorf("%w: chargeID=%s is recorded globally without a matching per-user marker", ErrIdempotencyConflict, chargeID)
 			return
 		}
 	}
 
+	if request.Amount > 0 {
+		if walletItem.Balance > math.MaxInt-request.Amount {
+			err = errors.New("balance overflow on topup")
+			return
+		}
+		if walletItem.CashIn > math.MaxInt-request.Amount {
+			err = errors.New("cashIn overflow on topup")
+			return
+		}
+	}
 	walletItem.Balance = walletItem.Balance + request.Amount
 	// CashIn accumulates gross paid-in cash (the withdrawal ceiling). Only real
 	// top-ups touch it; internal credits (CreditUserWallet) deliberately do not.
 	walletItem.CashIn = walletItem.CashIn + request.Amount
 	walletItem.LastTransaction.MessengerChargeID = request.MessengerChargeID
 	walletItem.LastTransaction.ProviderPaymentChargeID = request.PaymentProviderChargeID
-	userWorkerParams.User.Data.Wallet[request.Currency] = walletItem
+	userWorkerParams.User.Data.Wallet[walletKey] = walletItem
 	userWorkerParams.UserUpdates = append(userWorkerParams.UserUpdates,
-		update.ByFieldPath([]string{"wallet", request.Currency}, walletItem))
+		update.ByFieldPath([]string{"wallet", walletKey}, walletItem))
 
 	walletTransactionDbo := dbo4wallet.WalletTransactionDbo{
 		Type:                    dbo4wallet.TransactionTypeCredit,
 		Operation:               dbo4wallet.TopupOperation,
 		Currency:                request.Currency,
+		Product:                 request.Product,
 		Amount:                  request.Amount,
 		Balance:                 walletItem.Balance,
 		AppPlatform:             request.BotPlatform,
@@ -215,6 +263,7 @@ func topupUserWalletTxWorker(
 	if topupChargeKey != nil {
 		chargeDbo := &topupChargeDbo{
 			Currency:      request.Currency,
+			Product:       request.Product,
 			Amount:        request.Amount,
 			TransactionID: transactionID,
 			PaymentMode:   request.PaymentMode,

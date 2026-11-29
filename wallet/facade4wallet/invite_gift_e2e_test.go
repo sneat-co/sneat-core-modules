@@ -254,6 +254,10 @@ func seedUser(t *testing.T, db dal.DB, uid string) {
 }
 
 func createGiftedInvite(t *testing.T, svc *facade4invitus.Service, inviterUID string, limit int, gift *dbo4invitus.InviteGift) (string, string) {
+	return createInviteForProduct(t, svc, inviterUID, limit, gift, "committedme")
+}
+
+func createInviteForProduct(t *testing.T, svc *facade4invitus.Service, inviterUID string, limit int, gift *dbo4invitus.InviteGift, product string) (string, string) {
 	t.Helper()
 	id, err := facade4invitus.NewMassInviteID()
 	require.NoError(t, err)
@@ -272,6 +276,7 @@ func createGiftedInvite(t *testing.T, svc *facade4invitus.Service, inviterUID st
 			TargetType: dbo4invitus.TargetTypeCMVoucher,
 			TargetIDs:  []string{"v1", "1"},
 			Gift:       gift,
+			Product:    product,
 		},
 	}
 	inviterCtx := facade.NewContextWithUserID(t.Context(), inviterUID)
@@ -286,7 +291,73 @@ func readWallet(t *testing.T, db dal.DB, uid, currency string) dbo4wallet.Wallet
 	t.Helper()
 	u := dbo4userus.NewUserEntry(uid)
 	require.NoError(t, db.Get(t.Context(), u.Record))
-	return u.Data.Wallet[currency]
+	return u.Data.Wallet["committedme:"+currency]
+}
+
+func readProductWallet(t *testing.T, db dal.DB, uid, product string) map[string]dbo4wallet.WalletItem {
+	t.Helper()
+	u := dbo4userus.NewUserEntry(uid)
+	require.NoError(t, db.Get(t.Context(), u.Record))
+	return u.Data.Wallet
+}
+
+// The same invite type serves two products: the gift lands in the product named
+// on the invite. A gifted create without a product is refused, and a legacy
+// invite (no product) is accepted with no gift.
+func TestInviteGiftE2E_ProductPicksTheWallet(t *testing.T) {
+	rawDB := sneatcoretesting.NewMemoryDB()
+	svc := facade4invitus.NewService(&strictFirestoreTxDB{DB: rawDB, t: t})
+	facade4invitus.SetInviteGiftGranter(facade4wallet.GrantInviteGiftTx)
+	t.Cleanup(func() { facade4invitus.SetInviteGiftGranter(nil) })
+	for _, u := range []string{"u-cm", "u-qs", "u-legacy"} {
+		seedUser(t, rawDB, u)
+	}
+	gift := func() *dbo4invitus.InviteGift {
+		return &dbo4invitus.InviteGift{Currency: dbo4invitus.InviteGiftCurrencyEUR, AmountMinor: 900}
+	}
+	claim := func(uid, inviteID, pin string) {
+		_, err := svc.ClaimInvite(facade.NewContextWithUserID(t.Context(), uid), facade4invitus.ClaimInviteRequest{
+			InviteRequest: facade4invitus.InviteRequest{InviteID: inviteID, Pin: pin},
+			Operation:     facade4invitus.InviteClaimOperationAccept,
+		})
+		require.NoError(t, err)
+	}
+
+	cmID, cmPin := createInviteForProduct(t, svc, "u-host", 1, gift(), "committedme")
+	claim("u-cm", cmID, cmPin)
+	w := readProductWallet(t, rawDB, "u-cm", "committedme")
+	assert.Equal(t, 900, w["committedme:EUR"].PromoAmount)
+	assert.Len(t, w, 1)
+
+	qsID, qsPin := createInviteForProduct(t, svc, "u-host", 1, gift(), "qnastage")
+	claim("u-qs", qsID, qsPin)
+	w = readProductWallet(t, rawDB, "u-qs", "qnastage")
+	assert.Equal(t, 900, w["qnastage:EUR"].PromoAmount)
+	assert.Len(t, w, 1)
+
+	// Creating a gifted invite without a product is refused.
+	noProductID, err := facade4invitus.NewMassInviteID()
+	require.NoError(t, err)
+	_, err = svc.CreateMassInviteWithID(facade.NewContextWithUserID(t.Context(), "u-host"), noProductID, facade4invitus.CreateMassInviteRequest{
+		Invite: dbo4invitus.InviteDbo{
+			InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypeMass, Channel: "link",
+				From: dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{UserID: "u-host", Title: "Host"}}},
+			Status: dbo4invitus.InviteStatusPending, Pin: "4321", Limit: 1, TargetType: dbo4invitus.TargetTypeCMVoucher, TargetIDs: []string{"v1", "1"},
+			Gift: gift(),
+		},
+	}, nil)
+	require.ErrorIs(t, err, facade4invitus.ErrInviteGiftNeedsProduct)
+
+	// A legacy invite with a gift but no product: accepted, no credit.
+	legacyID, legacyPin := createInviteForProduct(t, svc, "u-host", 1, gift(), "committedme")
+	stored := facade4invitus.NewInviteEntry(legacyID)
+	require.NoError(t, rawDB.Get(t.Context(), stored.Record))
+	stored.Data.Product = ""
+	require.NoError(t, rawDB.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, stored.Record)
+	}))
+	claim("u-legacy", legacyID, legacyPin)
+	assert.Empty(t, readProductWallet(t, rawDB, "u-legacy", ""))
 }
 
 // AC2, AC3, AC8, AC9: End-to-end single-use gifted invite with real invitus + real wallet granter
@@ -548,7 +619,7 @@ func TestInviteGiftE2E_WalletFullAbortsClaim(t *testing.T) {
 	require.NoError(t, rawDB.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		u := dbo4userus.NewUserEntry("u-full")
 		return tx.Update(ctx, u.Record.Key(), []update.Update{
-			update.ByFieldPath([]string{"wallet", dbo4wallet.EUR}, dbo4wallet.WalletItem{
+			update.ByFieldPath([]string{"wallet", "committedme:EUR"}, dbo4wallet.WalletItem{
 				PromoAmount: 100 * dbo4wallet.MaxPromoCreditsPerCurrency,
 				Promos:      promos,
 			}),

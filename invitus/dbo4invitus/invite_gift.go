@@ -2,6 +2,7 @@ package dbo4invitus
 
 import (
 	"fmt"
+	"regexp"
 
 	"github.com/strongo/validation"
 )
@@ -14,6 +15,8 @@ const (
 	// MaxInviteGiftExpiresDays caps an InviteGift credit expiry at 365 days (0 = never expires).
 	MaxInviteGiftExpiresDays = 365
 )
+
+var productSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // InviteGift is an optional wallet promo credit granted once to each person
 // who accepts a generic-claimable product-owned mass invite.

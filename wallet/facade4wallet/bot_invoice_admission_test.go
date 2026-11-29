@@ -47,7 +47,7 @@ func readInvoiceWallet(t *testing.T, db dal.DB, userID string) dbo4wallet.Wallet
 	if err := db.Get(t.Context(), u.Record); err != nil {
 		t.Fatal(err)
 	}
-	return u.Data.Wallet["XTR"]
+	return u.Data.Wallet["sneat:XTR"]
 }
 
 func TestBotWalletInvoiceFreshNativeRoundTripAndRetainedUserFence(t *testing.T) {
@@ -66,7 +66,7 @@ func TestBotWalletInvoiceFreshNativeRoundTripAndRetainedUserFence(t *testing.T) 
 	if err := ValidateBotWalletInvoice(ctx, b, payload); err != nil {
 		t.Fatal(err)
 	}
-	request := BotWalletInvoiceSettlement{Binding: b, InvoicePayload: payload, MessengerChargeID: "tg_original"}
+	request := BotWalletInvoiceSettlement{Product: "sneat", Binding: b, InvoicePayload: payload, MessengerChargeID: "tg_original"}
 	got, err := SettleBotWalletInvoice(ctx, request)
 	if err != nil || got.TransactionID == "" || got.Balance != 100 || got.AlreadyProcessed || got.ContinuationPayload != "" {
 		t.Fatalf("settlement=%+v %v", got, err)
@@ -124,7 +124,7 @@ func TestBotWalletInvoiceRejectsOldPayloadsAndBindingChanges(t *testing.T) {
 		if err := ValidateBotWalletInvoice(ctx, b, old); err == nil {
 			t.Fatalf("old/malformed checkout accepted: %s", old)
 		}
-		if _, err := SettleBotWalletInvoice(ctx, BotWalletInvoiceSettlement{Binding: b, InvoicePayload: old, MessengerChargeID: "old_charge"}); err == nil {
+		if _, err := SettleBotWalletInvoice(ctx, BotWalletInvoiceSettlement{Product: "sneat", Binding: b, InvoicePayload: old, MessengerChargeID: "old_charge"}); err == nil {
 			t.Fatalf("old/malformed receipt credited: %s", old)
 		}
 	}
@@ -134,7 +134,7 @@ func TestBotWalletInvoiceRejectsOldPayloadsAndBindingChanges(t *testing.T) {
 		if err := ValidateBotWalletInvoice(ctx, bad, payload); err == nil {
 			t.Fatal("mismatched precheckout accepted")
 		}
-		if _, err := SettleBotWalletInvoice(ctx, BotWalletInvoiceSettlement{Binding: bad, InvoicePayload: payload, MessengerChargeID: "charge"}); err == nil {
+		if _, err := SettleBotWalletInvoice(ctx, BotWalletInvoiceSettlement{Product: "sneat", Binding: bad, InvoicePayload: payload, MessengerChargeID: "charge"}); err == nil {
 			t.Fatal("mismatched settlement credited")
 		}
 	}
@@ -192,7 +192,7 @@ func TestBotWalletInvoiceTransactionalFailureCannotConsumeOrCredit(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := BotWalletInvoiceSettlement{Binding: b, InvoicePayload: payload, MessengerChargeID: "charge_fault"}
+			request := BotWalletInvoiceSettlement{Product: "sneat", Binding: b, InvoicePayload: payload, MessengerChargeID: "charge_fault"}
 			if got, err := SettleBotWalletInvoice(invoiceContext(invoiceFaultDB{raw, fault}, b.AppUserID), request); !errors.Is(err, errInvoiceStore) || got.TransactionID != "" {
 				t.Fatalf("failed settlement=%+v %v", got, err)
 			}
@@ -244,7 +244,7 @@ func TestBotWalletInvoiceRejectsPartialConsumptionAndMissingCharge(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := BotWalletInvoiceSettlement{Binding: b, InvoicePayload: payload}
+	request := BotWalletInvoiceSettlement{Product: "sneat", Binding: b, InvoicePayload: payload}
 	if _, err := SettleBotWalletInvoice(ctx, request); err == nil {
 		t.Fatal("missing messenger charge accepted")
 	}

@@ -43,11 +43,14 @@ func TestWallet_DelegatesToThePackageFunctions(t *testing.T) {
 		t.Errorf("Stake spent %+v", *spends)
 	}
 
+	if err := dbo4wallet.RegisterCoreScopes(); err != nil {
+		t.Fatal(err)
+	}
 	origGetUser := dal4userus.GetUserByID
 	t.Cleanup(func() { dal4userus.GetUserByID = origGetUser })
 	dal4userus.GetUserByID = func(_ context.Context, _ dal.ReadSession, userID string) (dbo4userus.UserEntry, error) {
 		user := dbo4userus.NewUserEntry(userID)
-		user.Data.Wallet = map[string]dbo4wallet.WalletItem{Currency: {Balance: 42}}
+		user.Data.Wallet = map[string]dbo4wallet.WalletItem{Product + ":" + Currency: {Balance: 42}}
 		return user, nil
 	}
 	balanceCtx := facade.WithSneatDB(ctx, sneatcoretesting.NewInMemoryTestDB())

@@ -140,20 +140,21 @@ func (v *WalletItem) Validate() error {
 	return v.LastTransaction.Validate()
 }
 
-func (w WithWallet) GetBalance(currency string) int {
-	return w.Wallet[currency].Balance
-}
-
 func (w WithWallet) Validate() error {
-	for currency, value := range w.Wallet {
-		if err := validateCurrencyCode(currency); err != nil {
+	for key, value := range w.Wallet {
+		product, currency, ok := ParseScopedCurrency(key)
+		if !ok {
+			return validation.NewErrBadRecordFieldValue("wallet", "wallet key must be {product}:{CUR}: "+key)
+		}
+		if _, err := registeredScope(product, currency); err != nil {
 			return validation.NewErrBadRecordFieldValue("wallet", err.Error())
 		}
+		// registeredScope guarantees a currency that RegisterScope validated.
 		if err := value.Validate(); err != nil {
-			return validation.NewErrBadRecordFieldValue("wallet."+currency, err.Error())
+			return validation.NewErrBadRecordFieldValue("wallet."+key, err.Error())
 		}
 		if len(value.Promos) > 0 && value.Promos[0].Currency != currency {
-			return validation.NewErrBadRecordFieldValue("wallet."+currency+".promos", "currency differs from the wallet key: "+value.Promos[0].Currency)
+			return validation.NewErrBadRecordFieldValue("wallet."+key+".promos", "currency differs from the wallet key: "+value.Promos[0].Currency)
 		}
 	}
 	return nil

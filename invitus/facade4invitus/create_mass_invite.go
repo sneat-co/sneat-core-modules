@@ -43,6 +43,9 @@ func (request *CreateMassInviteRequest) Validate() error {
 		return validation.NewErrBadRequestFieldValue("invite.type",
 			fmt.Sprintf("this endpoint creates mass invites only, got: %q", request.Invite.Type))
 	}
+	if request.Invite.Gift != nil && request.Invite.Product == "" {
+		return fmt.Errorf("%w: %w", ErrInviteGiftNeedsProduct, validation.NewErrRecordIsMissingRequiredField("invite.product"))
+	}
 	if request.Invite.MemberRole != "" && request.Invite.SpaceID == "" {
 		return validation.NewErrRequestIsMissingRequiredField("invite.spaceID")
 	}
