@@ -1,6 +1,12 @@
 package dbo4wallet
 
 import (
+	"fmt"
+	"math"
+	"math/big"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/strongo/validation"
@@ -92,6 +98,104 @@ func CommissionAmount(baseMinor, rateBP int) int {
 	return q*rateBP + (r*rateBP+MaxRateBasisPoints/2)/MaxRateBasisPoints
 }
 
+// MaxVatPercentHundredths is 100.00% in hundredths of a percent.
+const MaxVatPercentHundredths = 10_000
+
+var vatPercentPattern = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.[0-9]{1,2})?$`)
+
+// vatPercentHundredths parses a confirmed supplier VAT rate into hundredths of
+// a percent with exact integer arithmetic (never floats). The rate is a decimal
+// string with at most 2 decimals from "0" to "100" inclusive; the empty string,
+// a sign, an exponent, a separator or a comma decimal are refused.
+func vatPercentHundredths(percent string) (int, bool) {
+	if !vatPercentPattern.MatchString(percent) {
+		return 0, false
+	}
+	whole, frac, _ := strings.Cut(percent, ".")
+	if len(whole) > 3 { // also keeps the arithmetic far from overflow
+		return 0, false
+	}
+	n := 0
+	for _, c := range whole {
+		n = n*10 + int(c-'0')
+	}
+	n *= 100
+	if frac != "" {
+		n += int(frac[0]-'0') * 10
+		if len(frac) == 2 {
+			n += int(frac[1] - '0')
+		}
+	}
+	if n > MaxVatPercentHundredths {
+		return 0, false
+	}
+	return n, true
+}
+
+// CanonicalVatPercent returns the stored form of a valid rate: no trailing
+// zeros, so "23.0" and "23.00" both become "23" and "13.50" becomes "13.5".
+// The empty (unconfirmed) rate stays empty.
+func CanonicalVatPercent(percent string) (string, error) {
+	if percent == "" {
+		return "", nil
+	}
+	h, ok := vatPercentHundredths(percent)
+	if !ok {
+		return "", ValidateVatPercent(percent)
+	}
+	whole, frac := h/100, h%100
+	switch {
+	case frac == 0:
+		return strconv.Itoa(whole), nil
+	case frac%10 == 0:
+		return fmt.Sprintf("%d.%d", whole, frac/10), nil
+	}
+	return fmt.Sprintf("%d.%02d", whole, frac), nil
+}
+
+// VatFor validates a reported rate and returns its canonical stored form and
+// the VAT on amountMinor.
+func VatFor(amountMinor int, percent string) (canonical string, vatMinor int, err error) {
+	if canonical, err = CanonicalVatPercent(percent); err != nil {
+		return "", 0, err
+	}
+	return canonical, vatOf(amountMinor, canonical), nil
+}
+
+// vatOf is VatAmount for a rate already known to be valid.
+func vatOf(amountMinor int, validPercent string) int {
+	if validPercent == "" || amountMinor <= 0 {
+		return 0
+	}
+	h, _ := vatPercentHundredths(validPercent)
+	n := new(big.Int).Mul(big.NewInt(int64(amountMinor)), big.NewInt(int64(h)))
+	n.Add(n, big.NewInt(MaxVatPercentHundredths/2))
+	n.Quo(n, big.NewInt(MaxVatPercentHundredths))
+	return int(n.Int64()) // at most amountMinor, so it fits
+}
+
+// ValidateVatPercent checks a request or stored supplier VAT rate: "" (the
+// unconfirmed marker) or a decimal string with at most 2 decimals from 0 to 100.
+func ValidateVatPercent(percent string) error {
+	if percent == "" {
+		return nil
+	}
+	if _, ok := vatPercentHundredths(percent); !ok {
+		return validation.NewErrBadRecordFieldValue("vatPercent",
+			"must be empty or a decimal from 0 to 100 with at most 2 decimals")
+	}
+	return nil
+}
+
+// VatAmount is amountMinor × vatPercent ÷ 100, rounded half up to a minor
+// unit, computed once with exact arithmetic. An empty (unconfirmed) rate gives 0.
+func VatAmount(amountMinor int, percent string) (int, error) {
+	if err := ValidateVatPercent(percent); err != nil {
+		return 0, err
+	}
+	return vatOf(amountMinor, percent), nil
+}
+
 // EarningDbo is one earning in the user's wallet: one record per earning
 // (owner, 2026-11-16, "One per earning"), stored at
 // users/{userID}/ext/wallet/earnings/{earningID}. Amounts are minor units.
@@ -108,6 +212,13 @@ type EarningDbo struct {
 	BaseKind  EarningBaseKind `json:"baseKind,omitempty" firestore:"baseKind,omitempty"`
 	RateBP    int             `json:"rateBP,omitempty" firestore:"rateBP,omitempty"`
 
+	// VatPercent is the supplier's confirmed VAT rate at recognition, a decimal
+	// string; empty means unconfirmed (and, on a legacy earning, absent).
+	// VatMinor is the supplier VAT: Amount × VatPercent ÷ 100, rounded half up.
+	// Amount stays the pre-VAT earning; the Credit is Amount + VatMinor.
+	VatPercent string `json:"vatPercent" firestore:"vatPercent"`
+	VatMinor   int    `json:"vatMinor" firestore:"vatMinor"`
+
 	EarnedAt     time.Time     `json:"earnedAt" firestore:"earnedAt"`
 	ReleaseAt    time.Time     `json:"releaseAt" firestore:"releaseAt"`
 	RecordedAt   time.Time     `json:"recordedAt" firestore:"recordedAt"`
@@ -117,9 +228,18 @@ type EarningDbo struct {
 	CancelReason string        `json:"cancelReason,omitempty" firestore:"cancelReason,omitempty"`
 }
 
+// Credit is what the earning moves through the wallet: the hold, the release
+// into Balance and EarnedIn, and a cancellation all use it. A legacy earning
+// with neither VAT field reads as unconfirmed, so its credit is Amount. No
+// commission or referral base is the credit.
+func (v *EarningDbo) Credit() int {
+	return v.Amount + v.VatMinor
+}
+
 // SameFact reports whether two earnings describe the same reported fact. The
-// recording time and the lifecycle fields are not part of the fact, so an equal
-// replay is recognised after release or cancellation too. Timestamps are
+// recording time, the lifecycle fields and the supplier VAT (VatPercent,
+// VatMinor) are not part of the fact, so an equal replay is recognised after
+// release or cancellation too, and after a supplier rate change. Timestamps are
 // compared at Firestore's microsecond precision in UTC.
 func (v *EarningDbo) SameFact(o *EarningDbo) bool {
 	return v.Kind == o.Kind && v.Product == o.Product && v.ProductRef == o.ProductRef &&
@@ -156,6 +276,9 @@ func (v *EarningDbo) Validate() error {
 	if err := v.validateCommission(); err != nil {
 		return err
 	}
+	if err := v.validateVat(); err != nil {
+		return err
+	}
 	if v.EarnedAt.IsZero() {
 		return validation.NewErrRecordIsMissingRequiredField("earnedAt")
 	}
@@ -169,6 +292,24 @@ func (v *EarningDbo) Validate() error {
 		return validation.NewErrBadRecordFieldValue("releaseAt", "is before earnedAt")
 	}
 	return v.validateStatus()
+}
+
+// ValidateVat checks the stored supplier VAT of an earning: a valid rate, a
+// vatMinor equal to amount x rate, and a credit that fits an int.
+func (v *EarningDbo) ValidateVat() error { return v.validateVat() }
+
+func (v *EarningDbo) validateVat() error {
+	if err := ValidateVatPercent(v.VatPercent); err != nil {
+		return err
+	}
+	want, _ := VatAmount(v.Amount, v.VatPercent)
+	if v.VatMinor != want {
+		return validation.NewErrBadRecordFieldValue("vatMinor", "must equal amount × vatPercent ÷ 100, rounded half up")
+	}
+	if v.Amount > math.MaxInt-v.VatMinor {
+		return validation.NewErrBadRecordFieldValue("vatMinor", "credit exceeds the maximum amount")
+	}
+	return nil
 }
 
 func (v *EarningDbo) validateCommission() error {
