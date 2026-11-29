@@ -13,7 +13,7 @@ import (
 
 func TestTopupUserWalletRequest_RejectsInternalCurrencies(t *testing.T) {
 	for _, currency := range []string{dbo4wallet.GameCoinCurrency, dbo4wallet.TestXTRCurrency} {
-		req := TopupUserWalletRequest{Currency: currency, Amount: 100, PaymentProviderChargeID: "ch_1"}
+		req := TopupUserWalletRequest{Product: "sneat", Currency: currency, Amount: 100, PaymentProviderChargeID: "ch_1"}
 		if err := req.Validate(); err == nil {
 			t.Fatalf("TopupUserWalletRequest.Validate() accepted %s (must be non-purchasable)", currency)
 		}
@@ -32,7 +32,7 @@ func TestDirectPaymentRequest_RejectsInternalCurrencies(t *testing.T) {
 func TestWithdrawFromUserWallet_RejectsInternalCurrencies(t *testing.T) {
 	// The guard returns before touching the context, so a nil ctx is fine here.
 	for _, currency := range []string{dbo4wallet.GameCoinCurrency, dbo4wallet.TestXTRCurrency} {
-		_, err := WithdrawFromUserWallet(nil, WalletMoveRequest{Currency: currency, Amount: 1, IdempotencyKey: "k"})
+		_, err := WithdrawFromUserWallet(nil, WalletMoveRequest{Product: "sneat", Currency: currency, Amount: 1, IdempotencyKey: "k"})
 		if !errors.Is(err, dbo4wallet.ErrGameCurrencyNotAllowed) {
 			t.Fatalf("WithdrawFromUserWallet(%s) err = %v, want ErrGameCurrencyNotAllowed", currency, err)
 		}
@@ -45,7 +45,7 @@ func TestTelegramStarsXTR_RemainsRealMoneyCurrency(t *testing.T) {
 	if dbo4wallet.IsGameCurrency(dbo4wallet.TelegramStarsCurrency) {
 		t.Fatal("XTR was classified as game currency")
 	}
-	req := TopupUserWalletRequest{Currency: dbo4wallet.TelegramStarsCurrency, Amount: 100, PaymentProviderChargeID: "ch_1"}
+	req := TopupUserWalletRequest{Product: "sneat", Currency: dbo4wallet.TelegramStarsCurrency, Amount: 100, PaymentProviderChargeID: "ch_1"}
 	if err := req.Validate(); err != nil {
 		t.Fatalf("TopupUserWalletRequest.Validate() rejected real XTR: %v", err)
 	}

@@ -12,18 +12,41 @@ import (
 )
 
 // Per-product wallets (founder, 2026-11-29: "Each product separate wallet for
-// now"). A product's wallet lives in the same users/{uid}.wallet map under the
-// key "{product}:{CUR}", e.g. "committedme:EUR". A plain "{CUR}" key stays valid
-// and is the future general Sneat wallet; game coins stay on the plain COIN key.
-// Callers never build keys: they pass a Product and core calls WalletKey.
+// now"; product mandatory on every key, backstage#854). A product's wallet lives
+// in the users/{uid}.wallet map under the key "{product}:{CUR}", e.g.
+// "committedme:EUR". There are NO plain "{CUR}" keys: the general Sneat wallet is
+// "sneat:EUR" and game coins are "games:COIN". Callers never build keys: they
+// pass a Product and core calls WalletKey.
+
+const (
+	// ProductSneat is the general Sneat wallet (sneat:EUR, sneat:XTR for SneatBot Stars).
+	ProductSneat = "sneat"
+	// ProductGames holds game coins, one pile shared by all games (games:COIN).
+	ProductGames = "games"
+)
+
+// RegisterCoreScopes registers the two core-known products. Every host (any
+// process that reads or writes user records) calls this ONE function, then
+// registers its own products with RegisterScope. It is idempotent.
+func RegisterCoreScopes() error {
+	for _, spec := range []ScopeSpec{
+		{Product: ProductSneat, Currencies: []string{EUR, USD, TelegramStarsCurrency}, TopUpAllowed: true},
+		{Product: ProductGames, Currencies: []string{GameCoinCurrency}},
+	} {
+		if err := RegisterScope(spec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 var (
-	scopedCurrencyRegex = regexp.MustCompile(`^[a-z][a-z0-9-]*:[A-Z]{3}$`)
+	scopedCurrencyRegex = regexp.MustCompile(`^[a-z][a-z0-9-]*:[A-Z][A-Z_]{2,7}$`)
 	productSlugRegex    = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 )
 
 // IsScopedCurrency reports whether key is a syntactically valid product wallet
-// key: ^[a-z][a-z0-9-]*:[A-Z]{3}$ (e.g. committedme:EUR). It performs no
+// key: ^[a-z][a-z0-9-]*:[A-Z][A-Z_]{2,7}$ (e.g. committedme:EUR, games:COIN). It performs no
 // registry lookup.
 func IsScopedCurrency(key string) bool {
 	return scopedCurrencyRegex.MatchString(key)
@@ -49,6 +72,9 @@ func ValidateProductSlug(product string) error {
 // ErrScopedCurrencyNotAllowed is returned when a product, currency or operation
 // is not registered for a product wallet.
 var ErrScopedCurrencyNotAllowed = errors.New("operation not allowed for a product wallet")
+
+// ErrProductRequired is returned when a wallet operation names no product.
+var ErrProductRequired = errors.New("a product is required for every wallet key")
 
 // ScopeSpec is a registered product wallet's policy.
 type ScopeSpec struct {
@@ -76,12 +102,18 @@ func RegisterScope(spec ScopeSpec) error {
 		return errors.New("scope must specify at least one currency")
 	}
 	for _, c := range spec.Currencies {
-		if IsGameCurrency(c) {
-			return fmt.Errorf("%w: %s in scope %s", ErrGameCurrencyNotAllowed, c, spec.Product)
+		// Game coins live only in the games product; TEST_XTR (an isolated free
+		// test currency) may be offered by a host. Both stay guarded against
+		// every real-money operation by IsGameCurrency.
+		if c == GameCoinCurrency && spec.Product != ProductGames {
+			return fmt.Errorf("%w: %s only belongs to product %s", ErrGameCurrencyNotAllowed, c, ProductGames)
 		}
 		if err := validateCurrencyCode(c); err != nil {
 			return fmt.Errorf("invalid currency in scope %s: %w", spec.Product, err)
 		}
+	}
+	if spec.Product == ProductGames && (len(spec.Currencies) != 1 || spec.Currencies[0] != GameCoinCurrency || spec.TopUpAllowed) {
+		return fmt.Errorf("product %s offers only %s and is never top-up-able", ProductGames, GameCoinCurrency)
 	}
 	stored := spec
 	stored.Currencies = append([]string(nil), spec.Currencies...)
@@ -140,18 +172,11 @@ func registeredScope(product, currency string) (ScopeSpec, error) {
 }
 
 // WalletKey is the one place that builds the key of users/{uid}.wallet for a
-// product and an ISO currency. An empty product returns the plain currency key
-// (general wallet and game coins). A product requires a registered product and
-// currency and refuses game currencies.
+// product and a currency. The product is mandatory (ErrProductRequired) and must
+// be registered with that currency.
 func WalletKey(product, currency string) (string, error) {
 	if product == "" {
-		if strings.Contains(currency, ":") {
-			return "", fmt.Errorf("%w: currency %q looks like a product wallet key", ErrScopedCurrencyNotAllowed, currency)
-		}
-		return currency, nil
-	}
-	if IsGameCurrency(currency) {
-		return "", fmt.Errorf("%w: %s has no product wallet", ErrGameCurrencyNotAllowed, currency)
+		return "", ErrProductRequired
 	}
 	if err := ValidateProductSlug(product); err != nil {
 		return "", err
@@ -166,7 +191,7 @@ func WalletKey(product, currency string) (string, error) {
 // also allow top-ups.
 func TopUpWalletKey(product, currency string) (string, error) {
 	key, err := WalletKey(product, currency)
-	if err != nil || product == "" {
+	if err != nil {
 		return key, err
 	}
 	if spec, _ := GetScopeSpec(product); !spec.TopUpAllowed {

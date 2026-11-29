@@ -763,6 +763,9 @@ func readCommittedWallet(t *testing.T, db dal.DB, userID, currency string) dbo4w
 	if err := db.Get(t.Context(), u.Record); err != nil {
 		t.Fatalf("read committed user %s: %v", userID, err)
 	}
+	if !strings.Contains(currency, ":") {
+		currency = "sneat:" + currency
+	}
 	return u.Data.Wallet[currency]
 }
 

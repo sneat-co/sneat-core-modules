@@ -627,6 +627,7 @@ func TestPromoCreditFirestoreEmulatorRoundtrip(t *testing.T) {
 	ctx := invoiceContext(db, userID)
 
 	_, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+		Product:                 "sneat",
 		Currency:                dbo4wallet.EUR,
 		Amount:                  1000,
 		PaymentProviderChargeID: "topup-" + userID,
@@ -641,6 +642,7 @@ func TestPromoCreditFirestoreEmulatorRoundtrip(t *testing.T) {
 	source := dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: "inv-emu-1"}
 
 	promoAmt, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{
+		Product:        "sneat",
 		Currency:       dbo4wallet.EUR,
 		Amount:         500,
 		IdempotencyKey: "promo-emu-g1",
@@ -658,6 +660,7 @@ func TestPromoCreditFirestoreEmulatorRoundtrip(t *testing.T) {
 	require.True(t, afterGrant.Promos[0].ExpiresAt.Equal(wantExp), "after grant ExpiresAt=%v want=%v", afterGrant.Promos[0].ExpiresAt, wantExp)
 
 	payRes, err := PayFromWallet(ctx, WalletPurchaseRequest{
+		Product:        "sneat",
 		Currency:       dbo4wallet.EUR,
 		Price:          800,
 		IdempotencyKey: "promo-emu-p1",
@@ -712,6 +715,7 @@ func TestPromoCreditFirestoreEmulatorExpiredCancelForfeit(t *testing.T) {
 	ctx := invoiceContext(db, userID)
 
 	_, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+		Product:                 "sneat",
 		Currency:                dbo4wallet.EUR,
 		Amount:                  1000,
 		PaymentProviderChargeID: "topup-" + userID,
@@ -722,6 +726,7 @@ func TestPromoCreditFirestoreEmulatorExpiredCancelForfeit(t *testing.T) {
 
 	exp := time.Now().UTC().Add(emulatorPromoExpiryTTL)
 	promoAmt, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{
+		Product:        "sneat",
 		Currency:       dbo4wallet.EUR,
 		Amount:         500,
 		IdempotencyKey: "promo-emu-exp-g1",
@@ -732,6 +737,7 @@ func TestPromoCreditFirestoreEmulatorExpiredCancelForfeit(t *testing.T) {
 	require.Equal(t, 500, promoAmt)
 
 	payRes, err := PayFromWallet(ctx, WalletPurchaseRequest{
+		Product:        "sneat",
 		Currency:       dbo4wallet.EUR,
 		Price:          800,
 		IdempotencyKey: "promo-emu-exp-p1",
@@ -771,6 +777,7 @@ func TestPromoCreditFirestoreEmulatorPrunedCancelGrantRecord(t *testing.T) {
 	ctx := invoiceContext(db, userID)
 
 	_, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+		Product:                 "sneat",
 		Currency:                dbo4wallet.EUR,
 		Amount:                  1000,
 		PaymentProviderChargeID: "topup-" + userID,
@@ -781,6 +788,7 @@ func TestPromoCreditFirestoreEmulatorPrunedCancelGrantRecord(t *testing.T) {
 
 	exp := time.Now().UTC().Add(emulatorPromoExpiryTTL)
 	promoAmt, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{
+		Product:        "sneat",
 		Currency:       dbo4wallet.EUR,
 		Amount:         500,
 		IdempotencyKey: "promo-emu-pruned-g1",
@@ -791,6 +799,7 @@ func TestPromoCreditFirestoreEmulatorPrunedCancelGrantRecord(t *testing.T) {
 	require.Equal(t, 500, promoAmt)
 
 	payRes, err := PayFromWallet(ctx, WalletPurchaseRequest{
+		Product:        "sneat",
 		Currency:       dbo4wallet.EUR,
 		Price:          800,
 		IdempotencyKey: "promo-emu-pruned-p1",
@@ -808,6 +817,7 @@ func TestPromoCreditFirestoreEmulatorPrunedCancelGrantRecord(t *testing.T) {
 
 	// Second promo write after expiry prunes promo-emu-pruned-g1 from the user's wallet.
 	promoAmt, err = GrantPromoCredit(ctx, GrantPromoCreditRequest{
+		Product:        "sneat",
 		Currency:       dbo4wallet.EUR,
 		Amount:         200,
 		IdempotencyKey: "promo-emu-pruned-g2",

@@ -43,7 +43,7 @@ func TestProductWallets_TopUpIsolatedPerProduct(t *testing.T) {
 	_, bal, err = TopupUserWallet(ctx, TopupUserWalletRequest{Product: "qnastage", Currency: "EUR", Amount: 700, PaymentProviderChargeID: "c2"})
 	require.NoError(t, err)
 	require.Equal(t, 700, bal)
-	txnID, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{Currency: "EUR", Amount: 30, PaymentProviderChargeID: "c3"}) // plain key
+	txnID, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 30, PaymentProviderChargeID: "c3"}) // general wallet
 	require.NoError(t, err)
 	require.Equal(t, 30, bal)
 
@@ -51,19 +51,19 @@ func TestProductWallets_TopUpIsolatedPerProduct(t *testing.T) {
 	require.Equal(t, 5000, w["committedme:EUR"].Balance)
 	require.Equal(t, 5000, w["committedme:EUR"].CashIn)
 	require.Equal(t, 700, w["qnastage:EUR"].Balance)
-	require.Equal(t, 30, w["EUR"].Balance)
+	require.Equal(t, 30, w["sneat:EUR"].Balance)
 	require.Len(t, w, 3)
 
-	// Side records carry the product; the plain top-up carries none.
+	// Side records carry the product, the general wallet included.
 	plain := dal4wallet.NewTransactionEntry("pp-topup", txnID, new(dbo4wallet.WalletTransactionDbo))
 	require.NoError(t, db.Get(t.Context(), plain.Record))
-	require.Empty(t, plain.Data.Product)
+	require.Equal(t, "sneat", plain.Data.Product)
 	rows, err := ListUserTransactions(ctx, 10)
 	require.NoError(t, err)
 	require.Len(t, rows, 3)
 	require.Len(t, TransactionsOfProduct(rows, "committedme"), 1)
 	require.Len(t, TransactionsOfProduct(rows, "qnastage"), 1)
-	require.Len(t, TransactionsOfProduct(rows, ""), 1)
+	require.Len(t, TransactionsOfProduct(rows, "sneat"), 1)
 	require.Empty(t, TransactionsOfProduct(rows, "nobody"))
 	charge := new(topupChargeDbo)
 	require.NoError(t, db.Get(t.Context(), record.NewRecordWithData(newTopupChargeKey("pp-topup", "c1"), charge)))
@@ -103,9 +103,9 @@ func TestProductWallets_TopUpWorkerRefusesUnregisteredProductAndOverflow(t *test
 	_, _, err = runTopup(t, db, params, TopupUserWalletRequest{Product: "committedme", Currency: "EUR", Amount: 5, PaymentProviderChargeID: "w3"})
 	require.ErrorContains(t, err, "cashIn overflow")
 
-	// The same overflow guards the plain key.
+	// The same overflow guards the general wallet.
 	params = seedParams("u1", "EUR", math.MaxInt)
-	_, _, err = runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 1, PaymentProviderChargeID: "w4"})
+	_, _, err = runTopup(t, db, params, TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 1, PaymentProviderChargeID: "w4"})
 	require.ErrorContains(t, err, "balance overflow")
 }
 
@@ -122,8 +122,10 @@ func TestProductWallets_SpendCreditWithdrawNeverCross(t *testing.T) {
 	require.ErrorIs(t, err, ErrInsufficientFunds)
 	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Product: "askstage", Currency: "EUR", Amount: 401, IdempotencyKey: "s-over2", Operation: "fee"})
 	require.ErrorIs(t, err, ErrInsufficientFunds)
-	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Currency: "EUR", Amount: 1, IdempotencyKey: "s-plain", Operation: "fee"})
+	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 1, IdempotencyKey: "s-plain", Operation: "fee"})
 	require.ErrorIs(t, err, ErrInsufficientFunds, "the general wallet is empty")
+	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Currency: "EUR", Amount: 1, IdempotencyKey: "s-none", Operation: "fee"})
+	require.ErrorIs(t, err, dbo4wallet.ErrProductRequired, "an empty product is refused")
 
 	bal, err := SpendFromUserWallet(ctx, WalletMoveRequest{Product: "committedme", Currency: "EUR", Amount: 300, IdempotencyKey: "s1", Operation: "fee"})
 	require.NoError(t, err)
@@ -156,11 +158,19 @@ func TestProductWallets_SpendCreditWithdrawNeverCross(t *testing.T) {
 	marker.Product = "NOT OK"
 	require.Error(t, marker.Validate())
 
-	// Game coins stay on the plain COIN key; a product never reaches them.
+	// Game coins live in games:COIN only; no other product reaches them and
+	// games offers nothing else.
 	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "committedme", Currency: dbo4wallet.GameCoinCurrency, Amount: 5, IdempotencyKey: "coin-p", Operation: "win"})
-	require.ErrorIs(t, err, dbo4wallet.ErrGameCurrencyNotAllowed)
-	_, err = CreditUserWallet(ctx, WalletMoveRequest{Currency: dbo4wallet.GameCoinCurrency, Amount: 5, IdempotencyKey: "coin", Operation: "win"})
+	require.ErrorIs(t, err, dbo4wallet.ErrScopedCurrencyNotAllowed)
+	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "games", Currency: dbo4wallet.TelegramStarsCurrency, Amount: 5, IdempotencyKey: "games-xtr", Operation: "win"})
+	require.ErrorIs(t, err, dbo4wallet.ErrScopedCurrencyNotAllowed)
+	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "games", Currency: dbo4wallet.GameCoinCurrency, Amount: 5, IdempotencyKey: "coin", Operation: "win"})
 	require.NoError(t, err)
+	require.Equal(t, 5, ppWallet(t, db, "pp-cross")["games:COIN"].Balance)
+	_, err = WithdrawFromUserWallet(ctx, WalletMoveRequest{Product: "games", Currency: dbo4wallet.GameCoinCurrency, Amount: 5, IdempotencyKey: "coin-w", Operation: "cash"})
+	require.ErrorIs(t, err, dbo4wallet.ErrGameCurrencyNotAllowed)
+	_, _, err = TopupUserWallet(ctx, TopupUserWalletRequest{Product: "games", Currency: dbo4wallet.GameCoinCurrency, Amount: 5, PaymentProviderChargeID: "coin-t"})
+	require.Error(t, err, "coins are never bought")
 	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "nobody", Currency: "EUR", Amount: 5, IdempotencyKey: "np", Operation: "win"})
 	require.ErrorIs(t, err, dbo4wallet.ErrScopedCurrencyNotAllowed)
 }
@@ -221,23 +231,29 @@ func TestProductWallets_PromoPurchaseAndCancelStayInTheirWallet(t *testing.T) {
 	require.Len(t, TransactionsOfProduct(rows, "committedme"), 4) // top-up, grant, purchase, cancel
 }
 
-func TestProductWallets_PlainKeyStillWorksBesideProductKeys(t *testing.T) {
+func TestProductWallets_GeneralWalletIsSneatBesideProductKeys(t *testing.T) {
 	db, ctx := ppUser(t, "pp-plain")
-	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Currency: "EUR", Amount: 900, PaymentProviderChargeID: "t1"})
+	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 900, PaymentProviderChargeID: "t1"})
+	require.NoError(t, err)
+	_, _, err = TopupUserWallet(ctx, TopupUserWalletRequest{Product: "sneat", Currency: "XTR", Amount: 50, PaymentProviderChargeID: "t1x"})
 	require.NoError(t, err)
 	_, _, err = TopupUserWallet(ctx, TopupUserWalletRequest{Product: "committedme", Currency: "EUR", Amount: 100, PaymentProviderChargeID: "t2"})
 	require.NoError(t, err)
-	res, err := PayFromWallet(ctx, WalletPurchaseRequest{Currency: "EUR", Price: 900, IdempotencyKey: "plain-buy", Operation: "buy"})
+	res, err := PayFromWallet(ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 900, IdempotencyKey: "plain-buy", Operation: "buy"})
 	require.NoError(t, err)
 	require.Equal(t, 900, res.Paid)
-	// A plain purchase cannot reach the product money.
-	_, err = PayFromWallet(ctx, WalletPurchaseRequest{Currency: "EUR", Price: 1, IdempotencyKey: "plain-buy2", Operation: "buy"})
+	// A sneat purchase cannot reach the product money.
+	_, err = PayFromWallet(ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 1, IdempotencyKey: "plain-buy2", Operation: "buy"})
 	require.ErrorIs(t, err, ErrInsufficientFunds)
+	_, err = PayFromWallet(ctx, WalletPurchaseRequest{Currency: "EUR", Price: 1, IdempotencyKey: "plain-buy3", Operation: "buy"})
+	require.ErrorIs(t, err, dbo4wallet.ErrProductRequired)
 	_, err = CancelWalletPurchase(ctx, CancelWalletPurchaseRequest{PurchaseKey: "plain-buy"})
 	require.NoError(t, err)
 	w := ppWallet(t, db, "pp-plain")
-	require.Equal(t, 900, w["EUR"].Balance)
+	require.Equal(t, 900, w["sneat:EUR"].Balance)
+	require.Equal(t, 50, w["sneat:XTR"].Balance)
 	require.Equal(t, 100, w["committedme:EUR"].Balance)
+	require.NotContains(t, w, "EUR")
 	user := dbo4userus.NewUserEntry("pp-plain")
 	require.NoError(t, db.Get(t.Context(), user.Record))
 	require.Equal(t, 100, user.Data.GetProductBalance("committedme", "EUR"))
@@ -358,7 +374,7 @@ func TestProductWallets_ServiceWithdrawalAndCombinedReturnBindProduct(t *testing
 	require.NotContains(t, w, "EUR")
 	// The unchanged signature still addresses the general wallet.
 	require.ErrorIs(t, db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
-		return ApplyServiceWithdrawalTx(facade.NewContextWithUserID(c, user), tx, "wd_"+strings.Repeat("c", 64), "EUR", 1, ReserveServiceWithdrawal)
+		return ApplyProductServiceWithdrawalTx(facade.NewContextWithUserID(c, user), tx, "sneat", "wd_"+strings.Repeat("c", 64), "EUR", 1, ReserveServiceWithdrawal)
 	}), ErrInsufficientFunds)
 
 	// Combined purchase return credits and holds in the named product wallet.
@@ -399,15 +415,18 @@ func TestProductWallets_BotSettlementCreditsTheProductWallet(t *testing.T) {
 }
 
 func TestProductWallets_GetBalanceAndItemAccessors(t *testing.T) {
-	w := dbo4wallet.WithWallet{Wallet: map[string]dbo4wallet.WalletItem{"committedme:EUR": {Balance: 7}, "EUR": {Balance: 3}}}
+	w := dbo4wallet.WithWallet{Wallet: map[string]dbo4wallet.WalletItem{"committedme:EUR": {Balance: 7}, "sneat:EUR": {Balance: 3}}}
 	require.Equal(t, 7, w.GetProductBalance("committedme", "EUR"))
-	require.Equal(t, 3, w.GetProductBalance("", "EUR"))
+	require.Equal(t, 3, w.GetProductBalance("sneat", "EUR"))
+	require.Zero(t, w.GetProductBalance("", "EUR"))
 	require.Zero(t, w.GetProductBalance("nobody", "EUR"))
 	item, err := w.WalletItemOf("committedme", "EUR")
 	require.NoError(t, err)
 	require.Equal(t, 7, item.Balance)
 	_, err = w.WalletItemOf("nobody", "EUR")
 	require.True(t, errors.Is(err, dbo4wallet.ErrScopedCurrencyNotAllowed))
+	_, err = w.WalletItemOf("", "EUR")
+	require.ErrorIs(t, err, dbo4wallet.ErrProductRequired)
 }
 
 // Replay binding (Astra M3, Fable m1): an idempotency key or charge id already
@@ -417,7 +436,7 @@ func TestProductWallets_ReplayBindsProductCurrencyAndAmount(t *testing.T) {
 	_, ctx := ppUser(t, "pp-replay")
 	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: "committedme", Currency: "EUR", Amount: 5000, PaymentProviderChargeID: "t1"})
 	require.NoError(t, err)
-	_, _, err = TopupUserWallet(ctx, TopupUserWalletRequest{Currency: "EUR", Amount: 50, PaymentProviderChargeID: "t-plain"})
+	_, _, err = TopupUserWallet(ctx, TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 50, PaymentProviderChargeID: "t-plain"})
 	require.NoError(t, err)
 
 	src := dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: "x"}
@@ -451,7 +470,7 @@ func TestProductWallets_ReplayBindsProductCurrencyAndAmount(t *testing.T) {
 				amount            int
 			}{
 				"other product":  {"askstage", "EUR", 100},
-				"plain key":      {"", "EUR", 100},
+				"general wallet": {"sneat", "EUR", 100},
 				"other amount":   {"committedme", "EUR", 101},
 				"other currency": {"committedme", "USD", 100},
 			} {
@@ -468,10 +487,33 @@ func TestProductWallets_ReplayBindsProductCurrencyAndAmount(t *testing.T) {
 		})
 	}
 
-	// A plain-key marker (an old marker has no product field) replays as the plain key.
-	require.NoError(t, move(CreditUserWallet, "k-plain")("", "EUR", 7))
-	require.ErrorIs(t, move(CreditUserWallet, "k-plain")("", "EUR", 7), ErrAlreadyProcessed)
-	require.ErrorIs(t, move(CreditUserWallet, "k-plain")("qnastage", "EUR", 7), ErrIdempotencyConflict)
+}
+
+// An old marker has no product field. A replay against it is ALWAYS a conflict:
+// never ErrAlreadyProcessed (the money did not move in a product wallet) and
+// never a plain-key write.
+func TestProductWallets_LegacyMarkerWithoutProductIsAlwaysAConflict(t *testing.T) {
+	db, ctx := ppUser(t, "pp-legacy")
+	now := time.Now()
+	move := &walletMoveIdempotencyDbo{Kind: "credit", Currency: "EUR", Amount: 7}
+	move.CreatedAt = now
+	charge := &topupChargeDbo{Currency: "EUR", Amount: 7}
+	charge.CreatedAt = now
+	require.NoError(t, db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		if err := tx.Insert(c, record.NewRecordWithData(newWalletIdempotencyKey("pp-legacy", "old-key"), move)); err != nil {
+			return err
+		}
+		return tx.Insert(c, record.NewRecordWithData(newTopupChargeKey("pp-legacy", "old-charge"), charge))
+	}))
+	_, err := CreditUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 7, IdempotencyKey: "old-key", Operation: "gift"})
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+	require.NotErrorIs(t, err, ErrAlreadyProcessed)
+	_, err = GrantPromoCredit(ctx, GrantPromoCreditRequest{Product: "sneat", Currency: "EUR", Amount: 7, IdempotencyKey: "old-key", Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: "x"}})
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+	_, _, err = TopupUserWallet(ctx, TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 7, PaymentProviderChargeID: "old-charge"})
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+	require.NotErrorIs(t, err, ErrAlreadyProcessed)
+	require.Empty(t, ppWallet(t, db, "pp-legacy"), "nothing was written, plain or otherwise")
 }
 
 func TestProductWallets_TopUpReplayAcrossRegisteredProducts(t *testing.T) {
@@ -501,11 +543,16 @@ func TestProductWallets_BotSettlementReplayBindsProduct(t *testing.T) {
 	require.True(t, again.AlreadyProcessed)
 	require.Equal(t, first.TransactionID, again.TransactionID)
 
-	// Another registered product (here the plain wallet) is a conflict.
+	// Another registered product (here the general wallet) is a conflict.
 	other := req
-	other.Product = ""
+	other.Product = "sneat"
 	_, err = SettleBotWalletInvoice(ctx, other)
 	require.ErrorIs(t, err, ErrIdempotencyConflict)
+
+	// An empty product is refused before the replay branch.
+	other.Product = ""
+	_, err = SettleBotWalletInvoice(ctx, other)
+	require.ErrorIs(t, err, dbo4wallet.ErrProductRequired)
 
 	// An unregistered product is refused before the replay branch.
 	other.Product = "nobody"
@@ -524,25 +571,30 @@ func TestProductWallets_ReplayMarkerReadErrors(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	boom := errors.New("get boom")
 	params := seedParams("u1", "EUR", 100)
-	_, _, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "r1"})
+	_, _, err := runTopup(t, db, params, TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 5, PaymentProviderChargeID: "r1"})
 	require.NoError(t, err)
 	_ = db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 		fctx := facade.NewContextWithUserID(c, "u1")
-		_, _, err = topupUserWalletTxWorker(fctx, &faultyTx{ReadwriteTransaction: tx, failGet: boom}, params, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "r1"})
+		_, _, err = topupUserWalletTxWorker(fctx, &faultyTx{ReadwriteTransaction: tx, failGet: boom}, params, TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 5, PaymentProviderChargeID: "r1"})
 		return err
 	})
 	require.ErrorIs(t, err, boom)
 }
 
-func TestProductWallets_DirectPaymentWorkerRefusesPrecomposedCurrency(t *testing.T) {
-	db := sneatcoretesting.NewMemoryDB()
-	params := seedParams("u1", "", 0)
-	var err error
-	_ = db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
-		_, err = recordDirectPaymentTx(c, tx, params, DirectPaymentRequest{Currency: "askstage:EUR", Amount: 5})
-		return err
-	})
-	require.ErrorContains(t, err, "currency")
+// A direct payment never touches a wallet balance, so it keeps no product: it
+// writes an equal credit/debit pair and no wallet key.
+func TestProductWallets_DirectPaymentTouchesNoWalletAndKeepsNoProduct(t *testing.T) {
+	db, ctx := ppUser(t, "pp-direct")
+	_, err := RecordDirectPayment(ctx, DirectPaymentRequest{Operation: "pay", Currency: "EUR", Amount: 5, AppPlatform: "tg", AppID: "bot"})
+	require.NoError(t, err)
+	require.Empty(t, ppWallet(t, db, "pp-direct"))
+	rows, err := ListUserTransactions(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, r := range rows {
+		require.Empty(t, r.Data.Product)
+	}
+	require.Len(t, TransactionsOfProduct(rows, ""), 2)
 }
 
 // Two product keys of one user update in ONE transaction without interfering.
@@ -574,7 +626,7 @@ func TestProductWallets_UnregisteredHostFailsUserWorker(t *testing.T) {
 	require.NoError(t, err)
 	dbo4wallet.ResetScopeRegistry()
 	t.Cleanup(registerTestProducts)
-	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Currency: "EUR", Amount: 1, IdempotencyKey: "h1", Operation: "fee"})
+	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 1, IdempotencyKey: "h1", Operation: "fee"})
 	require.Error(t, err, "a host that has not registered the product cannot touch the user")
 	require.NotNil(t, db)
 }
@@ -601,4 +653,17 @@ func TestProductWallets_ReleaseBatchFailsClosedNamingUnregisteredProduct(t *test
 	require.Zero(t, released)
 	w := ppWallet(t, db, "pp-batch")
 	require.Equal(t, 100, w["committedme:EUR"].Held, "nothing released")
+}
+
+func TestProductWallets_PurchaseRequestValidation(t *testing.T) {
+	_, ctx := ppUser(t, "pp-purchase-validate")
+	for name, req := range map[string]WalletPurchaseRequest{
+		"no currency": {Product: "sneat", Price: 1, IdempotencyKey: "k"},
+		"no product":  {Currency: "EUR", Price: 1, IdempotencyKey: "k"},
+		"zero price":  {Product: "sneat", Currency: "EUR", IdempotencyKey: "k"},
+		"bad key":     {Product: "sneat", Currency: "EUR", Price: 1, IdempotencyKey: "a/b"},
+	} {
+		_, err := PayFromWallet(ctx, req)
+		require.Error(t, err, name)
+	}
 }

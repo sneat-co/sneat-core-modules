@@ -30,8 +30,8 @@ type WalletTransactionDbo struct {
 	Type                 TransactionType `json:"type" firestore:"type"`
 	Operation            string          `json:"operation" firestore:"operation"`
 	Currency             string          `json:"currency" firestore:"currency"`
-	// Product names the product wallet this row belongs to; empty is the
-	// general (plain-key) wallet. Currency stays the ISO code.
+	// Product names the product wallet this row belongs to; empty only on
+	// old rows and direct payments (which touch no wallet). Currency stays the ISO code.
 	Product string `json:"product,omitempty" firestore:"product,omitempty"`
 	Amount  int    `json:"amount" firestore:"amount"`
 	Balance int    `json:"balance" firestore:"balance"`

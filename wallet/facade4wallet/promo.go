@@ -56,8 +56,8 @@ var (
 // credit's ID, e.g. "invitus:gift:{inviteID}": the key lives under the user's
 // wallet, so the same key grants at most once per person.
 type GrantPromoCreditRequest struct {
-	// Product names the product wallet that receives the credit; empty is the
-	// general (plain-key) wallet.
+	// Product names the product wallet that receives the credit; is
+	// mandatory (dbo4wallet.ProductSneat is the general wallet).
 	Product        string
 	Currency       string
 	Amount         int
@@ -190,8 +190,8 @@ func GrantPromoCreditTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 
 // WalletPurchaseRequest pays Price of Currency from the wallet.
 type WalletPurchaseRequest struct {
-	// Product names the product wallet that pays; empty is the general
-	// (plain-key) wallet. A purchase never reaches another product's money.
+	// Product names the product wallet that pays; is mandatory
+	// (dbo4wallet.ProductSneat is the general wallet). A purchase never reaches another product's money.
 	Product        string
 	Currency       string
 	Price          int

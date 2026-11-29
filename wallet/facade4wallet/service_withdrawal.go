@@ -26,17 +26,12 @@ const (
 
 var serviceWithdrawalID = regexp.MustCompile("^wd_[0-9a-f]{64}$")
 
-// ApplyServiceWithdrawalTx joins Paymentus's source and operation transaction.
+// ApplyProductServiceWithdrawalTx joins Paymentus's source and operation transaction.
 // The caller verifies the source and provider evidence before requesting an effect.
 // A replay succeeds only while that phase is still current. A completed or
 // released hold cannot authorize another dispatch.
-func ApplyServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, operationID, currency string, amountMinor int64, movement ServiceWithdrawalMovement) error {
-	return ApplyProductServiceWithdrawalTx(ctx, tx, "", operationID, currency, amountMinor, movement)
-}
-
-// ApplyProductServiceWithdrawalTx is ApplyServiceWithdrawalTx against the
-// wallet of product (empty: the general wallet). The receipts bind the product,
-// so a replay with another product is refused.
+// It acts on the wallet of product, which is mandatory. The receipts bind the
+// product, so a replay with another product is refused.
 func ApplyProductServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, product, operationID, currency string, amountMinor int64, movement ServiceWithdrawalMovement) error {
 	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" || tx == nil {
 		return errors.New("service withdrawal requires a payer and a transaction")

@@ -1,4 +1,4 @@
-Nov 29, 2026 12:00:20 PM com.google.cloud.datastore.emulator.firestore.websocket.WebSocketServer start
+Nov 29, 2026 12:13:39 PM com.google.cloud.datastore.emulator.firestore.websocket.WebSocketServer start
 INFO: Started WebSocket server on ws://127.0.0.1:9150
 
 API endpoint: http://127.0.0.1:8098
@@ -16,18 +16,13 @@ If you are running a Firestore in Datastore Mode project, run:
 Note: Support for Datastore Mode is in preview. If you encounter any bugs please file at https://github.com/firebase/firebase-tools/issues.
 Dev App Server is now running.
 
-Nov 29, 2026 12:08:31 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+Nov 29, 2026 12:13:41 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
 INFO: Detected HTTP/2 connection.
-Nov 29, 2026 12:08:33 PM io.gapi.emulators.netty.TcpProxyHandler$1 operationComplete
-WARNING: Failed to complete operation
-io.netty.channel.StacklessClosedChannelException
-	at io.netty.channel.AbstractChannel$AbstractUnsafe.write(Object, ChannelPromise)(Unknown Source)
-
-Nov 29, 2026 12:08:33 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+Nov 29, 2026 12:13:42 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
 INFO: Detected HTTP/2 connection.
-Nov 29, 2026 12:08:33 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+Nov 29, 2026 12:13:42 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
 INFO: Detected HTTP/2 connection.
-Nov 29, 2026 12:08:35 PM com.google.cloud.datastore.emulator.impl.util.WrappedStreamObserver onError
+Nov 29, 2026 12:13:44 PM com.google.cloud.datastore.emulator.impl.util.WrappedStreamObserver onError
 WARNING: Operation failed: Transaction lock timeout.
 com.google.cloud.datastore.core.exception.DatastoreException: Transaction lock timeout.
 	at com.google.cloud.datastore.emulator.impl.transactions.ReactiveLockManager.acquireLocks(ReactiveLockManager.java:70)
@@ -58,15 +53,15 @@ com.google.cloud.datastore.core.exception.DatastoreException: Transaction lock t
 	at java.base/java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:642)
 	at java.base/java.lang.Thread.run(Thread.java:1583)
 
-Nov 29, 2026 12:08:35 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+Nov 29, 2026 12:13:45 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
 INFO: Detected HTTP/2 connection.
-Nov 29, 2026 12:08:35 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+Nov 29, 2026 12:13:45 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
 INFO: Detected HTTP/2 connection.
-Nov 29, 2026 12:08:40 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+Nov 29, 2026 12:13:50 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
 INFO: Detected HTTP/2 connection.
-Nov 29, 2026 12:08:46 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+Nov 29, 2026 12:13:55 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
 INFO: Detected HTTP/2 connection.
-Nov 29, 2026 12:08:46 PM io.netty.channel.DefaultChannelPipeline onUnhandledInboundException
+Nov 29, 2026 12:13:55 PM io.netty.channel.DefaultChannelPipeline onUnhandledInboundException
 WARNING: An exceptionCaught() event was fired, and it reached at the tail of the pipeline. It usually means the last handler in the pipeline did not handle the exception.
 java.net.SocketException: Connection reset
 	at java.base/sun.nio.ch.SocketChannelImpl.throwConnectionReset(SocketChannelImpl.java:401)
@@ -84,16 +79,16 @@ java.net.SocketException: Connection reset
 	at io.netty.util.concurrent.FastThreadLocalRunnable.run(FastThreadLocalRunnable.java:30)
 	at java.base/java.lang.Thread.run(Thread.java:1583)
 
-Nov 29, 2026 12:08:46 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+Nov 29, 2026 12:13:55 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
 INFO: Detected HTTP/2 connection.
-Nov 29, 2026 12:08:46 PM io.gapi.emulators.netty.TcpProxyHandler$1 operationComplete
+Nov 29, 2026 12:13:55 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+INFO: Detected HTTP/2 connection.
+Nov 29, 2026 12:13:55 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
+INFO: Detected HTTP/2 connection.
+Nov 29, 2026 12:13:55 PM io.gapi.emulators.netty.TcpProxyHandler$1 operationComplete
 WARNING: Failed to complete operation
 io.netty.channel.StacklessClosedChannelException
 	at io.netty.channel.AbstractChannel$AbstractUnsafe.write(Object, ChannelPromise)(Unknown Source)
 
-Nov 29, 2026 12:08:46 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
-INFO: Detected HTTP/2 connection.
-Nov 29, 2026 12:08:46 PM io.gapi.emulators.netty.HttpVersionRoutingHandler channelRead
-INFO: Detected HTTP/2 connection.
 *** shutting down gRPC server since JVM is shutting down
 *** server shut down

@@ -44,10 +44,14 @@ func (guardTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // tests: top-ups are allowed for committedme and qnastage; askstage has top-ups
 // disabled.
 func registerTestProducts() {
+	if err := dbo4wallet.RegisterCoreScopes(); err != nil {
+		panic(err)
+	}
 	for _, spec := range []dbo4wallet.ScopeSpec{
 		{Product: "committedme", Currencies: []string{"EUR", "USD", "XTR"}, TopUpAllowed: true},
 		{Product: "qnastage", Currencies: []string{"EUR"}, TopUpAllowed: true},
 		{Product: "askstage", Currencies: []string{"EUR", "XTR"}},
+		{Product: "testbed", Currencies: []string{"TEST_XTR"}},
 	} {
 		if err := dbo4wallet.RegisterScope(spec); err != nil {
 			panic(err)
@@ -92,9 +96,9 @@ type promoWorld struct {
 func newPromoWorld(t *testing.T, balance int) *promoWorld {
 	w := &promoWorld{t: t, db: sneatcoretesting.NewMemoryDB(), params: seedParams("u1", "EUR", balance)}
 	w.params.Started = time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
-	item := w.params.User.Data.Wallet["EUR"]
+	item := w.params.User.Data.Wallet["sneat:EUR"]
 	item.CashIn = balance // the paid balance came from real top-ups
-	w.params.User.Data.Wallet["EUR"] = item
+	w.params.User.Data.Wallet["sneat:EUR"] = item
 	orig := dal4userus.RunUserWorker
 	t.Cleanup(func() { dal4userus.RunUserWorker = orig })
 	dal4userus.RunUserWorker = func(ctx facade.ContextWithUser, _ bool, worker func(facade.ContextWithUser, dal.ReadwriteTransaction, *dal4userus.UserWorkerParams) error) error {
@@ -112,11 +116,12 @@ func newPromoWorld(t *testing.T, balance int) *promoWorld {
 	return w
 }
 
-func (w *promoWorld) item() dbo4wallet.WalletItem { return w.params.User.Data.Wallet["EUR"] }
+func (w *promoWorld) item() dbo4wallet.WalletItem { return w.params.User.Data.Wallet["sneat:EUR"] }
 
 func (w *promoWorld) grant(key string, amount int, expiresAt *time.Time) {
 	w.t.Helper()
 	if _, err := GrantPromoCredit(w.ctx, GrantPromoCreditRequest{
+		Product:  "sneat",
 		Currency: "EUR", Amount: amount, IdempotencyKey: key, ExpiresAt: expiresAt,
 		Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: key},
 	}); err != nil {
@@ -152,7 +157,7 @@ func later(d time.Duration) *time.Time {
 func TestPayFromWallet_OwnerExample_PromoThenBalanceThenCard(t *testing.T) {
 	w := newPromoWorld(t, 500)
 	w.grant("invitus:gift:inv1", 1900, nil)
-	show := WalletPurchaseRequest{Currency: "EUR", Price: 2900, IdempotencyKey: "askstage:show:s1:fee:pro", Operation: "askstage-show-fee"}
+	show := WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 2900, IdempotencyKey: "askstage:show:s1:fee:pro", Operation: "askstage-show-fee"}
 
 	res, err := PayFromWallet(w.ctx, show)
 	if !errors.Is(err, ErrInsufficientFunds) {
@@ -167,7 +172,7 @@ func TestPayFromWallet_OwnerExample_PromoThenBalanceThenCard(t *testing.T) {
 
 	item := w.item() // the card tops up the missing 5 (TopupUserWallet in production)
 	item.Balance, item.CashIn = 1000, 1000
-	w.params.User.Data.Wallet["EUR"] = item
+	w.params.User.Data.Wallet["sneat:EUR"] = item
 
 	if res, err = PayFromWallet(w.ctx, show); err != nil {
 		t.Fatal(err)
@@ -198,7 +203,7 @@ func TestPayFromWallet_PromoOnlyNeverTouchesPaidFigures(t *testing.T) {
 	w := newPromoWorld(t, 700)
 	w.grant("g1", 3000, nil)
 	before := w.item()
-	res, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 1200, IdempotencyKey: "p1"})
+	res, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 1200, IdempotencyKey: "p1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +227,7 @@ func TestPromoCredits_NeverWithdrawable(t *testing.T) {
 	w.wrap = func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction { rec.ReadwriteTransaction = tx; return rec }
 	w.grant("g1", 1900, nil)
 	w.wrap = nil
-	if _, err := WithdrawFromUserWallet(w.ctx, WalletMoveRequest{Currency: "EUR", Amount: 100, IdempotencyKey: "wd1"}); !errors.Is(err, ErrInsufficientFunds) {
+	if _, err := WithdrawFromUserWallet(w.ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "wd1"}); !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatalf("err=%v, want ErrInsufficientFunds", err)
 	}
 	if got := w.item(); got.PromoAmount != 1900 || got.CashOut != 0 {
@@ -254,7 +259,7 @@ func TestPayFromWallet_SoonestExpiryFirstSkippingExpired(t *testing.T) {
 	w.grant("soon", 200, later(time.Hour))
 	w.grant("gone", 500, later(time.Minute))
 	w.params.Started = w.params.Started.Add(2 * time.Minute) // "gone" has expired
-	res, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 900, IdempotencyKey: "p1"})
+	res, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 900, IdempotencyKey: "p1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +274,7 @@ func TestPayFromWallet_SoonestExpiryFirstSkippingExpired(t *testing.T) {
 
 func TestPayFromWallet_BalanceOnly(t *testing.T) {
 	w := newPromoWorld(t, 1000)
-	res, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 400, IdempotencyKey: "p1"})
+	res, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 400, IdempotencyKey: "p1"})
 	if err != nil || res.Paid != 400 || res.Promo != 0 || res.Balance != 600 {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
@@ -279,7 +284,7 @@ func TestCancelWalletPurchase_RestoresSameCreditsAndBalance(t *testing.T) {
 	w := newPromoWorld(t, 1000)
 	w.grant("soon", 300, later(time.Hour))
 	w.grant("never", 500, nil)
-	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 1200, IdempotencyKey: "p1"}); err != nil {
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 1200, IdempotencyKey: "p1"}); err != nil {
 		t.Fatal(err)
 	}
 	w.params.Started = w.params.Started.Add(30 * time.Minute) // "soon" is still alive
@@ -313,14 +318,14 @@ func TestCancelWalletPurchase_Refusals(t *testing.T) {
 	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "g1"}); !errors.Is(err, ErrPurchaseNotFound) {
 		t.Fatalf("a grant key is not a purchase: err=%v", err)
 	}
-	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 100, IdempotencyKey: "p1"}); err != nil {
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 100, IdempotencyKey: "p1"}); err != nil {
 		t.Fatal(err)
 	}
 	item := w.item()
 	item.Promos[0].Redeemed = 0 // a damaged record: live credit claims less redeemed than purchase used
 	item.Promos[0].Remaining = 100
 	item.PromoAmount = 100
-	w.params.User.Data.Wallet["EUR"] = item
+	w.params.User.Data.Wallet["sneat:EUR"] = item
 	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p1"}); !errors.Is(err, ErrPromoCreditInconsistent) || errors.Is(err, ErrPromoCreditMissing) {
 		t.Fatalf("damaged live credit: err=%v, want ErrPromoCreditInconsistent", err)
 	}
@@ -331,7 +336,7 @@ func TestCancelWalletPurchase_Refusals(t *testing.T) {
 
 func TestGrantPromoCredit_Refusals(t *testing.T) {
 	w := newPromoWorld(t, 0)
-	ok := GrantPromoCreditRequest{Currency: "EUR", Amount: 100, IdempotencyKey: "g1", Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"}}
+	ok := GrantPromoCreditRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "g1", Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"}}
 	for name, mutate := range map[string]func(*GrantPromoCreditRequest){
 		"zero-amount":   func(r *GrantPromoCreditRequest) { r.Amount = 0 },
 		"no-key":        func(r *GrantPromoCreditRequest) { r.IdempotencyKey = "" },
@@ -401,6 +406,7 @@ func (d noReadDB) Exists(context.Context, *dalrecord.Key) (bool, error) {
 func TestGrantPromoCredit_KeyLengthLimit(t *testing.T) {
 	tooLongKey := strings.Repeat("k", dbo4wallet.MaxPromoCreditIDLength+1)
 	tooLongReq := GrantPromoCreditRequest{
+		Product:        "sneat",
 		Currency:       "EUR",
 		Amount:         100,
 		IdempotencyKey: tooLongKey,
@@ -417,6 +423,7 @@ func TestGrantPromoCredit_KeyLengthLimit(t *testing.T) {
 	w := newPromoWorld(t, 0)
 	maxKey := strings.Repeat("k", dbo4wallet.MaxPromoCreditIDLength)
 	amt, err := GrantPromoCredit(w.ctx, GrantPromoCreditRequest{
+		Product:        "sneat",
 		Currency:       "EUR",
 		Amount:         100,
 		IdempotencyKey: maxKey,
@@ -449,7 +456,7 @@ func TestPayFromWallet_RequestValidation(t *testing.T) {
 		}
 	}
 	for _, bad := range invalidDocumentIDs {
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 1, IdempotencyKey: bad.id}); err == nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 1, IdempotencyKey: bad.id}); err == nil {
 			t.Errorf("bad idempotencyKey %s (%q): expected an error", bad.name, bad.id)
 		}
 	}
@@ -471,8 +478,8 @@ func (t *getFailTx) Get(ctx context.Context, r dalrecord.Record) error {
 }
 
 func TestPromoMoves_StorageErrors(t *testing.T) {
-	grantReq := GrantPromoCreditRequest{Currency: "EUR", Amount: 100, IdempotencyKey: "g1", Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"}}
-	payReq := WalletPurchaseRequest{Currency: "EUR", Price: 100, IdempotencyKey: "p1"}
+	grantReq := GrantPromoCreditRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "g1", Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"}}
+	payReq := WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 100, IdempotencyKey: "p1"}
 	cancelReq := CancelWalletPurchaseRequest{PurchaseKey: "p1"}
 	pay := func(w *promoWorld) error { _, err := PayFromWallet(w.ctx, payReq); return err }
 	grant := func(w *promoWorld) error { _, err := GrantPromoCredit(w.ctx, grantReq); return err }
@@ -482,7 +489,7 @@ func TestPromoMoves_StorageErrors(t *testing.T) {
 		paid(w)
 		item := w.item()
 		item.Promos = nil
-		w.params.User.Data.Wallet["EUR"] = item
+		w.params.User.Data.Wallet["sneat:EUR"] = item
 	}
 	for _, tc := range []struct {
 		name  string
@@ -585,10 +592,10 @@ func TestCancelWalletPurchase_NoKeyCollisionAcrossOperationKinds(t *testing.T) {
 	w := newPromoWorld(t, 5000)
 
 	// 1. Purchase "p" and purchase "p:cancel" do not block each other.
-	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 100, IdempotencyKey: "p"}); err != nil {
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 100, IdempotencyKey: "p"}); err != nil {
 		t.Fatalf("pay p: %v", err)
 	}
-	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 200, IdempotencyKey: "p:cancel"}); err != nil {
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 200, IdempotencyKey: "p:cancel"}); err != nil {
 		t.Fatalf("pay p:cancel: %v", err)
 	}
 	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p"}); err != nil {
@@ -603,7 +610,7 @@ func TestCancelWalletPurchase_NoKeyCollisionAcrossOperationKinds(t *testing.T) {
 
 	// 2. Grant "q:cancel" does not block cancelling purchase "q".
 	w.grant("q:cancel", 300, nil)
-	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 150, IdempotencyKey: "q"}); err != nil {
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 150, IdempotencyKey: "q"}); err != nil {
 		t.Fatalf("pay q: %v", err)
 	}
 	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "q"}); err != nil {
@@ -611,10 +618,10 @@ func TestCancelWalletPurchase_NoKeyCollisionAcrossOperationKinds(t *testing.T) {
 	}
 
 	// 3. Wallet move "m:cancel" does not block cancelling purchase "m".
-	if _, err := SpendFromUserWallet(w.ctx, WalletMoveRequest{Currency: "EUR", Amount: 50, IdempotencyKey: "m:cancel", Operation: "stake"}); err != nil {
+	if _, err := SpendFromUserWallet(w.ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 50, IdempotencyKey: "m:cancel", Operation: "stake"}); err != nil {
 		t.Fatalf("spend m:cancel: %v", err)
 	}
-	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 250, IdempotencyKey: "m"}); err != nil {
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 250, IdempotencyKey: "m"}); err != nil {
 		t.Fatalf("pay m: %v", err)
 	}
 	if _, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "m"}); err != nil {
@@ -627,11 +634,11 @@ func TestPayFromWallet_ReplayConflictAndCancelled(t *testing.T) {
 	w.grant("g1", 200, nil)
 
 	// Key already used by a grant returns ErrPurchaseConflict, not ErrAlreadyProcessed.
-	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 200, IdempotencyKey: "g1"}); !errors.Is(err, ErrPurchaseConflict) {
+	if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 200, IdempotencyKey: "g1"}); !errors.Is(err, ErrPurchaseConflict) {
 		t.Fatalf("pay reusing grant key: err=%v, want ErrPurchaseConflict", err)
 	}
 
-	req := WalletPurchaseRequest{Currency: "EUR", Price: 500, IdempotencyKey: "p1", Operation: "show-fee"}
+	req := WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 500, IdempotencyKey: "p1", Operation: "show-fee"}
 	if _, err := PayFromWallet(w.ctx, req); err != nil {
 		t.Fatalf("pay: %v", err)
 	}
@@ -670,6 +677,7 @@ func TestGrantPromoCredit_ReplayAfterExpiryAndTimestampCanonicalization(t *testi
 	w.params.Started = time.Date(2026, 11, 16, 13, 0, 0, 123456789, cet)
 	exp := time.Date(2026, 11, 16, 14, 0, 0, 987654321, cet)
 	req := GrantPromoCreditRequest{
+		Product:        "sneat",
 		Currency:       "EUR",
 		Amount:         500,
 		IdempotencyKey: "g-exp",
@@ -699,6 +707,7 @@ func TestPromo_OverflowGuards(t *testing.T) {
 	w := newPromoWorld(t, 0)
 	w.grant("big", math.MaxInt-50, nil)
 	if _, err := GrantPromoCredit(w.ctx, GrantPromoCreditRequest{
+		Product:  "sneat",
 		Currency: "EUR", Amount: 100, IdempotencyKey: "overflow-grant",
 		Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
 	}); err == nil || !contains(err.Error(), "promo amount") {
@@ -710,12 +719,12 @@ func TestPromo_OverflowGuards(t *testing.T) {
 
 	// 2. CancelWalletPurchase Balance += PaidAmount overflow.
 	w2 := newPromoWorld(t, 500)
-	if _, err := PayFromWallet(w2.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 100, IdempotencyKey: "p-bal"}); err != nil {
+	if _, err := PayFromWallet(w2.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 100, IdempotencyKey: "p-bal"}); err != nil {
 		t.Fatal(err)
 	}
 	item := w2.item()
 	item.Balance = math.MaxInt - 50
-	w2.params.User.Data.Wallet["EUR"] = item
+	w2.params.User.Data.Wallet["sneat:EUR"] = item
 	if _, err := CancelWalletPurchase(w2.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p-bal"}); err == nil || !contains(err.Error(), "balance") {
 		t.Fatalf("cancel balance overflow: err=%v", err)
 	}
@@ -726,7 +735,7 @@ func TestPromo_OverflowGuards(t *testing.T) {
 	// 3. CancelWalletPurchase PromoAmount += PromoAmount overflow.
 	w3 := newPromoWorld(t, 0)
 	w3.grant("a", math.MaxInt, nil)
-	if _, err := PayFromWallet(w3.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 100, IdempotencyKey: "p-promo"}); err != nil {
+	if _, err := PayFromWallet(w3.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 100, IdempotencyKey: "p-promo"}); err != nil {
 		t.Fatal(err)
 	}
 	w3.grant("b", 100, nil) // PromoAmount is now math.MaxInt again
@@ -750,6 +759,7 @@ func TestPromo_RealPersistence(t *testing.T) {
 
 	// Seed paid balance via real TopupUserWallet.
 	if _, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+		Product:  "sneat",
 		Currency: dbo4wallet.EUR, Amount: 1000, PaymentProviderChargeID: "topup-promo-real", PaymentMode: PaymentModeTest,
 	}); err != nil || bal != 1000 {
 		t.Fatalf("seed topup: bal=%d err=%v", bal, err)
@@ -759,6 +769,7 @@ func TestPromo_RealPersistence(t *testing.T) {
 	cet := time.FixedZone("CET", 3600)
 	exp := time.Now().Add(24*time.Hour + 456*time.Nanosecond).In(cet)
 	grantReq := GrantPromoCreditRequest{
+		Product:        "sneat",
 		Currency:       dbo4wallet.EUR,
 		Amount:         500,
 		IdempotencyKey: "promo-real-g1",
@@ -794,7 +805,7 @@ func TestPromo_RealPersistence(t *testing.T) {
 	}
 
 	// 2. PayFromWallet: injected failures commit nothing.
-	payReq := WalletPurchaseRequest{Currency: dbo4wallet.EUR, Price: 800, IdempotencyKey: "promo-real-p1", Operation: "show-fee"}
+	payReq := WalletPurchaseRequest{Product: "sneat", Currency: dbo4wallet.EUR, Price: 800, IdempotencyKey: "promo-real-p1", Operation: "show-fee"}
 	for _, fault := range []string{"insert", "wallet", "commit"} {
 		if _, err := PayFromWallet(invoiceContext(walletFaultDB{db, fault}, userID), payReq); !errors.Is(err, errWalletFault) {
 			t.Fatalf("pay fault %s: err=%v", fault, err)
@@ -865,13 +876,13 @@ func TestPromoPruning_AllWritePathsAndRetentionRules(t *testing.T) {
 		w := newPromoWorld(t, 0)
 		w.grant("live-redeemed", 150, later(3*time.Hour))
 		w.grant("no-exp-redeemed", 250, nil)
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 400, IdempotencyKey: "p-drain"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 400, IdempotencyKey: "p-drain"}); err != nil {
 			t.Fatal(err)
 		}
 		w.grant("exp-unspent", 300, later(time.Hour))
 		w.grant("exp-boundary", 200, later(2*time.Hour))
 		w.grant("exp-redeemed", 50, later(30*time.Minute))
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 50, IdempotencyKey: "p-exp-50"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 50, IdempotencyKey: "p-exp-50"}); err != nil {
 			t.Fatal(err)
 		}
 		w.grant("live-unspent", 400, later(4*time.Hour))
@@ -880,6 +891,7 @@ func TestPromoPruning_AllWritePathsAndRetentionRules(t *testing.T) {
 		// live-redeemed (3h, remaining=0), no-exp-redeemed (nil, remaining=0), and live-unspent (4h, remaining=400) must stay.
 		w.params.Started = *later(2 * time.Hour)
 		gotAmt, err := GrantPromoCredit(w.ctx, GrantPromoCreditRequest{
+			Product:  "sneat",
 			Currency: "EUR", Amount: 700, IdempotencyKey: "fresh",
 			Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
 		})
@@ -900,7 +912,7 @@ func TestPromoPruning_AllWritePathsAndRetentionRules(t *testing.T) {
 		w.grant("exp1", 300, later(time.Hour))
 		w.grant("exp2", 200, later(2*time.Hour))
 		w.params.Started = *later(2 * time.Hour) // both expired; all promos dropped
-		res, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 400, IdempotencyKey: "p-bal-only"})
+		res, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 400, IdempotencyKey: "p-bal-only"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -915,7 +927,7 @@ func TestPromoPruning_AllWritePathsAndRetentionRules(t *testing.T) {
 	t.Run("CancelWalletPurchase prunes unrelated expired credits", func(t *testing.T) {
 		w := newPromoWorld(t, 1000)
 		w.grant("keep", 500, nil)
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 700, IdempotencyKey: "p1"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 700, IdempotencyKey: "p1"}); err != nil {
 			t.Fatal(err)
 		}
 		w.grant("stale", 300, later(time.Hour))
@@ -944,6 +956,7 @@ func TestGrantPromoCredit_CapFreesUpAfterExpiry(t *testing.T) {
 
 	// Before expiry, 51st grant is refused.
 	if _, err := GrantPromoCredit(w.ctx, GrantPromoCreditRequest{
+		Product:  "sneat",
 		Currency: "EUR", Amount: 50, IdempotencyKey: "over-cap",
 		Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
 	}); !errors.Is(err, ErrPromoCreditsFull) {
@@ -953,6 +966,7 @@ func TestGrantPromoCredit_CapFreesUpAfterExpiry(t *testing.T) {
 	// At expiry (ExpiresAt <= now), both expiring slots are pruned on the next grant.
 	w.params.Started = *later(time.Hour)
 	amt, err := GrantPromoCredit(w.ctx, GrantPromoCreditRequest{
+		Product:  "sneat",
 		Currency: "EUR", Amount: 50, IdempotencyKey: "freed-1",
 		Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
 	})
@@ -970,6 +984,7 @@ func TestGrantPromoCredit_CapFreesUpAfterExpiry(t *testing.T) {
 	}
 	// 51st live credit is refused again.
 	if _, err := GrantPromoCredit(w.ctx, GrantPromoCreditRequest{
+		Product:  "sneat",
 		Currency: "EUR", Amount: 1, IdempotencyKey: "full-again",
 		Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
 	}); !errors.Is(err, ErrPromoCreditsFull) {
@@ -982,7 +997,7 @@ func TestCancelWalletPurchase_ForfeitExpiredAndPrunedCredits(t *testing.T) {
 		w := newPromoWorld(t, 1000)
 		exp := later(2 * time.Hour)
 		w.grant("alive", 300, exp)
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 700, IdempotencyKey: "p1"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 700, IdempotencyKey: "p1"}); err != nil {
 			t.Fatal(err)
 		}
 		w.params.Started = *later(time.Hour) // still before expiry
@@ -1002,7 +1017,7 @@ func TestCancelWalletPurchase_ForfeitExpiredAndPrunedCredits(t *testing.T) {
 		w := newPromoWorld(t, 1000)
 		w.grant("soon", 300, later(time.Hour))
 		w.grant("never", 500, nil)
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 1200, IdempotencyKey: "p1"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 1200, IdempotencyKey: "p1"}); err != nil {
 			t.Fatal(err)
 		}
 		rec := &recordingTx{}
@@ -1047,7 +1062,7 @@ func TestCancelWalletPurchase_ForfeitExpiredAndPrunedCredits(t *testing.T) {
 	t.Run("already pruned credit is forfeited while paid balance restores", func(t *testing.T) {
 		w := newPromoWorld(t, 1000)
 		w.grant("soon", 300, later(time.Hour))
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 700, IdempotencyKey: "p1"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 700, IdempotencyKey: "p1"}); err != nil {
 			t.Fatal(err)
 		}
 		// Advance past expiry and run an intervening grant to prune "soon" before cancel.
@@ -1100,7 +1115,7 @@ func TestCancelWalletPurchase_ForfeitExpiredAndPrunedCredits(t *testing.T) {
 	t.Run("promo-only purchase fully forfeited skips zero-amount ledger txn and marks cancelled", func(t *testing.T) {
 		w := newPromoWorld(t, 0)
 		w.grant("soon", 300, later(time.Hour))
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 300, IdempotencyKey: "p-promo-only"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 300, IdempotencyKey: "p-promo-only"}); err != nil {
 			t.Fatal(err)
 		}
 		rec := &recordingTx{}
@@ -1133,17 +1148,20 @@ func TestCancelWalletPurchase_MissingAndInconsistentPromoCredits(t *testing.T) {
 		ctx := invoiceContext(db, userID)
 
 		if _, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+			Product:  "sneat",
 			Currency: dbo4wallet.EUR, Amount: 1000, PaymentProviderChargeID: "topup-1", PaymentMode: PaymentModeTest,
 		}); err != nil || bal != 1000 {
 			t.Fatalf("topup: bal=%d err=%v", bal, err)
 		}
 		if _, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{
+			Product:  "sneat",
 			Currency: dbo4wallet.EUR, Amount: 300, IdempotencyKey: "no-exp-ghost",
 			Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
 		}); err != nil {
 			t.Fatalf("grant: %v", err)
 		}
 		if _, err := PayFromWallet(ctx, WalletPurchaseRequest{
+			Product:  "sneat",
 			Currency: dbo4wallet.EUR, Price: 700, IdempotencyKey: "p-no-grant", Operation: "show-fee",
 		}); err != nil {
 			t.Fatalf("pay: %v", err)
@@ -1153,7 +1171,7 @@ func TestCancelWalletPurchase_MissingAndInconsistentPromoCredits(t *testing.T) {
 		damaged.Promos = nil
 		if err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 			u := dbo4userus.NewUserEntry(userID)
-			if err := tx.Update(c, u.Record.Key(), []update.Update{update.ByFieldPath([]string{"wallet", dbo4wallet.EUR}, damaged)}); err != nil {
+			if err := tx.Update(c, u.Record.Key(), []update.Update{update.ByFieldPath([]string{"wallet", "sneat:EUR"}, damaged)}); err != nil {
 				return err
 			}
 			return tx.Delete(c, newWalletIdempotencyKey(userID, "no-exp-ghost"))
@@ -1194,7 +1212,7 @@ func TestCancelWalletPurchase_MissingAndInconsistentPromoCredits(t *testing.T) {
 
 	t.Run("missing credit pointing to non-grant idempotency record returns ErrPromoCreditMissing", func(t *testing.T) {
 		w := newPromoWorld(t, 1000)
-		if _, err := SpendFromUserWallet(w.ctx, WalletMoveRequest{Currency: "EUR", Amount: 50, IdempotencyKey: "not-a-grant", Operation: "stake"}); err != nil {
+		if _, err := SpendFromUserWallet(w.ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 50, IdempotencyKey: "not-a-grant", Operation: "stake"}); err != nil {
 			t.Fatalf("spend: %v", err)
 		}
 		// Insert a purchase referencing "not-a-grant" (which is a debit move record, not a promo grant).
@@ -1202,6 +1220,7 @@ func TestCancelWalletPurchase_MissingAndInconsistentPromoCredits(t *testing.T) {
 			CreatedAt:     w.params.Started,
 			Kind:          dbo4wallet.WalletPurchaseKind,
 			Currency:      "EUR",
+			Product:       "sneat",
 			Amount:        500,
 			PaidAmount:    200,
 			PromoAmount:   300,
@@ -1227,13 +1246,13 @@ func TestCancelWalletPurchase_MissingAndInconsistentPromoCredits(t *testing.T) {
 	t.Run("missing credit with existing grant record is forfeited, logs warning, and restores paid part", func(t *testing.T) {
 		w := newPromoWorld(t, 1000)
 		w.grant("no-exp-granted", 300, nil)
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 700, IdempotencyKey: "p-granted-missing"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 700, IdempotencyKey: "p-granted-missing"}); err != nil {
 			t.Fatal(err)
 		}
 		// Credit goes missing from Promos while its grant idempotency record still exists.
 		item := w.item()
 		item.Promos = nil
-		w.params.User.Data.Wallet["EUR"] = item
+		w.params.User.Data.Wallet["sneat:EUR"] = item
 
 		readLogs := captureWalletLogs(t)
 		res, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p-granted-missing"})
@@ -1274,13 +1293,13 @@ func TestCancelWalletPurchase_MissingAndInconsistentPromoCredits(t *testing.T) {
 	t.Run("missing unexpired credit with existing grant record is handled the same way", func(t *testing.T) {
 		w := newPromoWorld(t, 1000)
 		w.grant("unexp-missing", 300, later(24*time.Hour))
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 700, IdempotencyKey: "p-unexp-missing"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 700, IdempotencyKey: "p-unexp-missing"}); err != nil {
 			t.Fatal(err)
 		}
 		// Remove the unexpired credit before its expiry while its grant record remains.
 		item := w.item()
 		item.Promos = nil
-		w.params.User.Data.Wallet["EUR"] = item
+		w.params.User.Data.Wallet["sneat:EUR"] = item
 
 		readLogs := captureWalletLogs(t)
 		res, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p-unexp-missing"})
@@ -1321,14 +1340,14 @@ func TestCancelWalletPurchase_MissingAndInconsistentPromoCredits(t *testing.T) {
 	t.Run("under-redeemed credit returns ErrPromoCreditInconsistent and commits nothing", func(t *testing.T) {
 		w := newPromoWorld(t, 1000)
 		w.grant("under-redeemed", 300, nil)
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 700, IdempotencyKey: "p-under"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 700, IdempotencyKey: "p-under"}); err != nil {
 			t.Fatal(err)
 		}
 		item := w.item()
 		item.Promos[0].Redeemed = 100 // less than purchase's 300
 		item.Promos[0].Remaining = 200
 		item.PromoAmount = 200
-		w.params.User.Data.Wallet["EUR"] = item
+		w.params.User.Data.Wallet["sneat:EUR"] = item
 
 		_, err := CancelWalletPurchase(w.ctx, CancelWalletPurchaseRequest{PurchaseKey: "p-under"})
 		if !errors.Is(err, ErrPromoCreditInconsistent) || errors.Is(err, ErrPromoCreditMissing) {
@@ -1350,7 +1369,7 @@ func TestPromoTx_NoLogsBeforeCommitAndCommitFailureEmitsNoLogs(t *testing.T) {
 		w.grant("exp-for-pay", 150, later(2*time.Hour))
 		w.grant("exp-for-cancel-prune", 200, later(3*time.Hour))
 		w.grant("already-missing", 250, nil)
-		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Currency: "EUR", Price: 600, IdempotencyKey: "p-tx-cancel"}); err != nil {
+		if _, err := PayFromWallet(w.ctx, WalletPurchaseRequest{Product: "sneat", Currency: "EUR", Price: 600, IdempotencyKey: "p-tx-cancel"}); err != nil {
 			t.Fatal(err)
 		}
 		// Remove "already-missing" from Promos while keeping its grant record; exp-for-grant/pay/cancel-prune remain in Promos.
@@ -1365,7 +1384,7 @@ func TestPromoTx_NoLogsBeforeCommitAndCommitFailureEmitsNoLogs(t *testing.T) {
 			filtered = append(filtered, c)
 		}
 		item.Promos = filtered
-		w.params.User.Data.Wallet["EUR"] = item
+		w.params.User.Data.Wallet["sneat:EUR"] = item
 
 		// 1. GrantPromoCreditTx prunes exp-for-grant at +1h without logging.
 		w.params.Started = *later(time.Hour)
@@ -1374,6 +1393,7 @@ func TestPromoTx_NoLogsBeforeCommitAndCommitFailureEmitsNoLogs(t *testing.T) {
 		if err := w.db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 			var err error
 			grantRes, err = GrantPromoCreditTx(facade.NewContextWithUser(c, w.ctx.User()), tx, w.params, GrantPromoCreditRequest{
+				Product:  "sneat",
 				Currency: "EUR", Amount: 50, IdempotencyKey: "g-tx-new",
 				Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
 			})
@@ -1395,6 +1415,7 @@ func TestPromoTx_NoLogsBeforeCommitAndCommitFailureEmitsNoLogs(t *testing.T) {
 		if err := w.db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 			var err error
 			payRes, err = PayFromWalletTx(facade.NewContextWithUser(c, w.ctx.User()), tx, w.params, WalletPurchaseRequest{
+				Product:  "sneat",
 				Currency: "EUR", Price: 100, IdempotencyKey: "p-tx-pay",
 			})
 			return err
@@ -1443,6 +1464,7 @@ func TestPromoTx_NoLogsBeforeCommitAndCommitFailureEmitsNoLogs(t *testing.T) {
 		ctx := invoiceContext(db, userID)
 
 		if _, bal, err := TopupUserWallet(ctx, TopupUserWalletRequest{
+			Product:  "sneat",
 			Currency: dbo4wallet.EUR, Amount: 1000, PaymentProviderChargeID: "topup-nolog", PaymentMode: PaymentModeTest,
 		}); err != nil || bal != 1000 {
 			t.Fatalf("topup: bal=%d err=%v", bal, err)
@@ -1450,12 +1472,14 @@ func TestPromoTx_NoLogsBeforeCommitAndCommitFailureEmitsNoLogs(t *testing.T) {
 		// Seed a purchase that spent an existing granted credit, then make that credit absent
 		// and place an already-expired credit in Promos so every wrapper has work to log.
 		if _, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{
+			Product:  "sneat",
 			Currency: dbo4wallet.EUR, Amount: 200, IdempotencyKey: "g-missing-commit",
 			Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
 		}); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := PayFromWallet(ctx, WalletPurchaseRequest{
+			Product:  "sneat",
 			Currency: dbo4wallet.EUR, Price: 500, IdempotencyKey: "p-commit-cancel",
 		}); err != nil {
 			t.Fatal(err)
@@ -1475,7 +1499,7 @@ func TestPromoTx_NoLogsBeforeCommitAndCommitFailureEmitsNoLogs(t *testing.T) {
 		seeded.PromoAmount = 100
 		if err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 			u := dbo4userus.NewUserEntry(userID)
-			return tx.Update(c, u.Record.Key(), []update.Update{update.ByFieldPath([]string{"wallet", dbo4wallet.EUR}, seeded)})
+			return tx.Update(c, u.Record.Key(), []update.Update{update.ByFieldPath([]string{"wallet", "sneat:EUR"}, seeded)})
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1484,6 +1508,7 @@ func TestPromoTx_NoLogsBeforeCommitAndCommitFailureEmitsNoLogs(t *testing.T) {
 
 		readLogs := captureWalletLogs(t)
 		if _, err := GrantPromoCredit(faultCtx, GrantPromoCreditRequest{
+			Product:  "sneat",
 			Currency: dbo4wallet.EUR, Amount: 50, IdempotencyKey: "g-commit-fail",
 			Source: dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceOperator, ID: "op"},
 		}); !errors.Is(err, errWalletFault) {
@@ -1495,6 +1520,7 @@ func TestPromoTx_NoLogsBeforeCommitAndCommitFailureEmitsNoLogs(t *testing.T) {
 
 		readLogs = captureWalletLogs(t)
 		if _, err := PayFromWallet(faultCtx, WalletPurchaseRequest{
+			Product:  "sneat",
 			Currency: dbo4wallet.EUR, Price: 100, IdempotencyKey: "p-commit-fail",
 		}); !errors.Is(err, errWalletFault) {
 			t.Fatalf("PayFromWallet commit fault: err=%v", err)

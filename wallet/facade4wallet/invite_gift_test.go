@@ -39,7 +39,7 @@ func TestGrantInviteGiftTx_GrantsCreditAndLogsPrunedAfterCommit(t *testing.T) {
 	}
 	if err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 		u := dbo4userus.NewUserEntry(userID)
-		return tx.Update(c, u.Record.Key(), []update.Update{update.ByFieldPath([]string{"wallet", dbo4wallet.EUR}, seeded)})
+		return tx.Update(c, u.Record.Key(), []update.Update{update.ByFieldPath([]string{"wallet", "sneat:EUR"}, seeded)})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -187,7 +187,7 @@ func TestGrantInviteGiftTx_Errors(t *testing.T) {
 		if err := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 			u := dbo4userus.NewUserEntry(userID)
 			return tx.Update(c, u.Record.Key(), []update.Update{
-				update.ByFieldPath([]string{"wallet", dbo4wallet.EUR}, dbo4wallet.WalletItem{
+				update.ByFieldPath([]string{"wallet", "sneat:EUR"}, dbo4wallet.WalletItem{
 					PromoAmount: 100 * dbo4wallet.MaxPromoCreditsPerCurrency,
 					Promos:      promos,
 				}),

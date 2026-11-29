@@ -46,8 +46,8 @@ type botWalletInvoiceAdmission struct {
 }
 
 type BotWalletInvoiceSettlement struct {
-	// Product names the product wallet the settled top-up credits (empty: the
-	// general wallet). It is a trusted host input and is not part of the stored
+	// Product names the product wallet the settled top-up credits (mandatory;
+	// dbo4wallet.ProductSneat for SneatBot Stars). It is a trusted host input and is not part of the stored
 	// admission binding.
 	Product                 string
 	Binding                 BotWalletInvoiceBinding

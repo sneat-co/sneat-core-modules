@@ -277,8 +277,8 @@ type WalletPurchaseDbo struct {
 	Kind      string    `json:"kind" firestore:"kind"` // WalletPurchaseKind
 	Operation string    `json:"operation,omitempty" firestore:"operation,omitempty"`
 	Currency  string    `json:"currency" firestore:"currency"`
-	// Product names the product wallet the purchase was paid from; empty is the
-	// general (plain-key) wallet. A cancel restores into the same wallet.
+	// Product names the product wallet the purchase was paid from; required
+	// for new purchases (an old record may have none). A cancel restores into the same wallet.
 	Product       string     `json:"product,omitempty" firestore:"product,omitempty"`
 	Amount        int        `json:"amount" firestore:"amount"` // the price: PaidAmount + PromoAmount
 	PaidAmount    int        `json:"paidAmount" firestore:"paidAmount"`

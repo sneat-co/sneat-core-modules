@@ -3,6 +3,7 @@ package facade4wallet
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -65,6 +66,16 @@ func (t *faultyTx) Insert(ctx context.Context, record dalrecord.Record, opts ...
 func seedParams(userID, currency string, balance int) *dal4userus.UserWorkerParams {
 	user := dbo4userus.NewUserEntry(userID)
 	if currency != "" {
+		if !strings.Contains(currency, ":") {
+			switch currency {
+			case dbo4wallet.GameCoinCurrency:
+				currency = "games:" + currency
+			case dbo4wallet.TestXTRCurrency:
+				currency = "testbed:" + currency
+			default:
+				currency = "sneat:" + currency
+			}
+		}
 		user.Data.Wallet = map[string]dbo4wallet.WalletItem{currency: {Balance: balance}}
 	}
 	return &dal4userus.UserWorkerParams{User: user, Started: time.Now()}
@@ -79,6 +90,9 @@ func runWorker(t *testing.T, db dal.DB, params *dal4userus.UserWorkerParams, req
 		if wrap != nil {
 			tx = wrap(tx)
 		}
+		if req.Product == "" {
+			req.Product = "sneat" // the helper's default; the facade refuses an empty product
+		}
 		walletKey, _ := dbo4wallet.WalletKey(req.Product, req.Currency)
 		bal, err = walletMoveTxWorker(fctx, tx, params, req, walletKey, kind)
 		return err
@@ -87,7 +101,7 @@ func runWorker(t *testing.T, db dal.DB, params *dal4userus.UserWorkerParams, req
 }
 
 func TestWalletMoveRequest_validate(t *testing.T) {
-	base := WalletMoveRequest{Currency: "EUR", Amount: 100, IdempotencyKey: "k1", Operation: "stake-hold"}
+	base := WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 100, IdempotencyKey: "k1", Operation: "stake-hold"}
 	cases := []struct {
 		name    string
 		mutate  func(*WalletMoveRequest)
@@ -113,23 +127,23 @@ func TestWalletMoveRequest_validate(t *testing.T) {
 func TestWalletMove_DebitSuccess(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
-	bal, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1", Operation: "stake-hold"}, moveSpend, nil)
+	bal, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1", Operation: "stake-hold"}, moveSpend, nil)
 	if err != nil {
 		t.Fatalf("debit: %v", err)
 	}
-	if bal != 700 || params.User.Data.Wallet["EUR"].Balance != 700 {
-		t.Fatalf("balance = %d / %d, want 700", bal, params.User.Data.Wallet["EUR"].Balance)
+	if bal != 700 || params.User.Data.Wallet["sneat:EUR"].Balance != 700 {
+		t.Fatalf("balance = %d / %d, want 700", bal, params.User.Data.Wallet["sneat:EUR"].Balance)
 	}
 }
 
 func TestWalletMove_CreditSuccess_NilWalletMap(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "", 0) // no wallet map at all
-	bal, err := runWorker(t, db, params, WalletMoveRequest{Currency: "XTR", Amount: 50, IdempotencyKey: "settle:c1", Operation: "stake-refund"}, moveCredit, nil)
+	bal, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "XTR", Amount: 50, IdempotencyKey: "settle:c1", Operation: "stake-refund"}, moveCredit, nil)
 	if err != nil {
 		t.Fatalf("credit: %v", err)
 	}
-	if bal != 50 || params.User.Data.Wallet["XTR"].Balance != 50 {
+	if bal != 50 || params.User.Data.Wallet["sneat:XTR"].Balance != 50 {
 		t.Fatalf("balance = %d, want 50", bal)
 	}
 }
@@ -140,17 +154,17 @@ func TestWalletMove_DoesNotTouchCashIn(t *testing.T) {
 	// leave it untouched.
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
-	item := params.User.Data.Wallet["EUR"]
+	item := params.User.Data.Wallet["sneat:EUR"]
 	item.CashIn = 1000
-	params.User.Data.Wallet["EUR"] = item
+	params.User.Data.Wallet["sneat:EUR"] = item
 
-	if _, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1"}, moveSpend, nil); err != nil {
+	if _, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1"}, moveSpend, nil); err != nil {
 		t.Fatalf("debit: %v", err)
 	}
-	if _, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 900, IdempotencyKey: "settle:c1"}, moveCredit, nil); err != nil {
+	if _, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 900, IdempotencyKey: "settle:c1"}, moveCredit, nil); err != nil {
 		t.Fatalf("credit: %v", err)
 	}
-	if got := params.User.Data.Wallet["EUR"].CashIn; got != 1000 {
+	if got := params.User.Data.Wallet["sneat:EUR"].CashIn; got != 1000 {
 		t.Fatalf("CashIn changed by internal move: got %d, want 1000", got)
 	}
 }
@@ -158,11 +172,11 @@ func TestWalletMove_DoesNotTouchCashIn(t *testing.T) {
 func TestWalletMove_InsufficientFunds(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 100)
-	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1"}, moveSpend, nil)
+	_, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1"}, moveSpend, nil)
 	if !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatalf("want ErrInsufficientFunds, got %v", err)
 	}
-	if params.User.Data.Wallet["EUR"].Balance != 100 {
+	if params.User.Data.Wallet["sneat:EUR"].Balance != 100 {
 		t.Fatal("balance must be unchanged on insufficient funds")
 	}
 }
@@ -170,15 +184,15 @@ func TestWalletMove_InsufficientFunds(t *testing.T) {
 func TestWalletMove_Withdraw_Success(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
-	item := params.User.Data.Wallet["EUR"]
+	item := params.User.Data.Wallet["sneat:EUR"]
 	item.CashIn = 1000 // paid in €10 → fully withdrawable
-	params.User.Data.Wallet["EUR"] = item
+	params.User.Data.Wallet["sneat:EUR"] = item
 
-	bal, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "wd:1", Operation: "withdrawal"}, moveWithdraw, nil)
+	bal, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 300, IdempotencyKey: "wd:1", Operation: "withdrawal"}, moveWithdraw, nil)
 	if err != nil {
 		t.Fatalf("withdraw: %v", err)
 	}
-	got := params.User.Data.Wallet["EUR"]
+	got := params.User.Data.Wallet["sneat:EUR"]
 	if bal != 700 || got.Balance != 700 || got.CashOut != 300 || got.CashIn != 1000 {
 		t.Fatalf("after withdraw: balance=%d cashOut=%d cashIn=%d, want 700/300/1000", got.Balance, got.CashOut, got.CashIn)
 	}
@@ -190,11 +204,11 @@ func TestWalletMove_Withdraw_Success(t *testing.T) {
 func TestWalletMove_Withdraw_InsufficientBalance(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 100)
-	item := params.User.Data.Wallet["EUR"]
+	item := params.User.Data.Wallet["sneat:EUR"]
 	item.CashIn = 1000 // plenty paid in, but only €1 spendable
-	params.User.Data.Wallet["EUR"] = item
+	params.User.Data.Wallet["sneat:EUR"] = item
 
-	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "wd:1"}, moveWithdraw, nil)
+	_, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 300, IdempotencyKey: "wd:1"}, moveWithdraw, nil)
 	if !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatalf("want ErrInsufficientFunds, got %v", err)
 	}
@@ -203,16 +217,16 @@ func TestWalletMove_Withdraw_InsufficientBalance(t *testing.T) {
 func TestWalletMove_Withdraw_ExceedsPaidIn(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000) // €10 spendable (e.g. incl. winnings)
-	item := params.User.Data.Wallet["EUR"]
+	item := params.User.Data.Wallet["sneat:EUR"]
 	item.CashIn = 500 // but only €5 was ever paid in
-	params.User.Data.Wallet["EUR"] = item
+	params.User.Data.Wallet["sneat:EUR"] = item
 
 	// Balance allows 600, but paid-in caps it at 500 → invariant fires.
-	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 600, IdempotencyKey: "wd:1"}, moveWithdraw, nil)
+	_, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 600, IdempotencyKey: "wd:1"}, moveWithdraw, nil)
 	if !errors.Is(err, ErrWithdrawalExceedsPaidIn) {
 		t.Fatalf("want ErrWithdrawalExceedsPaidIn, got %v", err)
 	}
-	if params.User.Data.Wallet["EUR"].CashOut != 0 {
+	if params.User.Data.Wallet["sneat:EUR"].CashOut != 0 {
 		t.Fatal("cashOut must be unchanged when the invariant blocks the withdrawal")
 	}
 }
@@ -220,17 +234,17 @@ func TestWalletMove_Withdraw_ExceedsPaidIn(t *testing.T) {
 func TestWalletMove_Withdraw_IdempotentReplay(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
-	item := params.User.Data.Wallet["EUR"]
+	item := params.User.Data.Wallet["sneat:EUR"]
 	item.CashIn = 1000
-	params.User.Data.Wallet["EUR"] = item
-	req := WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "wd:1", Operation: "withdrawal"}
+	params.User.Data.Wallet["sneat:EUR"] = item
+	req := WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 300, IdempotencyKey: "wd:1", Operation: "withdrawal"}
 	if _, err := runWorker(t, db, params, req, moveWithdraw, nil); err != nil {
 		t.Fatalf("first withdraw: %v", err)
 	}
 	if _, err := runWorker(t, db, params, req, moveWithdraw, nil); !errors.Is(err, ErrAlreadyProcessed) {
 		t.Fatalf("replay: want ErrAlreadyProcessed, got %v", err)
 	}
-	if got := params.User.Data.Wallet["EUR"]; got.CashOut != 300 || got.Balance != 700 {
+	if got := params.User.Data.Wallet["sneat:EUR"]; got.CashOut != 300 || got.Balance != 700 {
 		t.Fatalf("replay moved money twice: cashOut=%d balance=%d", got.CashOut, got.Balance)
 	}
 }
@@ -238,7 +252,7 @@ func TestWalletMove_Withdraw_IdempotentReplay(t *testing.T) {
 func TestWalletMove_IdempotentReplay(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
-	req := WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1", Operation: "stake-hold"}
+	req := WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 300, IdempotencyKey: "hold:c1", Operation: "stake-hold"}
 	if _, err := runWorker(t, db, params, req, moveSpend, nil); err != nil {
 		t.Fatalf("first debit: %v", err)
 	}
@@ -248,14 +262,15 @@ func TestWalletMove_IdempotentReplay(t *testing.T) {
 	if !errors.Is(err, ErrAlreadyProcessed) {
 		t.Fatalf("replay: want ErrAlreadyProcessed, got %v", err)
 	}
-	if params.User.Data.Wallet["EUR"].Balance != 700 {
-		t.Fatalf("balance = %d after replay, want 700 (no double move)", params.User.Data.Wallet["EUR"].Balance)
+	if params.User.Data.Wallet["sneat:EUR"].Balance != 700 {
+		t.Fatalf("balance = %d after replay, want 700 (no double move)", params.User.Data.Wallet["sneat:EUR"].Balance)
 	}
 }
 
 func TestWalletMove_ConcurrentCreditWithSameIdempotencyKeyCommitsOnce(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	req := WalletMoveRequest{
+		Product:        "games",
 		Currency:       dbo4wallet.GameCoinCurrency,
 		Amount:         100,
 		IdempotencyKey: "coin:daily:u1:2026-07-24",
@@ -299,7 +314,7 @@ func TestWalletMove_ExistsError(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
 	boom := errors.New("exists boom")
-	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
+	_, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
 		func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return &faultyTx{ReadwriteTransaction: tx, failGet: boom}
 		})
@@ -311,7 +326,7 @@ func TestWalletMove_ExistsError(t *testing.T) {
 func TestWalletMove_TransactionInsertError(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
-	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
+	_, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
 		func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 1}
 		})
@@ -323,7 +338,7 @@ func TestWalletMove_TransactionInsertError(t *testing.T) {
 func TestWalletMove_IdempotencyInsertError(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000)
-	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
+	_, err := runWorker(t, db, params, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
 		func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 2}
 		})
@@ -345,11 +360,11 @@ func TestPublicAPI_SpendAndCredit(t *testing.T) {
 		})
 	}
 	fctx := facade.NewContextWithUserID(context.Background(), "u1")
-	bal, err := SpendFromUserWallet(fctx, WalletMoveRequest{Currency: "EUR", Amount: 400, IdempotencyKey: "hold:c1", Operation: "stake-hold"})
+	bal, err := SpendFromUserWallet(fctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 400, IdempotencyKey: "hold:c1", Operation: "stake-hold"})
 	if err != nil || bal != 600 {
 		t.Fatalf("spend: bal=%d err=%v", bal, err)
 	}
-	bal, err = CreditUserWallet(fctx, WalletMoveRequest{Currency: "EUR", Amount: 150, IdempotencyKey: "settle:c1", Operation: "stake-refund"})
+	bal, err = CreditUserWallet(fctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 150, IdempotencyKey: "settle:c1", Operation: "stake-refund"})
 	if err != nil || bal != 750 {
 		t.Fatalf("credit: bal=%d err=%v", bal, err)
 	}
@@ -367,7 +382,7 @@ func TestTestXTR_InternalStakeAndRefundMoveExactlyOnce(t *testing.T) {
 	}
 	fctx := facade.NewContextWithUserID(context.Background(), "u1")
 
-	credit := WalletMoveRequest{Currency: dbo4wallet.TestXTRCurrency, Amount: 100, IdempotencyKey: "test-stake-credit:c1", Operation: "test_stake_credit"}
+	credit := WalletMoveRequest{Product: "testbed", Currency: dbo4wallet.TestXTRCurrency, Amount: 100, IdempotencyKey: "test-stake-credit:c1", Operation: "test_stake_credit"}
 	if balance, err := CreditUserWallet(fctx, credit); err != nil || balance != 100 {
 		t.Fatalf("test credit: balance=%d err=%v", balance, err)
 	}
@@ -375,7 +390,7 @@ func TestTestXTR_InternalStakeAndRefundMoveExactlyOnce(t *testing.T) {
 		t.Fatalf("test credit replay: err=%v, want ErrAlreadyProcessed", err)
 	}
 
-	hold := WalletMoveRequest{Currency: dbo4wallet.TestXTRCurrency, Amount: 40, IdempotencyKey: "stake-hold:c1", Operation: "stake-hold"}
+	hold := WalletMoveRequest{Product: "testbed", Currency: dbo4wallet.TestXTRCurrency, Amount: 40, IdempotencyKey: "stake-hold:c1", Operation: "stake-hold"}
 	if balance, err := SpendFromUserWallet(fctx, hold); err != nil || balance != 60 {
 		t.Fatalf("stake hold: balance=%d err=%v", balance, err)
 	}
@@ -383,7 +398,7 @@ func TestTestXTR_InternalStakeAndRefundMoveExactlyOnce(t *testing.T) {
 		t.Fatalf("stake hold replay: err=%v, want ErrAlreadyProcessed", err)
 	}
 
-	refund := WalletMoveRequest{Currency: dbo4wallet.TestXTRCurrency, Amount: 40, IdempotencyKey: "stake-refund:c1", Operation: "stake-refund"}
+	refund := WalletMoveRequest{Product: "testbed", Currency: dbo4wallet.TestXTRCurrency, Amount: 40, IdempotencyKey: "stake-refund:c1", Operation: "stake-refund"}
 	if balance, err := CreditUserWallet(fctx, refund); err != nil || balance != 100 {
 		t.Fatalf("stake refund: balance=%d err=%v", balance, err)
 	}
@@ -391,7 +406,7 @@ func TestTestXTR_InternalStakeAndRefundMoveExactlyOnce(t *testing.T) {
 		t.Fatalf("stake refund replay: err=%v, want ErrAlreadyProcessed", err)
 	}
 
-	item := params.User.Data.Wallet[dbo4wallet.TestXTRCurrency]
+	item := params.User.Data.Wallet["testbed:TEST_XTR"]
 	if item.Balance != 100 || item.CashIn != 0 || item.CashOut != 0 {
 		t.Fatalf("TEST_XTR item = %+v, want balance=100 and no cash movement", item)
 	}
@@ -400,9 +415,9 @@ func TestTestXTR_InternalStakeAndRefundMoveExactlyOnce(t *testing.T) {
 func TestPublicAPI_Withdraw(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	params := seedParams("u1", "EUR", 1000) // €10 spendable...
-	item := params.User.Data.Wallet["EUR"]
+	item := params.User.Data.Wallet["sneat:EUR"]
 	item.CashIn = 600 // ...but only €6 was ever paid in (the rest is winnings)
-	params.User.Data.Wallet["EUR"] = item
+	params.User.Data.Wallet["sneat:EUR"] = item
 	orig := dal4userus.RunUserWorker
 	defer func() { dal4userus.RunUserWorker = orig }()
 	dal4userus.RunUserWorker = func(ctx facade.ContextWithUser, mustExist bool, worker func(facade.ContextWithUser, dal.ReadwriteTransaction, *dal4userus.UserWorkerParams) error) error {
@@ -411,16 +426,16 @@ func TestPublicAPI_Withdraw(t *testing.T) {
 		})
 	}
 	fctx := facade.NewContextWithUserID(context.Background(), "u1")
-	bal, err := WithdrawFromUserWallet(fctx, WalletMoveRequest{Currency: "EUR", Amount: 400, IdempotencyKey: "wd:1", Operation: "withdrawal"})
+	bal, err := WithdrawFromUserWallet(fctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 400, IdempotencyKey: "wd:1", Operation: "withdrawal"})
 	if err != nil || bal != 600 {
 		t.Fatalf("withdraw: bal=%d err=%v", bal, err)
 	}
-	if got := params.User.Data.Wallet["EUR"]; got.CashOut != 400 {
+	if got := params.User.Data.Wallet["sneat:EUR"]; got.CashOut != 400 {
 		t.Fatalf("cashOut = %d, want 400", got.CashOut)
 	}
 	// Balance still has €6 (incl. winnings), but only €2 of paid-in cash remains
 	// withdrawable — a €3 withdrawal must fail closed on the invariant, not balance.
-	if _, err := WithdrawFromUserWallet(fctx, WalletMoveRequest{Currency: "EUR", Amount: 300, IdempotencyKey: "wd:2"}); !errors.Is(err, ErrWithdrawalExceedsPaidIn) {
+	if _, err := WithdrawFromUserWallet(fctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 300, IdempotencyKey: "wd:2"}); !errors.Is(err, ErrWithdrawalExceedsPaidIn) {
 		t.Fatalf("want ErrWithdrawalExceedsPaidIn, got %v", err)
 	}
 }

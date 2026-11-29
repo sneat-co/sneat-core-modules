@@ -48,8 +48,9 @@ const IdempotencyKeysCollection = "walletIdempotencyKeys"
 // against the user's spendable balance for one currency. Amount is a positive
 // magnitude in the currency's minor units; the direction is the function called.
 type WalletMoveRequest struct {
-	// Product names the product wallet to move; empty is the general
-	// (plain-key) wallet and game coins. Core builds the wallet key.
+	// Product names the product wallet to move; is mandatory:
+	// dbo4wallet.ProductSneat for the general wallet, dbo4wallet.ProductGames
+	// for game coins. Core builds the wallet key.
 	Product        string
 	Currency       string
 	Amount         int
@@ -93,8 +94,8 @@ var ErrIdempotencyConflict = errors.New("wallet idempotency key already used wit
 
 // refuseMoveReplay returns nil when the key is unused, ErrAlreadyProcessed when
 // the stored marker has the same product, currency and amount, and
-// ErrIdempotencyConflict otherwise. A marker without a product field is the
-// plain (general wallet) key.
+// ErrIdempotencyConflict otherwise. A marker without a product field (an old
+// marker) never equals a request, so it is always a conflict.
 func refuseMoveReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, id, product, currency string, amount int) error {
 	marker := new(walletMoveIdempotencyDbo)
 	err := tx.Get(ctx, record.NewRecordWithData(key, marker))

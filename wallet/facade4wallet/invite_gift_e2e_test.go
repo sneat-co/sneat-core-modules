@@ -286,7 +286,7 @@ func readWallet(t *testing.T, db dal.DB, uid, currency string) dbo4wallet.Wallet
 	t.Helper()
 	u := dbo4userus.NewUserEntry(uid)
 	require.NoError(t, db.Get(t.Context(), u.Record))
-	return u.Data.Wallet[currency]
+	return u.Data.Wallet[dbo4wallet.ProductSneat+":"+currency]
 }
 
 // AC2, AC3, AC8, AC9: End-to-end single-use gifted invite with real invitus + real wallet granter
@@ -548,7 +548,7 @@ func TestInviteGiftE2E_WalletFullAbortsClaim(t *testing.T) {
 	require.NoError(t, rawDB.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		u := dbo4userus.NewUserEntry("u-full")
 		return tx.Update(ctx, u.Record.Key(), []update.Update{
-			update.ByFieldPath([]string{"wallet", dbo4wallet.EUR}, dbo4wallet.WalletItem{
+			update.ByFieldPath([]string{"wallet", "sneat:EUR"}, dbo4wallet.WalletItem{
 				PromoAmount: 100 * dbo4wallet.MaxPromoCreditsPerCurrency,
 				Promos:      promos,
 			}),

@@ -28,8 +28,8 @@ const (
 )
 
 type TopupUserWalletRequest struct {
-	// Product names the product wallet to credit; empty is the general
-	// (plain-key) wallet. Core builds the wallet key; the product must be
+	// Product names the product wallet to credit; is mandatory (use
+	// dbo4wallet.ProductSneat for the general wallet). Core builds the wallet key; the product must be
 	// registered and allow top-ups (dbo4wallet.TopUpWalletKey).
 	Product                 string `json:"product,omitempty"`
 	Currency                string `json:"currency"`
@@ -98,8 +98,8 @@ const TopupChargeKeysCollection = "walletTopupChargeKeys"
 type topupChargeDbo struct {
 	with.CreatedAtField
 	Currency string `json:"currency" firestore:"currency"`
-	// Product names the product wallet the top-up credited (empty: general
-	// wallet). A refund to the card must debit this wallet.
+	// Product names the product wallet the top-up credited (an old marker
+	// has none, and a replay against it is a conflict). A refund to the card must debit this wallet.
 	Product       string `json:"product,omitempty" firestore:"product,omitempty"`
 	Amount        int    `json:"amount" firestore:"amount"`
 	TransactionID string `json:"transactionID,omitempty" firestore:"transactionID,omitempty"`
@@ -124,7 +124,7 @@ func (v *topupChargeDbo) Validate() error {
 
 // refuseTopupReplay returns nil when the charge is new, ErrAlreadyProcessed when
 // the stored marker has the same product, currency and amount, and
-// ErrIdempotencyConflict otherwise. A marker without a product is the plain key.
+// ErrIdempotencyConflict otherwise. A marker without a product (an old marker) is always a conflict.
 func refuseTopupReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, chargeID, product, currency string, amount int) error {
 	marker := new(topupChargeDbo)
 	err := tx.Get(ctx, record.NewRecordWithData(key, marker))

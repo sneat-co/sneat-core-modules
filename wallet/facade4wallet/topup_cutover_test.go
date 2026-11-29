@@ -62,12 +62,12 @@ func TestRetainedUserChargeMarkerFencesReplayWithEmptyNewJournals(t *testing.T) 
 				t.Fatal(err)
 			}
 			params := seedParams("retained-user", "EUR", 0)
-			first := TopupUserWalletRequest{Currency: "EUR", Amount: 500, PaymentProviderChargeID: "original-provider", PaymentMode: PaymentModeLive}
+			first := TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 500, PaymentProviderChargeID: "original-provider", PaymentMode: PaymentModeLive}
 			firstID, balance, err := runTopup(t, db, params, first)
 			if err != nil || balance != 500 {
 				t.Fatalf("original credit: %d %v", balance, err)
 			}
-			if _, balance, err = runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 300, PaymentProviderChargeID: "intervening-provider", PaymentMode: PaymentModeLive}); err != nil || balance != 800 {
+			if _, balance, err = runTopup(t, db, params, TopupUserWalletRequest{Product: "sneat", Currency: "EUR", Amount: 300, PaymentProviderChargeID: "intervening-provider", PaymentMode: PaymentModeLive}); err != nil || balance != 800 {
 				t.Fatalf("intervening credit: %d %v", balance, err)
 			}
 			marker := newTopupChargeKey(params.User.ID, first.PaymentProviderChargeID)
@@ -92,7 +92,7 @@ func TestRetainedUserChargeMarkerFencesReplayWithEmptyNewJournals(t *testing.T) 
 			if _, _, err = runTopup(t, traced, params, first); !errors.Is(err, ErrAlreadyProcessed) {
 				t.Fatalf("old provider charge recredited: %v", err)
 			}
-			wallet := params.User.Data.Wallet["EUR"]
+			wallet := params.User.Data.Wallet["sneat:EUR"]
 			if wallet.Balance != 800 || wallet.CashIn != 800 || wallet.LastTransaction.ProviderPaymentChargeID != "intervening-provider" {
 				t.Fatalf("replay changed wallet: %+v", wallet)
 			}

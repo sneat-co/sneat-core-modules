@@ -83,12 +83,10 @@ func recordDirectPaymentTx(
 ) (
 	resp DirectPaymentResponse, err error,
 ) {
-	walletKey, err := dbo4wallet.WalletKey("", request.Currency)
-	if err != nil {
-		err = validation.NewErrBadRequestFieldValue("currency", err.Error())
-		return
-	}
-	walletItem := userWorkerParams.User.Data.Wallet[walletKey]
+	// A direct payment never touches a wallet balance: it records an equal
+	// top-up and withdrawal pair (real money that passed through the app), so it
+	// carries no product and reads no wallet key. The rows show balance 0 before
+	// the pair.
 	userID := userWorkerParams.User.ID
 	now := time.Now()
 
@@ -96,8 +94,8 @@ func recordDirectPaymentTx(
 	topupID := dal4wallet.NewTransactionID(now)
 	withdrawID := dal4wallet.NewTransactionID(now)
 
-	topupTransactionDbo, topupTransactionEntry := newDirectPaymentEntry(dbo4wallet.TransactionTypeCredit, userID, topupID, now, request, request.Amount, walletItem.Balance+request.Amount)
-	withdrawTransactionDbo, withdrawTransactionEntry := newDirectPaymentEntry(dbo4wallet.TransactionTypeDebit, userID, withdrawID, now, request, -request.Amount, walletItem.Balance)
+	topupTransactionDbo, topupTransactionEntry := newDirectPaymentEntry(dbo4wallet.TransactionTypeCredit, userID, topupID, now, request, request.Amount, request.Amount)
+	withdrawTransactionDbo, withdrawTransactionEntry := newDirectPaymentEntry(dbo4wallet.TransactionTypeDebit, userID, withdrawID, now, request, -request.Amount, 0)
 
 	topupTransactionDbo.RelatedTransactionID = withdrawID
 	withdrawTransactionDbo.RelatedTransactionID = topupID

@@ -41,7 +41,7 @@ func TestServiceOriginalPaymentWithdrawal(t *testing.T) {
 			case "marker":
 				tx = &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 2}
 			}
-			err := ApplyServiceWithdrawalTx(facade.NewContextWithUserID(c, payer), tx, id, currency, amount, phase)
+			err := ApplyProductServiceWithdrawalTx(facade.NewContextWithUserID(c, payer), tx, "sneat", id, currency, amount, phase)
 			if err == nil && fault == "rollback" {
 				return errInvoiceStore
 			}
@@ -54,7 +54,7 @@ func TestServiceOriginalPaymentWithdrawal(t *testing.T) {
 		if err := db.Get(ctx, u.Record); err != nil {
 			t.Fatal(err)
 		}
-		if got := u.Data.Wallet["EUR"]; !reflect.DeepEqual(got, want) {
+		if got := u.Data.Wallet["sneat:EUR"]; !reflect.DeepEqual(got, want) {
 			t.Fatalf("wallet=%+v want=%+v", got, want)
 		}
 	}
@@ -66,13 +66,13 @@ func TestServiceOriginalPaymentWithdrawal(t *testing.T) {
 			}
 		}
 	}
-	if err := ApplyServiceWithdrawalTx(nil, nil, op, "EUR", 1800, ReserveServiceWithdrawal); err == nil {
+	if err := ApplyProductServiceWithdrawalTx(nil, nil, "sneat", op, "EUR", 1800, ReserveServiceWithdrawal); err == nil {
 		t.Fatal("accepted missing transaction")
 	}
 	if err := apply(op, "EUR", 1800, ReserveServiceWithdrawal, ""); !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatal(err)
 	}
-	req := WalletMoveRequest{Currency: "EUR", Amount: 1800, IdempotencyKey: "pack-return", Operation: "return"}
+	req := WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 1800, IdempotencyKey: "pack-return", Operation: "return"}
 	if _, err := CreditUserWallet(ctx, req); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestServiceOriginalPaymentWithdrawal(t *testing.T) {
 	}
 	phaseOK(op, ReserveServiceWithdrawal)
 	checkWallet(dbo4wallet.WalletItem{})
-	if _, err := SpendFromUserWallet(ctx, WalletMoveRequest{Currency: "EUR", Amount: 1, IdempotencyKey: "other-spend"}); !errors.Is(err, ErrInsufficientFunds) {
+	if _, err := SpendFromUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 1, IdempotencyKey: "other-spend"}); !errors.Is(err, ErrInsufficientFunds) {
 		t.Fatal(err)
 	}
 	if err := apply(op, "EUR", 1700, ReserveServiceWithdrawal, ""); err == nil {
@@ -121,7 +121,7 @@ func TestServiceOriginalPaymentWithdrawal(t *testing.T) {
 		t.Fatal("accepted book after reversal")
 	}
 	checkWallet(dbo4wallet.WalletItem{Balance: 1800, CashIn: 1800, CashOut: 1800})
-	if _, err := WithdrawFromUserWallet(ctx, WalletMoveRequest{Currency: "EUR", Amount: 1, IdempotencyKey: "topup"}); !errors.Is(err, ErrWithdrawalExceedsPaidIn) {
+	if _, err := WithdrawFromUserWallet(ctx, WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 1, IdempotencyKey: "topup"}); !errors.Is(err, ErrWithdrawalExceedsPaidIn) {
 		t.Fatal(err)
 	}
 	second := "wd_" + strings.Repeat("b", 64)
