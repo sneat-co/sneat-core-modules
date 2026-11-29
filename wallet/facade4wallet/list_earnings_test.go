@@ -30,9 +30,14 @@ func (d *querySpyDB) ExecuteQueryToRecordsReader(ctx context.Context, q dal.Quer
 	return d.DB.ExecuteQueryToRecordsReader(ctx, q)
 }
 
+func timePtr(t time.Time) *time.Time {
+	return &t
+}
+
 func TestListEarnings_Validation(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	fctx := facade.NewContextWithUserID(withDB(db, nil), "u1")
+	cet := time.FixedZone("CET", 3600)
 
 	cases := []struct {
 		name string
@@ -44,6 +49,20 @@ func TestListEarnings_Validation(t *testing.T) {
 		{"too-long-product", ListEarningsRequest{Product: strings.Repeat("a", dbo4wallet.MaxEarningProductLength+1)}, "product"},
 		{"negative-limit", ListEarningsRequest{Product: "committedme", Limit: -1}, "limit"},
 		{"over-max-limit", ListEarningsRequest{Product: "committedme", Limit: MaxEarningsListLimit + 1}, "limit"},
+		{"zero-from", ListEarningsRequest{Product: "committedme", From: timePtr(time.Time{})}, "from"},
+		{"zero-before", ListEarningsRequest{Product: "committedme", Before: timePtr(time.Time{})}, "before"},
+		{"before-equal-from", ListEarningsRequest{Product: "committedme", From: timePtr(earnT0), Before: timePtr(earnT0)}, "before"},
+		{"before-earlier-than-from", ListEarningsRequest{Product: "committedme", From: timePtr(earnT0.Add(time.Hour)), Before: timePtr(earnT0)}, "before"},
+		{"before-equal-from-after-micro-truncation", ListEarningsRequest{
+			Product: "committedme",
+			From:    timePtr(earnT0.Add(100 * time.Nanosecond)),
+			Before:  timePtr(earnT0.Add(500 * time.Nanosecond)),
+		}, "before"},
+		{"before-equal-from-different-tz", ListEarningsRequest{
+			Product: "committedme",
+			From:    timePtr(earnT0.In(cet)),
+			Before:  timePtr(earnT0.UTC()),
+		}, "before"},
 		{"cursor-zero-time", ListEarningsRequest{Product: "committedme", Cursor: &ListEarningsCursor{ID: "e1"}}, "cursor.earnedAt"},
 		{"cursor-empty-id", ListEarningsRequest{Product: "committedme", Cursor: &ListEarningsCursor{EarnedAt: earnT0}}, "cursor.id"},
 		{"cursor-slash-id", ListEarningsRequest{Product: "committedme", Cursor: &ListEarningsCursor{EarnedAt: earnT0, ID: "a/b"}}, "cursor.id"},
@@ -353,55 +372,439 @@ func TestListEarnings_PaginationTiesDefaultAndMaxLimits(t *testing.T) {
 	}
 }
 
+func TestListEarnings_DateRangeAndBoundaryTies(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	before := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	params := seedParams("u-range", "EUR", 0)
+	params.Started = before.Add(24 * time.Hour)
+	useMemoryUserWorker(t, db, params, nil)
+	fctx := facade.NewContextWithUserID(withDB(db, nil), "u-range")
+
+	seed := []struct {
+		id       string
+		earnedAt time.Time
+	}{
+		{"oct-last", from.Add(-time.Microsecond)},
+		{"nov-start-a", from},
+		{"nov-start-b", from},
+		{"nov-start-c", from},
+		{"nov-mid", from.Add(10 * 24 * time.Hour)},
+		{"nov-end-a", before.Add(-time.Microsecond)},
+		{"nov-end-b", before.Add(-time.Microsecond)},
+		{"nov-end-c", before.Add(-time.Microsecond)},
+		{"dec-start-a", before},
+		{"dec-start-b", before},
+		{"dec-start-c", before},
+		{"dec-later", before.Add(time.Hour)},
+	}
+	for _, s := range seed {
+		req := serviceRequest(s.id, 1000, s.earnedAt.Add(30*24*time.Hour))
+		req.EarnedAt = s.earnedAt
+		if _, err := RecordEarning(fctx, req); err != nil {
+			t.Fatalf("seed %s: %v", s.id, err)
+		}
+	}
+
+	// Pass non-UTC From and Before with sub-microsecond nanos to verify
+	// UTC normalization, microsecond truncation, and caller-pointer immutability.
+	cet := time.FixedZone("CET", 3600)
+	rawFrom := from.In(cet).Add(456 * time.Nanosecond)
+	rawBefore := before.In(cet).Add(789 * time.Nanosecond)
+
+	wantMonth := []string{
+		"nov-end-c", "nov-end-b",
+		"nov-end-a", "nov-mid",
+		"nov-start-c", "nov-start-b",
+		"nov-start-a",
+	}
+	var gotMonth []string
+	var cursor *ListEarningsCursor
+	pages := 0
+	for {
+		pages++
+		if pages > 10 {
+			t.Fatal("month pagination did not terminate")
+		}
+		res, err := ListEarnings(fctx, ListEarningsRequest{
+			Product: "committedme",
+			From:    &rawFrom,
+			Before:  &rawBefore,
+			Cursor:  cursor,
+			Limit:   2,
+		})
+		if err != nil {
+			t.Fatalf("month page %d: %v", pages, err)
+		}
+		for _, item := range res.Items {
+			gotMonth = append(gotMonth, item.ID)
+		}
+		if res.NextCursor == nil {
+			break
+		}
+		cursor = res.NextCursor
+	}
+	if pages != 4 || strings.Join(gotMonth, ",") != strings.Join(wantMonth, ",") {
+		t.Fatalf("month pages=%d got=%v want=%v", pages, gotMonth, wantMonth)
+	}
+	if rawFrom.Nanosecond() != 456 || rawBefore.Nanosecond() != 789 {
+		t.Fatalf("caller pointers mutated: from=%v before=%v", rawFrom, rawBefore)
+	}
+
+	// From-only bound includes inclusive start and everything newer, excludes oct-last.
+	fromOnly, err := ListEarnings(fctx, ListEarningsRequest{
+		Product: "committedme",
+		From:    &from,
+		Limit:   50,
+	})
+	if err != nil {
+		t.Fatalf("from-only: %v", err)
+	}
+	wantFromOnly := []string{
+		"dec-later", "dec-start-c", "dec-start-b", "dec-start-a",
+		"nov-end-c", "nov-end-b", "nov-end-a", "nov-mid",
+		"nov-start-c", "nov-start-b", "nov-start-a",
+	}
+	gotIDs := make([]string, len(fromOnly.Items))
+	for i, it := range fromOnly.Items {
+		gotIDs[i] = it.ID
+	}
+	if strings.Join(gotIDs, ",") != strings.Join(wantFromOnly, ",") || fromOnly.NextCursor != nil {
+		t.Fatalf("from-only got=%v next=%+v want=%v", gotIDs, fromOnly.NextCursor, wantFromOnly)
+	}
+
+	// Before-only bound excludes dec-start-* (exclusive end) and dec-later, includes oct-last.
+	beforeOnly, err := ListEarnings(fctx, ListEarningsRequest{
+		Product: "committedme",
+		Before:  &before,
+		Limit:   50,
+	})
+	if err != nil {
+		t.Fatalf("before-only: %v", err)
+	}
+	wantBeforeOnly := []string{
+		"nov-end-c", "nov-end-b", "nov-end-a", "nov-mid",
+		"nov-start-c", "nov-start-b", "nov-start-a", "oct-last",
+	}
+	gotIDs = make([]string, len(beforeOnly.Items))
+	for i, it := range beforeOnly.Items {
+		gotIDs[i] = it.ID
+	}
+	if strings.Join(gotIDs, ",") != strings.Join(wantBeforeOnly, ",") || beforeOnly.NextCursor != nil {
+		t.Fatalf("before-only got=%v next=%+v want=%v", gotIDs, beforeOnly.NextCursor, wantBeforeOnly)
+	}
+
+	// Cursor exactly at exclusive Before: ties at Before must NOT be returned;
+	// rows strictly inside [From, Before) are returned.
+	atBeforeRes, err := ListEarnings(fctx, ListEarningsRequest{
+		Product: "committedme",
+		From:    &from,
+		Before:  &before,
+		Cursor:  &ListEarningsCursor{EarnedAt: before, ID: "dec-start-c"},
+		Limit:   50,
+	})
+	if err != nil {
+		t.Fatalf("cursor at before: %v", err)
+	}
+	gotIDs = make([]string, len(atBeforeRes.Items))
+	for i, it := range atBeforeRes.Items {
+		gotIDs[i] = it.ID
+	}
+	if strings.Join(gotIDs, ",") != strings.Join(wantMonth, ",") || atBeforeRes.NextCursor != nil {
+		t.Fatalf("cursor at before got=%v next=%+v want=%v", gotIDs, atBeforeRes.NextCursor, wantMonth)
+	}
+
+	// Cursor strictly after Before: behaves identically (capped by Before).
+	afterBeforeRes, err := ListEarnings(fctx, ListEarningsRequest{
+		Product: "committedme",
+		From:    &from,
+		Before:  &before,
+		Cursor:  &ListEarningsCursor{EarnedAt: before.Add(time.Hour), ID: "dec-later"},
+		Limit:   50,
+	})
+	if err != nil {
+		t.Fatalf("cursor after before: %v", err)
+	}
+	if len(afterBeforeRes.Items) != len(wantMonth) || afterBeforeRes.Items[0].ID != "nov-end-c" {
+		t.Fatalf("cursor after before got=%d first=%+v", len(afterBeforeRes.Items), afterBeforeRes.Items)
+	}
+
+	// Cursor strictly before From: empty result.
+	beforeFromRes, err := ListEarnings(fctx, ListEarningsRequest{
+		Product: "committedme",
+		From:    &from,
+		Before:  &before,
+		Cursor:  &ListEarningsCursor{EarnedAt: from.Add(-time.Microsecond), ID: "oct-last"},
+		Limit:   10,
+	})
+	if err != nil || len(beforeFromRes.Items) != 0 || beforeFromRes.NextCursor != nil {
+		t.Fatalf("cursor before from = %+v err=%v, want empty", beforeFromRes, err)
+	}
+}
+
+type wantWhereCond struct {
+	field string
+	op    dal.Operator
+	val   any
+}
+
+func flattenWhereComparisons(t *testing.T, cond dal.Condition) []dal.Comparison {
+	t.Helper()
+	if cond == nil {
+		return nil
+	}
+	switch c := cond.(type) {
+	case dal.Comparison:
+		return []dal.Comparison{c}
+	case dal.GroupCondition:
+		if c.Operator() != dal.And {
+			t.Fatalf("unexpected group operator %q in %v", c.Operator(), c)
+		}
+		var out []dal.Comparison
+		for _, sub := range c.Conditions() {
+			out = append(out, flattenWhereComparisons(t, sub)...)
+		}
+		return out
+	default:
+		t.Fatalf("unexpected condition type %T (%v)", cond, cond)
+		return nil
+	}
+}
+
+func assertExactWhere(t *testing.T, label string, q dal.StructuredQuery, want ...wantWhereCond) {
+	t.Helper()
+	got := flattenWhereComparisons(t, q.Where())
+	if len(got) != len(want) {
+		t.Fatalf("%s: where condition count = %d (%v), want exact %d (%+v)", label, len(got), got, len(want), want)
+	}
+	used := make([]bool, len(got))
+	for _, w := range want {
+		matched := false
+		for i, g := range got {
+			if used[i] {
+				continue
+			}
+			fr, ok := g.Left.(dal.FieldRef)
+			if !ok || fr.IsID() || fr.Name() != w.field || g.Operator != w.op {
+				continue
+			}
+			cn, ok := g.Right.(dal.Constant)
+			if !ok {
+				continue
+			}
+			if wantT, isTime := w.val.(time.Time); isTime {
+				gotT, ok := cn.Value.(time.Time)
+				if ok && gotT.Equal(wantT) && gotT.Location() == time.UTC && gotT.Nanosecond() == wantT.Nanosecond() {
+					used[i] = true
+					matched = true
+					break
+				}
+			} else if cn.Value == w.val {
+				used[i] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("%s: missing expected condition (%s %s %v) in %v", label, w.field, w.op, w.val, got)
+		}
+	}
+}
+
+func assertOrderEarnedAtDescIDDesc(t *testing.T, label string, q dal.StructuredQuery) {
+	t.Helper()
+	order := q.OrderBy()
+	if len(order) != 2 ||
+		order[0].Expression().String() != "earnedAt" || !order[0].Descending() ||
+		!order[1].Expression().(dal.FieldRef).IsID() || !order[1].Descending() {
+		t.Fatalf("%s: orderBy = %v, want earnedAt DESC, DocumentID DESC", label, order)
+	}
+}
+
+func assertOrderIDDesc(t *testing.T, label string, q dal.StructuredQuery) {
+	t.Helper()
+	order := q.OrderBy()
+	if len(order) != 1 || !order[0].Expression().(dal.FieldRef).IsID() || !order[0].Descending() {
+		t.Fatalf("%s: orderBy = %v, want DocumentID DESC", label, order)
+	}
+}
+
 func TestListEarnings_UsesApprovedCompositeIndexShape(t *testing.T) {
 	spy := &querySpyDB{DB: sneatcoretesting.NewMemoryDB()}
 	fctx := facade.NewContextWithUserID(withDB(spy, nil), "u1")
 
-	// Page 1 query: product == X, OrderBy(earnedAt DESC, __name__ DESC).
+	from := earnT0
+	mid := earnT0.Add(2 * time.Hour)
+	before := earnT0.Add(4 * time.Hour)
+
+	// 1. Page 1 unbounded: exact WHERE {product == X}.
 	if _, err := ListEarnings(fctx, ListEarningsRequest{Product: "committedme", Limit: 10}); err != nil {
-		t.Fatalf("page 1: %v", err)
+		t.Fatalf("page 1 unbounded: %v", err)
 	}
 	if len(spy.queries) != 1 {
-		t.Fatalf("page 1 query count = %d, want 1", len(spy.queries))
+		t.Fatalf("page 1 unbounded query count = %d, want 1", len(spy.queries))
 	}
 	q1 := spy.queries[0]
 	if q1.Limit() != 11 {
 		t.Fatalf("q1 limit = %d, want 11", q1.Limit())
 	}
-	order1 := q1.OrderBy()
-	if len(order1) != 2 ||
-		order1[0].Expression().String() != "earnedAt" || !order1[0].Descending() ||
-		!order1[1].Expression().(dal.FieldRef).IsID() || !order1[1].Descending() {
-		t.Fatalf("q1 orderBy = %v, want earnedAt DESC, DocumentID DESC", order1)
-	}
+	assertExactWhere(t, "page1-unbounded", q1,
+		wantWhereCond{"product", dal.Equal, "committedme"},
+	)
+	assertOrderEarnedAtDescIDDesc(t, "page1-unbounded", q1)
 
-	// Page 2 query with cursor:
-	//   Part 1: product == X AND earnedAt == T, OrderBy(DocumentID DESC), StartAfter(id)
-	//   Part 2: product == X AND earnedAt < T, OrderBy(earnedAt DESC, DocumentID DESC)
+	// 2. Page 1 with From only: exact WHERE {product == X, earnedAt >= from}.
+	spy.queries = nil
+	if _, err := ListEarnings(fctx, ListEarningsRequest{Product: "committedme", From: &from, Limit: 10}); err != nil {
+		t.Fatalf("page 1 from-only: %v", err)
+	}
+	if len(spy.queries) != 1 {
+		t.Fatalf("page 1 from-only query count = %d, want 1", len(spy.queries))
+	}
+	assertExactWhere(t, "page1-from", spy.queries[0],
+		wantWhereCond{"product", dal.Equal, "committedme"},
+		wantWhereCond{"earnedAt", dal.GreaterOrEqual, from},
+	)
+	assertOrderEarnedAtDescIDDesc(t, "page1-from", spy.queries[0])
+
+	// 3. Page 1 with Before only: exact WHERE {product == X, earnedAt < before}.
+	spy.queries = nil
+	if _, err := ListEarnings(fctx, ListEarningsRequest{Product: "committedme", Before: &before, Limit: 10}); err != nil {
+		t.Fatalf("page 1 before-only: %v", err)
+	}
+	if len(spy.queries) != 1 {
+		t.Fatalf("page 1 before-only query count = %d, want 1", len(spy.queries))
+	}
+	assertExactWhere(t, "page1-before", spy.queries[0],
+		wantWhereCond{"product", dal.Equal, "committedme"},
+		wantWhereCond{"earnedAt", dal.LessThen, before},
+	)
+	assertOrderEarnedAtDescIDDesc(t, "page1-before", spy.queries[0])
+
+	// 4. Page 1 with From and Before: exact WHERE {product == X, earnedAt >= from, earnedAt < before}.
+	spy.queries = nil
+	if _, err := ListEarnings(fctx, ListEarningsRequest{Product: "committedme", From: &from, Before: &before, Limit: 10}); err != nil {
+		t.Fatalf("page 1 range: %v", err)
+	}
+	if len(spy.queries) != 1 {
+		t.Fatalf("page 1 range query count = %d, want 1", len(spy.queries))
+	}
+	assertExactWhere(t, "page1-range", spy.queries[0],
+		wantWhereCond{"product", dal.Equal, "committedme"},
+		wantWhereCond{"earnedAt", dal.GreaterOrEqual, from},
+		wantWhereCond{"earnedAt", dal.LessThen, before},
+	)
+	assertOrderEarnedAtDescIDDesc(t, "page1-range", spy.queries[0])
+
+	// 5. Cursor unbounded:
+	//    Part 1 (tie): exact WHERE {product == X, earnedAt == T}, OrderBy(DocumentID DESC), StartAfter(id)
+	//    Part 2 (older): exact WHERE {product == X, earnedAt < T}, OrderBy(earnedAt DESC, DocumentID DESC)
 	spy.queries = nil
 	if _, err := ListEarnings(fctx, ListEarningsRequest{
 		Product: "committedme",
-		Cursor:  &ListEarningsCursor{EarnedAt: earnT0, ID: "e-5"},
+		Cursor:  &ListEarningsCursor{EarnedAt: mid, ID: "e-5"},
 		Limit:   10,
 	}); err != nil {
-		t.Fatalf("page 2: %v", err)
+		t.Fatalf("cursor unbounded: %v", err)
 	}
 	if len(spy.queries) != 2 {
-		t.Fatalf("page 2 query count = %d, want 2", len(spy.queries))
+		t.Fatalf("cursor unbounded query count = %d, want 2", len(spy.queries))
 	}
-	part1 := spy.queries[0]
-	if part1.StartAfter() != dal.Cursor("e-5") {
-		t.Fatalf("part1 StartAfter = %q, want e-5", part1.StartAfter())
+	if spy.queries[0].StartAfter() != dal.Cursor("e-5") {
+		t.Fatalf("tie StartAfter = %q, want e-5", spy.queries[0].StartAfter())
 	}
-	orderP1 := part1.OrderBy()
-	if len(orderP1) != 1 || !orderP1[0].Expression().(dal.FieldRef).IsID() || !orderP1[0].Descending() {
-		t.Fatalf("part1 orderBy = %v, want DocumentID DESC", orderP1)
+	assertExactWhere(t, "cursor-unbounded-tie", spy.queries[0],
+		wantWhereCond{"product", dal.Equal, "committedme"},
+		wantWhereCond{"earnedAt", dal.Equal, mid},
+	)
+	assertOrderIDDesc(t, "cursor-unbounded-tie", spy.queries[0])
+	assertExactWhere(t, "cursor-unbounded-older", spy.queries[1],
+		wantWhereCond{"product", dal.Equal, "committedme"},
+		wantWhereCond{"earnedAt", dal.LessThen, mid},
+	)
+	assertOrderEarnedAtDescIDDesc(t, "cursor-unbounded-older", spy.queries[1])
+
+	// 6. Cursor inside [From, Before):
+	//    Part 1 (tie): exact WHERE {product == X, earnedAt == mid} (no range filters added)
+	//    Part 2 (older): exact WHERE {product == X, earnedAt >= from, earnedAt < mid}
+	spy.queries = nil
+	if _, err := ListEarnings(fctx, ListEarningsRequest{
+		Product: "committedme",
+		From:    &from,
+		Before:  &before,
+		Cursor:  &ListEarningsCursor{EarnedAt: mid, ID: "e-5"},
+		Limit:   10,
+	}); err != nil {
+		t.Fatalf("cursor in range: %v", err)
 	}
-	part2 := spy.queries[1]
-	orderP2 := part2.OrderBy()
-	if len(orderP2) != 2 ||
-		orderP2[0].Expression().String() != "earnedAt" || !orderP2[0].Descending() ||
-		!orderP2[1].Expression().(dal.FieldRef).IsID() || !orderP2[1].Descending() {
-		t.Fatalf("part2 orderBy = %v, want earnedAt DESC, DocumentID DESC", orderP2)
+	if len(spy.queries) != 2 {
+		t.Fatalf("cursor in range query count = %d, want 2", len(spy.queries))
+	}
+	assertExactWhere(t, "cursor-range-tie", spy.queries[0],
+		wantWhereCond{"product", dal.Equal, "committedme"},
+		wantWhereCond{"earnedAt", dal.Equal, mid},
+	)
+	assertOrderIDDesc(t, "cursor-range-tie", spy.queries[0])
+	assertExactWhere(t, "cursor-range-older", spy.queries[1],
+		wantWhereCond{"product", dal.Equal, "committedme"},
+		wantWhereCond{"earnedAt", dal.GreaterOrEqual, from},
+		wantWhereCond{"earnedAt", dal.LessThen, mid},
+	)
+	assertOrderEarnedAtDescIDDesc(t, "cursor-range-older", spy.queries[1])
+
+	// 7. Cursor at or after Before: tie query skipped; older query uses Before as upper bound.
+	spy.queries = nil
+	if _, err := ListEarnings(fctx, ListEarningsRequest{
+		Product: "committedme",
+		From:    &from,
+		Before:  &before,
+		Cursor:  &ListEarningsCursor{EarnedAt: before, ID: "e-9"},
+		Limit:   10,
+	}); err != nil {
+		t.Fatalf("cursor at before: %v", err)
+	}
+	if len(spy.queries) != 1 {
+		t.Fatalf("cursor at before query count = %d, want 1", len(spy.queries))
+	}
+	assertExactWhere(t, "cursor-at-before-older", spy.queries[0],
+		wantWhereCond{"product", dal.Equal, "committedme"},
+		wantWhereCond{"earnedAt", dal.GreaterOrEqual, from},
+		wantWhereCond{"earnedAt", dal.LessThen, before},
+	)
+	assertOrderEarnedAtDescIDDesc(t, "cursor-at-before-older", spy.queries[0])
+
+	// 8. Cursor at inclusive From: tie query runs; older query skipped (no row can be < From and >= From).
+	spy.queries = nil
+	if _, err := ListEarnings(fctx, ListEarningsRequest{
+		Product: "committedme",
+		From:    &from,
+		Before:  &before,
+		Cursor:  &ListEarningsCursor{EarnedAt: from, ID: "e-1"},
+		Limit:   10,
+	}); err != nil {
+		t.Fatalf("cursor at from: %v", err)
+	}
+	if len(spy.queries) != 1 {
+		t.Fatalf("cursor at from query count = %d, want 1", len(spy.queries))
+	}
+	assertExactWhere(t, "cursor-at-from-tie", spy.queries[0],
+		wantWhereCond{"product", dal.Equal, "committedme"},
+		wantWhereCond{"earnedAt", dal.Equal, from},
+	)
+	assertOrderIDDesc(t, "cursor-at-from-tie", spy.queries[0])
+
+	// 9. Cursor strictly before From: 0 queries executed.
+	spy.queries = nil
+	if _, err := ListEarnings(fctx, ListEarningsRequest{
+		Product: "committedme",
+		From:    &from,
+		Before:  &before,
+		Cursor:  &ListEarningsCursor{EarnedAt: from.Add(-time.Second), ID: "e-0"},
+		Limit:   10,
+	}); err != nil {
+		t.Fatalf("cursor before from: %v", err)
+	}
+	if len(spy.queries) != 0 {
+		t.Fatalf("cursor before from query count = %d, want 0", len(spy.queries))
 	}
 }

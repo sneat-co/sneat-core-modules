@@ -991,4 +991,124 @@ func TestListEarningsFirestoreEmulator(t *testing.T) {
 	require.Equal(t, dbo4wallet.EarningBaseKindGrossPaid, qnaPage.Items[0].Data.BaseKind)
 	require.Equal(t, 2500, qnaPage.Items[0].Data.RateBP)
 	require.Nil(t, qnaPage.NextCursor)
+
+	// Month range [from, before) on live Firestore emulator: inclusive start,
+	// exclusive end, and ties exactly at both boundaries across pages.
+	t.Run("DateRangeAndBoundaryTies", func(t *testing.T) {
+		rangeUserID := "earn-range-emu-" + random.ID(12)
+		seedInvoiceUser(t, db, rangeUserID)
+		rangeCtx := invoiceContext(db, rangeUserID)
+
+		from := now.Add(-10 * time.Hour)
+		before := now.Add(-2 * time.Hour)
+
+		seed := []struct {
+			id       string
+			earnedAt time.Time
+		}{
+			{"before-range-1us", from.Add(-time.Microsecond)},
+			{"at-from-a", from},
+			{"at-from-b", from},
+			{"at-from-c", from},
+			{"inside-mid", from.Add(4 * time.Hour)},
+			{"just-before-end-a", before.Add(-time.Microsecond)},
+			{"just-before-end-b", before.Add(-time.Microsecond)},
+			{"at-before-a", before},
+			{"at-before-b", before},
+			{"after-before", before.Add(time.Hour)},
+		}
+		for _, s := range seed {
+			_, recErr := RecordEarning(rangeCtx, RecordEarningRequest{
+				EarningID:  s.id,
+				Kind:       dbo4wallet.EarningKindService,
+				Product:    "committedme",
+				ProductRef: "session/" + s.id,
+				Currency:   dbo4wallet.EUR,
+				Amount:     1500,
+				EarnedAt:   s.earnedAt,
+				ReleaseAt:  now.Add(30 * 24 * time.Hour),
+			})
+			require.NoError(t, recErr)
+		}
+
+		cet := time.FixedZone("CET", 3600)
+		rawFrom := from.In(cet).Add(321 * time.Nanosecond)
+		rawBefore := before.In(cet).Add(654 * time.Nanosecond)
+
+		// Paginate [from, before) with limit=2:
+		//   Page 1: [just-before-end-b, just-before-end-a]
+		//   Page 2: [inside-mid, at-from-c]
+		//   Page 3: [at-from-b, at-from-a], NextCursor == nil
+		// (All ties at before and before-range-1us must be excluded.)
+		wantIDs := []string{
+			"just-before-end-b", "just-before-end-a",
+			"inside-mid", "at-from-c",
+			"at-from-b", "at-from-a",
+		}
+		var gotIDs []string
+		var cursor *ListEarningsCursor
+		pages := 0
+		for {
+			pages++
+			require.LessOrEqual(t, pages, 6)
+			page, listErr := ListEarnings(rangeCtx, ListEarningsRequest{
+				Product: "committedme",
+				From:    &rawFrom,
+				Before:  &rawBefore,
+				Cursor:  cursor,
+				Limit:   2,
+			})
+			require.NoError(t, listErr)
+			for _, it := range page.Items {
+				gotIDs = append(gotIDs, it.ID)
+			}
+			if page.NextCursor == nil {
+				break
+			}
+			cursor = page.NextCursor
+		}
+		require.Equal(t, 3, pages)
+		require.Equal(t, wantIDs, gotIDs)
+
+		// Also verify splitting the 3 ties at inclusive From across 2 pages (limit=1 from inside-mid):
+		pMid, listErr := ListEarnings(rangeCtx, ListEarningsRequest{
+			Product: "committedme",
+			From:    &from,
+			Before:  &before,
+			Cursor:  &ListEarningsCursor{EarnedAt: from, ID: "at-from-c"},
+			Limit:   1,
+		})
+		require.NoError(t, listErr)
+		require.Len(t, pMid.Items, 1)
+		require.Equal(t, "at-from-b", pMid.Items[0].ID)
+		require.NotNil(t, pMid.NextCursor)
+
+		pLast, listErr := ListEarnings(rangeCtx, ListEarningsRequest{
+			Product: "committedme",
+			From:    &from,
+			Before:  &before,
+			Cursor:  pMid.NextCursor,
+			Limit:   2,
+		})
+		require.NoError(t, listErr)
+		require.Len(t, pLast.Items, 1)
+		require.Equal(t, "at-from-a", pLast.Items[0].ID)
+		require.Nil(t, pLast.NextCursor)
+
+		// Cursor positioned at exclusive Before must skip ties at Before and return [from, before).
+		pAtBefore, listErr := ListEarnings(rangeCtx, ListEarningsRequest{
+			Product: "committedme",
+			From:    &from,
+			Before:  &before,
+			Cursor:  &ListEarningsCursor{EarnedAt: before, ID: "at-before-b"},
+			Limit:   50,
+		})
+		require.NoError(t, listErr)
+		atBeforeIDs := make([]string, len(pAtBefore.Items))
+		for i, it := range pAtBefore.Items {
+			atBeforeIDs[i] = it.ID
+		}
+		require.Equal(t, wantIDs, atBeforeIDs)
+		require.Nil(t, pAtBefore.NextCursor)
+	})
 }
