@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -61,7 +62,9 @@ var (
 	scopeRegistry   = make(map[string]ScopeSpec)
 )
 
-// RegisterScope registers (or replaces) a product's wallet policy. Every
+// RegisterScope registers a product's wallet policy. Registering the same spec
+// again is a no-op; registering a different spec for a registered product is an
+// error (use ResetScopeRegistry in tests). Every
 // process that writes user records must register the products it handles before
 // the first product key is read or written: the wallet validator refuses keys
 // of unregistered products.
@@ -76,16 +79,32 @@ func RegisterScope(spec ScopeSpec) error {
 		if IsGameCurrency(c) {
 			return fmt.Errorf("%w: %s in scope %s", ErrGameCurrencyNotAllowed, c, spec.Product)
 		}
-		if len(c) != 3 || strings.ToUpper(c) != c {
-			return fmt.Errorf("invalid currency %q in scope %s: must be 3 uppercase letters", c, spec.Product)
+		if err := validateCurrencyCode(c); err != nil {
+			return fmt.Errorf("invalid currency in scope %s: %w", spec.Product, err)
 		}
 	}
 	stored := spec
 	stored.Currencies = append([]string(nil), spec.Currencies...)
 	scopeRegistryMu.Lock()
 	defer scopeRegistryMu.Unlock()
+	if prev, ok := scopeRegistry[spec.Product]; ok {
+		if !sameScope(prev, stored) {
+			return fmt.Errorf("product %q is already registered with a different scope", spec.Product)
+		}
+		return nil
+	}
 	scopeRegistry[spec.Product] = stored
 	return nil
+}
+
+func sameScope(a, b ScopeSpec) bool {
+	if a.Product != b.Product || a.TopUpAllowed != b.TopUpAllowed {
+		return false
+	}
+	ac, bc := slices.Clone(a.Currencies), slices.Clone(b.Currencies)
+	slices.Sort(ac)
+	slices.Sort(bc)
+	return slices.Equal(ac, bc)
 }
 
 // GetScopeSpec returns the registered spec of product, with a copied slice.
@@ -126,6 +145,9 @@ func registeredScope(product, currency string) (ScopeSpec, error) {
 // currency and refuses game currencies.
 func WalletKey(product, currency string) (string, error) {
 	if product == "" {
+		if strings.Contains(currency, ":") {
+			return "", fmt.Errorf("%w: currency %q looks like a product wallet key", ErrScopedCurrencyNotAllowed, currency)
+		}
 		return currency, nil
 	}
 	if IsGameCurrency(currency) {

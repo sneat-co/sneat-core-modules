@@ -83,7 +83,12 @@ func recordDirectPaymentTx(
 ) (
 	resp DirectPaymentResponse, err error,
 ) {
-	walletItem := userWorkerParams.User.Data.Wallet[request.Currency]
+	walletKey, err := dbo4wallet.WalletKey("", request.Currency)
+	if err != nil {
+		err = validation.NewErrBadRequestFieldValue("currency", err.Error())
+		return
+	}
+	walletItem := userWorkerParams.User.Data.Wallet[walletKey]
 	userID := userWorkerParams.User.ID
 	now := time.Now()
 

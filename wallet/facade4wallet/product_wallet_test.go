@@ -409,3 +409,196 @@ func TestProductWallets_GetBalanceAndItemAccessors(t *testing.T) {
 	_, err = w.WalletItemOf("nobody", "EUR")
 	require.True(t, errors.Is(err, dbo4wallet.ErrScopedCurrencyNotAllowed))
 }
+
+// Replay binding (Astra M3, Fable m1): an idempotency key or charge id already
+// used for another product, currency or amount is a CONFLICT, never "already
+// processed" (callers treat ErrAlreadyProcessed as "the money moved").
+func TestProductWallets_ReplayBindsProductCurrencyAndAmount(t *testing.T) {
+	_, ctx := ppUser(t, "pp-replay")
+	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: "committedme", Currency: "EUR", Amount: 5000, PaymentProviderChargeID: "t1"})
+	require.NoError(t, err)
+	_, _, err = TopupUserWallet(ctx, TopupUserWalletRequest{Currency: "EUR", Amount: 50, PaymentProviderChargeID: "t-plain"})
+	require.NoError(t, err)
+
+	src := dbo4wallet.PromoSource{Kind: dbo4wallet.PromoSourceInvite, ID: "x"}
+	type op func(product, currency string, amount int) error
+	move := func(f func(facade.ContextWithUser, WalletMoveRequest) (int, error), key string) op {
+		return func(product, currency string, amount int) error {
+			_, err := f(ctx, WalletMoveRequest{Product: product, Currency: currency, Amount: amount, IdempotencyKey: key, Operation: "op"})
+			return err
+		}
+	}
+	ops := map[string]op{
+		"spend":    move(SpendFromUserWallet, "k-spend"),
+		"credit":   move(CreditUserWallet, "k-credit"),
+		"withdraw": move(WithdrawFromUserWallet, "k-withdraw"),
+		"promo": func(product, currency string, amount int) error {
+			_, err := GrantPromoCredit(ctx, GrantPromoCreditRequest{Product: product, Currency: currency, Amount: amount, IdempotencyKey: "k-promo", Source: src})
+			return err
+		},
+		"topup": func(product, currency string, amount int) error {
+			_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: product, Currency: currency, Amount: amount, PaymentProviderChargeID: "k-topup"})
+			return err
+		},
+	}
+	for name, do := range ops {
+		t.Run(name, func(t *testing.T) {
+			// Spend/withdraw need funds; the first call uses committedme EUR 100.
+			require.NoError(t, do("committedme", "EUR", 100))
+			require.ErrorIs(t, do("committedme", "EUR", 100), ErrAlreadyProcessed, "exact replay")
+			for what, args := range map[string]struct {
+				product, currency string
+				amount            int
+			}{
+				"other product":  {"askstage", "EUR", 100},
+				"plain key":      {"", "EUR", 100},
+				"other amount":   {"committedme", "EUR", 101},
+				"other currency": {"committedme", "USD", 100},
+			} {
+				err := do(args.product, args.currency, args.amount)
+				if name == "topup" && args.product == "askstage" {
+					// askstage has top-ups disabled; the key refusal still is not "already processed".
+					require.Error(t, err, what)
+					require.NotErrorIs(t, err, ErrAlreadyProcessed, what)
+					continue
+				}
+				require.ErrorIs(t, err, ErrIdempotencyConflict, name+" "+what)
+				require.NotErrorIs(t, err, ErrAlreadyProcessed, name+" "+what)
+			}
+		})
+	}
+
+	// A plain-key marker (an old marker has no product field) replays as the plain key.
+	require.NoError(t, move(CreditUserWallet, "k-plain")("", "EUR", 7))
+	require.ErrorIs(t, move(CreditUserWallet, "k-plain")("", "EUR", 7), ErrAlreadyProcessed)
+	require.ErrorIs(t, move(CreditUserWallet, "k-plain")("qnastage", "EUR", 7), ErrIdempotencyConflict)
+}
+
+func TestProductWallets_TopUpReplayAcrossRegisteredProducts(t *testing.T) {
+	_, ctx := ppUser(t, "pp-topup-replay")
+	req := TopupUserWalletRequest{Product: "committedme", Currency: "EUR", Amount: 100, PaymentProviderChargeID: "c1"}
+	_, _, err := TopupUserWallet(ctx, req)
+	require.NoError(t, err)
+	req.Product = "qnastage"
+	_, _, err = TopupUserWallet(ctx, req)
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+}
+
+func TestProductWallets_BotSettlementReplayBindsProduct(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	b := invoiceBinding()
+	seedInvoiceUser(t, db, b.AppUserID)
+	ctx := invoiceContext(db, b.AppUserID)
+	payload, err := IssueBotWalletInvoice(ctx, b, "")
+	require.NoError(t, err)
+	req := BotWalletInvoiceSettlement{Product: "committedme", Binding: b, InvoicePayload: payload, MessengerChargeID: "tg1"}
+	first, err := SettleBotWalletInvoice(ctx, req)
+	require.NoError(t, err)
+
+	// Exact replay is acknowledged.
+	again, err := SettleBotWalletInvoice(ctx, req)
+	require.NoError(t, err)
+	require.True(t, again.AlreadyProcessed)
+	require.Equal(t, first.TransactionID, again.TransactionID)
+
+	// Another registered product (here the plain wallet) is a conflict.
+	other := req
+	other.Product = ""
+	_, err = SettleBotWalletInvoice(ctx, other)
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+
+	// An unregistered product is refused before the replay branch.
+	other.Product = "nobody"
+	_, err = SettleBotWalletInvoice(ctx, other)
+	require.ErrorIs(t, err, dbo4wallet.ErrScopedCurrencyNotAllowed)
+
+	// A missing charge record on a settled admission surfaces as an error.
+	require.NoError(t, db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Delete(c, newTopupChargeKey(b.AppUserID, ""+req.MessengerChargeID))
+	}))
+	_, err = SettleBotWalletInvoice(ctx, req)
+	require.ErrorContains(t, err, "settled topup charge")
+}
+
+func TestProductWallets_ReplayMarkerReadErrors(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	boom := errors.New("get boom")
+	params := seedParams("u1", "EUR", 100)
+	_, _, err := runTopup(t, db, params, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "r1"})
+	require.NoError(t, err)
+	_ = db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		fctx := facade.NewContextWithUserID(c, "u1")
+		_, _, err = topupUserWalletTxWorker(fctx, &faultyTx{ReadwriteTransaction: tx, failGet: boom}, params, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "r1"})
+		return err
+	})
+	require.ErrorIs(t, err, boom)
+}
+
+func TestProductWallets_DirectPaymentWorkerRefusesPrecomposedCurrency(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	params := seedParams("u1", "", 0)
+	var err error
+	_ = db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		_, err = recordDirectPaymentTx(c, tx, params, DirectPaymentRequest{Currency: "askstage:EUR", Amount: 5})
+		return err
+	})
+	require.ErrorContains(t, err, "currency")
+}
+
+// Two product keys of one user update in ONE transaction without interfering.
+func TestProductWallets_TwoProductKeysInOneTransaction(t *testing.T) {
+	db, ctx := ppUser(t, "pp-two")
+	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: "committedme", Currency: "EUR", Amount: 500, PaymentProviderChargeID: "a"})
+	require.NoError(t, err)
+	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "askstage", Currency: "EUR", Amount: 300, IdempotencyKey: "b", Operation: "gift"})
+	require.NoError(t, err)
+	// Earnings of both products recorded and released in one release transaction.
+	past := time.Now().Add(-time.Hour)
+	_, err = RecordEarning(ctx, ppEarning("two-cm", "committedme", 100, past))
+	require.NoError(t, err)
+	_, err = RecordEarning(ctx, ppEarning("two-as", "askstage", 40, past))
+	require.NoError(t, err)
+	released, _, err := ReleaseDueEarnings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, released)
+	w := ppWallet(t, db, "pp-two")
+	require.Equal(t, 600, w["committedme:EUR"].Balance)
+	require.Equal(t, 340, w["askstage:EUR"].Balance)
+}
+
+// An unregistered host (a process that never called RegisterScope) cannot run
+// the user worker for a user holding a product key: pinned expected behaviour.
+func TestProductWallets_UnregisteredHostFailsUserWorker(t *testing.T) {
+	db, ctx := ppUser(t, "pp-host")
+	_, _, err := TopupUserWallet(ctx, TopupUserWalletRequest{Product: "committedme", Currency: "EUR", Amount: 500, PaymentProviderChargeID: "a"})
+	require.NoError(t, err)
+	dbo4wallet.ResetScopeRegistry()
+	t.Cleanup(registerTestProducts)
+	_, err = SpendFromUserWallet(ctx, WalletMoveRequest{Currency: "EUR", Amount: 1, IdempotencyKey: "h1", Operation: "fee"})
+	require.Error(t, err, "a host that has not registered the product cannot touch the user")
+	require.NotNil(t, db)
+}
+
+// A release batch holding an earning of an unregistered product fails closed
+// with an error that names the product; nothing is released.
+func TestProductWallets_ReleaseBatchFailsClosedNamingUnregisteredProduct(t *testing.T) {
+	db, ctx := ppUser(t, "pp-batch")
+	past := time.Now().Add(-time.Hour)
+	_, err := RecordEarning(ctx, ppEarning("b1", "committedme", 100, past))
+	require.NoError(t, err)
+	_, err = RecordEarning(ctx, ppEarning("b2", "qnastage", 70, past))
+	require.NoError(t, err)
+	entry := dal4wallet.NewEarningEntry("pp-batch", "b2", new(dbo4wallet.EarningDbo))
+	require.NoError(t, db.Get(t.Context(), entry.Record))
+	entry.Data.Product = "gone"
+	require.NoError(t, db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(c, entry.Record)
+	}))
+	released, _, err := ReleaseDueEarnings(ctx)
+	require.Error(t, err)
+	require.ErrorIs(t, err, dbo4wallet.ErrScopedCurrencyNotAllowed)
+	require.ErrorContains(t, err, `"gone"`)
+	require.Zero(t, released)
+	w := ppWallet(t, db, "pp-batch")
+	require.Equal(t, 100, w["committedme:EUR"].Held, "nothing released")
+}

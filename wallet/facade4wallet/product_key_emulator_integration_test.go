@@ -100,3 +100,30 @@ func TestProductWalletPrimitivesFirestoreEmulator(t *testing.T) {
 	require.Equal(t, 300, readCommittedWallet(t, db, userID, "qnastage:EUR").Balance)
 	require.Zero(t, readCommittedWallet(t, db, userID, "EUR").Balance)
 }
+
+// TestTwoProductKeysOneTransactionFirestoreEmulator releases earnings of two
+// products in one release batch, so a single Firestore transaction updates two
+// product keys of the same user (field paths wallet.committedme:EUR and
+// wallet.qnastage:EUR), and proves a cross-product replay is a conflict there.
+func TestTwoProductKeysOneTransactionFirestoreEmulator(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	userID := "ppw-two-" + random.ID(10)
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+	past := time.Now().Add(-time.Hour)
+	_, err := RecordEarning(ctx, ppEarning("two-cm-"+userID, "committedme", 400, past))
+	require.NoError(t, err)
+	_, err = RecordEarning(ctx, ppEarning("two-qs-"+userID, "qnastage", 250, past))
+	require.NoError(t, err)
+	released, more, err := ReleaseDueEarnings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 2, released)
+	require.False(t, more)
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 400, EarnedIn: 400}, readCommittedWallet(t, db, userID, "committedme:EUR"))
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 250, EarnedIn: 250}, readCommittedWallet(t, db, userID, "qnastage:EUR"))
+
+	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "committedme", Currency: "EUR", Amount: 10, IdempotencyKey: "replay-" + userID, Operation: "gift"})
+	require.NoError(t, err)
+	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "qnastage", Currency: "EUR", Amount: 10, IdempotencyKey: "replay-" + userID, Operation: "gift"})
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+}

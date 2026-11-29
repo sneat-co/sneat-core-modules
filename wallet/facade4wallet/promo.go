@@ -139,7 +139,7 @@ func GrantPromoCreditTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 		return result, err
 	}
 	idemKey := newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey)
-	if err = refuseReplay(ctx, tx, idemKey, req.IdempotencyKey); err != nil {
+	if err = refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, req.Product, req.Currency, req.Amount); err != nil {
 		return result, err
 	}
 	now := dbo4wallet.CanonicalTime(params.Started)
@@ -510,18 +510,6 @@ func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 	result.PrunedPromoCredits = pruned
 	result.Balance, result.PromoAmount = item.Balance, item.PromoAmount
 	return result, nil
-}
-
-// refuseReplay returns ErrAlreadyProcessed when the idempotency key exists.
-func refuseReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, id string) error {
-	exists, err := tx.Exists(ctx, key)
-	if err != nil {
-		return fmt.Errorf("failed to check wallet idempotency key: %w", err)
-	}
-	if exists {
-		return fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
-	}
-	return nil
 }
 
 func walletItemOf(params *dal4userus.UserWorkerParams, walletKey string) dbo4wallet.WalletItem {

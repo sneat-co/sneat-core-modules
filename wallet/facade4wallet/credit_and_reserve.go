@@ -43,7 +43,7 @@ func CreditAndReserveServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.Read
 		// document ID, so the reserve follows its credit in journal order.
 		journalID := dal4wallet.NewTransactionID(p.Started)
 		credited, err := writeWalletMove(ctx, tx, p, credit, walletKey, moveCredit, journalID+"-0")
-		if errors.Is(err, ErrAlreadyProcessed) {
+		if errors.Is(err, ErrAlreadyProcessed) || errors.Is(err, ErrIdempotencyConflict) {
 			return ErrCombinedReturnConflict
 		}
 		if err != nil {

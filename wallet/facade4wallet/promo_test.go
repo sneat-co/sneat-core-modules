@@ -491,7 +491,7 @@ func TestPromoMoves_StorageErrors(t *testing.T) {
 		wrap  func(dal.ReadwriteTransaction) dal.ReadwriteTransaction
 	}{
 		{"grant-exists", nil, grant, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
-			return &faultyTx{ReadwriteTransaction: tx, failExists: errors.New("x")}
+			return &faultyTx{ReadwriteTransaction: tx, failGet: errors.New("x")}
 		}},
 		{"grant-txn-insert", nil, grant, func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
 			return &faultyTx{ReadwriteTransaction: tx, failInsertOnCall: 1}

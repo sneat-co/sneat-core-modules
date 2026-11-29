@@ -97,7 +97,7 @@ func TestTopupWorker_CreditsAndDedups(t *testing.T) {
 	if _, bal, err = runTopup(t, db, params2, TopupUserWalletRequest{Currency: "EUR", Amount: 10, MessengerChargeID: "mc1"}); err != nil || bal != 10 {
 		t.Fatalf("messenger first: bal=%d err=%v", bal, err)
 	}
-	if _, _, err = runTopup(t, db, params2, TopupUserWalletRequest{Currency: "EUR", Amount: 5, MessengerChargeID: "mc1"}); !errors.Is(err, ErrAlreadyProcessed) {
+	if _, _, err = runTopup(t, db, params2, TopupUserWalletRequest{Currency: "EUR", Amount: 10, MessengerChargeID: "mc1"}); !errors.Is(err, ErrAlreadyProcessed) {
 		t.Fatalf("messenger replay: want ErrAlreadyProcessed, got %v", err)
 	}
 }
@@ -265,7 +265,7 @@ func TestTopupWorker_ErrorBranches(t *testing.T) {
 	}, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp1"}); err == nil {
 		t.Fatal("want txn insert error")
 	}
-	// topup charge ledger / botcharges Exists error (non-NotFound) — the
+	// topup charge ledger read / botcharges Exists error — the
 	// authoritative ledger check runs before the botcharges check, so this now
 	// fails there first; either way an error must surface.
 	if err := run("u2", func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
@@ -273,9 +273,9 @@ func TestTopupWorker_ErrorBranches(t *testing.T) {
 	}, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp2", BotPlatform: "telegram", BotCode: "bot"}); err == nil {
 		t.Fatal("want exists error")
 	}
-	// botcharges Exists error on call 2 (non-NotFound)
+	// botcharges Exists error on call 1 (the ledger check now reads via Get)
 	if err := run("u2b", func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
-		return &faultyTx{ReadwriteTransaction: tx, failExists: errors.New("botcharge exists boom"), failExistsOnCall: 2}
+		return &faultyTx{ReadwriteTransaction: tx, failExists: errors.New("botcharge exists boom"), failExistsOnCall: 1}
 	}, TopupUserWalletRequest{Currency: "EUR", Amount: 5, PaymentProviderChargeID: "pp2b", BotPlatform: "telegram", BotCode: "bot"}); err == nil {
 		t.Fatal("want botcharge exists error")
 	}

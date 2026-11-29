@@ -21,6 +21,7 @@ import (
 type faultyTx struct {
 	dal.ReadwriteTransaction
 	failExists       error
+	failGet          error // fails every Get (the idempotency marker read)
 	failExistsOnCall int
 	existsCalls      int
 	failInsertMulti  error
@@ -33,6 +34,13 @@ func (t *faultyTx) InsertMulti(ctx context.Context, records []dalrecord.Record, 
 		return t.failInsertMulti
 	}
 	return t.ReadwriteTransaction.InsertMulti(ctx, records, opts...)
+}
+
+func (t *faultyTx) Get(ctx context.Context, r dalrecord.Record) error {
+	if t.failGet != nil {
+		return t.failGet
+	}
+	return t.ReadwriteTransaction.Get(ctx, r)
 }
 
 func (t *faultyTx) Exists(ctx context.Context, key *dalrecord.Key) (bool, error) {
@@ -293,7 +301,7 @@ func TestWalletMove_ExistsError(t *testing.T) {
 	boom := errors.New("exists boom")
 	_, err := runWorker(t, db, params, WalletMoveRequest{Currency: "EUR", Amount: 10, IdempotencyKey: "k"}, moveSpend,
 		func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
-			return &faultyTx{ReadwriteTransaction: tx, failExists: boom}
+			return &faultyTx{ReadwriteTransaction: tx, failGet: boom}
 		})
 	if !errors.Is(err, boom) {
 		t.Fatalf("want exists boom, got %v", err)

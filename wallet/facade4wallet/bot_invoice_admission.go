@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dal4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/const4wallet"
+	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-go-core/facade"
 )
 
@@ -176,9 +178,26 @@ func SettleBotWalletInvoice(ctx facade.ContextWithUser, request BotWalletInvoice
 		if err != nil {
 			return err
 		}
+		if _, err = dbo4wallet.TopUpWalletKey(request.Product, request.Binding.Currency); err != nil {
+			return errBadProduct(err)
+		}
 		if a.TransactionID != "" {
 			if a.MessengerChargeID != request.MessengerChargeID || a.PaymentProviderChargeID != request.PaymentProviderChargeID {
 				return ErrBotWalletInvoiceUnavailable
+			}
+			// The product is not bound at issue (no approved field): the host
+			// must derive it from the bot identity. On replay it must match the
+			// product the charge was credited to.
+			chargeID := a.PaymentProviderChargeID
+			if chargeID == "" {
+				chargeID = a.MessengerChargeID
+			}
+			charge := new(topupChargeDbo)
+			if err = tx.Get(ctx, record.NewRecordWithData(newTopupChargeKey(p.User.ID, chargeID), charge)); err != nil {
+				return fmt.Errorf("failed to read settled topup charge: %w", err)
+			}
+			if charge.Product != request.Product {
+				return fmt.Errorf("%w: invoice settled into a different product wallet", ErrIdempotencyConflict)
 			}
 			out = BotWalletInvoiceResult{TransactionID: a.TransactionID, Balance: a.Balance, ContinuationPayload: a.ContinuationPayload, AlreadyProcessed: true}
 			return nil

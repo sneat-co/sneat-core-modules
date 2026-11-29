@@ -31,6 +31,10 @@ func (tx *replayTraceTx) Exists(ctx context.Context, key *record.Key) (bool, err
 	tx.trace.keys = append(tx.trace.keys, key.String())
 	return tx.ReadwriteTransaction.Exists(ctx, key)
 }
+func (tx *replayTraceTx) Get(ctx context.Context, r record.Record) error {
+	tx.trace.keys = append(tx.trace.keys, r.Key().String())
+	return tx.ReadwriteTransaction.Get(ctx, r)
+}
 func (tx *replayTraceTx) Insert(ctx context.Context, row record.Record, opts ...dal.InsertOption) error {
 	tx.trace.writes++
 	return tx.ReadwriteTransaction.Insert(ctx, row, opts...)

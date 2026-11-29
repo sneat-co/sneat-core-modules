@@ -132,7 +132,9 @@ func TestWithWallet_ValidateProductKeys(t *testing.T) {
 		require.Error(t, WithWallet{Wallet: w}.Validate(), name)
 	}
 	// An unsupported ISO code is refused even when registered.
-	withRegistry(t, ScopeSpec{Product: "committedme", Currencies: []string{"ABC"}})
+	ResetScopeRegistry()
+	t.Cleanup(ResetScopeRegistry)
+	require.Error(t, RegisterScope(ScopeSpec{Product: "committedme", Currencies: []string{"ABC"}}))
 	require.Error(t, WithWallet{Wallet: map[string]WalletItem{"committedme:ABC": {Balance: 1}}}.Validate())
 }
 
@@ -151,4 +153,33 @@ func TestValidateOptionalProduct(t *testing.T) {
 	require.NoError(t, purchase.Validate())
 	purchase.Product = "Bad"
 	require.Error(t, purchase.Validate())
+}
+
+func TestRegisterScope_ReRegistration(t *testing.T) {
+	ResetScopeRegistry()
+	t.Cleanup(ResetScopeRegistry)
+	spec := ScopeSpec{Product: "committedme", Currencies: []string{"EUR", "USD"}, TopUpAllowed: true}
+	require.NoError(t, RegisterScope(spec))
+	// The same spec (any currency order) is a no-op.
+	require.NoError(t, RegisterScope(ScopeSpec{Product: "committedme", Currencies: []string{"USD", "EUR"}, TopUpAllowed: true}))
+	// A different spec is an error and leaves the original in place.
+	require.Error(t, RegisterScope(ScopeSpec{Product: "committedme", Currencies: []string{"EUR", "USD"}}))
+	require.Error(t, RegisterScope(ScopeSpec{Product: "committedme", Currencies: []string{"EUR"}, TopUpAllowed: true}))
+	got, ok := GetScopeSpec("committedme")
+	require.True(t, ok)
+	require.Equal(t, spec, got)
+}
+
+func TestWalletKey_PlainRefusesPrecomposedKey(t *testing.T) {
+	_, err := WalletKey("", "askstage:EUR")
+	require.ErrorIs(t, err, ErrScopedCurrencyNotAllowed)
+	_, err = TopUpWalletKey("", "askstage:EUR")
+	require.ErrorIs(t, err, ErrScopedCurrencyNotAllowed)
+	_, err = (WithWallet{}).WalletItemOf("", "askstage:EUR")
+	require.Error(t, err)
+	for _, c := range []string{"EUR", "COIN", "TEST_XTR"} {
+		k, err := WalletKey("", c)
+		require.NoError(t, err)
+		require.Equal(t, c, k)
+	}
 }

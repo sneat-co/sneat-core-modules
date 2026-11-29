@@ -122,6 +122,24 @@ func (v *topupChargeDbo) Validate() error {
 	return v.CreatedAtField.Validate()
 }
 
+// refuseTopupReplay returns nil when the charge is new, ErrAlreadyProcessed when
+// the stored marker has the same product, currency and amount, and
+// ErrIdempotencyConflict otherwise. A marker without a product is the plain key.
+func refuseTopupReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, chargeID, product, currency string, amount int) error {
+	marker := new(topupChargeDbo)
+	err := tx.Get(ctx, record.NewRecordWithData(key, marker))
+	if record.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to check wallet topup charge key: %w", err)
+	}
+	if marker.Product != product || marker.Currency != currency || marker.Amount != amount {
+		return fmt.Errorf("%w: chargeID=%s", ErrIdempotencyConflict, chargeID)
+	}
+	return fmt.Errorf("%w: chargeID=%s", ErrAlreadyProcessed, chargeID)
+}
+
 func newTopupChargeKey(userID, chargeID string) *record.Key {
 	userWalletKey := dal4userus.NewUserExtKey(userID, const4wallet.ExtensionID)
 	return record.NewKeyWithParentAndID(userWalletKey, TopupChargeKeysCollection, chargeID)
@@ -170,13 +188,7 @@ func topupUserWalletTxWorker(
 	var topupChargeKey *record.Key
 	if chargeID != "" {
 		topupChargeKey = newTopupChargeKey(userID, chargeID)
-		var alreadyProcessed bool
-		if alreadyProcessed, err = tx.Exists(ctx, topupChargeKey); err != nil {
-			err = fmt.Errorf("failed to check wallet topup charge key: %w", err)
-			return
-		}
-		if alreadyProcessed {
-			err = fmt.Errorf("%w: chargeID=%s", ErrAlreadyProcessed, chargeID)
+		if err = refuseTopupReplay(ctx, tx, topupChargeKey, chargeID, request.Product, request.Currency, request.Amount); err != nil {
 			return
 		}
 	}

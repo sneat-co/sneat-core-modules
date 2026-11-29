@@ -86,6 +86,30 @@ func (r WalletMoveRequest) resolve() (walletKey string, err error) {
 	return walletKey, nil
 }
 
+// ErrIdempotencyConflict is returned when an idempotency key was already used
+// for a different product, currency or amount. It is NOT ErrAlreadyProcessed:
+// the money requested now has not moved.
+var ErrIdempotencyConflict = errors.New("wallet idempotency key already used with different details")
+
+// refuseMoveReplay returns nil when the key is unused, ErrAlreadyProcessed when
+// the stored marker has the same product, currency and amount, and
+// ErrIdempotencyConflict otherwise. A marker without a product field is the
+// plain (general wallet) key.
+func refuseMoveReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, id, product, currency string, amount int) error {
+	marker := new(walletMoveIdempotencyDbo)
+	err := tx.Get(ctx, record.NewRecordWithData(key, marker))
+	if record.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to check wallet idempotency key: %w", err)
+	}
+	if marker.Product != product || marker.Currency != currency || marker.Amount != amount {
+		return fmt.Errorf("%w: idempotencyKey=%s", ErrIdempotencyConflict, id)
+	}
+	return fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
+}
+
 // walletMoveIdempotencyDbo is the dedup marker stored under IdempotencyKeysCollection.
 type walletMoveIdempotencyDbo struct {
 	with.CreatedAtField
@@ -212,16 +236,12 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 	userID := params.User.ID
 	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
 
-	exists, err := tx.Exists(ctx, idemKey)
+	err := refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, req.Product, req.Currency, req.Amount)
 	if err != nil {
-		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to check wallet idempotency key: %w", err)
-	}
-	if exists {
-		return dbo4wallet.WalletItem{}, fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, req.IdempotencyKey)
+		return dbo4wallet.WalletItem{}, err
 	}
 
 	walletItem := params.User.Data.Wallet[walletKey]
-
 	txnType := dbo4wallet.TransactionTypeCredit
 	txnAmount := req.Amount
 	idemKind := "credit"
