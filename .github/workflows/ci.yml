@@ -33,11 +33,6 @@ jobs:
       COVERALLS_REPO_TOKEN: ${{ secrets.COVERALLS_REPO_TOKEN }}
     with:
       code_coverage: true
-      allowed_imports: |
-        # Existing direct imports of the in-memory DALgo adapter, allowed per package
-        # so a new one still fails (strongo/cicd forbidden_imports).
-        github.com/sneat-co/sneat-core-modules/aicloud/facade4aicloud github.com/dal-go/dalgo/adapters/dalgo2memory
-
   firestore_money_roundtrip:
     name: Firestore money and consent roundtrips
     runs-on: ubuntu-latest
