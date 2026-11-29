@@ -66,10 +66,29 @@ type RecordEarningRequest struct {
 	RateBP     int                        // referral commission only
 	EarnedAt   time.Time
 	ReleaseAt  time.Time
+	// VatPercent is the supplier's confirmed VAT rate, read by Paymentus from
+	// the supplier's own record in the same transaction: "" (unconfirmed, no VAT)
+	// or a decimal string with at most 2 decimals from "0" to "100". The wallet
+	// computes VatMinor from it; it is not part of the reported fact, so a replay
+	// after a rate change returns the stored rate and moves nothing.
+	VatPercent string
+}
+
+// RecordEarningResult is the outcome of RecordEarningResultTx. VatPercent and
+// VatMinor are the values stored on the earning: on a replay, the stored ones,
+// never recomputed. Credit is Amount + VatMinor.
+type RecordEarningResult struct {
+	Held       int
+	VatPercent string
+	VatMinor   int
+	Credit     int
 }
 
 func (r RecordEarningRequest) dbo(recordedAt time.Time) *dbo4wallet.EarningDbo {
+	vatMinor, _ := dbo4wallet.VatAmount(r.Amount, r.VatPercent) // an invalid rate is refused by Validate
 	return &dbo4wallet.EarningDbo{
+		VatPercent: r.VatPercent,
+		VatMinor:   vatMinor,
 		Kind:       r.Kind,
 		Product:    r.Product,
 		ProductRef: r.ProductRef,
@@ -86,7 +105,7 @@ func (r RecordEarningRequest) dbo(recordedAt time.Time) *dbo4wallet.EarningDbo {
 }
 
 // RecordEarning records an earning as held in the context user's wallet: one
-// earning record and Held += Amount, in one transaction. Balance, CashIn and
+// earning record and Held += credit (amount + supplier VAT), in one transaction. Balance, CashIn and
 // EarnedIn do not change. An equal replay returns ErrAlreadyProcessed; a replay
 // with different fields returns ErrEarningConflict. It returns the new Held.
 func RecordEarning(ctx facade.ContextWithUser, req RecordEarningRequest) (held int, err error) {
@@ -105,45 +124,57 @@ func RecordEarning(ctx facade.ContextWithUser, req RecordEarningRequest) (held i
 // caller write (Firestore forbids read-after-write in a transaction and rejects
 // duplicate update field paths such as wallet.{currency}).
 func RecordEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req RecordEarningRequest) (int, error) {
+	result, err := RecordEarningResultTx(ctx, tx, params, req)
+	return result.Held, err
+}
+
+// RecordEarningResultTx is RecordEarningTx that also reports the stored supplier
+// VAT. Held rises by the credit (Amount + VatMinor); Balance and EarnedIn do not
+// change. An equal replay returns ErrAlreadyProcessed together with the stored
+// VatPercent, VatMinor and Credit (never recomputed from req.VatPercent).
+func RecordEarningResultTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req RecordEarningRequest) (RecordEarningResult, error) {
+	var zero RecordEarningResult
 	if err := dbo4wallet.ValidateDocumentID("earningID", req.EarningID); err != nil {
-		return 0, err
+		return zero, err
 	}
 	dbo := req.dbo(params.Started)
 	if err := dbo.Validate(); err != nil {
-		return 0, err
+		return zero, err
 	}
 	walletKey, err := dbo4wallet.WalletKey(req.Product, req.Currency)
 	if err != nil {
-		return 0, err
+		return zero, err
 	}
 	userID := params.User.ID
 	existing := dal4wallet.NewEarningEntry(userID, req.EarningID, new(dbo4wallet.EarningDbo))
 	if err := tx.Get(ctx, existing.Record); err == nil {
 		if existing.Data.SameFact(dbo) {
-			return 0, fmt.Errorf("%w: earningID=%s", ErrAlreadyProcessed, req.EarningID)
+			stored := RecordEarningResult{VatPercent: existing.Data.VatPercent, VatMinor: existing.Data.VatMinor, Credit: existing.Data.Credit()}
+			return stored, fmt.Errorf("%w: earningID=%s", ErrAlreadyProcessed, req.EarningID)
 		}
-		return 0, fmt.Errorf("%w: earningID=%s", ErrEarningConflict, req.EarningID)
+		return zero, fmt.Errorf("%w: earningID=%s", ErrEarningConflict, req.EarningID)
 	} else if !record.IsNotFound(err) {
-		return 0, fmt.Errorf("failed to read earning: %w", err)
+		return zero, fmt.Errorf("failed to read earning: %w", err)
 	}
 
 	if params.User.Data.Wallet == nil {
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
 	item := params.User.Data.Wallet[walletKey]
-	if item.Held > math.MaxInt-req.Amount {
-		return 0, errors.New("wallet earning exceeds maximum held amount")
+	credit := dbo.Credit()
+	if item.Held > math.MaxInt-credit {
+		return zero, errors.New("wallet earning exceeds maximum held amount")
 	}
-	item.Held += req.Amount
+	item.Held += credit
 	params.User.Data.Wallet[walletKey] = item
 	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", walletKey}, item))
 	params.User.Record.MarkAsChanged()
 
 	entry := dal4wallet.NewEarningEntry(userID, req.EarningID, dbo)
 	if err := tx.Insert(ctx, entry.Record); err != nil {
-		return 0, fmt.Errorf("failed to insert earning: %w", err)
+		return zero, fmt.Errorf("failed to insert earning: %w", err)
 	}
-	return item.Held, nil
+	return RecordEarningResult{Held: item.Held, VatPercent: dbo.VatPercent, VatMinor: dbo.VatMinor, Credit: credit}, nil
 }
 
 // CancelEarningRequest cancels a held earning of the context user.
@@ -211,13 +242,13 @@ func CancelEarning(ctx facade.ContextWithUser, req CancelEarningRequest) (result
 //   - Already cancelled: ErrAlreadyProcessed; nothing changes.
 //   - Already released: ErrEarningNotCancellable; nothing changes.
 //   - Held with ReleaseEnabled == true and now >= releaseAt (dormant payee):
-//     releases the earning in this same transaction (Held -= Amount,
-//     Balance += Amount, EarnedIn += Amount, status = released, releasedAt = now,
+//     releases the earning in this same transaction (Held -= credit,
+//     Balance += credit, EarnedIn += credit, status = released, releasedAt = now,
 //     credit wallet transaction) and returns CancelEarningResult{Released: true}
 //     with a nil error so the release commits.
 //   - Held with ReleaseEnabled == false (even past releaseAt), or
 //     ReleaseEnabled == true and now < releaseAt: cancels the earning
-//     (Held -= Amount, status = cancelled, cancelledAt = now, cancelReason = req.Reason;
+//     (Held -= credit, status = cancelled, cancelledAt = now, cancelReason = req.Reason;
 //     Balance and EarnedIn unchanged; no wallet transaction, mirroring RecordEarning).
 //
 // Past the hold with ReleaseEnabled == true, an already-released earning
@@ -277,11 +308,12 @@ func CancelEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
 	item := params.User.Data.Wallet[walletKey]
-	if item.Held < entry.Data.Amount {
-		logus.Errorf(ctx, "wallet: held amount below earning on cancel (user=%s earning=%s held=%d amount=%d currency=%s)", userID, entry.ID, item.Held, entry.Data.Amount, entry.Data.Currency)
-		return result, fmt.Errorf("%w: earningID=%s held=%d amount=%d %s", ErrHeldBelowEarning, entry.ID, item.Held, entry.Data.Amount, entry.Data.Currency)
+	credit := entry.Data.Credit()
+	if item.Held < credit {
+		logus.Errorf(ctx, "wallet: held amount below earning on cancel (user=%s earning=%s held=%d credit=%d currency=%s)", userID, entry.ID, item.Held, credit, entry.Data.Currency)
+		return result, fmt.Errorf("%w: earningID=%s held=%d credit=%d %s", ErrHeldBelowEarning, entry.ID, item.Held, credit, entry.Data.Currency)
 	}
-	item.Held -= entry.Data.Amount
+	item.Held -= credit
 	params.User.Data.Wallet[walletKey] = item
 	params.UserUpdates = append(params.UserUpdates, update.ByFieldPath([]string{"wallet", walletKey}, item))
 	params.User.Record.MarkAsChanged()
@@ -298,8 +330,8 @@ func CancelEarningTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 
 // ReleaseDueEarnings releases up to ReleaseDueEarningsBatchLimit held earnings
 // of the context user whose release instant has passed (now >= ReleaseAt,
-// server time), oldest releaseAt first: Held -= Amount, Balance += Amount,
-// EarnedIn += Amount, each earning is marked released and a credit transaction
+// server time), oldest releaseAt first: Held -= credit, Balance += credit,
+// EarnedIn += credit, each earning is marked released and a credit transaction
 // is written to the wallet ledger. It returns how many were released and
 // whether more due earnings remain so callers can loop; a replay releases
 // nothing more.
@@ -378,19 +410,20 @@ func applyEarningRelease(
 		params.User.Data.Wallet = make(map[string]dbo4wallet.WalletItem, 1)
 	}
 	item := params.User.Data.Wallet[walletKey]
-	if item.Held < e.Data.Amount {
-		logus.Errorf(ctx, "wallet: held amount below earning (user=%s earning=%s held=%d amount=%d currency=%s)", params.User.ID, e.ID, item.Held, e.Data.Amount, e.Data.Currency)
-		return nil, fmt.Errorf("%w: earningID=%s held=%d amount=%d %s", ErrHeldBelowEarning, e.ID, item.Held, e.Data.Amount, e.Data.Currency)
+	credit := e.Data.Credit()
+	if item.Held < credit {
+		logus.Errorf(ctx, "wallet: held amount below earning (user=%s earning=%s held=%d credit=%d currency=%s)", params.User.ID, e.ID, item.Held, credit, e.Data.Currency)
+		return nil, fmt.Errorf("%w: earningID=%s held=%d credit=%d %s", ErrHeldBelowEarning, e.ID, item.Held, credit, e.Data.Currency)
 	}
-	if item.Balance > math.MaxInt-e.Data.Amount {
+	if item.Balance > math.MaxInt-credit {
 		return nil, errors.New("earning release exceeds maximum balance")
 	}
-	if item.EarnedIn > math.MaxInt-e.Data.Amount {
+	if item.EarnedIn > math.MaxInt-credit {
 		return nil, errors.New("earning release exceeds maximum earnedIn")
 	}
-	item.Held -= e.Data.Amount
-	item.Balance += e.Data.Amount
-	item.EarnedIn += e.Data.Amount
+	item.Held -= credit
+	item.Balance += credit
+	item.EarnedIn += credit
 	params.User.Data.Wallet[walletKey] = item
 
 	releasedAt := now
@@ -402,7 +435,7 @@ func applyEarningRelease(
 		Operation: EarningReleaseOperation,
 		Currency:  e.Data.Currency,
 		Product:   e.Data.Product,
-		Amount:    e.Data.Amount,
+		Amount:    credit,
 		Balance:   item.Balance,
 	}
 	txn.CreatedAt = now

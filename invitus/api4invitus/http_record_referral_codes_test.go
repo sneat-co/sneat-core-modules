@@ -26,9 +26,16 @@ func TestRecordAccountReferralRoute(t *testing.T) {
 		h = handler
 	}
 	var captured, changes int
-	var failure error
+	var failure, captureErr error
+	var nilWriter bool
 	record := func(_ context.Context, tx dal.ReadSession, product, uid string, codes referral4invitus.ReferralCodes, now time.Time) (referral4invitus.Writer, error) {
 		captured++
+		if captureErr != nil {
+			return nil, captureErr
+		}
+		if nilWriter {
+			return nil, nil
+		}
 		require.NotNil(t, tx)
 		require.Equal(t, "buyer", uid)
 		require.Equal(t, "qnastage", product)
@@ -69,4 +76,14 @@ func TestRecordAccountReferralRoute(t *testing.T) {
 	require.Equal(t, 1, changes)
 	failure = errors.New("transaction aborted")
 	require.Equal(t, 503, post("buyer"))
+	failure = nil
+	nilWriter = true
+	require.Equal(t, 204, post("buyer"), "no write needed")
+	nilWriter = false
+	captureErr = errors.New("capture failed")
+	require.Equal(t, 503, post("buyer"))
+}
+
+func TestRecordReferralCodesRequest_Validate_RefusesBadProduct(t *testing.T) {
+	require.Error(t, (&RecordReferralCodesRequest{ProductID: ""}).Validate())
 }

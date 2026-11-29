@@ -3,6 +3,7 @@ package api4invitus
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -100,5 +101,62 @@ func TestCreateMassInvite(t *testing.T) {
 	}
 	if response.Invite.ID == "" {
 		t.Fatal("Response is missing invite ID")
+	}
+}
+
+// The public route never binds an invite to a product: a client-supplied
+// Product is refused before any facade call.
+func TestCreateMassInvite_RefusesClientSuppliedProduct(t *testing.T) {
+	called := false
+	createMassInviteFunc = func(facade.ContextWithUser, facade4invitus.CreateMassInviteRequest, func() dbmodels.RemoteClientInfo) (response facade4invitus.CreateInviteResponse, err error) {
+		called = true
+		return
+	}
+	apicore.GetAuthTokenFromHttpRequest = func(r *http.Request, authRequired bool) (token *sneatauth.Token, err error) {
+		return &sneatauth.Token{UID: "unit-test-user"}, nil
+	}
+	var invite dbo4invitus.InviteDbo
+	invite.Type = dbo4invitus.InviteTypeMass
+	invite.Channel = "email"
+	invite.Roles = []string{"contributor"}
+	invite.From = dbo4invitus.InviteFrom{InviteContact: dbo4invitus.InviteContact{Channel: "email", Address: "from@example.com", Title: "From Title", ContactID: "f1", UserID: "u1"}}
+	invite.FromUserID = "u1"
+	invite.SpaceID = "unit-test"
+	invite.Space = &dbo4invitus.InviteSpace{Type: coretypes.SpaceTypeFamily, Title: "Unit Test"}
+	invite.Created.Client.HostOrApp = "unit-test"
+	invite.Created.Client.RemoteAddr = "127.0.0.1"
+	invite.CreatedAt = time.Now()
+	invite.Status = dbo4invitus.InviteStatusPending
+	invite.Pin = "123456"
+	invite.Product = "committedme"
+	body, err := json.Marshal(facade4invitus.CreateMassInviteRequest{Invite: invite})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, "/api4meetingus/create-invite", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "http://localhost:3000")
+	rr := httptest.NewRecorder()
+	http.HandlerFunc(httpPostCreateMassInvite).ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest || called {
+		t.Fatalf("status=%d called=%v body=%s", rr.Code, called, rr.Body.String())
+	}
+}
+
+func TestCreateMassInvite_RefusesUnauthenticated(t *testing.T) {
+	apicore.GetAuthTokenFromHttpRequest = func(*http.Request, bool) (*sneatauth.Token, error) {
+		return nil, errors.New("no credential")
+	}
+	req, err := http.NewRequest(http.MethodPost, "/api4meetingus/create-invite", bytes.NewReader([]byte(`{}`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "http://localhost:3000")
+	rr := httptest.NewRecorder()
+	http.HandlerFunc(httpPostCreateMassInvite).ServeHTTP(rr, req)
+	if rr.Code == http.StatusCreated {
+		t.Fatalf("unauthenticated request must not create an invite: %d", rr.Code)
 	}
 }

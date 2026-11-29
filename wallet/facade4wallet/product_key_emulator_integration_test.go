@@ -10,6 +10,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/wallet/dal4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/stretchr/testify/require"
 	"github.com/strongo/random"
@@ -126,4 +127,38 @@ func TestTwoProductKeysOneTransactionFirestoreEmulator(t *testing.T) {
 	require.NoError(t, err)
 	_, err = CreditUserWallet(ctx, WalletMoveRequest{Product: "qnastage", Currency: "EUR", Amount: 10, IdempotencyKey: "replay-" + userID, Operation: "gift"})
 	require.ErrorIs(t, err, ErrIdempotencyConflict)
+}
+
+// TestEarningVatFieldsFirestoreEmulator stores a supplier-VAT earning on the
+// real emulator: vatPercent and vatMinor round-trip, Held rises by the credit,
+// and an equal replay after a rate change returns the stored values.
+func TestEarningVatFieldsFirestoreEmulator(t *testing.T) {
+	db := newWalletEmulatorDB(t)
+	userID := "vat-emu-" + random.ID(10)
+	seedInvoiceUser(t, db, userID)
+	ctx := invoiceContext(db, userID)
+	past := time.Now().Add(-time.Hour)
+	req := ppEarning("vat-e-"+userID, "committedme", 4000, past)
+	req.Kind, req.BaseMinor, req.BaseKind, req.RateBP = dbo4wallet.EarningKindService, 0, "", 0
+	req.VatPercent = "23"
+	held, err := RecordEarning(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 4920, held)
+
+	entry := dal4wallet.NewEarningEntry(userID, req.EarningID, new(dbo4wallet.EarningDbo))
+	require.NoError(t, db.Get(t.Context(), entry.Record))
+	stored := entry.Data
+	require.Equal(t, 4000, stored.Amount)
+	require.Equal(t, "23", stored.VatPercent)
+	require.Equal(t, 920, stored.VatMinor)
+
+	req.VatPercent = "20" // the supplier changed rate: a replay moves nothing
+	_, err = RecordEarning(ctx, req)
+	require.ErrorIs(t, err, ErrAlreadyProcessed)
+	require.Equal(t, 4920, readCommittedWallet(t, db, userID, "committedme:EUR").Held)
+
+	released, _, err := ReleaseDueEarnings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 4920, EarnedIn: 4920}, readCommittedWallet(t, db, userID, "committedme:EUR"))
 }
