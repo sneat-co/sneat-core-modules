@@ -15,8 +15,8 @@ require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/crediterra/money v0.4.2
 	github.com/crewjam/saml v0.6.3
-	github.com/dal-go/dalgo v0.104.1
-	github.com/dal-go/dalgo2firestore v0.11.4
+	github.com/dal-go/dalgo v0.104.2
+	github.com/dal-go/dalgo2firestore v0.11.5
 	github.com/dal-go/record v0.1.5
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.3.1
@@ -76,7 +76,6 @@ require (
 	github.com/googleapis/gax-go/v2 v2.27.0 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/jonboulle/clockwork v0.5.0 // indirect
-	github.com/kr/text v0.2.0 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
