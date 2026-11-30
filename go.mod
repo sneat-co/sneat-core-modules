@@ -26,15 +26,15 @@ require (
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
-	github.com/sneat-co/sneat-go-core v0.86.0
-	github.com/sneat-co/sneat-translations v0.10.19
+	github.com/sneat-co/sneat-go-core v0.86.1
+	github.com/sneat-co/sneat-translations v0.11.1
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.7
 	github.com/strongo/delaying v0.2.11
 	github.com/strongo/i18n v0.8.26
 	github.com/strongo/logus v0.4.9
 	github.com/strongo/random v0.0.3
-	github.com/strongo/slice v0.3.15
+	github.com/strongo/slice v0.3.16
 	github.com/strongo/strongoapp v0.31.74
 	github.com/strongo/validation v0.0.19
 	go.uber.org/mock v0.6.0
