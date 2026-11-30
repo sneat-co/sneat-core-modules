@@ -53,7 +53,9 @@ func (s *Service) SendUserNotifications(ctx context.Context, userID string) (not
 			return err
 		}
 
-		var updates []update.Update
+		// Prune finished events in the same read-write transaction and the same write:
+		// no extra read or write (approved option A, 35 days, cap 300).
+		updates := pruneFinishedEvents(notificatorUser.Data.Extensions, time.Now())
 		var delay = time.Second
 		now := time.Now().Add(time.Second)
 		for extID, subjectsByType := range notificatorUser.Data.Extensions {
