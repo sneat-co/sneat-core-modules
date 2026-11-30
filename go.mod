@@ -2,7 +2,7 @@ module github.com/sneat-co/sneat-core-modules
 
 // https://github.com/sneat-co/sneat-core-modules/actions
 
-go 1.27.0
+go 1.27.2
 
 //replace github.com/sneat-co/sneat-go-core => ../sneat-go-core
 
@@ -11,7 +11,11 @@ go 1.27.0
 require (
 	cloud.google.com/go/firestore v1.29.2
 	firebase.google.com/go/v4 v4.23.0
+	github.com/bots-go-framework/bots-api-telegram v0.15.27
+	github.com/bots-go-framework/bots-api-whatsapp v0.3.10
+	github.com/bots-go-framework/bots-fw v0.77.9
 	github.com/bots-go-framework/bots-fw-store v0.14.2
+	github.com/bots-go-framework/bots-fw-telegram v0.33.5
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/crediterra/money v0.4.2
 	github.com/crewjam/saml v0.6.3
@@ -24,6 +28,7 @@ require (
 	github.com/gosimple/slug v1.15.0
 	github.com/pquerna/ffjson v0.0.0-20190930134022-aa0246cd15f7
 	github.com/russellhaering/goxmldsig v1.6.1
+	github.com/sneat-co/sneat-bots v0.30.58
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
 	github.com/sneat-co/sneat-go-core v0.86.0
@@ -31,6 +36,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.7
 	github.com/strongo/delaying v0.2.11
+	github.com/strongo/gotwilio v0.0.0-20160123000810-f024bbefe80f
 	github.com/strongo/i18n v0.8.26
 	github.com/strongo/logus v0.4.9
 	github.com/strongo/random v0.0.3
@@ -62,6 +68,8 @@ require (
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/beevik/etree v1.8.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.6 // indirect
+	github.com/bots-go-framework/bots-fw-telegram-models v0.3.98 // indirect
+	github.com/bots-go-framework/bots-go-core v0.3.8 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.40.0 // indirect
@@ -76,13 +84,13 @@ require (
 	github.com/googleapis/gax-go/v2 v2.27.0 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/jonboulle/clockwork v0.5.0 // indirect
-	github.com/kr/text v0.2.0 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.9.0 // indirect
 	github.com/strongo/analytics v0.2.13 // indirect
-	github.com/strongo/decimal v0.1.2 // indirect
+	github.com/strongo/decimal v0.1.5 // indirect
+	github.com/technoweenie/multipartstreamer v1.0.1 // indirect
 	github.com/tuigoff/tuigoff v0.8.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
 	go.opentelemetry.io/contrib/detectors/gcp v1.47.0 // indirect
