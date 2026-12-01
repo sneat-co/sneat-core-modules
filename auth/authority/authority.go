@@ -10,7 +10,8 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"reflect"
@@ -151,7 +152,7 @@ func (s *Service) Enroll(ctx context.Context, bearer string) (VerifiedAuthority,
 		return VerifiedAuthority{}, ErrDenied
 	}
 	w := witness{Version: 1, Purpose: "new-authority-no-inheritance", Binding: b, Native: native}
-	encoded, err := json.Marshal(w)
+	encoded, err := json.Marshal(w, jsonv1.DefaultOptionsV1(), json.Deterministic(true))
 	if err != nil {
 		return VerifiedAuthority{}, ErrDenied
 	}
@@ -307,7 +308,7 @@ func (s *Service) loadBindingInSession(ctx context.Context, reader dal.ReadSessi
 			return binding{}, readError(err)
 		}
 	}
-	encoded, marshalErr := json.Marshal(w)
+	encoded, marshalErr := json.Marshal(w, jsonv1.DefaultOptionsV1(), json.Deterministic(true))
 	if marshalErr != nil {
 		return binding{}, ErrDenied
 	}

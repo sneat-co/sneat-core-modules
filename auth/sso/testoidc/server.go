@@ -11,7 +11,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"html/template"
@@ -182,7 +184,7 @@ func (s *Server) seed(w http.ResponseWriter, r *http.Request) {
 		Email   string `json:"email"`
 		SpaceID string `json:"spaceID"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err != nil || input.UserID == "" || input.Email == "" || input.SpaceID == "" {
+	if err := json.UnmarshalDecode(jsontext.NewDecoder(io.LimitReader(r.Body, 1<<20)), &input, jsonv1.DefaultOptionsV1()); err != nil || input.UserID == "" || input.Email == "" || input.SpaceID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid seed"})
 		return
 	}
@@ -297,7 +299,7 @@ func (a emulatorAuthenticator) Authenticate(r *http.Request) (string, error) {
 	if !strings.HasPrefix(strings.ToLower(header), "bearer ") {
 		return "", errors.New("bearer token required")
 	}
-	requestBody, _ := json.Marshal(map[string]string{"idToken": strings.TrimSpace(header[len("Bearer "):])})
+	requestBody, _ := json.Marshal(map[string]string{"idToken": strings.TrimSpace(header[len("Bearer "):])}, jsonv1.DefaultOptionsV1())
 	endpoint := strings.TrimRight(a.baseURL, "/") + "/identitytoolkit.googleapis.com/v1/accounts:lookup?key=e2e"
 	request, err := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint, strings.NewReader(string(requestBody)))
 	if err != nil {
@@ -314,7 +316,7 @@ func (a emulatorAuthenticator) Authenticate(r *http.Request) (string, error) {
 			LocalID string `json:"localId"`
 		} `json:"users"`
 	}
-	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result) != nil || len(result.Users) != 1 {
+	if response.StatusCode != http.StatusOK || json.UnmarshalDecode(jsontext.NewDecoder(io.LimitReader(response.Body, 1<<20)), &result, jsonv1.DefaultOptionsV1()) != nil || len(result.Users) != 1 {
 		return "", errors.New("firebase emulator rejected bearer token")
 	}
 	return result.Users[0].LocalID, nil
@@ -343,7 +345,7 @@ func externalIdentityKey(protocol, issuer, subject string) string {
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = json.MarshalEncode(jsontext.NewEncoder(w), value, jsonv1.DefaultOptionsV1())
 }
 
 func (p *provider) register(mux *http.ServeMux) {

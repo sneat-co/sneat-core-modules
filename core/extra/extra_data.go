@@ -1,7 +1,8 @@
 package extra
 
 import (
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 
@@ -66,10 +67,10 @@ func (v *WithExtraField) SetExtra(extraType Type, extraData Data) (err error) {
 		return nil
 	}
 	var b []byte
-	if b, err = json.Marshal(extraData); err != nil {
+	if b, err = json.Marshal(extraData, jsonv1.DefaultOptionsV1()); err != nil {
 		return fmt.Errorf("failed to marshal extraData extraData to JSON: %w", err)
 	}
-	if err = json.Unmarshal(b, &v.Extra); err != nil {
+	if err = json.Unmarshal(b, &v.Extra, jsonv1.DefaultOptionsV1()); err != nil {
 		return fmt.Errorf("failed to unmarshal JSON extraData to extraData type %t: %w", extraData, err)
 	}
 	if len(v.Extra) == 0 {
@@ -88,11 +89,11 @@ func (v *WithExtraField) GetExtraData() (extra Data, err error) {
 	}
 
 	var b []byte
-	if b, err = json.Marshal(v.Extra); err != nil {
+	if b, err = json.Marshal(v.Extra, jsonv1.DefaultOptionsV1()); err != nil {
 		return nil, fmt.Errorf("failed to marshal extraData data to JSON: %w", err)
 	}
 
-	if err = json.Unmarshal(b, &v.extraData); err != nil {
+	if err = json.Unmarshal(b, &v.extraData, jsonv1.DefaultOptionsV1()); err != nil {
 		return nil, err
 	}
 	return v.extraData, nil

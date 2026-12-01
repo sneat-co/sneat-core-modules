@@ -7,7 +7,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"sync"
@@ -204,7 +205,9 @@ func NewCachingProvider(cfg DecisionCacheConfig) (*CachingProvider, error) {
 	}
 	c := &CachingProvider{
 		inner: cfg.Inner, store: cfg.Store, engine: cfg.Engine, model: cfg.Model,
-		ttl: cfg.TTL, maxAge: cfg.MaxAge, gain: cfg.RefreshGain, now: cfg.Now, marshal: json.Marshal,
+		ttl: cfg.TTL, maxAge: cfg.MaxAge, gain: cfg.RefreshGain, now: cfg.Now, marshal: func(v any) ([]byte, error) {
+			return json.Marshal(v, jsonv1.DefaultOptionsV1(), json.Deterministic(true))
+		},
 		judge:   decision.Chain{Policy: &policy},
 		async:   func(f func()) { go f() },
 		flights: map[string]*flight{}, touching: map[string]bool{},
@@ -388,7 +391,7 @@ func (c *CachingProvider) lookup(ctx context.Context, key string, req decision.R
 		return decision.Decision{}, false
 	}
 	var stored decision.Decision
-	if err := json.Unmarshal([]byte(entry.Decision), &stored); err != nil {
+	if err := json.Unmarshal([]byte(entry.Decision), &stored, jsonv1.DefaultOptionsV1()); err != nil {
 		logus.Warningf(ctx, "aicloud: decision cache entry is not a decision: %v", err)
 		return decision.Decision{}, false
 	}

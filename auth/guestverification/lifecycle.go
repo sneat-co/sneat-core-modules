@@ -4,7 +4,8 @@ package guestverification
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"reflect"
 	"time"
 
@@ -169,7 +170,7 @@ func (s *Service) Sweep(ctx context.Context, operator any, r Sweep) (result Swee
 			return result, c.ErrInvalid
 		}
 		var encrypted sealed
-		if json.Unmarshal(raw, &encrypted) != nil {
+		if json.Unmarshal(raw, &encrypted, jsonv1.DefaultOptionsV1()) != nil {
 			return result, c.ErrInvalid
 		}
 		value, e := s.open(encrypted, aad)
@@ -177,7 +178,7 @@ func (s *Service) Sweep(ctx context.Context, operator any, r Sweep) (result Swee
 			return result, c.ErrInvalid
 		}
 		var cursor sweepCursor
-		if json.Unmarshal([]byte(value), &cursor) != nil || cursor.Realm != s.config.Realm || cursor.Collection != r.Collection || cursor.Generation != floor.Generation || !s.ports.Now().Before(cursor.Until) || !identifier.MatchString(cursor.After) {
+		if json.Unmarshal([]byte(value), &cursor, jsonv1.DefaultOptionsV1()) != nil || cursor.Realm != s.config.Realm || cursor.Collection != r.Collection || cursor.Generation != floor.Generation || !s.ports.Now().Before(cursor.Until) || !identifier.MatchString(cursor.After) {
 			return result, c.ErrConflict
 		}
 		after = cursor.After
@@ -228,12 +229,12 @@ func (s *Service) Sweep(ctx context.Context, operator any, r Sweep) (result Swee
 		after = id
 	}
 	if result.Examined < len(records) && after != "" {
-		value, _ := json.Marshal(sweepCursor{s.config.Realm, r.Collection, after, floor.Generation, s.ports.Now().Add(10 * time.Minute)})
+		value, _ := json.Marshal(sweepCursor{s.config.Realm, r.Collection, after, floor.Generation, s.ports.Now().Add(10 * time.Minute)}, jsonv1.DefaultOptionsV1())
 		encrypted, e := s.seal(string(value), aad)
 		if e != nil {
 			return result, e
 		}
-		raw, _ := json.Marshal(encrypted)
+		raw, _ := json.Marshal(encrypted, jsonv1.DefaultOptionsV1())
 		result.Cursor = hex.EncodeToString(raw)
 	}
 	return result, nil

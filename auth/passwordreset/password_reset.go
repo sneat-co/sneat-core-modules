@@ -7,11 +7,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"html/template"
-	"io"
 	"net"
 	"net/http"
 	"net/mail"
@@ -218,12 +218,7 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	var body request
 	reader := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-	decoder := json.NewDecoder(reader)
-	if err := decoder.Decode(&body); err != nil {
-		http.Error(w, "invalid request", http.StatusBadRequest)
-		return
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
+	if err := json.UnmarshalRead(reader, &body, jsonv1.DefaultOptionsV1()); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}

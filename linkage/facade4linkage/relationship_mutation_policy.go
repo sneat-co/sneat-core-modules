@@ -2,7 +2,8 @@ package facade4linkage
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"reflect"
 	"sync"
@@ -139,11 +140,11 @@ type relationshipReadTransaction struct{ dal.ReadTransaction }
 
 func cloneRelationshipValue[T any](value T) (T, error) {
 	var cloned T
-	b, err := json.Marshal(value)
+	b, err := json.Marshal(value, jsonv1.DefaultOptionsV1())
 	if err != nil {
 		return cloned, err
 	}
-	err = json.Unmarshal(b, &cloned)
+	err = json.Unmarshal(b, &cloned, jsonv1.DefaultOptionsV1())
 	return cloned, err
 }
 
