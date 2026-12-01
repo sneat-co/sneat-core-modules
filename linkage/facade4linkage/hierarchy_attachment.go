@@ -4,7 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"time"
@@ -196,9 +197,9 @@ func hierarchyRelation(links dbo4linkage.WithRelatedAndIDs, ref dbo4linkage.Item
 }
 
 func cloneLinks(links dbo4linkage.WithRelatedAndIDs) dbo4linkage.WithRelatedAndIDs {
-	b, _ := json.Marshal(links)
+	b, _ := json.Marshal(links, jsonv1.DefaultOptionsV1())
 	var clone dbo4linkage.WithRelatedAndIDs
-	_ = json.Unmarshal(b, &clone)
+	_ = json.Unmarshal(b, &clone, jsonv1.DefaultOptionsV1())
 	return clone
 }
 

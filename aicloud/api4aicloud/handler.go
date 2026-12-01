@@ -7,7 +7,9 @@
 package api4aicloud
 
 import (
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -233,7 +235,7 @@ func (h *Handler) allowedProduct(product string) bool {
 func writeErrorResponse(w http.ResponseWriter, status int, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(cloudproto.ErrorResponse{Error: ai.Error{Code: code, Message: message}})
+	_ = json.MarshalEncode(jsontext.NewEncoder(w), cloudproto.ErrorResponse{Error: ai.Error{Code: code, Message: message}}, jsonv1.DefaultOptionsV1())
 }
 
 func readLimitedBody(r *http.Request, limit int64) ([]byte, error) {

@@ -4,7 +4,9 @@ package api4aicloud
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -133,7 +135,7 @@ func (h *Handler) emitAICall(ctx context.Context, o aiCallObservation, interacti
 		ms := o.FirstTokenAt.Sub(o.StartedAt).Milliseconds()
 		o.TimeToFirstTokenMS = &ms
 	}
-	payload, _ := json.Marshal(o)
+	payload, _ := json.Marshal(o, jsonv1.DefaultOptionsV1())
 	h.emit(ctx, telemetry.Event{
 		EventID: uuid.NewString(), InteractionID: interactionID,
 		EventType: "ai_call", OccurredAt: o.CompletedAt, UserID: userID,
@@ -160,9 +162,7 @@ func (h *Handler) Interaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var report InteractionReport
-	dec := json.NewDecoder(strings.NewReader(string(body)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&report); err != nil || !validReport(report) {
+	if err := json.UnmarshalDecode(jsontext.NewDecoder(strings.NewReader(string(body))), &report, jsonv1.DefaultOptionsV1(), json.RejectUnknownMembers(true)); err != nil || !validReport(report) {
 		writeErrorResponse(w, http.StatusBadRequest, ai.ErrCodeInvalid, "the request is invalid")
 		return
 	}
@@ -172,7 +172,7 @@ func (h *Handler) Interaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report.Product = product // bind the stored report to the authenticated product policy
-	data, _ := json.Marshal(report)
+	data, _ := json.Marshal(report, jsonv1.DefaultOptionsV1())
 	h.emit(ctx, telemetry.Event{
 		EventID: uuid.NewString(), InteractionID: report.InteractionID,
 		EventType: "interaction", OccurredAt: h.cfg.Now().UTC(),

@@ -4,7 +4,9 @@ package api4aicloud
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"net/http"
@@ -570,7 +572,7 @@ func writeRefusal(w http.ResponseWriter, m *aicloud.Meter, payer aicloud.Payer, 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(meterErrorResponse{Error: ai.Error{Code: code, Message: message}, Limit: l})
+	_ = json.MarshalEncode(jsontext.NewEncoder(w), meterErrorResponse{Error: ai.Error{Code: code, Message: message}, Limit: l}, jsonv1.DefaultOptionsV1())
 }
 
 // defaultRefusalMessage is the sentence of a refusal when the host supplies none. It is

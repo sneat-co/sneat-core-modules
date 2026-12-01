@@ -4,7 +4,8 @@ package api4aicloud
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"strings"
@@ -53,7 +54,7 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req decision.Request
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := json.Unmarshal(body, &req, jsonv1.DefaultOptionsV1()); err != nil {
 		writeErrorResponse(w, http.StatusBadRequest, ai.ErrCodeInvalid, "invalid JSON body")
 		return
 	}
@@ -226,7 +227,7 @@ func (h *Handler) Decision(w http.ResponseWriter, r *http.Request) {
 		Steps: steps, Action: safeDimension(d.Intent.Value), Domain: safeDimension(d.Module.Value),
 		UserMessageChars: chars, UserMessageWords: words,
 		CandidatesBefore: before, CandidatesAfter: after, CacheHit: trace.Engine == aicloud.DecisionCacheName,
-	})
+	}, jsonv1.DefaultOptionsV1())
 	h.emit(ctxWithUser, telemetry.Event{EventID: uuid.NewString(), InteractionID: interactionID, EventType: "detection", OccurredAt: h.cfg.Now().UTC(), UserID: userID, Product: product, Payload: string(detectionPayload)}, req.ClientContext)
 	for _, a := range trace.Attempts {
 		if a.Outcome == "error" || a.Outcome == "timeout" {
