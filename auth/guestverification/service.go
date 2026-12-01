@@ -9,7 +9,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/v2"
 	"io"
 	"regexp"
 	"strings"
@@ -274,23 +275,17 @@ func (a *Attempt) load(ctx context.Context, collection, id string, out any) (boo
 	if d.Version != 1 || d.ID != id || d.ExpiresAt.IsZero() || len(d.JSON) > 64000 {
 		return false, c.ErrUnavailable
 	}
-	dec := json.NewDecoder(strings.NewReader(d.JSON))
-	dec.DisallowUnknownFields()
-	if dec.Decode(out) != nil {
-		return false, c.ErrUnavailable
-	}
-	var tail any
-	if dec.Decode(&tail) != io.EOF {
+	if json.Unmarshal([]byte(d.JSON), out, jsonv1.DefaultOptionsV1(), json.RejectUnknownMembers(true)) != nil {
 		return false, c.ErrUnavailable
 	}
 	return true, nil
 }
 func (p *Plan) save(collection, id string, value any, until time.Time) {
-	raw, _ := json.Marshal(value)
+	raw, _ := json.Marshal(value, jsonv1.DefaultOptionsV1(), json.Deterministic(true))
 	p.writes = append(p.writes, write{p.attempt.service.key(collection, id), &envelope{1, id, until, string(raw)}})
 }
 func (s *Service) digest(domain string, values ...any) string {
-	raw, _ := json.Marshal(append([]any{domain}, values...))
+	raw, _ := json.Marshal(append([]any{domain}, values...), jsonv1.DefaultOptionsV1(), json.Deterministic(true))
 	h := hmac.New(sha256.New, s.config.AliasKey)
 	_, _ = h.Write(raw)
 	return hex.EncodeToString(h.Sum(nil))

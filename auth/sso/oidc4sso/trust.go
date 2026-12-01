@@ -4,7 +4,9 @@ package oidc4sso
 
 import (
 	"context"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -156,7 +158,7 @@ func (v *EntraDomainVerifier) Verify(ctx context.Context, config dbo4sso.Config,
 	var tokenResponse struct {
 		AccessToken string `json:"access_token"`
 	}
-	if err = json.Unmarshal(body, &tokenResponse); err != nil || tokenResponse.AccessToken == "" {
+	if err = json.Unmarshal(body, &tokenResponse, jsonv1.DefaultOptionsV1()); err != nil || tokenResponse.AccessToken == "" {
 		return TrustEvidence{}, errors.New("microsoft Graph token response is invalid")
 	}
 	graphURL := strings.TrimRight(v.GraphURL, "/")
@@ -180,7 +182,7 @@ func (v *EntraDomainVerifier) Verify(ctx context.Context, config dbo4sso.Config,
 		ID         string `json:"id"`
 		IsVerified bool   `json:"isVerified"`
 	}
-	if err = json.NewDecoder(io.LimitReader(domainResponse.Body, 1<<20)).Decode(&graphDomain); err != nil {
+	if err = json.UnmarshalDecode(jsontext.NewDecoder(io.LimitReader(domainResponse.Body, 1<<20)), &graphDomain, jsonv1.DefaultOptionsV1()); err != nil {
 		return TrustEvidence{}, fmt.Errorf("decode Microsoft Graph domain: %w", err)
 	}
 	if !graphDomain.IsVerified || !strings.EqualFold(graphDomain.ID, domain) {

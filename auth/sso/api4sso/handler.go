@@ -5,7 +5,9 @@ package api4sso
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	jsonv1 "encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -257,9 +259,7 @@ func decode(response http.ResponseWriter, request *http.Request, value any) bool
 		writeJSON(response, http.StatusUnsupportedMediaType, map[string]string{"error": "application/json required"})
 		return false
 	}
-	decoder := json.NewDecoder(io.LimitReader(request.Body, 1<<20))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(value); err != nil {
+	if err := json.UnmarshalDecode(jsontext.NewDecoder(io.LimitReader(request.Body, 1<<20)), value, jsonv1.DefaultOptionsV1(), json.RejectUnknownMembers(true)); err != nil {
 		writeJSON(response, http.StatusBadRequest, map[string]string{"error": "invalid JSON request"})
 		return false
 	}
@@ -339,5 +339,5 @@ func hashedClientKey(request *http.Request) string {
 func writeJSON(response http.ResponseWriter, status int, value any) {
 	response.Header().Set("Content-Type", "application/json")
 	response.WriteHeader(status)
-	_ = json.NewEncoder(response).Encode(value)
+	_ = json.MarshalEncode(jsontext.NewEncoder(response), value, jsonv1.DefaultOptionsV1())
 }
