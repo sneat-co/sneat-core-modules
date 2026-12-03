@@ -32,8 +32,8 @@ github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapp
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.62.0/go.mod h1:sg6Wqbl0BKKZ5zKnQj2q0qic/3ziF894SCx1LpbX37Y=
 github.com/MicahParks/keyfunc v1.9.0 h1:lhKd5xrFHLNOWrDc4Tyb/Q1AJ4LCzQ48GVJyVIID3+o=
 github.com/MicahParks/keyfunc v1.9.0/go.mod h1:IdnCilugA0O/99dW+/MkvlyrsX8+L8+x95xuVNtM5jw=
-github.com/RoaringBitmap/roaring/v2 v2.30.0 h1:1sD4xsCenNd9n/gOWaExCWanP9WTyiNuqLAvaDQ5jkY=
-github.com/RoaringBitmap/roaring/v2 v2.30.0/go.mod h1:BZufmFbox589n3j5eOmyTaLSGXbRLc2LmQvjKjzSEGU=
+github.com/RoaringBitmap/roaring/v2 v2.32.1 h1:D/7/G5Kopw1LgX7+f2bYQqcoseESkacpb3gHwzSuIzU=
+github.com/RoaringBitmap/roaring/v2 v2.32.1/go.mod h1:BZufmFbox589n3j5eOmyTaLSGXbRLc2LmQvjKjzSEGU=
 github.com/alexsergivan/transliterator v1.0.1 h1:vON2ilWCHjq+S5Y4obhLGhHK4Y1VIhsHEtQlij5d9pI=
 github.com/alexsergivan/transliterator v1.0.1/go.mod h1:0IrumukulURJ4PD0z6UcdJKP2job1DYDhnHAP5y+5pE=
 github.com/beevik/etree v1.8.1 h1:MchsAnqPGCGsfQezhwcouHPlAHlcAOqWpyCVZoyWfjU=
@@ -52,8 +52,8 @@ github.com/crediterra/money v0.4.2 h1:jywtH44L+BwPV3Yy+VxAmvk18eayaUXfVxvz1dnk5w
 github.com/crediterra/money v0.4.2/go.mod h1:v1LjiUrGIVmK0L070iz4ghVDhqVGiyd9vNX0XJOLGak=
 github.com/crewjam/saml v0.6.3 h1:Hs1bP4ttHUsmFuBmCUJr/lwmLbnwey17PQyeouolad0=
 github.com/crewjam/saml v0.6.3/go.mod h1:7H5d46arM5wE5h/KXGIXFFEKq1Rv1H8jiwxzRUfQ3Ys=
-github.com/dal-go/dalgo v0.104.3 h1:IoqC7ZgpUOlaAGOUJ7sa5aUzq+8x+D8/SqVPtlbN4NM=
-github.com/dal-go/dalgo v0.104.3/go.mod h1:uRYO5WFL6m3Kcx2oc+8u64/vNxL6sm9tEkoGH0y9r4Y=
+github.com/dal-go/dalgo v0.104.4 h1:AGKiczHQhUr1pAL82yGFpG2BjcFTX7Lbr9gECTR0tRM=
+github.com/dal-go/dalgo v0.104.4/go.mod h1:/ZIyaHFcAu70PHXf8QUlHN9e1qHuUCGESUYfvD1xnrE=
 github.com/dal-go/dalgo2firestore v0.11.6 h1:n3lOa6HYfPsE4xpekkfQ4HAuRhSe/rRyJmcuU0AyNgE=
 github.com/dal-go/dalgo2firestore v0.11.6/go.mod h1:1q+b3W98Gn24UCbrDnFql5G5wKLh8Jj3Jv+fWirRjVE=
 github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a h1:2Nx+YDFp67QSudMeLX/W/G5tWrP1tk5+H7ANR4pdK3E=
@@ -124,8 +124,8 @@ github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6/go.mod h1:aF74sNNs6PPD1tyoOU0XGPLTWaypLnY2xXDcGZKFqZA=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2 h1:xskxD0M5c3yiA/GPr12he3XJDbYogjOuB7yB0GDc1FI=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2/go.mod h1:h9Oe1tfafplZzHu8JhDNmyHkKKiYSP77qKPH6TAFj9k=
-github.com/sneat-co/sneat-go-core v0.87.5 h1:Ko9MhaZVgUy9+aaF8NQtDfq1KvfoTY6lyVHHyvCQxr8=
-github.com/sneat-co/sneat-go-core v0.87.5/go.mod h1:pjv8xh15vltpqBuaenfzdveHK/U2qxq0Yp5CmHwFPno=
+github.com/sneat-co/sneat-go-core v0.87.6 h1:AMapAjklYdc/pvEE39j3g67u8ofKQCMfqpEOJ8oq+lM=
+github.com/sneat-co/sneat-go-core v0.87.6/go.mod h1:GQ1msCPeCJ8vksnLy2slpXojRdE/Aq8kbvvsIq8zl6o=
 github.com/sneat-co/sneat-translations v0.11.2 h1:3Eya/fWnU6Lu6GvDVQ9Z/EhoilRh86xtjG2hUvP6FA4=
 github.com/sneat-co/sneat-translations v0.11.2/go.mod h1:b0+vLud+lSQboNPaXcWEJ6DFpyZ1SX+OEIMbR0plsTE=
 github.com/spiffe/go-spiffe/v2 v2.9.0 h1:g5qTg3qIP1HXV+GzuyEfSJFVxUCpEP5Ui1OINVJHPB4=
