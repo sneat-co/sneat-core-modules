@@ -152,13 +152,13 @@ func TestApplyProductProviderOutflowTx_DisputeWorkedExample(t *testing.T) {
 	back := facade4wallet.ProviderOutflow{Handle: "dispute-in:bGl2ZQ.YWNjdF8x.ZHVfMQ", OutHandle: out.Handle, Operation: "dispute", Currency: dbo4wallet.USD, AmountMinor: 500}
 	res, writes, err = outflow(t, db, facade4wallet.ProviderOutflowBack, back)
 	require.NoError(t, err)
-	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 200}, res)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 200, Reversed: true}, res)
 	require.Equal(t, 3, writes)
 	require.Equal(t, dbo4wallet.WalletItem{Balance: 200, CashIn: 500, CashOut: 500}, wallet())
 
 	res, writes, err = outflow(t, db, facade4wallet.ProviderOutflowBack, back)
 	require.NoError(t, err)
-	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 200, Replayed: true}, res)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 200, Replayed: true, Reversed: true}, res)
 	require.Zero(t, writes)
 
 	ops, amounts := journalOps(t, db, "u-buyer")
@@ -187,15 +187,9 @@ func TestApplyProductProviderOutflowTx_RefundCoveredAndUncovered(t *testing.T) {
 	back := facade4wallet.ProviderOutflow{Handle: "refund-reversed:" + empty.Handle, OutHandle: empty.Handle, Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 100}
 	res, writes, err = outflow(t, db, facade4wallet.ProviderOutflowBack, back)
 	require.NoError(t, err)
-	require.Equal(t, facade4wallet.ProviderOutflowResult{}, res)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{Reversed: true}, res)
 	require.Equal(t, 2, writes)
 	require.Equal(t, dbo4wallet.WalletItem{CashIn: 600, CashOut: 600, ServiceNetOutMinor: 500}, odsWallet(t, db, "u-buyer")["onedollarspot:USD"])
-
-	// A give-back whose out was never booked moves nothing.
-	orphan := facade4wallet.ProviderOutflow{Handle: "refund-reversed:x", OutHandle: "refund-provider:x", Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 100}
-	_, writes, err = outflow(t, db, facade4wallet.ProviderOutflowBack, orphan)
-	require.ErrorIs(t, err, facade4wallet.ErrProviderOutflowNotBooked)
-	require.Zero(t, writes)
 
 	// A give-back that does not match its out is refused.
 	for name, mutate := range map[string]func(*facade4wallet.ProviderOutflow){
@@ -231,12 +225,12 @@ func TestApplyProductProviderOutflowTx_OneBackPerOut(t *testing.T) {
 	back := facade4wallet.ProviderOutflow{Handle: "refund-reversed:first", OutHandle: "refund-provider:a.b.cmVfMQ", Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 100}
 	res, _, err := outflow(t, db, facade4wallet.ProviderOutflowBack, back)
 	require.NoError(t, err)
-	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 100}, res)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 100, Reversed: true}, res)
 
 	back.Handle = "refund-reversed:second" // another caller handle for the same out
 	res, writes, err := outflow(t, db, facade4wallet.ProviderOutflowBack, back)
 	require.NoError(t, err)
-	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 100, Replayed: true}, res)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 100, Replayed: true, Reversed: true}, res)
 	require.Zero(t, writes)
 	require.Equal(t, dbo4wallet.WalletItem{Balance: 400, CashIn: 600, CashOut: 200, ServiceNetOutMinor: 100}, odsWallet(t, db, "u-buyer")["onedollarspot:USD"], "restored once")
 
@@ -250,4 +244,91 @@ func TestApplyProductProviderOutflowTx_OneBackPerOut(t *testing.T) {
 	// An out may not take a handle in the back namespace.
 	_, _, err = outflow(t, db, facade4wallet.ProviderOutflowOut, facade4wallet.ProviderOutflow{Handle: "back:x", Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 1})
 	require.ErrorContains(t, err, "handle")
+}
+
+// A give-back may arrive before (or without) its out (sneat-co/backstage#864):
+// core books the out and its back together, in one transaction, the out with
+// balanceDebitMinor 0, so the wallet's Balance never dips and a parallel loss
+// sees the real balance. A later out on that handle is a replay that debits
+// nothing.
+func TestApplyProductProviderOutflowTx_GiveBackWithoutOut(t *testing.T) {
+	db := seedPlacement(t) // Balance 500, CashIn 500
+	x := facade4wallet.ProviderOutflow{Handle: "refund-provider:a.b.eA", Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 300}
+	back := facade4wallet.ProviderOutflow{Handle: "refund-reversed:x", OutHandle: x.Handle, Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 300}
+
+	res, writes, err := outflow(t, db, facade4wallet.ProviderOutflowBack, back)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{Reversed: true}, res)
+	require.Equal(t, 3, writes, "out receipt, back receipt, user document; no journal row")
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 500, CashIn: 800, CashOut: 300}, odsWallet(t, db, "u-buyer")["onedollarspot:USD"])
+	require.True(t, applied(t, db, "u-buyer", x.Handle), "the out receipt is booked with the back")
+	require.True(t, applied(t, db, "u-buyer", "back:"+x.Handle))
+	ops, _ := journalOps(t, db, "u-buyer")
+	require.NotContains(t, ops, "refund", "nothing moved on Balance")
+
+	// A parallel loss on another handle, booked after the give-back, sees the
+	// real balance: it debits all 500.
+	y := facade4wallet.ProviderOutflow{Handle: "refund-provider:a.b.eQ", Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 500}
+	res, _, err = outflow(t, db, facade4wallet.ProviderOutflowOut, y)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 500}, res)
+	after := dbo4wallet.WalletItem{CashIn: 800, CashOut: 800, ServiceNetOutMinor: 500}
+	require.Equal(t, after, odsWallet(t, db, "u-buyer")["onedollarspot:USD"])
+
+	// The back is idempotent.
+	res, writes, err = outflow(t, db, facade4wallet.ProviderOutflowBack, back)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{Replayed: true, Reversed: true}, res)
+	require.Zero(t, writes)
+
+	// The late out replays the synthesized receipt: it debits nothing.
+	res, writes, err = outflow(t, db, facade4wallet.ProviderOutflowOut, x)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{ShortfallMinor: 300, Replayed: true, Reversed: true}, res)
+	require.Zero(t, writes)
+	require.Equal(t, after, odsWallet(t, db, "u-buyer")["onedollarspot:USD"])
+
+	// A late out, or a repeated back, that disagrees with the booked pair is a conflict.
+	for name, mutate := range map[string]func(*facade4wallet.ProviderOutflow){
+		"amount":    func(o *facade4wallet.ProviderOutflow) { o.AmountMinor = 299 },
+		"operation": func(o *facade4wallet.ProviderOutflow) { o.Operation = "dispute" },
+	} {
+		for _, m := range []facade4wallet.ProviderOutflowMovement{facade4wallet.ProviderOutflowOut, facade4wallet.ProviderOutflowBack} {
+			o := x
+			if m == facade4wallet.ProviderOutflowBack {
+				o = back
+			}
+			mutate(&o)
+			_, writes, err = outflow(t, db, m, o)
+			require.ErrorIs(t, err, facade4wallet.ErrIdempotencyConflict, name, m)
+			require.Zero(t, writes, name, m)
+		}
+	}
+	require.Equal(t, after, odsWallet(t, db, "u-buyer")["onedollarspot:USD"])
+}
+
+// Out, back, then the out again: the replay reports the recorded debit and
+// that the out was reversed; before the back it was not.
+func TestApplyProductProviderOutflowTx_OutReplayReportsReversed(t *testing.T) {
+	db := seedPlacement(t) // Balance 500
+	out := facade4wallet.ProviderOutflow{Handle: "dispute-out:a.b.eg", Operation: "dispute", Currency: dbo4wallet.USD, AmountMinor: 200}
+	res, _, err := outflow(t, db, facade4wallet.ProviderOutflowOut, out)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 200}, res)
+
+	res, _, err = outflow(t, db, facade4wallet.ProviderOutflowOut, out)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 200, Replayed: true}, res, "not reversed yet")
+
+	back := out
+	back.Handle, back.OutHandle = "dispute-in:a.b.eg", out.Handle
+	res, _, err = outflow(t, db, facade4wallet.ProviderOutflowBack, back)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 200, Reversed: true}, res)
+
+	res, writes, err := outflow(t, db, facade4wallet.ProviderOutflowOut, out)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 200, Replayed: true, Reversed: true}, res)
+	require.Zero(t, writes)
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 500, CashIn: 700, CashOut: 200}, odsWallet(t, db, "u-buyer")["onedollarspot:USD"])
 }
