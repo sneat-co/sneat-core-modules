@@ -3,6 +3,7 @@ package facade4wallet
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
@@ -82,4 +83,21 @@ func TestBonus_InternalCreditAndSpendWork(t *testing.T) {
 	require.Equal(t, 20, bal)
 	w := ppWallet(t, db, "u-bonus-move")
 	require.Equal(t, dbo4wallet.WalletItem{Balance: 20}, w["onedollarspot:BONUS"])
+}
+
+// The Paymentus batch reserve and provider outflow are cash-out seams too.
+func TestBonus_BatchReserveAndProviderOutflowRefused(t *testing.T) {
+	registerBonusProduct(t)
+	ctx := facade.NewContextWithUserID(context.Background(), "u-bonus")
+	parts := []ServiceWithdrawalPart{{OperationID: "wd_" + strings.Repeat("c", 64), AmountMinor: 100}}
+	err := ApplyProductServiceWithdrawalsTx(ctx, &faultyTx{}, bonusProduct, dbo4wallet.BonusCurrency, parts, ReserveServiceWithdrawal)
+	require.ErrorContains(t, err, "invalid service withdrawal identity, currency or amount")
+	for _, m := range []ProviderOutflowMovement{ProviderOutflowOut, ProviderOutflowBack} {
+		o := ProviderOutflow{Handle: "refund-provider:x", Operation: "refund", Currency: dbo4wallet.BonusCurrency, AmountMinor: 100}
+		if m == ProviderOutflowBack {
+			o.Handle, o.OutHandle = "refund-reversed:x", "refund-provider:x"
+		}
+		_, err = ApplyProductProviderOutflowTx(ctx, &faultyTx{}, bonusProduct, m, o)
+		require.ErrorContains(t, err, "currency", string(m))
+	}
 }
