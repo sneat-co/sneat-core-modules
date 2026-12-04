@@ -106,10 +106,10 @@ func TestWithdrawalExtraLegs_Refusals(t *testing.T) {
 	require.ErrorContains(t, err, "used twice")
 	require.Zero(t, writes)
 	// The same key with a different leg conflicts, and moves no part.
-	_, _, err = reserveWithLegs(t, db, parts, forfeitLeg("wd-d-bonus"))
+	_, _, err = reserveWithLegs(t, db, parts, odsLeg(facade4wallet.WalletMoveSpend, dbo4wallet.BonusCurrency, 1, "fee-d", "fee"))
 	require.NoError(t, err)
 	_, writes, err = reserveWithLegs(t, db, []facade4wallet.ServiceWithdrawalPart{{OperationID: wdID("e"), AmountMinor: 1}},
-		odsLeg(facade4wallet.WalletMoveCredit, dbo4wallet.BonusCurrency, 1, "wd-d-bonus", "withdrawal-bonus-forfeit"))
+		odsLeg(facade4wallet.WalletMoveCredit, dbo4wallet.BonusCurrency, 1, "fee-d", "fee"))
 	require.ErrorIs(t, err, facade4wallet.ErrIdempotencyConflict)
 	require.Zero(t, writes)
 }

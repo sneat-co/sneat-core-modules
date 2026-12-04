@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 
 	"github.com/dal-go/dalgo/dal"
@@ -92,6 +93,12 @@ func (r WalletMoveRequest) resolve() (walletKey string, err error) {
 // validateReceiptLookupID checks a caller-supplied receipt ID: a valid
 // document ID with no "%". DALGo stores "." as "%2E", so a literal "%" would
 // let two distinct IDs ("order.1", "order%2E1") share one receipt.
+//
+// Receipts written before this check (unreleased 5179545 and earlier) could
+// hold a "%" key; no production caller writes one (Codex review 2 searched
+// sneat-go, paymentus and commitius), so no legacy lookup path is kept. The
+// host's "refund:<provider ID>" keys forward Stripe IDs (re_…, ch_…, pi_…),
+// which never contain "%" or "/", so they pass.
 func validateReceiptLookupID(field, id string) error {
 	if err := dbo4wallet.ValidateDocumentID(field, id); err != nil {
 		return err
@@ -102,15 +109,31 @@ func validateReceiptLookupID(field, id string) error {
 	return nil
 }
 
-// validateReceiptID is validateReceiptLookupID for an ID a caller writes a
-// receipt under: it must not start with "back:", which only a provider
-// outflow back may own (back:{OutHandle}).
+// ForfeitKeyPrefix starts the idempotency key of every WalletMoveForfeit leg
+// ("forfeit:{requestID}"), and only of those: a fixed credit or spend can
+// never own a forfeit's receipt, so a forfeit replay matches only a forfeit.
+const ForfeitKeyPrefix = "forfeit:"
+
+// serviceWithdrawalPhaseKey matches the receipts of service-withdrawal phases
+// ({wd_…}.{reserve|book|release|reverse}).
+var serviceWithdrawalPhaseKey = regexp.MustCompile(`^wd_[0-9a-f]{64}\.`)
+
+// validateReceiptID is validateReceiptLookupID for an ID an ordinary writer
+// (credit, spend, withdraw, promo, purchase, provider out) records a receipt
+// under. Three key spaces are reserved for receipts core derives itself:
+// "back:" (provider outflow backs, back:{OutHandle}), "forfeit:" (forfeit
+// legs) and service-withdrawal phase keys ({wd_…}.{phase}).
 func validateReceiptID(field, id string) error {
 	if err := validateReceiptLookupID(field, id); err != nil {
 		return err
 	}
-	if strings.HasPrefix(id, providerOutflowBackPrefix) {
+	switch {
+	case strings.HasPrefix(id, providerOutflowBackPrefix):
 		return validation.NewErrBadRequestFieldValue(field, "must not start with "+providerOutflowBackPrefix+" (reserved for provider outflow backs)")
+	case strings.HasPrefix(id, ForfeitKeyPrefix):
+		return validation.NewErrBadRequestFieldValue(field, "must not start with "+ForfeitKeyPrefix+" (reserved for forfeit legs)")
+	case serviceWithdrawalPhaseKey.MatchString(id):
+		return validation.NewErrBadRequestFieldValue(field, "is reserved for service withdrawal phase receipts")
 	}
 	return nil
 }

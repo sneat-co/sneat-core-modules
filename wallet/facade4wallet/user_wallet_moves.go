@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -29,9 +30,11 @@ const (
 	WalletMoveSpend
 	// WalletMoveForfeit spends the whole balance of the leg's wallet as it
 	// stands when the leg applies (after earlier legs of the same move), e.g.
-	// forfeiting bonus credits at withdrawal. The leg names no Amount. It
-	// always writes its receipt, also when the balance is 0, so a retry of the
-	// same key is a replay that moves nothing, whatever was credited since.
+	// forfeiting bonus credits at withdrawal. The leg names no Amount, and its
+	// key must start with ForfeitKeyPrefix ("forfeit:"), which no other leg
+	// may use. It always writes its receipt, also when the balance is 0, so a
+	// retry of the same key is a replay that moves nothing, whatever was
+	// credited since.
 	WalletMoveForfeit
 )
 
@@ -75,6 +78,7 @@ type plannedWalletLeg struct {
 	balance   int // closing balance after this leg
 	replay    bool
 	forfeit   bool // the amount is the balance when the leg applies
+	nothing   bool // a forfeit recorded at 0: its withdrawal already happened
 }
 
 // MoveUserWalletsTx applies credit and spend legs to the wallets of one or more
@@ -171,7 +175,11 @@ func planWalletLegs(userID string, legs []UserWalletLeg) ([]plannedWalletLeg, er
 			if probe.Amount != 0 {
 				return nil, validation.NewErrBadRequestFieldValue("amount", "must be omitted for a forfeit: core takes the whole balance")
 			}
+			if !strings.HasPrefix(probe.IdempotencyKey, ForfeitKeyPrefix) {
+				return nil, validation.NewErrBadRequestFieldValue("idempotencyKey", "a forfeit key must start with "+ForfeitKeyPrefix)
+			}
 			probe.Amount = 1 // resolve checks the rest of the leg
+			probe.IdempotencyKey = strings.TrimPrefix(probe.IdempotencyKey, ForfeitKeyPrefix)
 		}
 		walletKey, err := probe.resolve()
 		if err != nil {
@@ -250,6 +258,9 @@ func stepWalletLegs(wallet map[string]dbo4wallet.WalletItem, legs []plannedWalle
 		}
 		if leg.forfeit {
 			leg.req.Amount = item.Balance
+			if leg.nothing {
+				leg.req.Amount = 0
+			}
 			if leg.req.Amount == 0 {
 				continue // nothing to take: only the receipt is written
 			}

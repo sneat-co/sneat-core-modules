@@ -41,6 +41,11 @@ type UserWalletLegResult struct {
 // order. All reads (the user document, every part's phase receipts, every
 // leg's receipt) happen before any write, and the user document is written
 // once. Either everything applies or nothing does.
+//
+// When every part is a replay, the withdrawal already happened, so a leg
+// without a receipt must not move money now: a new forfeit is recorded at 0
+// (it forfeits nothing, and replays as 0 from then on), and a new credit or
+// spend is ErrIdempotencyConflict.
 func ApplyProductServiceWithdrawalsTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 	product, currency string, parts []ServiceWithdrawalPart, movement ServiceWithdrawalMovement, extra ...UserWalletLeg) ([]UserWalletLegResult, error) {
 	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" || tx == nil {
@@ -87,6 +92,20 @@ func ApplyProductServiceWithdrawalsTx(ctx facade.ContextWithUser, tx dal.Readwri
 		}
 		if err := readWalletLegReceipts(ctx, tx, p.User.ID, legs); err != nil {
 			return err
+		}
+		if len(todo) == 0 {
+			// Every part replays: this withdrawal already happened. A leg it
+			// did not have then must not move money now. A forfeit is
+			// recorded at 0; a credit or spend is refused.
+			for i := range legs {
+				switch {
+				case legs[i].replay:
+				case legs[i].forfeit:
+					legs[i].nothing = true
+				default:
+					return fmt.Errorf("%w: leg %s is new but every withdrawal part is a replay", ErrIdempotencyConflict, legs[i].req.IdempotencyKey)
+				}
+			}
 		}
 		// In memory: the parts in order against one wallet item, then the legs.
 		staged := make(map[string]dbo4wallet.WalletItem, 1+len(legs))

@@ -13,9 +13,10 @@ import (
 
 // Codex review 1 of 5179545 (2026-12-04): four blockers and a bounds check.
 
-func forfeitLeg(key string) facade4wallet.UserWalletLeg {
+// forfeitLeg is a forfeit of onedollarspot:BONUS under forfeit:{id}.
+func forfeitLeg(id string) facade4wallet.UserWalletLeg {
 	return facade4wallet.UserWalletLeg{Kind: facade4wallet.WalletMoveForfeit, WalletMoveRequest: facade4wallet.WalletMoveRequest{
-		Product: odsProduct, Currency: dbo4wallet.BonusCurrency, IdempotencyKey: key, Operation: "withdrawal-bonus-forfeit",
+		Product: odsProduct, Currency: dbo4wallet.BonusCurrency, IdempotencyKey: "forfeit:" + id, Operation: "withdrawal-bonus-forfeit",
 	}}
 }
 
@@ -34,7 +35,7 @@ func TestReview1_ForfeitOfZeroIsDurable(t *testing.T) {
 	writes, err := runMoves(t, db, withdrawal)
 	require.NoError(t, err)
 	require.Equal(t, 2+1+1, writes, "USD journal row and receipt, the forfeit receipt alone, the user document")
-	require.True(t, applied(t, db, "u-buyer", "wd-1-bonus"), "nothing to forfeit is still recorded")
+	require.True(t, applied(t, db, "u-buyer", "forfeit:wd-1-bonus"), "nothing to forfeit is still recorded")
 
 	_, err = runMoves(t, db, []facade4wallet.UserWalletMove{{UserID: "u-buyer", Legs: []facade4wallet.UserWalletLeg{
 		odsLeg(facade4wallet.WalletMoveCredit, dbo4wallet.BonusCurrency, 5, "later-grant", "bonus"),
@@ -75,12 +76,10 @@ func TestReview1_ForfeitTakesTheWholeBalanceOnce(t *testing.T) {
 	withAmount.Amount = 7
 	_, err = runMoves(t, db, []facade4wallet.UserWalletMove{{UserID: "u-buyer", Legs: []facade4wallet.UserWalletLeg{withAmount}}})
 	require.ErrorContains(t, err, "amount")
-	_, err = runMoves(t, db, []facade4wallet.UserWalletMove{{UserID: "u-buyer", Legs: []facade4wallet.UserWalletLeg{
-		odsLeg(facade4wallet.WalletMoveCredit, dbo4wallet.BonusCurrency, 7, "wd-2-bonus", "withdrawal-bonus-forfeit"),
+	writes, err = runMoves(t, db, []facade4wallet.UserWalletMove{{UserID: "u-buyer", Legs: []facade4wallet.UserWalletLeg{
+		odsLeg(facade4wallet.WalletMoveCredit, dbo4wallet.BonusCurrency, 7, "forfeit:wd-2-bonus", "withdrawal-bonus-forfeit"),
 	}}})
-	require.ErrorIs(t, err, facade4wallet.ErrIdempotencyConflict)
-	writes, err = runMoves(t, db, []facade4wallet.UserWalletMove{{UserID: "u-buyer", Legs: []facade4wallet.UserWalletLeg{forfeitLeg("grant-after")}}})
-	require.ErrorIs(t, err, facade4wallet.ErrIdempotencyConflict, "a credit's receipt is not a forfeit")
+	require.ErrorContains(t, err, "forfeit:", "only a forfeit may use a forfeit key")
 	require.Zero(t, writes)
 }
 
