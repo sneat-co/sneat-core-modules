@@ -5,8 +5,10 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
@@ -223,4 +225,54 @@ func TestApplyProductServiceWithdrawalsTx_ExtraLegFaults(t *testing.T) {
 		})
 		require.ErrorContains(t, err, tc.want, name)
 	}
+}
+
+// A back with no out books both receipts (sneat-co/backstage#864); its faults
+// and limits refuse it as a whole.
+func TestApplyProductProviderOutflowTx_GiveBackWithoutOutFaults(t *testing.T) {
+	back := pmBack(pmOut("h", 1))
+	call := func(item *dbo4wallet.WalletItem, tx *countingTx, product string) error {
+		_, run := pmWorld(t, item)
+		return run(tx, func(ctx facade.ContextWithUser, t dal.ReadwriteTransaction) error {
+			_, err := ApplyProductProviderOutflowTx(ctx, t, product, ProviderOutflowBack, back)
+			return err
+		})
+	}
+	for name, tc := range map[string]struct {
+		item    dbo4wallet.WalletItem
+		tx      *countingTx
+		product string
+		want    string
+	}{
+		"out insert":     {dbo4wallet.WalletItem{}, &countingTx{failInsertOnCall: 1}, "sneat", "injected insert failure"},
+		"back insert":    {dbo4wallet.WalletItem{}, &countingTx{failInsertOnCall: 2}, "sneat", "injected insert failure"},
+		"absent wallet":  {dbo4wallet.WalletItem{}, &countingTx{}, "askstage", "no askstage:EUR wallet"},
+		"cash in limit":  {dbo4wallet.WalletItem{CashIn: math.MaxInt}, &countingTx{}, "sneat", "cannot give back provider outflow"},
+		"cash out limit": {dbo4wallet.WalletItem{CashOut: math.MaxInt}, &countingTx{}, "sneat", "cannot give back provider outflow"},
+	} {
+		item := tc.item
+		require.ErrorContains(t, call(&item, tc.tx, tc.product), tc.want, name)
+		if tc.tx.failInsertOnCall == 0 {
+			require.Zero(t, tc.tx.writes, name)
+		}
+	}
+}
+
+// A back receipt without its out cannot be produced by core (the pair is
+// written together); a hand-made one is refused rather than replayed.
+func TestApplyProductProviderOutflowTx_BackReceiptWithoutOut(t *testing.T) {
+	db, run := pmWorld(t, &dbo4wallet.WalletItem{Balance: 100})
+	out := pmOut("h", 1)
+	marker := &walletMoveIdempotencyDbo{Kind: providerOutflowBackKind, Operation: out.Operation, Currency: out.Currency, Product: "sneat", Amount: 1}
+	marker.CreatedAt = time.Now()
+	require.NoError(t, db.RunReadwriteTransaction(t.Context(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey("pm", "back:h"), marker))
+	}))
+	tx := &countingTx{}
+	err := run(tx, func(ctx facade.ContextWithUser, t dal.ReadwriteTransaction) error {
+		_, err := ApplyProductProviderOutflowTx(ctx, t, "sneat", ProviderOutflowBack, pmBack(out))
+		return err
+	})
+	require.ErrorIs(t, err, ErrProviderOutflowNotBooked)
+	require.Zero(t, tx.writes)
 }
