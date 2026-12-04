@@ -103,7 +103,8 @@ func RegisterScope(spec ScopeSpec) error {
 	}
 	for _, c := range spec.Currencies {
 		// Game coins live only in the games product; TEST_XTR (an isolated free
-		// test currency) may be offered by a host. Both stay guarded against
+		// test currency) and BONUS (a product bonus credit) may be offered by any
+		// product. All stay guarded against
 		// every real-money operation by IsGameCurrency.
 		if c == GameCoinCurrency && spec.Product != ProductGames {
 			return fmt.Errorf("%w: %s only belongs to product %s", ErrGameCurrencyNotAllowed, c, ProductGames)

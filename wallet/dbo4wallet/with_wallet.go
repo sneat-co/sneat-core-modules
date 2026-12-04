@@ -26,6 +26,14 @@ const (
 	// top-up, withdrawal, or direct-payment settlement. Real Telegram Stars remain
 	// TelegramStarsCurrency (XTR) and are deliberately not classified as game money.
 	TestXTRCurrency = "TEST_XTR"
+
+	// BonusCurrency is a product's non-cash bonus credit (founder, 2026-12-04:
+	// 1dollar.spot keeps paid credits in onedollarspot:USD and bonus credits in
+	// onedollarspot:BONUS). Any product may register it in its scope. Like COIN
+	// and TEST_XTR it moves only through internal wallet credits and spends: it
+	// is never bought, topped up, withdrawn, paid out, earned or settled through
+	// a payment rail. COIN stays reserved for the games product.
+	BonusCurrency = "BONUS"
 )
 
 // ErrGameCurrencyNotAllowed is returned when a real-money operation (top-up,
@@ -35,13 +43,14 @@ const (
 // bought, cashed out, or converted.
 var ErrGameCurrencyNotAllowed = errors.New("operation not allowed for a game currency")
 
-// IsGameCurrency reports whether currency is an internal game currency (free,
-// non-purchasable, non-cashable) rather than a real-money currency (EUR,
+// IsGameCurrency reports whether currency is an internal non-cash currency
+// (game coins, test stars, product bonus credits: free, non-purchasable,
+// non-cashable) rather than a real-money currency (EUR,
 // Telegram Stars). Every caller that moves real money MUST reject game
 // currencies.
 func IsGameCurrency(currency string) bool {
 	switch currency {
-	case GameCoinCurrency, TestXTRCurrency:
+	case GameCoinCurrency, TestXTRCurrency, BonusCurrency:
 		return true
 	default:
 		return false
