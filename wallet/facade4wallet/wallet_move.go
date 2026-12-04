@@ -1,9 +1,12 @@
 package facade4wallet
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -81,34 +84,86 @@ func (r WalletMoveRequest) resolve() (walletKey string, err error) {
 	if r.Amount <= 0 {
 		return "", validation.NewErrBadRequestFieldValue("amount", "must be a positive magnitude")
 	}
-	if r.IdempotencyKey == "" {
-		return "", validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
+	if err = validateReceiptID("idempotencyKey", r.IdempotencyKey); err != nil {
+		return "", err
 	}
 	return walletKey, nil
 }
+
+// validateReceiptLookupID checks a caller-supplied receipt ID: a valid
+// document ID with no "%". DALGo stores "." as "%2E", so a literal "%" would
+// let two distinct IDs ("order.1", "order%2E1") share one receipt.
+//
+// Receipts written before this check (unreleased 5179545 and earlier) could
+// hold a "%" key; no production caller writes one (Codex review 2 searched
+// sneat-go, paymentus and commitius), so no legacy lookup path is kept. The
+// host's "refund:<provider ID>" keys forward Stripe IDs (re_…, ch_…, pi_…),
+// which never contain "%" or "/", so they pass.
+func validateReceiptLookupID(field, id string) error {
+	if err := dbo4wallet.ValidateDocumentID(field, id); err != nil {
+		return err
+	}
+	if err := record.ValidateStringID(id); err != nil {
+		return validation.NewErrBadRequestFieldValue(field, err.Error())
+	}
+	return nil
+}
+
+// ForfeitKeyPrefix starts the idempotency key of every WalletMoveForfeit leg
+// ("forfeit:{requestID}"), and only of those: a fixed credit or spend can
+// never own a forfeit's receipt, so a forfeit replay matches only a forfeit.
+const ForfeitKeyPrefix = "forfeit:"
+
+// serviceWithdrawalPhaseKey matches the receipts of service-withdrawal phases
+// ({wd_…}.{reserve|book|release|reverse}).
+var serviceWithdrawalPhaseKey = regexp.MustCompile(`^wd_[0-9a-f]{64}\.`)
+
+// validateReceiptID is validateReceiptLookupID for an ID an ordinary writer
+// (credit, spend, withdraw, promo, purchase, provider out) records a receipt
+// under. Three key spaces are reserved for receipts core derives itself:
+// "back:" (provider outflow backs, back:{OutHandle}), "forfeit:" (forfeit
+// legs) and service-withdrawal phase keys ({wd_…}.{phase}).
+func validateReceiptID(field, id string) error {
+	if err := validateReceiptLookupID(field, id); err != nil {
+		return err
+	}
+	switch {
+	case strings.HasPrefix(id, providerOutflowBackPrefix):
+		return validation.NewErrBadRequestFieldValue(field, "must not start with "+providerOutflowBackPrefix+" (reserved for provider outflow backs)")
+	case strings.HasPrefix(id, ForfeitKeyPrefix):
+		return validation.NewErrBadRequestFieldValue(field, "must not start with "+ForfeitKeyPrefix+" (reserved for forfeit legs)")
+	case serviceWithdrawalPhaseKey.MatchString(id):
+		return validation.NewErrBadRequestFieldValue(field, "is reserved for service withdrawal phase receipts")
+	}
+	return nil
+}
+
+// anyAmount tells refuseMoveReplay to match a marker of any amount (a forfeit).
+const anyAmount = -1
 
 // ErrIdempotencyConflict is returned when an idempotency key was already used
 // for a different product, currency or amount. It is NOT ErrAlreadyProcessed:
 // the money requested now has not moved.
 var ErrIdempotencyConflict = errors.New("wallet idempotency key already used with different details")
 
-// refuseMoveReplay returns nil when the key is unused, ErrAlreadyProcessed when
+// refuseMoveReplay returns nil when the key is unused, ErrAlreadyProcessed (with
+// the recorded amount) when
 // the stored marker has the same kind, operation, product, currency and amount, and
 // ErrIdempotencyConflict otherwise. A marker without a product field (an old
 // marker) never equals a request, so it is always a conflict.
-func refuseMoveReplay(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, key *record.Key, id, idemKind, operation, product, currency string, amount int) error {
+func refuseMoveReplay(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key, id, idemKind, operation, product, currency string, amount int) (recorded int, err error) {
 	marker := new(walletMoveIdempotencyDbo)
-	err := tx.Get(ctx, record.NewRecordWithData(key, marker))
+	err = tx.Get(ctx, record.NewRecordWithData(key, marker))
 	if record.IsNotFound(err) {
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return fmt.Errorf("failed to check wallet idempotency key: %w", err)
+		return 0, fmt.Errorf("failed to check wallet idempotency key: %w", err)
 	}
-	if marker.Kind != idemKind || marker.Operation != operation || marker.Product != product || marker.Currency != currency || marker.Amount != amount {
-		return fmt.Errorf("%w: idempotencyKey=%s", ErrIdempotencyConflict, id)
+	if marker.Kind != idemKind || marker.Operation != operation || marker.Product != product || marker.Currency != currency || (amount != anyAmount && marker.Amount != amount) {
+		return 0, fmt.Errorf("%w: idempotencyKey=%s", ErrIdempotencyConflict, id)
 	}
-	return fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
+	return marker.Amount, fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
 }
 
 // moveIdempotencyKind is the marker Kind a move leaves behind.
@@ -132,6 +187,10 @@ type walletMoveIdempotencyDbo struct {
 	// Product names the product wallet that moved (empty: general wallet).
 	Product string `json:"product,omitempty" firestore:"product,omitempty"`
 	Amount  int    `json:"amount" firestore:"amount"`
+	// BalanceDebitMinor is, on a provider outflow receipt (kind service-out),
+	// the part of Amount debited from Balance; Amount minus it was the
+	// shortfall. A give-back restores exactly this (founder, 2026-12-04).
+	BalanceDebitMinor int `json:"balanceDebitMinor,omitempty" firestore:"balanceDebitMinor,omitempty"`
 }
 
 func (v *walletMoveIdempotencyDbo) Validate() error {
@@ -143,8 +202,11 @@ func (v *walletMoveIdempotencyDbo) Validate() error {
 			return validation.NewErrBadRecordFieldValue("product", err.Error())
 		}
 	}
-	if v.Amount == 0 {
+	if v.Amount == 0 && v.Kind != "debit" { // a debit of 0: a forfeit that found nothing
 		return validation.NewErrRecordIsMissingRequiredField("amount")
+	}
+	if v.BalanceDebitMinor < 0 || v.BalanceDebitMinor > v.Amount {
+		return validation.NewErrBadRecordFieldValue("balanceDebitMinor", "must be between zero and amount")
 	}
 	return v.CreatedAtField.Validate()
 }
@@ -244,19 +306,28 @@ func stageWalletBalance(params *dal4userus.UserWorkerParams, walletKey string, i
 
 // writeWalletMove inserts the journal entry and its receipt. The caller stages the
 // closing wallet balance once, after all movements in the transaction are known.
+// It composes the three phases MoveUserWalletsTx runs separately: the marker
+// read, the balance step and the inserts.
 func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams,
 	req WalletMoveRequest, walletKey string, kind moveKind, journalID string) (dbo4wallet.WalletItem, error) {
-	userID := params.User.ID
-	idemKey := newWalletIdempotencyKey(userID, req.IdempotencyKey)
-
-	err := refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, moveIdempotencyKind(kind), req.Operation, req.Product, req.Currency, req.Amount)
+	idemKey := newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey)
+	_, err := refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, moveIdempotencyKind(kind), req.Operation, req.Product, req.Currency, req.Amount)
 	if err != nil {
 		return dbo4wallet.WalletItem{}, err
 	}
+	walletItem, err := stepWalletMove(params.User.Data.Wallet[walletKey], req, kind)
+	if err != nil {
+		return dbo4wallet.WalletItem{}, err
+	}
+	if err = insertWalletMove(ctx, tx, params, req, kind, walletItem.Balance, journalID); err != nil {
+		return dbo4wallet.WalletItem{}, err
+	}
+	return walletItem, nil
+}
 
-	walletItem := params.User.Data.Wallet[walletKey]
-	txnType := dbo4wallet.TransactionTypeCredit
-	txnAmount := req.Amount
+// stepWalletMove applies one move to a wallet item in memory. It reads and
+// writes nothing.
+func stepWalletMove(walletItem dbo4wallet.WalletItem, req WalletMoveRequest, kind moveKind) (dbo4wallet.WalletItem, error) {
 	switch kind {
 	case moveCredit:
 		if walletItem.Balance > math.MaxInt-req.Amount {
@@ -268,8 +339,6 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 			return dbo4wallet.WalletItem{}, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
 		}
 		walletItem.Balance -= req.Amount
-		txnType = dbo4wallet.TransactionTypeDebit
-		txnAmount = -req.Amount
 	case moveWithdraw:
 		if walletItem.Balance < req.Amount {
 			return dbo4wallet.WalletItem{}, fmt.Errorf("%w: have %d, need %d %s", ErrInsufficientFunds, walletItem.Balance, req.Amount, req.Currency)
@@ -281,28 +350,39 @@ func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, pa
 		}
 		walletItem.Balance -= req.Amount
 		walletItem.CashOut += req.Amount
-		txnType = dbo4wallet.TransactionTypeDebit
-		txnAmount = -req.Amount
 	}
+	return walletItem, nil
+}
 
+// insertWalletMove inserts the journal entry (closing balance) and the
+// idempotency marker of one move. It reads nothing.
+func insertWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams,
+	req WalletMoveRequest, kind moveKind, balance int, journalID string) error {
+	txnType, txnAmount := dbo4wallet.TransactionTypeCredit, req.Amount
+	if kind != moveCredit {
+		txnType, txnAmount = dbo4wallet.TransactionTypeDebit, -req.Amount
+	}
 	txnDbo := &dbo4wallet.WalletTransactionDbo{
 		Type:      txnType,
 		Operation: req.Operation,
 		Currency:  req.Currency,
 		Product:   req.Product,
 		Amount:    txnAmount,
-		Balance:   walletItem.Balance,
+		Balance:   balance,
 	}
 	txnDbo.CreatedAt = params.Started // explicit clock, not derived from the key ID
-	txnEntry := dal4wallet.NewTransactionEntry(userID, journalID, txnDbo)
-	if err = tx.Insert(ctx, txnEntry.Record); err != nil {
-		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to insert wallet transaction: %w", err)
+	// A forfeit of nothing moves no money: it writes its receipt only.
+	if req.Amount > 0 {
+		txnEntry := dal4wallet.NewTransactionEntry(params.User.ID, journalID, txnDbo)
+		if err := tx.Insert(ctx, txnEntry.Record); err != nil {
+			return fmt.Errorf("failed to insert wallet transaction: %w", err)
+		}
 	}
 
 	idemDbo := &walletMoveIdempotencyDbo{Kind: moveIdempotencyKind(kind), Operation: req.Operation, Currency: req.Currency, Product: req.Product, Amount: req.Amount}
 	idemDbo.CreatedAt = params.Started
-	if err = tx.Insert(ctx, record.NewRecordWithData(idemKey, idemDbo)); err != nil {
-		return dbo4wallet.WalletItem{}, fmt.Errorf("failed to record wallet idempotency key: %w", err)
+	if err := tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey), idemDbo)); err != nil {
+		return fmt.Errorf("failed to record wallet idempotency key: %w", err)
 	}
-	return walletItem, nil
+	return nil
 }

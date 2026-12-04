@@ -1,6 +1,7 @@
 package facade4wallet
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -36,15 +37,7 @@ func ApplyProductServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.Readwrit
 	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" || tx == nil {
 		return errors.New("service withdrawal requires a payer and a transaction")
 	}
-	if !serviceWithdrawalID.MatchString(operationID) || amountMinor <= 0 || amountMinor > math.MaxInt || (currency != dbo4wallet.EUR && currency != dbo4wallet.USD) {
-		return errors.New("invalid service withdrawal identity, currency or amount")
-	}
-	switch movement {
-	case ReserveServiceWithdrawal, BookServiceWithdrawal, ReleaseServiceWithdrawal, ReverseServiceWithdrawal:
-	default:
-		return errors.New("unknown service withdrawal movement")
-	}
-	walletKey, err := dbo4wallet.WalletKey(product, currency)
+	walletKey, err := validateServiceWithdrawal(product, currency, movement, []ServiceWithdrawalPart{{OperationID: operationID, AmountMinor: amountMinor}})
 	if err != nil {
 		return err
 	}
@@ -54,18 +47,8 @@ func ApplyProductServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.Readwrit
 		if err != nil {
 			return err
 		}
-		if phases[movement] {
-			switch movement {
-			case ReserveServiceWithdrawal:
-				if phases[ReleaseServiceWithdrawal] || phases[BookServiceWithdrawal] {
-					return errors.New("service withdrawal reserve has already ended")
-				}
-			case BookServiceWithdrawal:
-				if phases[ReverseServiceWithdrawal] {
-					return errors.New("service withdrawal booking has already been reversed")
-				}
-			}
-			return nil
+		if replay, err := serviceWithdrawalReplay(phases, movement); replay || err != nil {
+			return err
 		}
 		w, exists := p.User.Data.Wallet[walletKey]
 		if !exists {
@@ -75,7 +58,42 @@ func ApplyProductServiceWithdrawalTx(ctx facade.ContextWithUser, tx dal.Readwrit
 	})
 }
 
-func readServiceWithdrawalPhases(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, userID, operationID, product, currency string, amount int) (map[ServiceWithdrawalMovement]bool, error) {
+// validateServiceWithdrawal checks the movement, currency and every part, and
+// returns the wallet key.
+func validateServiceWithdrawal(product, currency string, movement ServiceWithdrawalMovement, parts []ServiceWithdrawalPart) (string, error) {
+	for _, part := range parts {
+		if !serviceWithdrawalID.MatchString(part.OperationID) || part.AmountMinor <= 0 || part.AmountMinor > math.MaxInt || (currency != dbo4wallet.EUR && currency != dbo4wallet.USD) {
+			return "", errors.New("invalid service withdrawal identity, currency or amount")
+		}
+	}
+	switch movement {
+	case ReserveServiceWithdrawal, BookServiceWithdrawal, ReleaseServiceWithdrawal, ReverseServiceWithdrawal:
+	default:
+		return "", errors.New("unknown service withdrawal movement")
+	}
+	return dbo4wallet.WalletKey(product, currency)
+}
+
+// serviceWithdrawalReplay reports whether movement is already the current
+// phase (a replay that moves nothing), or an error when it has been superseded.
+func serviceWithdrawalReplay(phases map[ServiceWithdrawalMovement]bool, movement ServiceWithdrawalMovement) (bool, error) {
+	if !phases[movement] {
+		return false, nil
+	}
+	switch movement {
+	case ReserveServiceWithdrawal:
+		if phases[ReleaseServiceWithdrawal] || phases[BookServiceWithdrawal] {
+			return false, errors.New("service withdrawal reserve has already ended")
+		}
+	case BookServiceWithdrawal:
+		if phases[ReverseServiceWithdrawal] {
+			return false, errors.New("service withdrawal booking has already been reversed")
+		}
+	}
+	return true, nil
+}
+
+func readServiceWithdrawalPhases(ctx context.Context, tx dal.ReadwriteTransaction, userID, operationID, product, currency string, amount int) (map[ServiceWithdrawalMovement]bool, error) {
 	phases := make(map[ServiceWithdrawalMovement]bool)
 	for _, phase := range []ServiceWithdrawalMovement{ReserveServiceWithdrawal, BookServiceWithdrawal, ReleaseServiceWithdrawal, ReverseServiceWithdrawal} {
 		marker := new(walletMoveIdempotencyDbo)
@@ -100,6 +118,17 @@ func writeServiceWithdrawal(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 	if err := applyServiceWithdrawalMovement(&w, amount, movement, phases); err != nil {
 		return err
 	}
+	if err := insertServiceWithdrawal(ctx, tx, p, operationID, product, currency, amount, movement, w.Balance, journalID); err != nil {
+		return err
+	}
+	stageWalletBalance(p, walletKey, w)
+	return nil
+}
+
+// insertServiceWithdrawal inserts the journal row (except for a booking) and
+// the phase receipt of one movement. It reads nothing.
+func insertServiceWithdrawal(ctx context.Context, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams,
+	operationID, product, currency string, amount int, movement ServiceWithdrawalMovement, balance int, journalID string) error {
 	kind := "service-withdrawal-" + string(movement)
 	if movement != BookServiceWithdrawal {
 		// Booking records cash outflow against the earlier debit. Only actual
@@ -108,7 +137,7 @@ func writeServiceWithdrawal(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 			Operation: kind + "." + operationID,
 			Currency:  currency,
 			Product:   product,
-			Balance:   w.Balance,
+			Balance:   balance,
 			Amount:    amount,
 			Type:      dbo4wallet.TransactionTypeCredit,
 		}
@@ -123,11 +152,7 @@ func writeServiceWithdrawal(ctx facade.ContextWithUser, tx dal.ReadwriteTransact
 	}
 	marker := &walletMoveIdempotencyDbo{Kind: kind, Operation: operationID, Currency: currency, Product: product, Amount: amount}
 	marker.CreatedAt = p.Started
-	if err := tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey(p.User.ID, operationID+"."+string(movement)), marker)); err != nil {
-		return err
-	}
-	stageWalletBalance(p, walletKey, w)
-	return nil
+	return tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey(p.User.ID, operationID+"."+string(movement)), marker))
 }
 
 func applyServiceWithdrawalMovement(w *dbo4wallet.WalletItem, amount int, movement ServiceWithdrawalMovement, phases map[ServiceWithdrawalMovement]bool) error {
