@@ -42,7 +42,8 @@ func strictRun(t *testing.T, db dal.DB, uid string, f func(ctx facade.ContextWit
 func reserveParts(t *testing.T, db dal.DB, movement facade4wallet.ServiceWithdrawalMovement, parts ...facade4wallet.ServiceWithdrawalPart) (int, error) {
 	t.Helper()
 	return strictRun(t, db, "u-buyer", func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction) error {
-		return facade4wallet.ApplyProductServiceWithdrawalsTx(ctx, tx, odsProduct, dbo4wallet.USD, parts, movement)
+		_, err := facade4wallet.ApplyProductServiceWithdrawalsTx(ctx, tx, odsProduct, dbo4wallet.USD, parts, movement)
+		return err
 	})
 }
 

@@ -90,7 +90,7 @@ func TestBonus_BatchReserveAndProviderOutflowRefused(t *testing.T) {
 	registerBonusProduct(t)
 	ctx := facade.NewContextWithUserID(context.Background(), "u-bonus")
 	parts := []ServiceWithdrawalPart{{OperationID: "wd_" + strings.Repeat("c", 64), AmountMinor: 100}}
-	err := ApplyProductServiceWithdrawalsTx(ctx, &faultyTx{}, bonusProduct, dbo4wallet.BonusCurrency, parts, ReserveServiceWithdrawal)
+	_, err := ApplyProductServiceWithdrawalsTx(ctx, &faultyTx{}, bonusProduct, dbo4wallet.BonusCurrency, parts, ReserveServiceWithdrawal)
 	require.ErrorContains(t, err, "invalid service withdrawal identity, currency or amount")
 	for _, m := range []ProviderOutflowMovement{ProviderOutflowOut, ProviderOutflowBack} {
 		o := ProviderOutflow{Handle: "refund-provider:x", Operation: "refund", Currency: dbo4wallet.BonusCurrency, AmountMinor: 100}

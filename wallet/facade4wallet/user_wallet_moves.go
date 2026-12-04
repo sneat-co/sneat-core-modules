@@ -146,38 +146,48 @@ func planUserWalletMoves(moves []UserWalletMove) ([]*userWalletMovePlan, error) 
 		if len(move.Legs) == 0 {
 			return nil, validation.NewErrRequestIsMissingRequiredField("legs")
 		}
-		plan := &userWalletMovePlan{params: &dal4userus.UserWorkerParams{User: dbo4userus.NewUserEntry(move.UserID)}}
-		keys := make(map[string]bool, len(move.Legs))
-		for _, leg := range move.Legs {
-			kind, err := leg.Kind.moveKind()
-			if err != nil {
-				return nil, err
-			}
-			forfeit := leg.Kind == WalletMoveForfeit
-			probe := leg.WalletMoveRequest
-			if forfeit {
-				if probe.Amount != 0 {
-					return nil, validation.NewErrBadRequestFieldValue("amount", "must be omitted for a forfeit: core takes the whole balance")
-				}
-				probe.Amount = 1 // resolve checks the rest of the leg
-			}
-			walletKey, err := probe.resolve()
-			if err != nil {
-				return nil, err
-			}
-			if keys[leg.IdempotencyKey] {
-				return nil, validation.NewErrBadRequestFieldValue("idempotencyKey", "used twice for user "+move.UserID+": "+leg.IdempotencyKey)
-			}
-			keys[leg.IdempotencyKey] = true
-			plan.legs = append(plan.legs, plannedWalletLeg{req: leg.WalletMoveRequest, kind: kind, walletKey: walletKey, forfeit: forfeit})
+		legs, err := planWalletLegs(move.UserID, move.Legs)
+		if err != nil {
+			return nil, err
 		}
-		plans = append(plans, plan)
+		plans = append(plans, &userWalletMovePlan{params: &dal4userus.UserWorkerParams{User: dbo4userus.NewUserEntry(move.UserID)}, legs: legs})
 	}
 	return plans, nil
 }
 
+// planWalletLegs validates one user's legs: kind, wallet key, amount and a
+// key used at most once.
+func planWalletLegs(userID string, legs []UserWalletLeg) ([]plannedWalletLeg, error) {
+	planned := make([]plannedWalletLeg, 0, len(legs))
+	keys := make(map[string]bool, len(legs))
+	for _, leg := range legs {
+		kind, err := leg.Kind.moveKind()
+		if err != nil {
+			return nil, err
+		}
+		forfeit := leg.Kind == WalletMoveForfeit
+		probe := leg.WalletMoveRequest
+		if forfeit {
+			if probe.Amount != 0 {
+				return nil, validation.NewErrBadRequestFieldValue("amount", "must be omitted for a forfeit: core takes the whole balance")
+			}
+			probe.Amount = 1 // resolve checks the rest of the leg
+		}
+		walletKey, err := probe.resolve()
+		if err != nil {
+			return nil, err
+		}
+		if keys[leg.IdempotencyKey] {
+			return nil, validation.NewErrBadRequestFieldValue("idempotencyKey", "used twice for user "+userID+": "+leg.IdempotencyKey)
+		}
+		keys[leg.IdempotencyKey] = true
+		planned = append(planned, plannedWalletLeg{req: leg.WalletMoveRequest, kind: kind, walletKey: walletKey, forfeit: forfeit})
+	}
+	return planned, nil
+}
+
 // readUserWalletMove loads and validates the user record, then reads each
-// leg's marker: unused, a replay, or a conflict.
+// leg's marker.
 func readUserWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, plan *userWalletMovePlan, started time.Time) error {
 	user := plan.params.User
 	plan.params.Started = started
@@ -187,16 +197,23 @@ func readUserWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, plan *
 	if err := user.Data.Validate(); err != nil {
 		return dbo4userus.InvalidRecordError("user record loaded from DB is not valid", user.ID, err)
 	}
-	for i := range plan.legs {
-		leg := &plan.legs[i]
+	return readWalletLegReceipts(ctx, tx, user.ID, plan.legs)
+}
+
+// readWalletLegReceipts reads each leg's receipt: unused, a replay (its
+// recorded amount becomes the leg's), or a conflict. It writes nothing.
+func readWalletLegReceipts(ctx context.Context, tx dal.ReadwriteTransaction, userID string, legs []plannedWalletLeg) error {
+	for i := range legs {
+		leg := &legs[i]
 		amount := leg.req.Amount
 		if leg.forfeit {
 			amount = anyAmount // what was forfeited depends on the balance then
 		}
-		err := refuseMoveReplay(ctx, tx, newWalletIdempotencyKey(user.ID, leg.req.IdempotencyKey), leg.req.IdempotencyKey,
+		recorded, err := refuseMoveReplay(ctx, tx, newWalletIdempotencyKey(userID, leg.req.IdempotencyKey), leg.req.IdempotencyKey,
 			moveIdempotencyKind(leg.kind), leg.req.Operation, leg.req.Product, leg.req.Currency, amount)
 		if errors.Is(err, ErrAlreadyProcessed) {
 			leg.replay = true
+			leg.req.Amount = recorded
 		} else if err != nil {
 			return err
 		}
@@ -207,14 +224,29 @@ func readUserWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, plan *
 // stepUserWalletMove applies the user's new legs in order, in memory.
 func stepUserWalletMove(plan *userWalletMovePlan) error {
 	staged := make(map[string]dbo4wallet.WalletItem)
-	for i := range plan.legs {
-		leg := &plan.legs[i]
+	var err error
+	if plan.walletIDs, err = stepWalletLegs(plan.params.User.Data.Wallet, plan.legs, staged, nil); err != nil {
+		return err
+	}
+	for _, walletKey := range plan.walletIDs {
+		stageWalletBalance(plan.params, walletKey, staged[walletKey])
+	}
+	return nil
+}
+
+// stepWalletLegs applies new legs in order onto staged (items already moved
+// in this transaction; others start from wallet) and returns order with each
+// newly touched key appended. A forfeit takes the balance it finds; a forfeit
+// of nothing touches no key. It reads and writes nothing.
+func stepWalletLegs(wallet map[string]dbo4wallet.WalletItem, legs []plannedWalletLeg, staged map[string]dbo4wallet.WalletItem, order []string) ([]string, error) {
+	for i := range legs {
+		leg := &legs[i]
 		if leg.replay {
 			continue
 		}
 		item, touched := staged[leg.walletKey]
 		if !touched {
-			item = plan.params.User.Data.Wallet[leg.walletKey]
+			item = wallet[leg.walletKey]
 		}
 		if leg.forfeit {
 			leg.req.Amount = item.Balance
@@ -223,39 +255,44 @@ func stepUserWalletMove(plan *userWalletMovePlan) error {
 			}
 		}
 		if !touched {
-			plan.walletIDs = append(plan.walletIDs, leg.walletKey)
+			order = append(order, leg.walletKey)
 		}
 		item, err := stepWalletMove(item, leg.req, leg.kind)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		staged[leg.walletKey] = item
 		leg.balance = item.Balance
 	}
-	for _, walletKey := range plan.walletIDs {
-		stageWalletBalance(plan.params, walletKey, staged[walletKey])
-	}
-	return nil
+	return order, nil
 }
 
 // writeUserWalletMove inserts each new leg's journal entry and marker, then
 // updates the user's wallet once per touched key.
 func writeUserWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, plan *userWalletMovePlan) error {
 	p := plan.params
-	journalID := dal4wallet.NewTransactionID(p.Started)
-	for i, leg := range plan.legs {
-		if leg.replay {
-			continue
-		}
-		if err := insertWalletMove(ctx, tx, p, leg.req, leg.kind, leg.balance, fmt.Sprintf("%s-%04d", journalID, i)); err != nil {
-			return err
-		}
+	if err := insertWalletLegs(ctx, tx, p, plan.legs, dal4wallet.NewTransactionID(p.Started), 0); err != nil {
+		return err
 	}
 	if len(plan.walletIDs) == 0 {
 		return nil // every leg was a replay or a forfeit of nothing
 	}
 	if err := dal4userus.TxUpdateUser(ctx, tx, p.Started, p.User.Key, p.UserUpdates); err != nil {
 		return fmt.Errorf("failed to apply updates to user record: %w", err)
+	}
+	return nil
+}
+
+// insertWalletLegs inserts each new leg's journal entry and marker; journal
+// IDs are journalID plus the zero-padded leg index from offset. It reads nothing.
+func insertWalletLegs(ctx context.Context, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams, legs []plannedWalletLeg, journalID string, offset int) error {
+	for i, leg := range legs {
+		if leg.replay {
+			continue
+		}
+		if err := insertWalletMove(ctx, tx, p, leg.req, leg.kind, leg.balance, fmt.Sprintf("%s-%04d", journalID, offset+i)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

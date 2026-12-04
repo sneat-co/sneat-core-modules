@@ -43,10 +43,12 @@ func TestApplyProductServiceWithdrawalsTx_Refusals(t *testing.T) {
 	ok := []ServiceWithdrawalPart{{OperationID: pmWD("a"), AmountMinor: 10}}
 	call := func(tx *countingTx, product, currency string, parts []ServiceWithdrawalPart, m ServiceWithdrawalMovement) error {
 		return run(tx, func(ctx facade.ContextWithUser, t dal.ReadwriteTransaction) error {
-			return ApplyProductServiceWithdrawalsTx(ctx, t, product, currency, parts, m)
+			_, err := ApplyProductServiceWithdrawalsTx(ctx, t, product, currency, parts, m)
+			return err
 		})
 	}
-	require.ErrorContains(t, ApplyProductServiceWithdrawalsTx(nil, nil, "sneat", "EUR", ok, ReserveServiceWithdrawal), "requires a payer and a transaction")
+	_, err := ApplyProductServiceWithdrawalsTx(nil, nil, "sneat", "EUR", ok, ReserveServiceWithdrawal)
+	require.ErrorContains(t, err, "requires a payer and a transaction")
 	for name, tc := range map[string]struct {
 		product, currency string
 		parts             []ServiceWithdrawalPart
@@ -84,7 +86,8 @@ func TestApplyProductServiceWithdrawalsTx_Refusals(t *testing.T) {
 func TestApplyProductServiceWithdrawalsTx_NoWalletEntry(t *testing.T) {
 	_, run := pmWorld(t, nil)
 	err := run(&countingTx{}, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction) error {
-		return ApplyProductServiceWithdrawalsTx(ctx, tx, "sneat", "EUR", []ServiceWithdrawalPart{{OperationID: pmWD("a"), AmountMinor: 1}}, ReserveServiceWithdrawal)
+		_, err := ApplyProductServiceWithdrawalsTx(ctx, tx, "sneat", "EUR", []ServiceWithdrawalPart{{OperationID: pmWD("a"), AmountMinor: 1}}, ReserveServiceWithdrawal)
+		return err
 	})
 	require.ErrorIs(t, err, ErrInsufficientFunds)
 }
@@ -202,4 +205,22 @@ func TestApplyProductProviderOutflowTx_BackRefusesOversizedDebitOnOut(t *testing
 	})
 	require.ErrorContains(t, err, "balanceDebitMinor")
 	require.Zero(t, tx.writes)
+}
+
+func TestApplyProductServiceWithdrawalsTx_ExtraLegFaults(t *testing.T) {
+	_, run := pmWorld(t, &dbo4wallet.WalletItem{Balance: 100})
+	leg := UserWalletLeg{Kind: WalletMoveSpend, WalletMoveRequest: WalletMoveRequest{Product: "sneat", Currency: "EUR", Amount: 1, IdempotencyKey: "fee", Operation: "fee"}}
+	for name, tc := range map[string]struct {
+		tx   *countingTx
+		want string
+	}{
+		"leg receipt read": {&countingTx{failGetID: "fee"}, "failed to check wallet idempotency key"},
+		"leg insert":       {&countingTx{failInsertOnCall: 3}, "injected insert failure"},
+	} {
+		err := run(tc.tx, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction) error {
+			_, err := ApplyProductServiceWithdrawalsTx(ctx, tx, "sneat", "EUR", []ServiceWithdrawalPart{{OperationID: pmWD(map[string]string{"leg receipt read": "a", "leg insert": "b"}[name]), AmountMinor: 1}}, ReserveServiceWithdrawal, leg)
+			return err
+		})
+		require.ErrorContains(t, err, tc.want, name)
+	}
 }

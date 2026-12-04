@@ -123,23 +123,24 @@ const anyAmount = -1
 // the money requested now has not moved.
 var ErrIdempotencyConflict = errors.New("wallet idempotency key already used with different details")
 
-// refuseMoveReplay returns nil when the key is unused, ErrAlreadyProcessed when
+// refuseMoveReplay returns nil when the key is unused, ErrAlreadyProcessed (with
+// the recorded amount) when
 // the stored marker has the same kind, operation, product, currency and amount, and
 // ErrIdempotencyConflict otherwise. A marker without a product field (an old
 // marker) never equals a request, so it is always a conflict.
-func refuseMoveReplay(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key, id, idemKind, operation, product, currency string, amount int) error {
+func refuseMoveReplay(ctx context.Context, tx dal.ReadwriteTransaction, key *record.Key, id, idemKind, operation, product, currency string, amount int) (recorded int, err error) {
 	marker := new(walletMoveIdempotencyDbo)
-	err := tx.Get(ctx, record.NewRecordWithData(key, marker))
+	err = tx.Get(ctx, record.NewRecordWithData(key, marker))
 	if record.IsNotFound(err) {
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return fmt.Errorf("failed to check wallet idempotency key: %w", err)
+		return 0, fmt.Errorf("failed to check wallet idempotency key: %w", err)
 	}
 	if marker.Kind != idemKind || marker.Operation != operation || marker.Product != product || marker.Currency != currency || (amount != anyAmount && marker.Amount != amount) {
-		return fmt.Errorf("%w: idempotencyKey=%s", ErrIdempotencyConflict, id)
+		return 0, fmt.Errorf("%w: idempotencyKey=%s", ErrIdempotencyConflict, id)
 	}
-	return fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
+	return marker.Amount, fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
 }
 
 // moveIdempotencyKind is the marker Kind a move leaves behind.
@@ -287,7 +288,7 @@ func stageWalletBalance(params *dal4userus.UserWorkerParams, walletKey string, i
 func writeWalletMove(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams,
 	req WalletMoveRequest, walletKey string, kind moveKind, journalID string) (dbo4wallet.WalletItem, error) {
 	idemKey := newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey)
-	err := refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, moveIdempotencyKind(kind), req.Operation, req.Product, req.Currency, req.Amount)
+	_, err := refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, moveIdempotencyKind(kind), req.Operation, req.Product, req.Currency, req.Amount)
 	if err != nil {
 		return dbo4wallet.WalletItem{}, err
 	}

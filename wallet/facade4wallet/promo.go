@@ -139,7 +139,7 @@ func GrantPromoCreditTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 		return result, err
 	}
 	idemKey := newWalletIdempotencyKey(params.User.ID, req.IdempotencyKey)
-	if err = refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, PromoGrantOperation, PromoGrantOperation, req.Product, req.Currency, req.Amount); err != nil {
+	if _, err = refuseMoveReplay(ctx, tx, idemKey, req.IdempotencyKey, PromoGrantOperation, PromoGrantOperation, req.Product, req.Currency, req.Amount); err != nil {
 		return result, err
 	}
 	now := dbo4wallet.CanonicalTime(params.Started)
