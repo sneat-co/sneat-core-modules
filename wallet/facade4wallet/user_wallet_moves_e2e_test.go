@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-core-modules/wallet/facade4wallet"
@@ -246,7 +247,8 @@ func TestMoveUserWalletsTx_MissingUserWritesNothing(t *testing.T) {
 	moves := placementMoves()
 	moves[1].UserID = "u-nobody"
 	writes, err := runMoves(t, db, moves)
-	require.Error(t, err)
+	require.ErrorContains(t, err, "failed to load user record")
+	require.True(t, dalrecord.IsNotFound(err), "err = %v", err)
 	require.Zero(t, writes)
 }
 
@@ -275,10 +277,28 @@ func TestMoveUserWalletsTx_BonusForfeitAtWithdrawalIsAJournaledSpend(t *testing.
 	require.Equal(t, -30, entry.Amount)
 	require.Zero(t, entry.Balance)
 
-	// Replaying the withdrawal does not forfeit twice.
+	// Replaying the identical leg does not forfeit twice.
 	writes, err = runMoves(t, db, []facade4wallet.UserWalletMove{{UserID: "u-buyer", Legs: []facade4wallet.UserWalletLeg{forfeit}}})
 	require.NoError(t, err)
 	require.Zero(t, writes)
+
+	// The caller contract: the forfeit amount is the balance read now, so a
+	// retry recomputes it (0 here) and a 0 leg is refused. The caller checks
+	// UserWalletMoveApplied first and omits the leg when it was applied or the
+	// balance is 0.
+	retry := forfeit
+	retry.Amount = 0
+	_, err = runMoves(t, db, []facade4wallet.UserWalletMove{{UserID: "u-buyer", Legs: []facade4wallet.UserWalletLeg{retry}}})
+	require.ErrorContains(t, err, "positive magnitude")
+	// A bonus granted after the forfeit makes a recomputed retry a different
+	// leg under the same key: refused, so the caller must check first.
+	_, err = runMoves(t, db, []facade4wallet.UserWalletMove{{UserID: "u-buyer", Legs: []facade4wallet.UserWalletLeg{
+		odsLeg(facade4wallet.WalletMoveCredit, dbo4wallet.BonusCurrency, 5, "grant-after-wd", "bonus")}}})
+	require.NoError(t, err)
+	retry.Amount = 5
+	_, err = runMoves(t, db, []facade4wallet.UserWalletMove{{UserID: "u-buyer", Legs: []facade4wallet.UserWalletLeg{retry}}})
+	require.ErrorIs(t, err, facade4wallet.ErrIdempotencyConflict)
+	require.True(t, applied(t, db, "u-buyer", retry.IdempotencyKey), "the check the caller makes before building the leg")
 
 	// BONUS never leaves through a cash-out path.
 	_, err = facade4wallet.WithdrawFromUserWallet(ctx, facade4wallet.WalletMoveRequest{Product: odsProduct, Currency: dbo4wallet.BonusCurrency, Amount: 1, IdempotencyKey: "wd-bonus", Operation: "withdraw"})

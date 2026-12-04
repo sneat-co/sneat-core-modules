@@ -87,26 +87,30 @@ func TestMoveUserWalletsTx_RefusesBadRequestsBeforeAnyRead(t *testing.T) {
 	ok := func() []UserWalletMove {
 		return []UserWalletMove{{UserID: "u1", Legs: []UserWalletLeg{bonusLeg(WalletMoveCredit, 5, "k1")}}}
 	}
-	cases := map[string]func([]UserWalletMove) []UserWalletMove{
-		"no moves":      func([]UserWalletMove) []UserWalletMove { return nil },
-		"no user":       func(m []UserWalletMove) []UserWalletMove { m[0].UserID = ""; return m },
-		"no legs":       func(m []UserWalletMove) []UserWalletMove { m[0].Legs = nil; return m },
-		"same user":     func(m []UserWalletMove) []UserWalletMove { return append(m, ok()[0]) },
-		"zero kind":     func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Kind = 0; return m },
-		"unknown kind":  func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Kind = WalletMoveSpend + 1; return m },
-		"no currency":   func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Currency = ""; return m },
-		"no amount":     func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Amount = 0; return m },
-		"no key":        func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].IdempotencyKey = ""; return m },
-		"unregistered":  func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Product = "nope"; return m },
-		"duplicate key": func(m []UserWalletMove) []UserWalletMove { m[0].Legs = append(m[0].Legs, m[0].Legs[0]); return m },
+	type refusal struct {
+		mutate func([]UserWalletMove) []UserWalletMove
+		want   string // the refused field or cause
 	}
-	for name, mutate := range cases {
+	cases := map[string]refusal{
+		"no moves":      {func([]UserWalletMove) []UserWalletMove { return nil }, "moves"},
+		"no user":       {func(m []UserWalletMove) []UserWalletMove { m[0].UserID = ""; return m }, "userID"},
+		"no legs":       {func(m []UserWalletMove) []UserWalletMove { m[0].Legs = nil; return m }, "legs"},
+		"same user":     {func(m []UserWalletMove) []UserWalletMove { return append(m, ok()[0]) }, "appears in more than one move"},
+		"zero kind":     {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Kind = 0; return m }, "kind"},
+		"unknown kind":  {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Kind = WalletMoveSpend + 1; return m }, "kind"},
+		"no currency":   {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Currency = ""; return m }, "currency"},
+		"no amount":     {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Amount = 0; return m }, "positive magnitude"},
+		"no key":        {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].IdempotencyKey = ""; return m }, "idempotencyKey"},
+		"unregistered":  {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Product = "nope"; return m }, "not registered"},
+		"duplicate key": {func(m []UserWalletMove) []UserWalletMove { m[0].Legs = append(m[0].Legs, m[0].Legs[0]); return m }, "used twice"},
+	}
+	for name, tc := range cases {
 		// Any read would be a bug: validation precedes every read.
-		err := MoveUserWalletsTx(context.Background(), &faultyTx{failGet: errors.New("read before validation")}, mutate(ok()))
-		require.Error(t, err, name)
+		err := MoveUserWalletsTx(context.Background(), &faultyTx{failGet: errors.New("read before validation")}, tc.mutate(ok()))
+		require.ErrorContains(t, err, tc.want, name)
 		require.NotContains(t, err.Error(), "read before validation", name)
 	}
-	require.Error(t, MoveUserWalletsTx(context.Background(), nil, ok()), "nil transaction")
+	require.ErrorContains(t, MoveUserWalletsTx(context.Background(), nil, ok()), "require a transaction")
 }
 
 func TestMoveUserWalletsTx_ReadFailuresWriteNothing(t *testing.T) {

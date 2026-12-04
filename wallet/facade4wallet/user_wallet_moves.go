@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -84,7 +83,14 @@ type plannedWalletLeg struct {
 // even if the balance has since dropped); the same key with a different leg
 // returns ErrIdempotencyConflict and nothing is written. Markers and journal
 // entries are those of CreditUserWallet and SpendFromUserWallet, so the two
-// APIs replay each other's moves.
+// APIs replay each other's moves. Journal IDs within one call share a prefix
+// and a zero-padded leg index, so they sort in leg order.
+//
+// Amounts are positive. A caller that derives a leg's amount from a balance
+// (e.g. forfeiting the whole bonus balance at withdrawal) must check
+// UserWalletMoveApplied for the leg's key first and omit the leg when it was
+// already applied or the amount is 0: a recomputed amount is a different leg,
+// refused as ErrIdempotencyConflict, and a 0 amount is refused.
 func MoveUserWalletsTx(ctx context.Context, tx dal.ReadwriteTransaction, moves []UserWalletMove) error {
 	if tx == nil {
 		return errors.New("wallet moves require a transaction")
@@ -214,7 +220,7 @@ func writeUserWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, plan 
 		if leg.replay {
 			continue
 		}
-		if err := insertWalletMove(ctx, tx, p, leg.req, leg.kind, leg.balance, journalID+"-"+strconv.Itoa(i)); err != nil {
+		if err := insertWalletMove(ctx, tx, p, leg.req, leg.kind, leg.balance, fmt.Sprintf("%s-%04d", journalID, i)); err != nil {
 			return err
 		}
 	}
