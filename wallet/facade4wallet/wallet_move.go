@@ -133,6 +133,10 @@ type walletMoveIdempotencyDbo struct {
 	// Product names the product wallet that moved (empty: general wallet).
 	Product string `json:"product,omitempty" firestore:"product,omitempty"`
 	Amount  int    `json:"amount" firestore:"amount"`
+	// BalanceDebitMinor is, on a provider outflow receipt (kind service-out),
+	// the part of Amount debited from Balance; Amount minus it was the
+	// shortfall. A give-back restores exactly this (founder, 2026-12-04).
+	BalanceDebitMinor int `json:"balanceDebitMinor,omitempty" firestore:"balanceDebitMinor,omitempty"`
 }
 
 func (v *walletMoveIdempotencyDbo) Validate() error {
@@ -146,6 +150,9 @@ func (v *walletMoveIdempotencyDbo) Validate() error {
 	}
 	if v.Amount == 0 {
 		return validation.NewErrRecordIsMissingRequiredField("amount")
+	}
+	if v.BalanceDebitMinor < 0 || v.BalanceDebitMinor > v.Amount {
+		return validation.NewErrBadRecordFieldValue("balanceDebitMinor", "must be between zero and amount")
 	}
 	return v.CreatedAtField.Validate()
 }

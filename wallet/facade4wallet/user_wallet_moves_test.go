@@ -27,11 +27,12 @@ type countingTx struct {
 	inserts          int
 	failUpdate       bool
 	failGetOf        string // collection whose Get fails
+	failGetID        string // document ID whose Get fails
 	corruptUser      bool
 }
 
 func (t *countingTx) Get(ctx context.Context, r dalrecord.Record) error {
-	if t.failGetOf != "" && r.Key().Collection() == t.failGetOf {
+	if (t.failGetOf != "" && r.Key().Collection() == t.failGetOf) || (t.failGetID != "" && r.Key().ID == t.failGetID) {
 		return errors.New("injected get failure")
 	}
 	if err := t.ReadwriteTransaction.Get(ctx, r); err != nil {
