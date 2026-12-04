@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -30,12 +31,26 @@ const (
 	providerOutflowBackKind = "service-back"
 )
 
+// providerOutflowBackPrefix keys a back's receipt on its out: back:{OutHandle}.
+// One out therefore has at most one back.
+const providerOutflowBackPrefix = "back:"
+
+// receiptID is the wallet receipt ID of this movement: Handle for an out,
+// back:{OutHandle} for a back.
+func (o ProviderOutflow) receiptID(movement ProviderOutflowMovement) string {
+	if movement == ProviderOutflowBack {
+		return providerOutflowBackPrefix + o.OutHandle
+	}
+	return o.Handle
+}
+
 // ProviderOutflow is one provider refund or dispute movement of a
 // service-funded payment.
 type ProviderOutflow struct {
-	// Handle is the wallet receipt ID of this movement: for out, e.g.
-	// "refund-provider:{b64 mode}.{b64 account}.{b64 re_ID}" or
-	// "dispute-out:…"; for back, "refund-reversed:{out handle}" or "dispute-in:…".
+	// Handle is the wallet receipt ID of an out, e.g.
+	// "refund-provider:{b64 mode}.{b64 account}.{b64 re_ID}" or "dispute-out:…".
+	// It must not start with "back:". It is ignored for a back: core keys a
+	// back's receipt on its out (back:{OutHandle}), so one out has one back.
 	Handle string
 	// OutHandle is the out receipt a back reverses (required for back, empty for out).
 	OutHandle   string
@@ -61,15 +76,18 @@ func (o ProviderOutflow) validate(movement ProviderOutflowMovement) error {
 		if o.OutHandle != "" {
 			return validation.NewErrBadRequestFieldValue("outHandle", "must be empty for an out movement")
 		}
+		if err := dbo4wallet.ValidateDocumentID("handle", o.Handle); err != nil {
+			return err
+		}
+		if strings.HasPrefix(o.Handle, providerOutflowBackPrefix) {
+			return validation.NewErrBadRequestFieldValue("handle", "must not start with "+providerOutflowBackPrefix)
+		}
 	case ProviderOutflowBack:
 		if err := dbo4wallet.ValidateDocumentID("outHandle", o.OutHandle); err != nil {
 			return err
 		}
 	default:
 		return validation.NewErrBadRequestFieldValue("movement", "unknown provider outflow movement: "+string(movement))
-	}
-	if err := dbo4wallet.ValidateDocumentID("handle", o.Handle); err != nil {
-		return err
 	}
 	if o.Operation != "refund" && o.Operation != "dispute" {
 		return validation.NewErrBadRequestFieldValue("operation", "must be refund or dispute")
@@ -97,13 +115,14 @@ func (o ProviderOutflow) validate(movement ProviderOutflowMovement) error {
 // with the same product, currency, operation and amount
 // (ErrProviderOutflowNotBooked when absent). ServiceNetOutMinor −= A;
 // CashIn += A; Balance += the out's balanceDebitMinor. It writes the receipt
-// walletIdempotencyKeys/{Handle} (kind service-back) and, only when that
-// amount is > 0, a credit journal row.
+// walletIdempotencyKeys/back:{OutHandle} (kind service-back; the caller's
+// Handle is ignored) and, only when that amount is > 0, a credit journal row.
 //
 // A replay with identical details returns Replayed=true and the recorded
 // amounts, and writes nothing. The same handle with different details is
-// ErrIdempotencyConflict. The caller derives a back's Handle from its out, so
-// one out has one back.
+// ErrIdempotencyConflict. Because a back's receipt is keyed on its out, one out
+// has at most one back: a second back of the same out is a replay (or a
+// conflict when its details differ), whatever Handle the caller passes.
 func ApplyProductProviderOutflowTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction,
 	product string, movement ProviderOutflowMovement, o ProviderOutflow) (result ProviderOutflowResult, err error) {
 	if ctx == nil || ctx.User() == nil || ctx.User().GetUserID() == "" || tx == nil {
@@ -123,12 +142,13 @@ func ApplyProductProviderOutflowTx(ctx facade.ContextWithUser, tx dal.ReadwriteT
 	amount := int(o.AmountMinor)
 	err = dal4userus.RunUserWorkerTx(ctx, tx, ctx.User(), true, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, p *dal4userus.UserWorkerParams) error {
 		// Reads: this movement's receipt, and for a back its out receipt.
-		receipt, err := readProviderOutflowReceipt(ctx, tx, p.User.ID, o.Handle)
+		receiptID := o.receiptID(movement)
+		receipt, err := readProviderOutflowReceipt(ctx, tx, p.User.ID, receiptID)
 		if err != nil {
 			return err
 		}
 		if receipt != nil && (receipt.Kind != kind || receipt.Operation != o.Operation || receipt.Product != product || receipt.Currency != o.Currency || receipt.Amount != amount) {
-			return fmt.Errorf("%w: handle=%s", ErrIdempotencyConflict, o.Handle)
+			return fmt.Errorf("%w: receipt=%s", ErrIdempotencyConflict, receiptID)
 		}
 		debit := 0 // T of the out
 		if movement == ProviderOutflowOut {
@@ -192,7 +212,7 @@ func ApplyProductProviderOutflowTx(ctx facade.ContextWithUser, tx dal.ReadwriteT
 			marker.BalanceDebitMinor = debit
 		}
 		marker.CreatedAt = p.Started
-		if err := tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey(p.User.ID, o.Handle), marker)); err != nil {
+		if err := tx.Insert(ctx, record.NewRecordWithData(newWalletIdempotencyKey(p.User.ID, receiptID), marker)); err != nil {
 			return fmt.Errorf("failed to record provider outflow receipt: %w", err)
 		}
 		stageWalletBalance(p, walletKey, w)

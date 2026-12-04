@@ -212,3 +212,38 @@ func TestApplyProductProviderOutflowTx_RefundCoveredAndUncovered(t *testing.T) {
 		require.Zero(t, writes, name)
 	}
 }
+
+// One out has at most one back: core keys the back's receipt on its out, so a
+// second back under another caller handle is a replay and moves nothing, even
+// while other outflows keep ServiceNetOutMinor high enough to absorb it.
+func TestApplyProductProviderOutflowTx_OneBackPerOut(t *testing.T) {
+	db := seedPlacement(t) // Balance 500, CashIn 500
+	for _, h := range []string{"refund-provider:a.b.cmVfMQ", "refund-provider:a.b.cmVfMg"} {
+		_, _, err := outflow(t, db, facade4wallet.ProviderOutflowOut, facade4wallet.ProviderOutflow{Handle: h, Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 100})
+		require.NoError(t, err)
+	}
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 300, CashIn: 500, CashOut: 200, ServiceNetOutMinor: 200}, odsWallet(t, db, "u-buyer")["onedollarspot:USD"])
+
+	back := facade4wallet.ProviderOutflow{Handle: "refund-reversed:first", OutHandle: "refund-provider:a.b.cmVfMQ", Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 100}
+	res, _, err := outflow(t, db, facade4wallet.ProviderOutflowBack, back)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 100}, res)
+
+	back.Handle = "refund-reversed:second" // another caller handle for the same out
+	res, writes, err := outflow(t, db, facade4wallet.ProviderOutflowBack, back)
+	require.NoError(t, err)
+	require.Equal(t, facade4wallet.ProviderOutflowResult{BalanceDebitMinor: 100, Replayed: true}, res)
+	require.Zero(t, writes)
+	require.Equal(t, dbo4wallet.WalletItem{Balance: 400, CashIn: 600, CashOut: 200, ServiceNetOutMinor: 100}, odsWallet(t, db, "u-buyer")["onedollarspot:USD"], "restored once")
+
+	// The same out with a different amount is a conflict, not a second back.
+	back.AmountMinor = 50
+	_, writes, err = outflow(t, db, facade4wallet.ProviderOutflowBack, back)
+	require.ErrorIs(t, err, facade4wallet.ErrIdempotencyConflict)
+	require.Zero(t, writes)
+	require.True(t, applied(t, db, "u-buyer", "back:refund-provider:a.b.cmVfMQ"), "the back's receipt is keyed on its out")
+
+	// An out may not take a handle in the back namespace.
+	_, _, err = outflow(t, db, facade4wallet.ProviderOutflowOut, facade4wallet.ProviderOutflow{Handle: "back:x", Operation: "refund", Currency: dbo4wallet.USD, AmountMinor: 1})
+	require.ErrorContains(t, err, "handle")
+}
