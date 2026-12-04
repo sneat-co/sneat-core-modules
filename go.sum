@@ -124,8 +124,8 @@ github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6/go.mod h1:aF74sNNs6PPD1tyoOU0XGPLTWaypLnY2xXDcGZKFqZA=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2 h1:xskxD0M5c3yiA/GPr12he3XJDbYogjOuB7yB0GDc1FI=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2/go.mod h1:h9Oe1tfafplZzHu8JhDNmyHkKKiYSP77qKPH6TAFj9k=
-github.com/sneat-co/sneat-go-core v0.87.6 h1:AMapAjklYdc/pvEE39j3g67u8ofKQCMfqpEOJ8oq+lM=
-github.com/sneat-co/sneat-go-core v0.87.6/go.mod h1:GQ1msCPeCJ8vksnLy2slpXojRdE/Aq8kbvvsIq8zl6o=
+github.com/sneat-co/sneat-go-core v0.88.0 h1:x2lnRXuPeNwSh3OiaNDhWitzCTTfBXDypo/dSp/LH2I=
+github.com/sneat-co/sneat-go-core v0.88.0/go.mod h1:+N0J6WaWqxHwOPdyADirKwKXvDpbtPMomyvpcyQXzqs=
 github.com/sneat-co/sneat-translations v0.11.2 h1:3Eya/fWnU6Lu6GvDVQ9Z/EhoilRh86xtjG2hUvP6FA4=
 github.com/sneat-co/sneat-translations v0.11.2/go.mod h1:b0+vLud+lSQboNPaXcWEJ6DFpyZ1SX+OEIMbR0plsTE=
 github.com/spiffe/go-spiffe/v2 v2.9.0 h1:g5qTg3qIP1HXV+GzuyEfSJFVxUCpEP5Ui1OINVJHPB4=
