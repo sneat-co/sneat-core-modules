@@ -136,11 +136,14 @@ func TestApplyProductProviderOutflowTx_Refusals(t *testing.T) {
 		"receipt insert":  {"sneat", ProviderOutflowOut, pmOut("h", 1), "injected insert failure"},
 		"back read fault": {"sneat", ProviderOutflowBack, pmBack(pmOut("h", 1)), "read provider outflow receipt"},
 		"out read fault":  {"sneat", ProviderOutflowBack, pmBack(pmOut("h", 1)), "read provider outflow receipt"},
+		"back slot read":  {"sneat", ProviderOutflowOut, pmOut("h", 1), "read provider outflow receipt"},
 	} {
 		tx := &countingTx{}
 		switch name {
 		case "receipt read", "back read fault":
 			tx.failGetOf = IdempotencyKeysCollection
+		case "back slot read":
+			tx.failGetID = "back:h" // the out's own receipt reads fine; its back's slot fails
 		case "out read fault":
 			tx.failGetID = "h" // the back's own receipt reads fine; its out receipt fails
 		case "journal insert":
@@ -181,4 +184,22 @@ func TestWalletMoveIdempotencyDbo_BalanceDebitMinor(t *testing.T) {
 	require.ErrorContains(t, m.Validate(), "balanceDebitMinor")
 	m.BalanceDebitMinor = 5
 	require.NoError(t, m.Validate())
+}
+
+// Review 1, non-blocking: a back restores no more than its out's amount,
+// whatever a (hand-edited) out receipt claims.
+func TestApplyProductProviderOutflowTx_BackRefusesOversizedDebitOnOut(t *testing.T) {
+	_, run := pmWorld(t, &dbo4wallet.WalletItem{Balance: 100})
+	out := pmOut("h", 100)
+	require.NoError(t, run(&countingTx{}, func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction) error {
+		_, err := ApplyProductProviderOutflowTx(ctx, tx, "sneat", ProviderOutflowOut, out)
+		return err
+	}))
+	tx := &countingTx{corruptOutDebit: 200}
+	err := run(tx, func(ctx facade.ContextWithUser, t dal.ReadwriteTransaction) error {
+		_, err := ApplyProductProviderOutflowTx(ctx, t, "sneat", ProviderOutflowBack, pmBack(out))
+		return err
+	})
+	require.ErrorContains(t, err, "balanceDebitMinor")
+	require.Zero(t, tx.writes)
 }

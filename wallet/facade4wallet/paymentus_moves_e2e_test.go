@@ -27,12 +27,15 @@ func odsCtx(t *testing.T, db dal.DB, uid string) facade.ContextWithUser {
 // number of documents written.
 func strictRun(t *testing.T, db dal.DB, uid string, f func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction) error) (writes int, err error) {
 	t.Helper()
-	_ = db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
+	txErr := db.RunReadwriteTransaction(t.Context(), func(c context.Context, tx dal.ReadwriteTransaction) error {
 		stx := &strictFirestoreTx{ReadwriteTransaction: tx, t: t, writtenPaths: make(map[string]string)}
 		err = f(facade.NewContextWithUserID(c, uid), stx)
 		writes = len(stx.writtenPaths)
 		return err
 	})
+	if err == nil {
+		err = txErr // a commit failure must not look like success
+	}
 	return writes, err
 }
 

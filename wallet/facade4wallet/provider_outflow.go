@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -76,14 +75,11 @@ func (o ProviderOutflow) validate(movement ProviderOutflowMovement) error {
 		if o.OutHandle != "" {
 			return validation.NewErrBadRequestFieldValue("outHandle", "must be empty for an out movement")
 		}
-		if err := dbo4wallet.ValidateDocumentID("handle", o.Handle); err != nil {
+		if err := validateReceiptID("handle", o.Handle); err != nil {
 			return err
 		}
-		if strings.HasPrefix(o.Handle, providerOutflowBackPrefix) {
-			return validation.NewErrBadRequestFieldValue("handle", "must not start with "+providerOutflowBackPrefix)
-		}
 	case ProviderOutflowBack:
-		if err := dbo4wallet.ValidateDocumentID("outHandle", o.OutHandle); err != nil {
+		if err := validateReceiptID("outHandle", o.OutHandle); err != nil {
 			return err
 		}
 	default:
@@ -156,6 +152,16 @@ func ApplyProductProviderOutflowTx(ctx facade.ContextWithUser, tx dal.ReadwriteT
 				result = ProviderOutflowResult{BalanceDebitMinor: int64(receipt.BalanceDebitMinor), ShortfallMinor: int64(amount - receipt.BalanceDebitMinor), Replayed: true}
 				return nil
 			}
+			// The out's back receipt must still be free, or the debit could
+			// never be restored (a receipt written before back: was reserved).
+			backID := providerOutflowBackPrefix + o.Handle
+			taken, err := readProviderOutflowReceipt(ctx, tx, p.User.ID, backID)
+			if err != nil {
+				return err
+			}
+			if taken != nil {
+				return fmt.Errorf("%w: receipt %s, where this outflow's back belongs, is already taken", ErrIdempotencyConflict, backID)
+			}
 		} else {
 			out, err := readProviderOutflowReceipt(ctx, tx, p.User.ID, o.OutHandle)
 			if err != nil {
@@ -166,6 +172,9 @@ func ApplyProductProviderOutflowTx(ctx facade.ContextWithUser, tx dal.ReadwriteT
 			}
 			if out.Kind != providerOutflowOutKind || out.Operation != o.Operation || out.Product != product || out.Currency != o.Currency || out.Amount != amount {
 				return fmt.Errorf("provider outflow back does not match its outflow %s", o.OutHandle)
+			}
+			if out.BalanceDebitMinor < 0 || out.BalanceDebitMinor > out.Amount {
+				return fmt.Errorf("outflow %s has balanceDebitMinor %d outside 0..%d", o.OutHandle, out.BalanceDebitMinor, out.Amount)
 			}
 			debit = out.BalanceDebitMinor
 			if receipt != nil {

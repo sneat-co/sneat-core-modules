@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record"
@@ -82,11 +83,40 @@ func (r WalletMoveRequest) resolve() (walletKey string, err error) {
 	if r.Amount <= 0 {
 		return "", validation.NewErrBadRequestFieldValue("amount", "must be a positive magnitude")
 	}
-	if r.IdempotencyKey == "" {
-		return "", validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
+	if err = validateReceiptID("idempotencyKey", r.IdempotencyKey); err != nil {
+		return "", err
 	}
 	return walletKey, nil
 }
+
+// validateReceiptLookupID checks a caller-supplied receipt ID: a valid
+// document ID with no "%". DALGo stores "." as "%2E", so a literal "%" would
+// let two distinct IDs ("order.1", "order%2E1") share one receipt.
+func validateReceiptLookupID(field, id string) error {
+	if err := dbo4wallet.ValidateDocumentID(field, id); err != nil {
+		return err
+	}
+	if err := record.ValidateStringID(id); err != nil {
+		return validation.NewErrBadRequestFieldValue(field, err.Error())
+	}
+	return nil
+}
+
+// validateReceiptID is validateReceiptLookupID for an ID a caller writes a
+// receipt under: it must not start with "back:", which only a provider
+// outflow back may own (back:{OutHandle}).
+func validateReceiptID(field, id string) error {
+	if err := validateReceiptLookupID(field, id); err != nil {
+		return err
+	}
+	if strings.HasPrefix(id, providerOutflowBackPrefix) {
+		return validation.NewErrBadRequestFieldValue(field, "must not start with "+providerOutflowBackPrefix+" (reserved for provider outflow backs)")
+	}
+	return nil
+}
+
+// anyAmount tells refuseMoveReplay to match a marker of any amount (a forfeit).
+const anyAmount = -1
 
 // ErrIdempotencyConflict is returned when an idempotency key was already used
 // for a different product, currency or amount. It is NOT ErrAlreadyProcessed:
@@ -106,7 +136,7 @@ func refuseMoveReplay(ctx context.Context, tx dal.ReadwriteTransaction, key *rec
 	if err != nil {
 		return fmt.Errorf("failed to check wallet idempotency key: %w", err)
 	}
-	if marker.Kind != idemKind || marker.Operation != operation || marker.Product != product || marker.Currency != currency || marker.Amount != amount {
+	if marker.Kind != idemKind || marker.Operation != operation || marker.Product != product || marker.Currency != currency || (amount != anyAmount && marker.Amount != amount) {
 		return fmt.Errorf("%w: idempotencyKey=%s", ErrIdempotencyConflict, id)
 	}
 	return fmt.Errorf("%w: idempotencyKey=%s", ErrAlreadyProcessed, id)
@@ -148,7 +178,7 @@ func (v *walletMoveIdempotencyDbo) Validate() error {
 			return validation.NewErrBadRecordFieldValue("product", err.Error())
 		}
 	}
-	if v.Amount == 0 {
+	if v.Amount == 0 && v.Kind != "debit" { // a debit of 0: a forfeit that found nothing
 		return validation.NewErrRecordIsMissingRequiredField("amount")
 	}
 	if v.BalanceDebitMinor < 0 || v.BalanceDebitMinor > v.Amount {
@@ -317,9 +347,12 @@ func insertWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, params *
 		Balance:   balance,
 	}
 	txnDbo.CreatedAt = params.Started // explicit clock, not derived from the key ID
-	txnEntry := dal4wallet.NewTransactionEntry(params.User.ID, journalID, txnDbo)
-	if err := tx.Insert(ctx, txnEntry.Record); err != nil {
-		return fmt.Errorf("failed to insert wallet transaction: %w", err)
+	// A forfeit of nothing moves no money: it writes its receipt only.
+	if req.Amount > 0 {
+		txnEntry := dal4wallet.NewTransactionEntry(params.User.ID, journalID, txnDbo)
+		if err := tx.Insert(ctx, txnEntry.Record); err != nil {
+			return fmt.Errorf("failed to insert wallet transaction: %w", err)
+		}
 	}
 
 	idemDbo := &walletMoveIdempotencyDbo{Kind: moveIdempotencyKind(kind), Operation: req.Operation, Currency: req.Currency, Product: req.Product, Amount: req.Amount}

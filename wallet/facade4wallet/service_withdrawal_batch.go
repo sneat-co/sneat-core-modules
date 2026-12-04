@@ -49,10 +49,10 @@ func ApplyProductServiceWithdrawalsTx(ctx facade.ContextWithUser, tx dal.Readwri
 		// Reads: every part's phase receipts.
 		type pending struct {
 			part    ServiceWithdrawalPart
+			phases  map[ServiceWithdrawalMovement]bool
 			balance int
 		}
 		var todo []pending
-		allPhases := make([]map[ServiceWithdrawalMovement]bool, 0, len(parts))
 		for _, part := range parts {
 			phases, err := readServiceWithdrawalPhases(ctx, tx, p.User.ID, part.OperationID, product, currency, int(part.AmountMinor))
 			if err != nil {
@@ -63,8 +63,7 @@ func ApplyProductServiceWithdrawalsTx(ctx facade.ContextWithUser, tx dal.Readwri
 				return err
 			}
 			if !replay {
-				todo = append(todo, pending{part: part})
-				allPhases = append(allPhases, phases)
+				todo = append(todo, pending{part: part, phases: phases})
 			}
 		}
 		if len(todo) == 0 {
@@ -76,7 +75,7 @@ func ApplyProductServiceWithdrawalsTx(ctx facade.ContextWithUser, tx dal.Readwri
 			return ErrInsufficientFunds
 		}
 		for i := range todo {
-			if err := applyServiceWithdrawalMovement(&w, int(todo[i].part.AmountMinor), movement, allPhases[i]); err != nil {
+			if err := applyServiceWithdrawalMovement(&w, int(todo[i].part.AmountMinor), movement, todo[i].phases); err != nil {
 				return err
 			}
 			todo[i].balance = w.Balance

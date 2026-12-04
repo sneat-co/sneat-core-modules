@@ -27,16 +27,22 @@ const (
 	// balance never goes below 0. Forfeiting a whole bonus balance (e.g. at
 	// withdrawal) is an ordinary spend leg.
 	WalletMoveSpend
+	// WalletMoveForfeit spends the whole balance of the leg's wallet as it
+	// stands when the leg applies (after earlier legs of the same move), e.g.
+	// forfeiting bonus credits at withdrawal. The leg names no Amount. It
+	// always writes its receipt, also when the balance is 0, so a retry of the
+	// same key is a replay that moves nothing, whatever was credited since.
+	WalletMoveForfeit
 )
 
 func (k WalletMoveKind) moveKind() (moveKind, error) {
 	switch k {
 	case WalletMoveCredit:
 		return moveCredit, nil
-	case WalletMoveSpend:
+	case WalletMoveSpend, WalletMoveForfeit:
 		return moveSpend, nil
 	default:
-		return 0, validation.NewErrBadRequestFieldValue("kind", "must be WalletMoveCredit or WalletMoveSpend")
+		return 0, validation.NewErrBadRequestFieldValue("kind", "must be WalletMoveCredit, WalletMoveSpend or WalletMoveForfeit")
 	}
 }
 
@@ -68,6 +74,7 @@ type plannedWalletLeg struct {
 	walletKey string
 	balance   int // closing balance after this leg
 	replay    bool
+	forfeit   bool // the amount is the balance when the leg applies
 }
 
 // MoveUserWalletsTx applies credit and spend legs to the wallets of one or more
@@ -86,11 +93,14 @@ type plannedWalletLeg struct {
 // APIs replay each other's moves. Journal IDs within one call share a prefix
 // and a zero-padded leg index, so they sort in leg order.
 //
-// Amounts are positive. A caller that derives a leg's amount from a balance
-// (e.g. forfeiting the whole bonus balance at withdrawal) must check
-// UserWalletMoveApplied for the leg's key first and omit the leg when it was
-// already applied or the amount is 0: a recomputed amount is a different leg,
-// refused as ErrIdempotencyConflict, and a 0 amount is refused.
+// Credit and spend amounts are positive. To take a whole balance (e.g.
+// forfeiting bonus credits at withdrawal), use a WalletMoveForfeit leg with no
+// Amount, and always include it: core reads the balance itself, records the
+// forfeit even when there is nothing to take, and replays the key whatever the
+// balance is later. Never derive a spend amount from a balance read earlier.
+//
+// Every caller-supplied key must be a valid document ID without "%" and must
+// not start with "back:", which is reserved for provider outflow backs.
 func MoveUserWalletsTx(ctx context.Context, tx dal.ReadwriteTransaction, moves []UserWalletMove) error {
 	if tx == nil {
 		return errors.New("wallet moves require a transaction")
@@ -143,7 +153,15 @@ func planUserWalletMoves(moves []UserWalletMove) ([]*userWalletMovePlan, error) 
 			if err != nil {
 				return nil, err
 			}
-			walletKey, err := leg.resolve()
+			forfeit := leg.Kind == WalletMoveForfeit
+			probe := leg.WalletMoveRequest
+			if forfeit {
+				if probe.Amount != 0 {
+					return nil, validation.NewErrBadRequestFieldValue("amount", "must be omitted for a forfeit: core takes the whole balance")
+				}
+				probe.Amount = 1 // resolve checks the rest of the leg
+			}
+			walletKey, err := probe.resolve()
 			if err != nil {
 				return nil, err
 			}
@@ -151,7 +169,7 @@ func planUserWalletMoves(moves []UserWalletMove) ([]*userWalletMovePlan, error) 
 				return nil, validation.NewErrBadRequestFieldValue("idempotencyKey", "used twice for user "+move.UserID+": "+leg.IdempotencyKey)
 			}
 			keys[leg.IdempotencyKey] = true
-			plan.legs = append(plan.legs, plannedWalletLeg{req: leg.WalletMoveRequest, kind: kind, walletKey: walletKey})
+			plan.legs = append(plan.legs, plannedWalletLeg{req: leg.WalletMoveRequest, kind: kind, walletKey: walletKey, forfeit: forfeit})
 		}
 		plans = append(plans, plan)
 	}
@@ -171,8 +189,12 @@ func readUserWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, plan *
 	}
 	for i := range plan.legs {
 		leg := &plan.legs[i]
+		amount := leg.req.Amount
+		if leg.forfeit {
+			amount = anyAmount // what was forfeited depends on the balance then
+		}
 		err := refuseMoveReplay(ctx, tx, newWalletIdempotencyKey(user.ID, leg.req.IdempotencyKey), leg.req.IdempotencyKey,
-			moveIdempotencyKind(leg.kind), leg.req.Operation, leg.req.Product, leg.req.Currency, leg.req.Amount)
+			moveIdempotencyKind(leg.kind), leg.req.Operation, leg.req.Product, leg.req.Currency, amount)
 		if errors.Is(err, ErrAlreadyProcessed) {
 			leg.replay = true
 		} else if err != nil {
@@ -193,6 +215,14 @@ func stepUserWalletMove(plan *userWalletMovePlan) error {
 		item, touched := staged[leg.walletKey]
 		if !touched {
 			item = plan.params.User.Data.Wallet[leg.walletKey]
+		}
+		if leg.forfeit {
+			leg.req.Amount = item.Balance
+			if leg.req.Amount == 0 {
+				continue // nothing to take: only the receipt is written
+			}
+		}
+		if !touched {
 			plan.walletIDs = append(plan.walletIDs, leg.walletKey)
 		}
 		item, err := stepWalletMove(item, leg.req, leg.kind)
@@ -211,9 +241,6 @@ func stepUserWalletMove(plan *userWalletMovePlan) error {
 // writeUserWalletMove inserts each new leg's journal entry and marker, then
 // updates the user's wallet once per touched key.
 func writeUserWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, plan *userWalletMovePlan) error {
-	if len(plan.walletIDs) == 0 {
-		return nil // every leg was a replay
-	}
 	p := plan.params
 	journalID := dal4wallet.NewTransactionID(p.Started)
 	for i, leg := range plan.legs {
@@ -223,6 +250,9 @@ func writeUserWalletMove(ctx context.Context, tx dal.ReadwriteTransaction, plan 
 		if err := insertWalletMove(ctx, tx, p, leg.req, leg.kind, leg.balance, fmt.Sprintf("%s-%04d", journalID, i)); err != nil {
 			return err
 		}
+	}
+	if len(plan.walletIDs) == 0 {
+		return nil // every leg was a replay or a forfeit of nothing
 	}
 	if err := dal4userus.TxUpdateUser(ctx, tx, p.Started, p.User.Key, p.UserUpdates); err != nil {
 		return fmt.Errorf("failed to apply updates to user record: %w", err)
@@ -240,8 +270,8 @@ func UserWalletMoveApplied(ctx context.Context, tx dal.ReadwriteTransaction, use
 	if userID == "" {
 		return false, validation.NewErrRequestIsMissingRequiredField("userID")
 	}
-	if idempotencyKey == "" {
-		return false, validation.NewErrRequestIsMissingRequiredField("idempotencyKey")
+	if err := validateReceiptLookupID("idempotencyKey", idempotencyKey); err != nil {
+		return false, err
 	}
 	marker := record.NewRecordWithData(newWalletIdempotencyKey(userID, idempotencyKey), new(walletMoveIdempotencyDbo))
 	err := tx.Get(ctx, marker)

@@ -79,7 +79,7 @@ func (r GrantPromoCreditRequest) resolve() (walletKey string, err error) {
 	if r.Amount <= 0 {
 		return "", validation.NewErrBadRequestFieldValue("amount", "must be a positive magnitude")
 	}
-	if err = dbo4wallet.ValidateDocumentID("idempotencyKey", r.IdempotencyKey); err != nil {
+	if err = validateReceiptID("idempotencyKey", r.IdempotencyKey); err != nil {
 		return "", err
 	}
 	if len(r.IdempotencyKey) > dbo4wallet.MaxPromoCreditIDLength {
@@ -204,13 +204,18 @@ func (r WalletPurchaseRequest) resolve() (walletKey string, err error) {
 	if r.Currency == "" {
 		return "", validation.NewErrRequestIsMissingRequiredField("currency")
 	}
+	if dbo4wallet.IsGameCurrency(r.Currency) {
+		// A purchase may be card-funded (PurchaseSplit.Card), and non-cash
+		// currencies (BONUS, COIN, TEST_XTR) never meet a card.
+		return "", fmt.Errorf("%w: %w", validation.NewErrBadRequestFieldValue("currency", dbo4wallet.ErrGameCurrencyNotAllowed.Error()), dbo4wallet.ErrGameCurrencyNotAllowed)
+	}
 	if walletKey, err = dbo4wallet.WalletKey(r.Product, r.Currency); err != nil {
 		return "", errBadProduct(err)
 	}
 	if r.Price <= 0 {
 		return "", validation.NewErrBadRequestFieldValue("price", "must be a positive magnitude")
 	}
-	if err = dbo4wallet.ValidateDocumentID("idempotencyKey", r.IdempotencyKey); err != nil {
+	if err = validateReceiptID("idempotencyKey", r.IdempotencyKey); err != nil {
 		return "", err
 	}
 	return walletKey, nil
@@ -396,7 +401,7 @@ func CancelWalletPurchase(ctx facade.ContextWithUser, req CancelWalletPurchaseRe
 // result.PrunedPromoCredits and result.MissingPromoUses after the transaction
 // commits.
 func CancelWalletPurchaseTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4userus.UserWorkerParams, req CancelWalletPurchaseRequest) (result WalletPurchaseResult, err error) {
-	if err = dbo4wallet.ValidateDocumentID("purchaseKey", req.PurchaseKey); err != nil {
+	if err = validateReceiptLookupID("purchaseKey", req.PurchaseKey); err != nil {
 		return result, err
 	}
 	if req.Operation == "" {

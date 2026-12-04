@@ -29,6 +29,7 @@ type countingTx struct {
 	failGetOf        string // collection whose Get fails
 	failGetID        string // document ID whose Get fails
 	corruptUser      bool
+	corruptOutDebit  int // when > 0, a loaded service-out receipt reports this balanceDebitMinor
 }
 
 func (t *countingTx) Get(ctx context.Context, r dalrecord.Record) error {
@@ -40,6 +41,9 @@ func (t *countingTx) Get(ctx context.Context, r dalrecord.Record) error {
 	}
 	if u, ok := r.Data().(*dbo4userus.UserDbo); ok && t.corruptUser {
 		u.Wallet = map[string]dbo4wallet.WalletItem{"unregistered:EUR": {}}
+	}
+	if m, ok := r.Data().(*walletMoveIdempotencyDbo); ok && t.corruptOutDebit > 0 && m.Kind == providerOutflowOutKind {
+		m.BalanceDebitMinor = t.corruptOutDebit
 	}
 	return nil
 }
@@ -98,7 +102,7 @@ func TestMoveUserWalletsTx_RefusesBadRequestsBeforeAnyRead(t *testing.T) {
 		"no legs":       {func(m []UserWalletMove) []UserWalletMove { m[0].Legs = nil; return m }, "legs"},
 		"same user":     {func(m []UserWalletMove) []UserWalletMove { return append(m, ok()[0]) }, "appears in more than one move"},
 		"zero kind":     {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Kind = 0; return m }, "kind"},
-		"unknown kind":  {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Kind = WalletMoveSpend + 1; return m }, "kind"},
+		"unknown kind":  {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Kind = WalletMoveForfeit + 1; return m }, "kind"},
 		"no currency":   {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Currency = ""; return m }, "currency"},
 		"no amount":     {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].Amount = 0; return m }, "positive magnitude"},
 		"no key":        {func(m []UserWalletMove) []UserWalletMove { m[0].Legs[0].IdempotencyKey = ""; return m }, "idempotencyKey"},
