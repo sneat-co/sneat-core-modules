@@ -6,6 +6,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/contract4invitus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/logus"
 )
@@ -38,6 +39,22 @@ var inviteGiftGranter InviteGiftGranter
 // on gifted invites).
 func SetInviteGiftGranter(granter InviteGiftGranter) {
 	inviteGiftGranter = granter
+}
+
+// InviteGiftSpaceResolver returns the accepting user's one verified Personal
+// Space, creating it when missing. ClaimInvite calls it before it opens the
+// claim transaction, and only for a first acceptance of a gifted invite.
+//
+// The core composition root installs facade4auth.ResolvePersonalSpace; nil
+// fails closed on gifted invites.
+type InviteGiftSpaceResolver = func(ctx facade.ContextWithUser) (coretypes.SpaceID, error)
+
+var inviteGiftSpaceResolver InviteGiftSpaceResolver
+
+// SetInviteGiftSpaceResolver installs the gift space resolver; nil disables it
+// (fail closed on gifted invites).
+func SetInviteGiftSpaceResolver(resolver InviteGiftSpaceResolver) {
+	inviteGiftSpaceResolver = resolver
 }
 
 func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, invite InviteEntry, userID string, now time.Time) (func(), error) {
