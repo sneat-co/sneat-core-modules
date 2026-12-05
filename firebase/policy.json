@@ -10,34 +10,5 @@
       "walletTopupChargeKeys"
     ]
   },
-  "indexes": [
-    {
-      "collectionGroup": "earnings",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "status",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "releaseAt",
-          "order": "ASCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "earnings",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "product",
-          "order": "ASCENDING"
-        },
-        {
-          "fieldPath": "earnedAt",
-          "order": "DESCENDING"
-        }
-      ]
-    }
-  ]
+  "indexes": []
 }

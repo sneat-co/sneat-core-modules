@@ -11,7 +11,6 @@ import (
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/core/coremodels"
 	"github.com/sneat-co/sneat-core-modules/userus/const4userus"
-	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -44,7 +43,6 @@ type UserDbo struct {
 	dbmodels.WithLastCurrencies
 	botsfwmodels.WithBotUserIDs
 	coremodels.SmsStats
-	dbo4wallet.WithWallet
 
 	appuser.AccountsOfUser
 	appuser.WithLastLogin
@@ -209,9 +207,6 @@ func (v *UserDbo) Validate() error {
 	//	return err
 	//}
 	if err := v.WithBotUserIDs.Validate(); err != nil {
-		return err
-	}
-	if err := v.WithWallet.Validate(); err != nil {
 		return err
 	}
 	return nil
