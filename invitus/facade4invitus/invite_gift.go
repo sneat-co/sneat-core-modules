@@ -19,6 +19,14 @@ var ErrInviteGiftNeedsProduct = errors.New("a gifted invite needs a product")
 // invite while no InviteGiftGranter has been wired by the host.
 var ErrInviteGiftGranterNotInstalled = errors.New("invite gift granter is not installed")
 
+// ErrInviteGiftSpaceResolverNotInstalled is returned when a user accepts a
+// gifted invite while no InviteGiftSpaceResolver has been installed.
+var ErrInviteGiftSpaceResolverNotInstalled = errors.New("invite gift space resolver is not installed")
+
+// ErrInviteGiftSpaceNotPrepared is returned when the claim transaction finds a
+// gift to grant but no Personal Space was prepared before it opened.
+var ErrInviteGiftSpaceNotPrepared = errors.New("invite gift space was not prepared before the claim")
+
 // ErrInviteGiftOnNonMassInvite refuses accepting a damaged record: Validate
 // allows a gift only on a mass invite, so one elsewhere is never honoured
 // silently.
@@ -28,6 +36,11 @@ var ErrInviteGiftOnNonMassInvite = errors.New("invite gift on a non-mass invite"
 // the claim transaction. It runs after every claim read and before any claim
 // write, and returns an optional afterCommit callback to run once after the
 // transaction commits.
+//
+// The grant carries GiftSpaceID, the accepter's Personal Space prepared before
+// the transaction. The granter must re-read and verify it inside the claim
+// transaction (it may have changed since) and fail the claim if it no longer
+// holds.
 //
 // A host installs it (sneat-go wiring); nil, the default, fails closed on
 // gifted invites.
@@ -57,7 +70,7 @@ func SetInviteGiftSpaceResolver(resolver InviteGiftSpaceResolver) {
 	inviteGiftSpaceResolver = resolver
 }
 
-func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, invite InviteEntry, userID string, now time.Time) (func(), error) {
+func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, invite InviteEntry, userID string, giftSpaceID coretypes.SpaceID, now time.Time) (func(), error) {
 	gift := invite.Data.Gift // non-nil: the caller grants only a gifted invite
 	if invite.Data.Product == "" {
 		// A legacy invite (it predates the product field): the claim succeeds and
@@ -69,6 +82,12 @@ func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, in
 	if granter == nil {
 		return nil, ErrInviteGiftGranterNotInstalled
 	}
+	if giftSpaceID == "" {
+		// No Personal Space was prepared before the transaction (for example
+		// the invite gained its gift between the pre-read and the claim):
+		// never resolve inside the claim transaction.
+		return nil, ErrInviteGiftSpaceNotPrepared
+	}
 	var expiresAt *time.Time
 	if gift.ExpiresDays > 0 {
 		t := now.Add(time.Duration(gift.ExpiresDays) * 24 * time.Hour)
@@ -77,6 +96,7 @@ func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, in
 	return granter(ctx, tx, contract4invitus.InviteGiftGrant{
 		Product:     invite.Data.Product,
 		UserID:      userID,
+		GiftSpaceID: giftSpaceID,
 		InviteID:    invite.ID,
 		Currency:    gift.Currency,
 		AmountMinor: gift.AmountMinor,

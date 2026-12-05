@@ -18,7 +18,7 @@ func TestClaimInviteTx_RefusesReferralInvite(t *testing.T) {
 		TargetType: dbo4invitus.TargetTypeReferral,
 		TargetIDs:  []string{"qnastage", "u-ref"},
 	})
-	_, err := claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", invite, ClaimInviteRequest{Operation: InviteClaimOperationAccept})
+	_, err := claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", "", invite, ClaimInviteRequest{Operation: InviteClaimOperationAccept})
 	if !errors.Is(err, ErrReferralInviteNotClaimable) {
 		t.Fatalf("want ErrReferralInviteNotClaimable, got %v", err)
 	}
@@ -36,7 +36,7 @@ func TestClaimInviteTx_RefusesDiscountInvites(t *testing.T) {
 			TargetType: targetType,
 			TargetIDs:  []string{"u-ann", "youtube"},
 		})
-		_, err := claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", invite, ClaimInviteRequest{Operation: InviteClaimOperationAccept})
+		_, err := claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", "", invite, ClaimInviteRequest{Operation: InviteClaimOperationAccept})
 		if !errors.Is(err, ErrDiscountInviteNotClaimable) {
 			t.Fatalf("%s: want ErrDiscountInviteNotClaimable, got %v", targetType, err)
 		}
@@ -62,11 +62,11 @@ func TestClaimInviteTx_RefusesFreeShowInvites(t *testing.T) {
 			Expires: time.Now().Add(time.Hour),
 		})
 		// A wrong PIN still gets the type's refusal: it comes before the PIN check.
-		_, err := claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", invite, ClaimInviteRequest{InviteRequest: InviteRequest{Pin: "9999"}, Operation: op})
+		_, err := claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", "", invite, ClaimInviteRequest{InviteRequest: InviteRequest{Pin: "9999"}, Operation: op})
 		if !errors.Is(err, ErrFreeShowsInviteNotClaimable) {
 			t.Fatalf("%s, wrong PIN: want ErrFreeShowsInviteNotClaimable, got %v", op, err)
 		}
-		_, err = claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", invite, ClaimInviteRequest{Operation: op})
+		_, err = claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", "", invite, ClaimInviteRequest{Operation: op})
 		if !errors.Is(err, ErrFreeShowsInviteNotClaimable) {
 			t.Fatalf("%s: want ErrFreeShowsInviteNotClaimable, got %v", op, err)
 		}

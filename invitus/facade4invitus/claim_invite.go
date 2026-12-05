@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/strongo/slice"
@@ -80,7 +82,10 @@ func productClaimedTargetType(targetType string) bool {
 	return dbo4invitus.IsProductClaimedTargetType(targetType)
 }
 
-func claimInviteTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, now time.Time, userID string, invite InviteEntry, r ClaimInviteRequest) (afterCommit func(), err error) {
+// claimInviteTx runs one claim attempt inside the claim transaction.
+// giftSpaceID is the accepter's Personal Space prepared by ClaimInvite before
+// the transaction opened; it is empty when no gift grant was anticipated.
+func claimInviteTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, now time.Time, userID string, giftSpaceID coretypes.SpaceID, invite InviteEntry, r ClaimInviteRequest) (afterCommit func(), err error) {
 	if invite.Data.TargetType == dbo4invitus.TargetTypeReferral {
 		return nil, ErrReferralInviteNotClaimable
 	}
@@ -120,7 +125,7 @@ func claimInviteTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, now 
 		if invite.Data.Type != dbo4invitus.InviteTypeMass {
 			return nil, ErrInviteGiftOnNonMassInvite
 		}
-		if afterCommit, err = grantInviteGift(ctx, tx, invite, userID, now); err != nil {
+		if afterCommit, err = grantInviteGift(ctx, tx, invite, userID, giftSpaceID, now); err != nil {
 			return nil, err
 		}
 	}
@@ -223,6 +228,15 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 	now := time.Now()
 	userCtx := ctx.User()
 	userID := userCtx.GetUserID()
+	// A gift is credited to the accepter's Personal Space. Resolving it may
+	// create the space in its own transaction, so it happens here, before the
+	// claim transaction opens; the granter re-reads it inside. The claim
+	// transaction stays authoritative: it fails closed when it finds a gift to
+	// grant and no space was prepared.
+	var giftSpaceID coretypes.SpaceID
+	if giftSpaceID, err = s.prepareGiftSpace(ctx, r, userID); err != nil {
+		return invite, err
+	}
 	var afterCommit func()
 	if err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		afterCommit = nil
@@ -230,7 +244,7 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 		if err = tx.Get(txCtx, invite.Record); err != nil {
 			return err
 		}
-		afterCommit, err = claimInviteTx(facade.NewContextWithUser(txCtx, userCtx), tx, now, userID, invite, r)
+		afterCommit, err = claimInviteTx(facade.NewContextWithUser(txCtx, userCtx), tx, now, userID, giftSpaceID, invite, r)
 		return err
 	}); err != nil {
 		return invite, err
@@ -239,4 +253,44 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 		afterCommit()
 	}
 	return invite, nil
+}
+
+// prepareGiftSpace resolves the accepter's Personal Space when the claim may
+// grant the invite's gift: a first acceptance of a gifted invite bound to a
+// product. It reads the invite outside the transaction only to decide that;
+// every other claim (decline, a repeat acceptance, an invite without a gift)
+// never calls the resolver, which may write.
+func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, r ClaimInviteRequest, userID string) (coretypes.SpaceID, error) {
+	if r.Operation != InviteClaimOperationAccept {
+		return "", nil
+	}
+	invite := NewInviteEntry(r.InviteID)
+	if err := s.db.Get(ctx, invite.Record); err != nil {
+		if record.IsNotFound(err) {
+			return "", nil // the claim transaction reports the missing invite
+		}
+		return "", err
+	}
+	// Only a first acceptance of a gifted mass invite bound to a product is
+	// granted (claimInviteTx refuses a gift on any other invite type).
+	if invite.Data.Gift == nil || invite.Data.Product == "" || invite.Data.Type != dbo4invitus.InviteTypeMass ||
+		slices.Contains(invite.Data.AcceptedByUserIDs, userID) {
+		return "", nil
+	}
+	if inviteGiftGranter == nil {
+		// Fail closed before the resolver, which may create a Personal Space.
+		return "", ErrInviteGiftGranterNotInstalled
+	}
+	resolver := inviteGiftSpaceResolver
+	if resolver == nil {
+		return "", ErrInviteGiftSpaceResolverNotInstalled
+	}
+	spaceID, err := resolver(ctx)
+	if err != nil {
+		return "", fmt.Errorf("resolve the gift's Personal Space: %w", err)
+	}
+	if spaceID == "" {
+		return "", ErrInviteGiftSpaceNotPrepared
+	}
+	return spaceID, nil
 }

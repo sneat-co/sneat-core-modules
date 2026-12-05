@@ -46,6 +46,7 @@ func CoreExtensionsWithOptions(options CoreExtensionsOptions) ([]extension.Confi
 
 func coreExtensions() []extension.Config {
 	RegisterCoreSpaceDataCleanup()
+	registerInviteGiftSpaceResolver()
 	return []extension.Config{
 		auth.Extension(),
 		generic.Extension(),

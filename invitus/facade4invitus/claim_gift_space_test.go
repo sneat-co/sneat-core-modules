@@ -2,9 +2,12 @@ package facade4invitus
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/contract4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -58,4 +61,175 @@ func TestClaimPassesPreparedGiftSpace(t *testing.T) {
 	assert.Equal(t, coretypes.SpaceID("personal-u-1"), got.GiftSpaceID)
 	assert.Equal(t, "u-1", got.UserID)
 	assert.Equal(t, []string{"u-1"}, claimed.Data.AcceptedByUserIDs)
+}
+
+// getErrDB fails every non-transactional Get, which only the gift pre-read uses.
+type getErrDB struct {
+	dal.DB
+	err error
+}
+
+func (db getErrDB) Get(context.Context, dalrecord.Record) error { return db.err }
+
+func noGrant(t *testing.T) InviteGiftGranter {
+	return func(facade.ContextWithUser, dal.ReadwriteTransaction, contract4invitus.InviteGiftGrant) (func(), error) {
+		t.Error("granter must not be called")
+		return nil, nil
+	}
+}
+
+func requireNotAccepted(t *testing.T, db dal.DB, inviteID string) {
+	t.Helper()
+	stored := NewInviteEntry(inviteID)
+	require.NoError(t, db.Get(context.Background(), stored.Record))
+	assert.Empty(t, stored.Data.AcceptedByUserIDs)
+	assert.Zero(t, stored.Data.AcceptedCount)
+}
+
+func acceptInvite(id string) ClaimInviteRequest {
+	return ClaimInviteRequest{InviteRequest: InviteRequest{InviteID: id, Pin: "1234"}, Operation: InviteClaimOperationAccept}
+}
+
+// A gifted acceptance fails closed, writing nothing and never granting, when
+// the Personal Space cannot be prepared before the transaction.
+func TestClaimInvite_GiftSpaceNotPreparedFailsClosed(t *testing.T) {
+	t.Cleanup(func() {
+		SetInviteGiftGranter(nil)
+		SetInviteGiftSpaceResolver(nil)
+	})
+	resolveErr := errors.New("personal space unavailable")
+	for _, tc := range []struct {
+		name     string
+		resolver InviteGiftSpaceResolver
+		want     error
+	}{
+		{name: "no resolver installed", want: ErrInviteGiftSpaceResolverNotInstalled},
+		{name: "resolver error", resolver: func(facade.ContextWithUser) (coretypes.SpaceID, error) { return "", resolveErr }, want: resolveErr},
+		{name: "resolver returns no space", resolver: func(facade.ContextWithUser) (coretypes.SpaceID, error) { return "", nil }, want: ErrInviteGiftSpaceNotPrepared},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			SetInviteGiftGranter(noGrant(t))
+			SetInviteGiftSpaceResolver(tc.resolver)
+			db := sneatcoretesting.NewMemoryDB()
+			seedGiftedInvite(t, db, "i-no-space", 2, &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500})
+			_, err := NewService(db).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-no-space"))
+			require.ErrorIs(t, err, tc.want)
+			requireNotAccepted(t, db, "i-no-space")
+		})
+	}
+
+	t.Run("no granter installed: the resolver, which may write, is not called", func(t *testing.T) {
+		SetInviteGiftGranter(nil)
+		SetInviteGiftSpaceResolver(func(facade.ContextWithUser) (coretypes.SpaceID, error) {
+			t.Error("resolver must not be called")
+			return "", nil
+		})
+		db := sneatcoretesting.NewMemoryDB()
+		seedGiftedInvite(t, db, "i-no-granter", 2, &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500})
+		_, err := NewService(db).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-no-granter"))
+		require.ErrorIs(t, err, ErrInviteGiftGranterNotInstalled)
+		requireNotAccepted(t, db, "i-no-granter")
+	})
+
+	t.Run("the transaction finds a gift but no prepared space", func(t *testing.T) {
+		SetInviteGiftGranter(noGrant(t))
+		inv := groupInvite()
+		inv.Data.Product = "committedme"
+		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500}
+		var s steps
+		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 0), time.Now(), "u-1", "", inv, accept(InviteClaimOperationAccept))
+		require.ErrorIs(t, err, ErrInviteGiftSpaceNotPrepared)
+		assert.Empty(t, s)
+	})
+
+	t.Run("the transaction finds a gift but no granter", func(t *testing.T) {
+		SetInviteGiftGranter(nil)
+		inv := groupInvite()
+		inv.Data.Product = "committedme"
+		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500}
+		var s steps
+		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 0), time.Now(), "u-1", testGiftSpaceID, inv, accept(InviteClaimOperationAccept))
+		require.ErrorIs(t, err, ErrInviteGiftGranterNotInstalled)
+		assert.Empty(t, s)
+	})
+
+	t.Run("the pre-read fails", func(t *testing.T) {
+		SetInviteGiftGranter(noGrant(t))
+		SetInviteGiftSpaceResolver(nil)
+		readErr := errors.New("read failed")
+		db := sneatcoretesting.NewMemoryDB()
+		seedGiftedInvite(t, db, "i-read-err", 2, &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500})
+		_, err := NewService(getErrDB{DB: db, err: readErr}).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-read-err"))
+		require.ErrorIs(t, err, readErr)
+		requireNotAccepted(t, db, "i-read-err")
+	})
+}
+
+// Claims that cannot grant a gift never resolve a Personal Space: resolving
+// may create one, so a plain claim must not depend on it.
+func TestClaimInvite_NoGiftGrantNeverResolvesSpace(t *testing.T) {
+	t.Cleanup(func() {
+		SetInviteGiftGranter(nil)
+		SetInviteGiftSpaceResolver(nil)
+	})
+	SetInviteGiftSpaceResolver(func(facade.ContextWithUser) (coretypes.SpaceID, error) {
+		t.Error("resolver must not be called")
+		return "", errors.New("unexpected")
+	})
+	gift := &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500}
+
+	t.Run("an invite without a gift", func(t *testing.T) {
+		db := sneatcoretesting.NewMemoryDB()
+		seedGiftedInvite(t, db, "i-plain", 2, nil)
+		claimed, err := NewService(db).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-plain"))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"u-1"}, claimed.Data.AcceptedByUserIDs)
+	})
+
+	t.Run("declining a gifted invite", func(t *testing.T) {
+		db := sneatcoretesting.NewMemoryDB()
+		seedGiftedInvite(t, db, "i-decline", 2, gift)
+		r := acceptInvite("i-decline")
+		r.Operation = InviteClaimOperationDecline
+		claimed, err := NewService(db).ClaimInvite(testUserCtx("u-1"), r)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"u-1"}, claimed.Data.DeclinedByUserIDs)
+	})
+
+	t.Run("a repeat acceptance by the same user", func(t *testing.T) {
+		SetInviteGiftGranter(noGrant(t))
+		db := sneatcoretesting.NewMemoryDB()
+		seedGiftedInvite(t, db, "i-repeat", 2, gift)
+		stored := NewInviteEntry("i-repeat")
+		require.NoError(t, db.Get(context.Background(), stored.Record))
+		stored.Data.AcceptedByUserIDs = []string{"u-1"}
+		stored.Data.AcceptedCount = 1
+		require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Set(ctx, stored.Record)
+		}))
+		claimed, err := NewService(db).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-repeat"))
+		require.NoError(t, err)
+		assert.Equal(t, 1, claimed.Data.AcceptedCount)
+	})
+
+	t.Run("a legacy gifted invite without a product", func(t *testing.T) {
+		SetInviteGiftGranter(noGrant(t))
+		db := sneatcoretesting.NewMemoryDB()
+		seedGiftedInvite(t, db, "i-legacy", 2, gift)
+		stored := NewInviteEntry("i-legacy")
+		require.NoError(t, db.Get(context.Background(), stored.Record))
+		stored.Data.Product = ""
+		require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Set(ctx, stored.Record)
+		}))
+		claimed, err := NewService(db).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-legacy"))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"u-1"}, claimed.Data.AcceptedByUserIDs)
+	})
+
+	t.Run("a missing invite", func(t *testing.T) {
+		_, err := NewService(sneatcoretesting.NewMemoryDB()).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-missing"))
+		require.Error(t, err)
+		assert.True(t, dalrecord.IsNotFound(err), "the claim transaction reports the missing invite: %v", err)
+	})
 }
