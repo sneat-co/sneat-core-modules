@@ -1360,7 +1360,7 @@ func TestClaimInvite_TxEdgeCases(t *testing.T) {
 		InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypeMass},
 	})
 	massInv.Record = dalrecord.NewRecordWithData(NewInviteKey("i-mass"), massInv.Data)
-	_, err := claimInviteTx(testUserCtx("u-1"), tx, now, "u-1", massInv, ClaimInviteRequest{Operation: "invalid-op"})
+	_, err := claimInviteTx(testUserCtx("u-1"), tx, now, "u-1", "", massInv, ClaimInviteRequest{Operation: "invalid-op"})
 	assert.Error(t, err)
 
 	// 2. claimInviteTx: personal invite invalid operation
@@ -1368,12 +1368,12 @@ func TestClaimInvite_TxEdgeCases(t *testing.T) {
 		InviteBase: dbo4invitus.InviteBase{Type: dbo4invitus.InviteTypePersonal},
 	})
 	persInv.Record = dalrecord.NewRecordWithData(NewInviteKey("i-pers"), persInv.Data)
-	_, err = claimInviteTx(testUserCtx("u-1"), tx, now, "u-1", persInv, ClaimInviteRequest{Operation: "invalid-op"})
+	_, err = claimInviteTx(testUserCtx("u-1"), tx, now, "u-1", "", persInv, ClaimInviteRequest{Operation: "invalid-op"})
 	assert.Error(t, err)
 
 	// 3. claimInviteTx: tx.Set returns error
 	tx.EXPECT().Set(gomock.Any(), gomock.Any()).Return(errors.New("tx set err"))
-	_, err = claimInviteTx(testUserCtx("u-1"), tx, now, "u-1", persInv, ClaimInviteRequest{Operation: InviteClaimOperationAccept})
+	_, err = claimInviteTx(testUserCtx("u-1"), tx, now, "u-1", "", persInv, ClaimInviteRequest{Operation: InviteClaimOperationAccept})
 	assert.Error(t, err)
 }
 

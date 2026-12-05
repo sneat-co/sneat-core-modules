@@ -11,7 +11,7 @@ Feature specifications for this project.
 | Feature | Status | Description |
 |---------|--------|-------------|
 | [Core Space Capability Authority](core-space-capability/README.md) | Stable | Authenticated ordinary-space capability markers and bounded authority reservations for extension adapters. |
-| [Invite Gift](invite-gift/README.md) | Approved | A product-owned Invitus invite can carry a money gift. Each person who accepts it gets the gift once, as a promo credit in their wallet, in the same transaction that records the acceptance. |
+| [Invite Gift](invite-gift/README.md) | Approved | A product-owned Invitus invite can carry a money gift. Each person who accepts it gets the gift once, as a promo credit in the product wallet of their Personal Space, in the same transaction that records the acceptance. |
 | [Invite Product Gate](invite-product-gate/README.md) | Implementing | A Space can be gated to one product flow: every invite into it is refused by Sneat's generic claim paths, and only the owning product claims it, in-process, after its own checks. |
 | [Interaction and AI usage telemetry](interaction-ai-telemetry/README.md) | Implementing | Record authenticated interactions, detection paths, actions, and AI calls from ecosystem clients in BigQuery. |
 | [Space Delete and Invite Revoke](space-delete-and-invite-revoke/README.md) | Implementing | Owner-only revoke of a Space's pending invites, and fail-safe deletion of an emptied group Space with module cleanup participants. |

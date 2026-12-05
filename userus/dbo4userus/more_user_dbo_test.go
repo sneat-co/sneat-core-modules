@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sneat-co/sneat-core-modules/wallet/dbo4wallet"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
@@ -171,15 +170,6 @@ func TestUserDbo_Validate_Branches(t *testing.T) {
 	u.BotUserIDs = []string{""}
 	if err := u.Validate(); err == nil {
 		t.Fatal("expected error on invalid BotUserIDs")
-	}
-
-	// WithWallet.Validate fails
-	u = createTestUserDbo()
-	u.Wallet = map[string]dbo4wallet.WalletItem{
-		"USD": {Balance: -1},
-	}
-	if err := u.Validate(); err == nil {
-		t.Fatal("expected error on invalid Wallet")
 	}
 
 	// validateEmails branches:

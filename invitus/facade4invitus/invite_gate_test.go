@@ -63,7 +63,7 @@ func TestClaimInviteTxRefusesGatedInvite(t *testing.T) {
 		Gate:       testInviteGate,
 	})
 	invite.Record = dalrecord.NewRecordWithData(NewInviteKey("i-gated"), invite.Data)
-	_, err := claimInviteTx(testUserCtx("u-1"), tx, time.Now(), "u-1", invite, ClaimInviteRequest{
+	_, err := claimInviteTx(testUserCtx("u-1"), tx, time.Now(), "u-1", "", invite, ClaimInviteRequest{
 		InviteRequest: InviteRequest{InviteID: "i-gated", Pin: "1234"},
 		Operation:     InviteClaimOperationAccept,
 	})

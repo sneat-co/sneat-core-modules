@@ -12,8 +12,8 @@ status: Approved
 ## Summary
 
 A product-owned Invitus invite can carry a money gift. Each person who accepts
-it gets the gift once, as a promo credit in their wallet, in the same
-transaction that records the acceptance.
+it gets the gift once, as a promo credit in the product wallet of their
+Personal Space, in the same transaction that records the acceptance.
 
 ## Problem
 
@@ -36,9 +36,11 @@ gift: {                      # optional; most invites have none
 }
 ```
 
-No other new storage. The credit is a promo credit in the wallet storage
-approved on 2026-11-27, with idempotency key `invitus:gift:{inviteID}`, so a
-person gets a given gift at most once.
+No other new storage. The credit is a promo credit in the Paymentus wallet of
+the accepter's Personal Space (`spaces/{spaceID}/ext/paymentus/wallets/{product}:{CUR}`,
+founder ruling 2026-12-05 "Yes, let put wallets and history under space"; it
+replaced the profile wallet approved on 2026-11-27), with idempotency key
+`invitus:gift:{inviteID}`, so a person gets a given gift at most once.
 
 Founder approval, 2026-11-28, verbatim, in answer to "Do you approve this one
 optional field on the existing invite document, `ext/invitus/invites/{inviteID}`?":
@@ -72,6 +74,24 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
    `ClaimInvite` grants: a product must accept a gifted invite through it,
    never by recording the acceptance in its own transaction. The claimant must
    have a user record; otherwise the accept fails.
+3a. **Gift space prepared before the transaction.** At launch money moves
+   only through the accepter's Personal Space (founder ruling R-A,
+   2026-12-05). Resolving it may create it, which needs its own transaction,
+   so `ClaimInvite` resolves it before it opens the claim transaction: it
+   reads the invite outside the transaction and, only when the claim may
+   grant (an `accept` by a user not yet in `AcceptedByUserIDs`, of a gifted
+   mass invite with a product, with a granter installed), calls the installed
+   `InviteGiftSpaceResolver`. A decline, a repeat acceptance, an invite
+   without a gift, and a claim already refused on the pre-read skip it.
+   Resolution may provision the user's Personal Space even when the claim is
+   then refused (for example another user takes the last slot meanwhile);
+   that is intended, as a user gets one at their first money event anyway.
+   The granter receives the space as `InviteGiftGrant.GiftSpaceID` and must
+   re-read and verify it inside the claim transaction before any write. The
+   transaction stays authoritative: each attempt checks the invite, including
+   its expiry, at the attempt's own time after reading it; if it finds a gift
+   to grant and no space was prepared, it refuses
+   (`ErrInviteGiftSpaceNotPrepared`) and never resolves inside.
 4. **Once per person.** A repeat accept by a user already in
    `AcceptedByUserIDs` does not call the granter, and a limited invite refuses
    a decline after acceptance (`ErrInviteAlreadyAccepted`), so the slot and the
@@ -80,7 +100,10 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
    only on whether this user accepted before, never on the invite's overall
    status.
 5. **Fail closed.** If an invite has a gift and no granter is installed, the
-   accept is refused with an error and nothing is written. A declined invite
+   accept is refused with an error and nothing is written. The same holds when
+   no gift space resolver is installed
+   (`ErrInviteGiftSpaceResolverNotInstalled`) or it fails or returns no space;
+   without a granter the resolver is not called. A declined invite
    is never granted. A granter error (for example the wallet already holds
    `MaxPromoCreditsPerCurrency` credits) aborts the claim. A gift found on a
    non-mass invite (a damaged record) refuses the accept
@@ -89,7 +112,11 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
    `facade4invitus.InviteGiftGranter` and `SetInviteGiftGranter` (nil, the
    default, is "not installed"). The request type the granter receives lives
    in `contract4invitus`, so the wallet implements it importing only that
-   contract. The host (sneat-go wiring) installs the wallet's implementation.
+   contract. The host (sneat-go wiring) installs the wallet's implementation
+   (Paymentus). Invitus also declares `InviteGiftSpaceResolver` and
+   `SetInviteGiftSpaceResolver`; the core composition root (`CoreExtensions`)
+   installs `facade4auth.ResolvePersonalSpace`, because invitus cannot import
+   `facade4auth` itself.
    The granter returns an after-commit function that logs pruned promo
    credits; `ClaimInvite` runs it only after the transaction commits.
 7. **A credit is not cash.** It is spendable on purchases only, never
@@ -122,6 +149,13 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
   transaction fails.
 - AC10: A reserved-ID replay with a different gift is `ErrReservedInviteConflict`.
 - AC11: All new and changed Go code is 100% covered.
+- AC12: The accepter's Personal Space is resolved before the claim
+  transaction opens and passed to the granter as `GiftSpaceID`
+  (`TestClaimPassesPreparedGiftSpace`); a decline, repeat acceptance or
+  ungifted invite never resolves; a missing or failing resolver, or a
+  transaction that finds a gift with no prepared space, refuses and writes
+  nothing; a claim refused after resolution (the last slot taken, or the
+  invite expired meanwhile) grants no gift and records no acceptance.
 
 ## Open Questions
 

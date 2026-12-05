@@ -11,6 +11,7 @@ import (
 	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/contract4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
@@ -46,6 +47,7 @@ func seedGiftedInvite(t *testing.T, db dal.DB, id string, limit int, gift *dbo4i
 // AC6: With no granter installed, accepting a gifted invite fails and writes nothing;
 // accepting an invite without a gift is unaffected; declining a gifted invite is unaffected.
 func TestClaimInvite_GiftFailClosedWithoutGranter(t *testing.T) {
+	useTestGiftSpaceResolver(t)
 	SetInviteGiftGranter(nil)
 	t.Cleanup(func() { SetInviteGiftGranter(nil) })
 
@@ -87,6 +89,7 @@ func TestClaimInvite_GiftFailClosedWithoutGranter(t *testing.T) {
 
 // AC7: A granter error leaves the invite unchanged (no acceptance recorded).
 func TestClaimInvite_GiftGranterErrorLeavesInviteUnchanged(t *testing.T) {
+	useTestGiftSpaceResolver(t)
 	boom := errors.New("wallet full")
 	SetInviteGiftGranter(func(_ facade.ContextWithUser, _ dal.ReadwriteTransaction, _ contract4invitus.InviteGiftGrant) (func(), error) {
 		return nil, boom
@@ -126,7 +129,7 @@ func TestClaimInviteTx_GiftExpiresAtCalculation(t *testing.T) {
 		inv.Data.Product = "committedme"
 		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500, ExpiresDays: 90}
 		var s steps
-		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
+		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", testGiftSpaceID, inv, accept(InviteClaimOperationAccept))
 		require.NoError(t, err)
 		assert.Equal(t, "committedme", got.Product)
 		assert.Equal(t, "u-1", got.UserID)
@@ -147,7 +150,7 @@ func TestClaimInviteTx_GiftExpiresAtCalculation(t *testing.T) {
 		inv.Data.Product = "committedme"
 		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 500, ExpiresDays: 0}
 		var s steps
-		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
+		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", testGiftSpaceID, inv, accept(InviteClaimOperationAccept))
 		require.NoError(t, err)
 		assert.Nil(t, got.ExpiresAt)
 	})
@@ -169,7 +172,7 @@ func TestClaimInviteTx_GiftOrderWithJoinReferral(t *testing.T) {
 	inv := groupInvite()
 	inv.Data.Product = "committedme"
 	inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500, ExpiresDays: 30}
-	afterCommit, err := claimInviteTx(testUserCtx("newcomer"), setTx(t, &s, 1), time.Now(), "newcomer", inv, accept(InviteClaimOperationAccept))
+	afterCommit, err := claimInviteTx(testUserCtx("newcomer"), setTx(t, &s, 1), time.Now(), "newcomer", testGiftSpaceID, inv, accept(InviteClaimOperationAccept))
 	require.NoError(t, err)
 	assert.Equal(t, steps{"prepare:inviter>newcomer", "gift", "set", "referral"}, s)
 	require.NotNil(t, afterCommit)
@@ -213,6 +216,7 @@ func (db *retryingClaimDB) RunReadwriteTransaction(ctx context.Context, worker d
 // AC9: The after-commit function runs once after commit, never when the transaction fails,
 // and on transaction retries only the committed attempt's after-commit function runs.
 func TestClaimInvite_GiftAfterCommitOnlyAfterCommitAndRetrySafe(t *testing.T) {
+	useTestGiftSpaceResolver(t)
 	t.Cleanup(func() {
 		SetInviteGiftGranter(nil)
 		SetJoinInviteReferralHook(nil)
@@ -393,6 +397,7 @@ func TestCreateMassInviteWithID_GiftImmutableOnReplay(t *testing.T) {
 // Astra r1: a mass invite whose overall status is accepted while capacity
 // remains still grants each new claimant, and still fails closed without a granter.
 func TestClaimInvite_GiftOnAcceptedStatusMassInviteWithCapacity(t *testing.T) {
+	useTestGiftSpaceResolver(t)
 	seedAccepted := func(t *testing.T, db dal.DB, id string) {
 		t.Helper()
 		seedGiftedInvite(t, db, id, 3, &dbo4invitus.InviteGift{Currency: dbo4invitus.InviteGiftCurrencyEUR, AmountMinor: 1500})
@@ -466,7 +471,7 @@ func TestClaimInviteTx_GiftOnNonMassInviteRefused(t *testing.T) {
 	inv.Data.Product = "committedme"
 	inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500}
 	var s steps
-	_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 0), time.Now(), "u-1", inv, accept(InviteClaimOperationAccept))
+	_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 0), time.Now(), "u-1", "", inv, accept(InviteClaimOperationAccept))
 	require.ErrorIs(t, err, ErrInviteGiftOnNonMassInvite)
 	assert.Empty(t, s)
 }
@@ -486,7 +491,7 @@ func TestClaimInviteTx_GiftProductComesFromTheInvite(t *testing.T) {
 		inv.Data.Product = product
 		inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 100}
 		var s steps
-		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
+		_, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", testGiftSpaceID, inv, accept(InviteClaimOperationAccept))
 		require.NoError(t, err)
 		assert.Equal(t, product, got.Product)
 	}
@@ -498,7 +503,7 @@ func TestClaimInviteTx_GiftProductComesFromTheInvite(t *testing.T) {
 	inv := groupInvite()
 	inv.Data.Gift = &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 100}
 	var s steps
-	afterCommit, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", inv, accept(InviteClaimOperationAccept))
+	afterCommit, err := claimInviteTx(testUserCtx("u-1"), setTx(t, &s, 1), now, "u-1", testGiftSpaceID, inv, accept(InviteClaimOperationAccept))
 	require.NoError(t, err)
 	assert.Nil(t, afterCommit)
 	assert.Equal(t, steps{"set"}, s)
@@ -515,4 +520,18 @@ func TestCreateMassInviteRequest_GiftNeedsProduct(t *testing.T) {
 	require.ErrorIs(t, err, ErrInviteGiftNeedsProduct)
 	req.Invite.Product = "committedme"
 	require.NotErrorIs(t, req.Validate(), ErrInviteGiftNeedsProduct)
+}
+
+// testGiftSpaceID is the Personal Space a claim test prepares for a gift.
+const testGiftSpaceID coretypes.SpaceID = "personal-test"
+
+// useTestGiftSpaceResolver installs a resolver that prepares testGiftSpaceID
+// for the claiming user, as the core composition root does with
+// facade4auth.ResolvePersonalSpace.
+func useTestGiftSpaceResolver(t *testing.T) {
+	t.Helper()
+	SetInviteGiftSpaceResolver(func(facade.ContextWithUser) (coretypes.SpaceID, error) {
+		return testGiftSpaceID, nil
+	})
+	t.Cleanup(func() { SetInviteGiftSpaceResolver(nil) })
 }
