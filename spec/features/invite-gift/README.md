@@ -81,11 +81,17 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
    reads the invite outside the transaction and, only when the claim may
    grant (an `accept` by a user not yet in `AcceptedByUserIDs`, of a gifted
    mass invite with a product, with a granter installed), calls the installed
-   `InviteGiftSpaceResolver`. Every other claim never calls it. The granter
-   receives the space as `InviteGiftGrant.GiftSpaceID` and must re-read and
-   verify it inside the claim transaction before any write. The transaction
-   stays authoritative: if it finds a gift to grant and no space was prepared,
-   it refuses (`ErrInviteGiftSpaceNotPrepared`) and never resolves inside.
+   `InviteGiftSpaceResolver`. A decline, a repeat acceptance, an invite
+   without a gift, and a claim already refused on the pre-read skip it.
+   Resolution may provision the user's Personal Space even when the claim is
+   then refused (for example another user takes the last slot meanwhile);
+   that is intended, as a user gets one at their first money event anyway.
+   The granter receives the space as `InviteGiftGrant.GiftSpaceID` and must
+   re-read and verify it inside the claim transaction before any write. The
+   transaction stays authoritative: each attempt checks the invite, including
+   its expiry, at the attempt's own time after reading it; if it finds a gift
+   to grant and no space was prepared, it refuses
+   (`ErrInviteGiftSpaceNotPrepared`) and never resolves inside.
 4. **Once per person.** A repeat accept by a user already in
    `AcceptedByUserIDs` does not call the granter, and a limited invite refuses
    a decline after acceptance (`ErrInviteAlreadyAccepted`), so the slot and the
@@ -145,9 +151,11 @@ optional field on the existing invite document, `ext/invitus/invites/{inviteID}`
 - AC11: All new and changed Go code is 100% covered.
 - AC12: The accepter's Personal Space is resolved before the claim
   transaction opens and passed to the granter as `GiftSpaceID`
-  (`TestClaimPassesPreparedGiftSpace`); a claim that cannot grant never
-  resolves; a missing or failing resolver, or a transaction that finds a gift
-  with no prepared space, refuses and writes nothing.
+  (`TestClaimPassesPreparedGiftSpace`); a decline, repeat acceptance or
+  ungifted invite never resolves; a missing or failing resolver, or a
+  transaction that finds a gift with no prepared space, refuses and writes
+  nothing; a claim refused after resolution (the last slot taken, or the
+  invite expired meanwhile) grants no gift and records no acceptance.
 
 ## Open Questions
 

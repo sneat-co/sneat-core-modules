@@ -231,16 +231,18 @@ func validateClaimable(invite dbo4invitus.InviteDbo, userID string, now time.Tim
 }
 
 func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite InviteEntry, err error) {
-	now := time.Now()
 	userCtx := ctx.User()
 	userID := userCtx.GetUserID()
 	// A gift is credited to the accepter's Personal Space. Resolving it may
 	// create the space in its own transaction, so it happens here, before the
-	// claim transaction opens; the granter re-reads it inside. The claim
+	// claim transaction opens; the granter re-reads it inside. Resolution may
+	// provision the user's Personal Space even when the claim is then refused
+	// (for example another user takes the last slot meanwhile): that is
+	// intended, a user gets one at their first money event anyway. The claim
 	// transaction stays authoritative: it fails closed when it finds a gift to
 	// grant and no space was prepared.
 	var giftSpaceID coretypes.SpaceID
-	if giftSpaceID, err = s.prepareGiftSpace(ctx, now, r, userID); err != nil {
+	if giftSpaceID, err = s.prepareGiftSpace(ctx, time.Now(), r, userID); err != nil {
 		return invite, err
 	}
 	var afterCommit func()
@@ -250,7 +252,10 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 		if err = tx.Get(txCtx, invite.Record); err != nil {
 			return err
 		}
-		afterCommit, err = claimInviteTx(facade.NewContextWithUser(txCtx, userCtx), tx, now, userID, giftSpaceID, invite, r)
+		// Each attempt checks expiry, and stamps the claim and the gift's
+		// expiry, at its own time after reading the invite: never at a time
+		// captured before the gift space was resolved.
+		afterCommit, err = claimInviteTx(facade.NewContextWithUser(txCtx, userCtx), tx, time.Now(), userID, giftSpaceID, invite, r)
 		return err
 	}); err != nil {
 		return invite, err
@@ -262,11 +267,10 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 }
 
 // prepareGiftSpace resolves the accepter's Personal Space when the claim may
-// grant the invite's gift: an acceptable first acceptance of a gifted invite
-// bound to a product. It reads the invite outside the transaction only to
-// decide that; every other claim (a refused claim, a decline, a repeat
-// acceptance, an invite without a gift) never calls the resolver, which may
-// write.
+// grant the invite's gift: a first acceptance, acceptable on the pre-read, of
+// a gifted invite bound to a product. It reads the invite outside the
+// transaction only to decide that; a decline, a repeat acceptance or an
+// invite without a gift never calls the resolver, which may write.
 func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, now time.Time, r ClaimInviteRequest, userID string) (coretypes.SpaceID, error) {
 	if r.Operation != InviteClaimOperationAccept {
 		return "", nil
@@ -279,10 +283,11 @@ func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, now time.Time, r 
 		return "", err
 	}
 	// Only a first acceptance of a gifted mass invite bound to a product is
-	// granted (claimInviteTx refuses a gift on any other invite type), and only
-	// when the claim itself would be accepted: a refused claim (wrong PIN,
-	// revoked, expired, limit reached, ...) is reported by the transaction and
-	// never resolves.
+	// granted (claimInviteTx refuses a gift on any other invite type). A claim
+	// already refused on this pre-read (wrong PIN, revoked, expired, limit
+	// reached, ...) skips resolution and is reported by the transaction. This
+	// is an optimisation, not a guarantee: the invite can change before the
+	// transaction reads it again.
 	if refuseClaim(*invite.Data, userID, now, r) != nil || invite.Data.Gift == nil || invite.Data.Product == "" || invite.Data.Type != dbo4invitus.InviteTypeMass ||
 		slices.Contains(invite.Data.AcceptedByUserIDs, userID) {
 		return "", nil
