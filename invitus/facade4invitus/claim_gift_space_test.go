@@ -259,3 +259,66 @@ func TestClaimInvite_NoGiftGrantNeverResolvesSpace(t *testing.T) {
 		assert.True(t, dalrecord.IsNotFound(err), "the claim transaction reports the missing invite: %v", err)
 	})
 }
+
+func updateStoredInvite(t *testing.T, db dal.DB, id string, change func(inv *dbo4invitus.InviteDbo)) {
+	t.Helper()
+	stored := NewInviteEntry(id)
+	require.NoError(t, db.Get(context.Background(), stored.Record))
+	change(stored.Data)
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Set(ctx, stored.Record)
+	}))
+}
+
+// Codex review of 996451b, P2: the invite expires while the Personal Space is
+// being resolved. The claim transaction checks expiry against the time of its
+// own attempt, after it reads the invite, so the expired gift is never granted.
+func TestClaimInvite_GiftInviteExpiringDuringResolutionIsRefused(t *testing.T) {
+	t.Cleanup(func() {
+		SetInviteGiftGranter(nil)
+		SetInviteGiftSpaceResolver(nil)
+	})
+	SetInviteGiftGranter(noGrant(t))
+	db := sneatcoretesting.NewMemoryDB()
+	seedGiftedInvite(t, db, "i-expiring", 2, &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500})
+	expires := time.Now().Add(200 * time.Millisecond)
+	updateStoredInvite(t, db, "i-expiring", func(inv *dbo4invitus.InviteDbo) { inv.Expires = expires })
+	SetInviteGiftSpaceResolver(func(facade.ContextWithUser) (coretypes.SpaceID, error) {
+		// Hold the resolution until the invite has expired.
+		time.Sleep(time.Until(expires) + 20*time.Millisecond)
+		return "personal-u-1", nil
+	})
+	_, err := NewService(db).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-expiring"))
+	require.ErrorIs(t, err, ErrInviteExpired)
+	requireNotAccepted(t, db, "i-expiring")
+}
+
+// Codex review of 996451b, P2 (accepted as intended, coordinator 2026-12-05):
+// resolution may provision the accepter's Personal Space even when the claim
+// is then refused. Here another user takes the last slot while the space is
+// being resolved; the claim is refused with no gift and no acceptance.
+func TestClaimInvite_LastSlotTakenDuringResolutionIsRefusedWithoutGift(t *testing.T) {
+	t.Cleanup(func() {
+		SetInviteGiftGranter(nil)
+		SetInviteGiftSpaceResolver(nil)
+	})
+	SetInviteGiftGranter(noGrant(t))
+	db := sneatcoretesting.NewMemoryDB()
+	seedGiftedInvite(t, db, "i-last-slot", 1, &dbo4invitus.InviteGift{Currency: "EUR", AmountMinor: 1500})
+	var resolved int
+	SetInviteGiftSpaceResolver(func(facade.ContextWithUser) (coretypes.SpaceID, error) {
+		resolved++
+		updateStoredInvite(t, db, "i-last-slot", func(inv *dbo4invitus.InviteDbo) {
+			inv.AcceptedByUserIDs = []string{"u-2"}
+			inv.AcceptedCount = 1
+		})
+		return "personal-u-1", nil
+	})
+	_, err := NewService(db).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-last-slot"))
+	require.ErrorIs(t, err, ErrInviteLimitReached)
+	assert.Equal(t, 1, resolved, "the space was resolved (and may have been provisioned)")
+	stored := NewInviteEntry("i-last-slot")
+	require.NoError(t, db.Get(context.Background(), stored.Record))
+	assert.Equal(t, []string{"u-2"}, stored.Data.AcceptedByUserIDs)
+	assert.Equal(t, 1, stored.Data.AcceptedCount)
+}
