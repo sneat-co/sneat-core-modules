@@ -82,30 +82,36 @@ func productClaimedTargetType(targetType string) bool {
 	return dbo4invitus.IsProductClaimedTargetType(targetType)
 }
 
-// claimInviteTx runs one claim attempt inside the claim transaction.
-// giftSpaceID is the accepter's Personal Space prepared by ClaimInvite before
-// the transaction opened; it is empty when no gift grant was anticipated.
-func claimInviteTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, now time.Time, userID string, giftSpaceID coretypes.SpaceID, invite InviteEntry, r ClaimInviteRequest) (afterCommit func(), err error) {
-	if invite.Data.TargetType == dbo4invitus.TargetTypeReferral {
-		return nil, ErrReferralInviteNotClaimable
+// refuseClaim performs the claim's pure refusal checks on an invite: the
+// product-claimed types, the PIN, the gate, status, expiry and limits.
+func refuseClaim(invite dbo4invitus.InviteDbo, userID string, now time.Time, r ClaimInviteRequest) error {
+	if invite.TargetType == dbo4invitus.TargetTypeReferral {
+		return ErrReferralInviteNotClaimable
 	}
-	if dbo4invitus.DiscountTargetProduct(invite.Data.TargetType) != "" {
-		return nil, ErrDiscountInviteNotClaimable
+	if dbo4invitus.DiscountTargetProduct(invite.TargetType) != "" {
+		return ErrDiscountInviteNotClaimable
 	}
-	if invite.Data.TargetType == dbo4invitus.TargetTypeQnAStageFreeShows {
-		return nil, ErrFreeShowsInviteNotClaimable
+	if invite.TargetType == dbo4invitus.TargetTypeQnAStageFreeShows {
+		return ErrFreeShowsInviteNotClaimable
 	}
-	if !invitePinMatches(invite.Data.Pin, r.Pin) {
-		return nil, ErrInvitePinDoesNotMatch
+	if !invitePinMatches(invite.Pin, r.Pin) {
+		return ErrInvitePinDoesNotMatch
 	}
 	// The generic claim never consumes a product-gated invite: no caller of it
 	// owns a gate, so it allows none. It does not load the Space, so it relies
 	// on the gate stamped on the invite when it was minted (mass invites are
 	// refused in a gated Space, so they never carry one).
-	if err = validateInviteGate(invite.Data.Gate, claimOptions{}); err != nil {
-		return nil, err
+	if err := validateInviteGate(invite.Gate, claimOptions{}); err != nil {
+		return err
 	}
-	if err = validateClaimable(*invite.Data, userID, now, r.Operation); err != nil {
+	return validateClaimable(invite, userID, now, r.Operation)
+}
+
+// claimInviteTx runs one claim attempt inside the claim transaction.
+// giftSpaceID is the accepter's Personal Space prepared by ClaimInvite before
+// the transaction opened; it is empty when no gift grant was anticipated.
+func claimInviteTx(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, now time.Time, userID string, giftSpaceID coretypes.SpaceID, invite InviteEntry, r ClaimInviteRequest) (afterCommit func(), err error) {
+	if err = refuseClaim(*invite.Data, userID, now, r); err != nil {
 		return nil, err
 	}
 	// A first acceptance may make the inviter the person's referrer and/or
@@ -234,7 +240,7 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 	// transaction stays authoritative: it fails closed when it finds a gift to
 	// grant and no space was prepared.
 	var giftSpaceID coretypes.SpaceID
-	if giftSpaceID, err = s.prepareGiftSpace(ctx, r, userID); err != nil {
+	if giftSpaceID, err = s.prepareGiftSpace(ctx, now, r, userID); err != nil {
 		return invite, err
 	}
 	var afterCommit func()
@@ -256,11 +262,12 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 }
 
 // prepareGiftSpace resolves the accepter's Personal Space when the claim may
-// grant the invite's gift: a first acceptance of a gifted invite bound to a
-// product. It reads the invite outside the transaction only to decide that;
-// every other claim (decline, a repeat acceptance, an invite without a gift)
-// never calls the resolver, which may write.
-func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, r ClaimInviteRequest, userID string) (coretypes.SpaceID, error) {
+// grant the invite's gift: an acceptable first acceptance of a gifted invite
+// bound to a product. It reads the invite outside the transaction only to
+// decide that; every other claim (a refused claim, a decline, a repeat
+// acceptance, an invite without a gift) never calls the resolver, which may
+// write.
+func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, now time.Time, r ClaimInviteRequest, userID string) (coretypes.SpaceID, error) {
 	if r.Operation != InviteClaimOperationAccept {
 		return "", nil
 	}
@@ -272,8 +279,11 @@ func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, r ClaimInviteRequ
 		return "", err
 	}
 	// Only a first acceptance of a gifted mass invite bound to a product is
-	// granted (claimInviteTx refuses a gift on any other invite type).
-	if invite.Data.Gift == nil || invite.Data.Product == "" || invite.Data.Type != dbo4invitus.InviteTypeMass ||
+	// granted (claimInviteTx refuses a gift on any other invite type), and only
+	// when the claim itself would be accepted: a refused claim (wrong PIN,
+	// revoked, expired, limit reached, ...) is reported by the transaction and
+	// never resolves.
+	if refuseClaim(*invite.Data, userID, now, r) != nil || invite.Data.Gift == nil || invite.Data.Product == "" || invite.Data.Type != dbo4invitus.InviteTypeMass ||
 		slices.Contains(invite.Data.AcceptedByUserIDs, userID) {
 		return "", nil
 	}

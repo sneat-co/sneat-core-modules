@@ -227,6 +227,32 @@ func TestClaimInvite_NoGiftGrantNeverResolvesSpace(t *testing.T) {
 		assert.Equal(t, []string{"u-1"}, claimed.Data.AcceptedByUserIDs)
 	})
 
+	t.Run("a refused claim: wrong PIN", func(t *testing.T) {
+		SetInviteGiftGranter(noGrant(t))
+		db := sneatcoretesting.NewMemoryDB()
+		seedGiftedInvite(t, db, "i-wrong-pin", 2, gift)
+		r := acceptInvite("i-wrong-pin")
+		r.Pin = "9999"
+		_, err := NewService(db).ClaimInvite(testUserCtx("u-1"), r)
+		require.ErrorIs(t, err, ErrInvitePinDoesNotMatch)
+		requireNotAccepted(t, db, "i-wrong-pin")
+	})
+
+	t.Run("a refused claim: limit reached", func(t *testing.T) {
+		SetInviteGiftGranter(noGrant(t))
+		db := sneatcoretesting.NewMemoryDB()
+		seedGiftedInvite(t, db, "i-full", 1, gift)
+		stored := NewInviteEntry("i-full")
+		require.NoError(t, db.Get(context.Background(), stored.Record))
+		stored.Data.AcceptedByUserIDs = []string{"u-2"}
+		stored.Data.AcceptedCount = 1
+		require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Set(ctx, stored.Record)
+		}))
+		_, err := NewService(db).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-full"))
+		require.ErrorIs(t, err, ErrInviteLimitReached)
+	})
+
 	t.Run("a missing invite", func(t *testing.T) {
 		_, err := NewService(sneatcoretesting.NewMemoryDB()).ClaimInvite(testUserCtx("u-1"), acceptInvite("i-missing"))
 		require.Error(t, err)
