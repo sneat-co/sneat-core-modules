@@ -26,11 +26,11 @@ require (
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
-	github.com/sneat-co/sneat-go-core v0.88.0
+	github.com/sneat-co/sneat-go-core v0.88.1
 	github.com/sneat-co/sneat-translations v0.11.2
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.10
-	github.com/strongo/delaying v0.2.11
+	github.com/strongo/delaying v0.3.0
 	github.com/strongo/i18n v0.8.27
 	github.com/strongo/logus v0.4.9
 	github.com/strongo/random v0.0.3
