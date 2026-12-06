@@ -140,8 +140,8 @@ github.com/strongo/analytics v0.2.13 h1:PX6hryuEebeiDjbJcTVUZkgKilaRCjcK7e2qYfkI
 github.com/strongo/analytics v0.2.13/go.mod h1:W4aWOQ2crlGOLsRncKxpoflfbNqkoXA8BR1XHdSI7/8=
 github.com/strongo/decimal v0.1.2 h1:/LHdX9zJTUPpEM2cuQhnwCWNWLCUwG0BJMyOetpryY8=
 github.com/strongo/decimal v0.1.2/go.mod h1:uKFgetJbR2uT026stdbK54ELXTH9h0vZOPPOp7DAODk=
-github.com/strongo/delaying v0.2.11 h1:X5OimID7TGuwR/l8V7Ztimwh35NR0xIajupgJ4uQJNQ=
-github.com/strongo/delaying v0.2.11/go.mod h1:ToAdvTbaoAgKRDPm0mdYzOb1PL+I9LN5uJwwRN6zf+g=
+github.com/strongo/delaying v0.3.0 h1:ljY0jXDIKQn6brYghHesTvLp8VHjIqNRX58fjwI9W48=
+github.com/strongo/delaying v0.3.0/go.mod h1:ToAdvTbaoAgKRDPm0mdYzOb1PL+I9LN5uJwwRN6zf+g=
 github.com/strongo/i18n v0.8.27 h1:dyw969ZXJicwLpEu+gmQn8wo6DNtUztam7Yze3BlPdY=
 github.com/strongo/i18n v0.8.27/go.mod h1:Vu4TUIEKXZi1TPI6TMheiILDvc8dmo6Yi9qfY3UeDo4=
 github.com/strongo/logus v0.4.9 h1:r2e5P96M3oqBCm1MyDrVSrixQaFaSIYnNJi6StFT/Ag=
