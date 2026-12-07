@@ -74,10 +74,11 @@ func (l *DALLimiter) Allow(ctx context.Context, key string) (bool, error) {
 	if l == nil || l.db == nil {
 		return false, errors.New("passwordreset: distributed limiter is not configured")
 	}
-	if !strings.HasPrefix(key, "email:") && !strings.HasPrefix(key, "ip:") {
+	emailRequest := strings.HasPrefix(key, "email:") || strings.HasPrefix(key, "signin-email:")
+	ipRequest := strings.HasPrefix(key, "ip:") || strings.HasPrefix(key, "signin-ip:")
+	if !emailRequest && !ipRequest {
 		return false, errors.New("passwordreset: unsupported limiter key")
 	}
-	emailRequest := strings.HasPrefix(key, "email:")
 	if emailRequest {
 		gate := l.emailGate
 		if gate == nil {

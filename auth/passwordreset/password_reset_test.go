@@ -422,12 +422,12 @@ func TestRewriteActionLinkRejectsUntrustedOrIncompleteLinks(t *testing.T) {
 		"https://remote.example/action?mode=resetPassword&continueUrl=https%3A%2F%2Fdatatug.app%2Flogin",
 		"https://remote.example/action?mode=resetPassword&oobCode=code&continueUrl=https%3A%2F%2Fother.app%2Flogin",
 	} {
-		if _, err := rewriteActionLink(raw, action, "https://datatug.app/login"); err == nil {
+		if _, err := rewriteActionLink(raw, action, "resetPassword", "https://datatug.app/login"); err == nil {
 			t.Errorf("rewriteActionLink(%q) succeeded", raw)
 		}
 	}
 	local := "http://localhost:9099/action?mode=resetPassword&oobCode=code&continueUrl=https%3A%2F%2Fdatatug.app%2Flogin"
-	if _, err := rewriteActionLink(local, action, "https://datatug.app/login"); err != nil {
+	if _, err := rewriteActionLink(local, action, "resetPassword", "https://datatug.app/login"); err != nil {
 		t.Fatalf("local emulator link rejected: %v", err)
 	}
 }
@@ -467,6 +467,11 @@ type fakeFirebaseClient struct {
 }
 
 func (c *fakeFirebaseClient) PasswordResetLinkWithSettings(_ context.Context, _ string, settings *auth.ActionCodeSettings) (string, error) {
+	c.settings = settings
+	return c.url, c.err
+}
+
+func (c *fakeFirebaseClient) EmailSignInLink(_ context.Context, _ string, settings *auth.ActionCodeSettings) (string, error) {
 	c.settings = settings
 	return c.url, c.err
 }

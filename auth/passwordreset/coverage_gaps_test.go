@@ -111,7 +111,7 @@ func TestRewriteActionLinkRejectsUnparsableGeneratedLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := rewriteActionLink("://missing-scheme", action, "https://datatug.app/login"); err == nil || got != "" {
+	if got, err := rewriteActionLink("://missing-scheme", action, "resetPassword", "https://datatug.app/login"); err == nil || got != "" {
 		t.Fatalf("got %q, %v", got, err)
 	}
 }

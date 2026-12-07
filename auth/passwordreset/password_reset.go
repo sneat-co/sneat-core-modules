@@ -27,12 +27,13 @@ import (
 )
 
 const (
-	RequestPasswordResetPath = "/v0/auth/request-password-reset"
-	defaultSharedActionURL   = "https://auth.sneat.co/__/auth/action"
-	defaultFromEmail         = "noreply@sneat.app"
-	maxRequestBodyBytes      = 4096
-	maxEmailBytes            = 320
-	maxReturnURLBytes        = 2048
+	RequestPasswordResetPath   = "/v0/auth/request-password-reset"
+	RequestEmailSignInLinkPath = "/v0/auth/request-email-sign-in-link"
+	defaultSharedActionURL     = "https://auth.sneat.co/__/auth/action"
+	defaultFromEmail           = "noreply@sneat.app"
+	maxRequestBodyBytes        = 4096
+	maxEmailBytes              = 320
+	maxReturnURLBytes          = 2048
 )
 
 // Product maps a trusted frontend Origin to its reset-page branding and
@@ -49,6 +50,12 @@ type Product struct {
 // GeneratePasswordResetLinkWithSettings method.
 type LinkGenerator interface {
 	GeneratePasswordResetLink(ctx context.Context, email string, settings *auth.ActionCodeSettings) (string, error)
+}
+
+// EmailSignInLinkGenerator is normally implemented with Firebase Admin's
+// EmailSignInLink method.
+type EmailSignInLinkGenerator interface {
+	GenerateEmailSignInLink(ctx context.Context, email string, settings *auth.ActionCodeSettings) (string, error)
 }
 
 // Sender delivers the email through the host application's configured email
@@ -101,23 +108,25 @@ type Config struct {
 	FromEmail       string
 	// TrustedClientIP returns a client IP only when the host has authenticated
 	// its forwarding proxy. The service never trusts X-Forwarded-For itself.
-	TrustedClientIP func(*http.Request) string
-	LinkGenerator   LinkGenerator
-	Sender          Sender
-	Limiter         Limiter
-	Observer        Observer
+	TrustedClientIP          func(*http.Request) string
+	LinkGenerator            LinkGenerator
+	EmailSignInLinkGenerator EmailSignInLinkGenerator
+	Sender                   Sender
+	Limiter                  Limiter
+	Observer                 Observer
 }
 
 type Service struct {
-	products        map[string]Product
-	sharedAction    *url.URL
-	fromEmail       string
-	sharedBrand     string
-	trustedClientIP func(*http.Request) string
-	linkGenerator   LinkGenerator
-	sender          Sender
-	limiter         Limiter
-	observer        Observer
+	products                 map[string]Product
+	sharedAction             *url.URL
+	fromEmail                string
+	sharedBrand              string
+	trustedClientIP          func(*http.Request) string
+	linkGenerator            LinkGenerator
+	emailSignInLinkGenerator EmailSignInLinkGenerator
+	sender                   Sender
+	limiter                  Limiter
+	observer                 Observer
 }
 
 // NewService validates configuration and supplies safe shared defaults.
@@ -183,15 +192,23 @@ func NewService(config Config) (*Service, error) {
 	if observer == nil {
 		observer = ObserverFunc(func(context.Context, Outcome) {})
 	}
+	emailSignInLinkGenerator := config.EmailSignInLinkGenerator
+	if emailSignInLinkGenerator == nil {
+		if gen, ok := config.LinkGenerator.(EmailSignInLinkGenerator); ok {
+			emailSignInLinkGenerator = gen
+		}
+	}
 	return &Service{
 		products: products, sharedAction: sharedAction, fromEmail: fromEmail, sharedBrand: sharedBrand,
-		trustedClientIP: config.TrustedClientIP,
-		linkGenerator:   config.LinkGenerator, sender: config.Sender, limiter: limiter, observer: observer,
+		trustedClientIP:          config.TrustedClientIP,
+		linkGenerator:            config.LinkGenerator,
+		emailSignInLinkGenerator: emailSignInLinkGenerator,
+		sender:                   config.Sender, limiter: limiter, observer: observer,
 	}, nil
 }
 
-// RegisterHTTPRoutes mounts the app-specific endpoint into a sneat-go
-// extension. Each service instance owns a single route.
+// RegisterHTTPRoutes mounts the app-specific endpoints into a sneat-go
+// extension.
 func RegisterHTTPRoutes(handle extension.HTTPHandleFunc, service *Service) error {
 	if handle == nil {
 		return errors.New("passwordreset: route registrar is required")
@@ -200,6 +217,9 @@ func RegisterHTTPRoutes(handle extension.HTTPHandleFunc, service *Service) error
 		return errors.New("passwordreset: service is required")
 	}
 	handle(http.MethodPost, RequestPasswordResetPath, service.handleRequest)
+	if service.emailSignInLinkGenerator != nil {
+		handle(http.MethodPost, RequestEmailSignInLinkPath, service.handleEmailSignInLinkRequest)
+	}
 	return nil
 }
 
@@ -208,7 +228,48 @@ type request struct {
 	ReturnURL string `json:"returnUrl"`
 }
 
+type actionFlow struct {
+	defaultContinueURL func(product Product, origin string) string
+	ipKeyPrefix        string
+	emailKeyPrefix     string
+	expectedMode       string
+	handleCodeInApp    bool
+	generateLink       func(ctx context.Context, email string, settings *auth.ActionCodeSettings) (string, error)
+	buildEmail         func(from, to, brand, link string) emails.Email
+}
+
 func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
+	s.handleActionRequest(w, r, actionFlow{
+		defaultContinueURL: func(product Product, origin string) string {
+			if product.ContinueURL != "" {
+				return product.ContinueURL
+			}
+			return origin + "/login"
+		},
+		ipKeyPrefix:     "ip:",
+		emailKeyPrefix:  "email:",
+		expectedMode:    "resetPassword",
+		handleCodeInApp: false,
+		generateLink:    s.linkGenerator.GeneratePasswordResetLink,
+		buildEmail:      buildEmail,
+	})
+}
+
+func (s *Service) handleEmailSignInLinkRequest(w http.ResponseWriter, r *http.Request) {
+	s.handleActionRequest(w, r, actionFlow{
+		defaultContinueURL: func(_ Product, origin string) string {
+			return origin + "/sign-in-from-email-link"
+		},
+		ipKeyPrefix:     "signin-ip:",
+		emailKeyPrefix:  "signin-email:",
+		expectedMode:    "signIn",
+		handleCodeInApp: true,
+		generateLink:    s.emailSignInLinkGenerator.GenerateEmailSignInLink,
+		buildEmail:      buildSignInLinkEmail,
+	})
+}
+
+func (s *Service) handleActionRequest(w http.ResponseWriter, r *http.Request, flow actionFlow) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if r.Method != http.MethodPost {
@@ -237,10 +298,7 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	continueURL := product.ContinueURL
-	if continueURL == "" {
-		continueURL = origin + "/login"
-	}
+	continueURL := flow.defaultContinueURL(product, origin)
 	if body.ReturnURL != "" {
 		continueURL, err = validateContinueURL(body.ReturnURL, origin)
 		if err != nil {
@@ -253,20 +311,20 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 	// forwarding headers itself.
 	if s.trustedClientIP != nil {
 		if clientIP := s.trustedClientIP(r); clientIP != "" {
-			if allowed, limiterErr := s.limiter.Allow(r.Context(), ipKey(clientIP)); limiterErr != nil || !allowed {
+			if allowed, limiterErr := s.limiter.Allow(r.Context(), prefixedIPKey(flow.ipKeyPrefix, clientIP)); limiterErr != nil || !allowed {
 				s.observe(r.Context(), refusalOutcome(limiterErr))
 				writeAccepted(w)
 				return
 			}
 		}
 	}
-	if allowed, limiterErr := s.limiter.Allow(r.Context(), emailKey(email)); limiterErr != nil || !allowed {
+	if allowed, limiterErr := s.limiter.Allow(r.Context(), prefixedEmailKey(flow.emailKeyPrefix, email)); limiterErr != nil || !allowed {
 		s.observe(r.Context(), refusalOutcome(limiterErr))
 		writeAccepted(w)
 		return
 	}
-	settings := &auth.ActionCodeSettings{URL: continueURL, HandleCodeInApp: false}
-	generatedURL, err := s.linkGenerator.GeneratePasswordResetLink(r.Context(), email, settings)
+	settings := &auth.ActionCodeSettings{URL: continueURL, HandleCodeInApp: flow.handleCodeInApp}
+	generatedURL, err := flow.generateLink(r.Context(), email, settings)
 	if err != nil {
 		s.observe(r.Context(), OutcomeLinkGenerationError)
 	} else {
@@ -276,8 +334,8 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 				actionURL = parsed
 			}
 		}
-		var resetLink string
-		resetLink, err = rewriteActionLink(generatedURL, actionURL, continueURL)
+		var actionLink string
+		actionLink, err = rewriteActionLink(generatedURL, actionURL, flow.expectedMode, continueURL)
 		if err != nil {
 			s.observe(r.Context(), OutcomeLinkValidationError)
 		} else {
@@ -285,7 +343,7 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request) {
 			if brand == "" {
 				brand = s.sharedBrand
 			}
-			err = s.sender.Send(r.Context(), buildEmail(s.fromEmail, email, brand, resetLink))
+			err = s.sender.Send(r.Context(), flow.buildEmail(s.fromEmail, email, brand, actionLink))
 			if err != nil {
 				s.observe(r.Context(), OutcomeEmailSendError)
 			} else {
@@ -323,6 +381,15 @@ func buildEmail(from, to, brand, link string) emails.Email {
 	subject := "Reset your " + brand + " password"
 	textBody := "We received a request to reset your " + brand + " password.\n\n" + link + "\n\nIf you did not request this, you can ignore this email."
 	htmlBody := template.HTML("<p>We received a request to reset your " + template.HTMLEscapeString(brand) + " password.</p><p><a href=\"" + template.HTMLEscapeString(link) + "\">Reset your password</a></p><p>If you did not request this, you can ignore this email.</p>")
+	fromAddress, _ := mail.ParseAddress(from)
+	fromAddress.Name = brand
+	return emails.Email{From: fromAddress.String(), To: []string{to}, Subject: subject, Text: textBody, HTML: string(htmlBody)}
+}
+
+func buildSignInLinkEmail(from, to, brand, link string) emails.Email {
+	subject := "Sign in to " + brand
+	textBody := "We received a request to sign in to " + brand + " using this email address.\n\n" + link + "\n\nIf you did not request this, you can ignore this email."
+	htmlBody := template.HTML("<p>We received a request to sign in to " + template.HTMLEscapeString(brand) + " using this email address.</p><p><a href=\"" + template.HTMLEscapeString(link) + "\">Sign in to " + template.HTMLEscapeString(brand) + "</a></p><p>If you did not request this, you can ignore this email.</p>")
 	fromAddress, _ := mail.ParseAddress(from)
 	fromAddress.Name = brand
 	return emails.Email{From: fromAddress.String(), To: []string{to}, Subject: subject, Text: textBody, HTML: string(htmlBody)}
@@ -398,7 +465,7 @@ func parseActionURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func rewriteActionLink(raw string, actionURL *url.URL, expectedContinueURL string) (string, error) {
+func rewriteActionLink(raw string, actionURL *url.URL, expectedMode, expectedContinueURL string) (string, error) {
 	generated, err := url.Parse(raw)
 	if err != nil {
 		return "", errors.New("invalid generated action link")
@@ -408,7 +475,7 @@ func rewriteActionLink(raw string, actionURL *url.URL, expectedContinueURL strin
 		return "", errors.New("invalid generated action link")
 	}
 	query, err := url.ParseQuery(generated.RawQuery)
-	if err != nil || query.Get("mode") != "resetPassword" || query.Get("oobCode") == "" || query.Get("continueUrl") != expectedContinueURL {
+	if err != nil || query.Get("mode") != expectedMode || query.Get("oobCode") == "" || query.Get("continueUrl") != expectedContinueURL {
 		return "", errors.New("generated action link is incomplete")
 	}
 	// Copy only trusted destination fields; keep the original escaped query
@@ -419,11 +486,19 @@ func rewriteActionLink(raw string, actionURL *url.URL, expectedContinueURL strin
 }
 
 func emailKey(email string) string {
+	return prefixedEmailKey("email:", email)
+}
+
+func prefixedEmailKey(prefix, email string) string {
 	digest := sha256.Sum256([]byte(strings.ToLower(email)))
-	return "email:" + hex.EncodeToString(digest[:])
+	return prefix + hex.EncodeToString(digest[:])
 }
 
 func ipKey(remoteAddr string) string {
+	return prefixedIPKey("ip:", remoteAddr)
+}
+
+func prefixedIPKey(prefix, remoteAddr string) string {
 	host, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
 		host = remoteAddr
@@ -431,7 +506,7 @@ func ipKey(remoteAddr string) string {
 	if len(host) > 128 || strings.ContainsAny(host, "\r\n") {
 		host = "invalid"
 	}
-	return "ip:" + host
+	return prefix + host
 }
 
 // MemoryLimiter is a bounded fixed-window limiter suitable for one process.
@@ -491,14 +566,19 @@ func (l *MemoryLimiter) Allow(_ context.Context, key string) (bool, error) {
 
 type firebasePasswordResetClient interface {
 	PasswordResetLinkWithSettings(ctx context.Context, email string, settings *auth.ActionCodeSettings) (string, error)
+	EmailSignInLink(ctx context.Context, email string, settings *auth.ActionCodeSettings) (string, error)
 }
 
-// FirebaseLinkGenerator adapts the Firebase Admin SDK to LinkGenerator.
+// FirebaseLinkGenerator adapts the Firebase Admin SDK to LinkGenerator and
+// EmailSignInLinkGenerator.
 type FirebaseLinkGenerator struct {
 	client firebasePasswordResetClient
 }
 
-var _ LinkGenerator = (*FirebaseLinkGenerator)(nil)
+var (
+	_ LinkGenerator            = (*FirebaseLinkGenerator)(nil)
+	_ EmailSignInLinkGenerator = (*FirebaseLinkGenerator)(nil)
+)
 
 // NewFirebaseLinkGenerator initializes an Admin SDK app using the runtime's
 // Application Default Credentials and project configuration.
@@ -529,4 +609,11 @@ func (g *FirebaseLinkGenerator) GeneratePasswordResetLink(ctx context.Context, e
 		return "", errors.New("passwordreset: Firebase Auth client is not configured")
 	}
 	return g.client.PasswordResetLinkWithSettings(ctx, email, settings)
+}
+
+func (g *FirebaseLinkGenerator) GenerateEmailSignInLink(ctx context.Context, email string, settings *auth.ActionCodeSettings) (string, error) {
+	if g == nil || g.client == nil {
+		return "", errors.New("passwordreset: Firebase Auth client is not configured")
+	}
+	return g.client.EmailSignInLink(ctx, email, settings)
 }
