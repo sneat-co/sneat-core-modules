@@ -53,9 +53,10 @@ type Writer = func(ctx context.Context, tx dal.ReadwriteTransaction) error
 
 // Config is the referral mechanism's host configuration.
 type Config struct {
-	IDKey    []byte   // secret for stable referral IDs, at least MinIDKeyLength bytes
-	Products []string // product IDs taking part, e.g. "qnastage"
-	Store    Store    // nil: nothing is read or written
+	IDKey      []byte   // secret for stable referral IDs, at least MinIDKeyLength bytes
+	Products   []string // product IDs taking part, e.g. "qnastage", "onedollarspot"
+	Store      Store    // nil: nothing is read or written
+	FirstTouch bool     // false (default): last valid candidate wins; true: earliest valid candidate wins
 }
 
 // Validate checks the key length and the product IDs.
@@ -182,7 +183,11 @@ func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (F
 		all = withCandidates(nil, all...)
 		// Keep every other field of the record (the discount claim and
 		// first purchase, D3): only the referral fields change.
-		return fixWriter(cfg.Store, shared, userID, productID, rec, now, lastValid(all), all), nil
+		winner := lastValid(all)
+		if cfg.FirstTouch {
+			winner = firstValid(all)
+		}
+		return fixWriter(cfg.Store, shared, userID, productID, rec, now, winner, all), nil
 	}, nil
 }
 
