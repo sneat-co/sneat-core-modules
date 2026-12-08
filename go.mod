@@ -15,8 +15,8 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/crediterra/money v0.4.3
 	github.com/crewjam/saml v0.6.3
-	github.com/dal-go/dalgo v0.105.1
-	github.com/dal-go/dalgo2firestore v0.11.7
+	github.com/dal-go/dalgo v0.105.2
+	github.com/dal-go/dalgo2firestore v0.11.8
 	github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
@@ -58,7 +58,7 @@ require (
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.62.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.62.0 // indirect
 	github.com/MicahParks/keyfunc v1.9.0 // indirect
-	github.com/RoaringBitmap/roaring/v2 v2.32.1 // indirect
+	github.com/RoaringBitmap/roaring/v2 v2.33.3 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/beevik/etree v1.8.1 // indirect
 	github.com/bits-and-blooms/bitset v1.29.0 // indirect
