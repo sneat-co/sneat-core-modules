@@ -460,3 +460,31 @@ func TestFixPoint_FirstCallClosesWithoutCandidate(t *testing.T) {
 		}
 	}
 }
+
+func TestFixPoint_FirstTouch(t *testing.T) {
+	store := &fakeStore{}
+	cfg := config(store)
+	cfg.FirstTouch = true
+	fix, err := NewFixPoint(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes := ReferralCodes{
+		codeOf("rSecond", t0.Add(time.Hour)),
+		codeOf("rFirst", t0),
+		codeOf("rTie", t0),
+	}
+	write, err := fix(context.Background(), readerWith("rFirst", "rSecond", "rTie"), "qnastage", "creator", codes, t0.Add(2*time.Hour))
+	if err != nil || write == nil {
+		t.Fatalf("want writer, got err=%v", err)
+	}
+	if err = write(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if store.rec.Fixed == nil || store.rec.Fixed.ReferrerID != "rFirst" {
+		t.Fatalf("FirstTouch must select earliest candidate (tie breaks to earlier): got %+v", store.rec.Fixed)
+	}
+	if firstValid(nil) != nil {
+		t.Fatal("firstValid(nil) must return nil")
+	}
+}

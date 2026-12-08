@@ -145,3 +145,18 @@ func lastValid(list []Candidate) *Candidate {
 	fixed := *best
 	return &fixed
 }
+
+// firstValid is the candidate with the earliest time; on a tie the earlier one.
+func firstValid(list []Candidate) *Candidate {
+	var best *Candidate
+	for i := range list {
+		if best == nil || list[i].At.Before(best.At) {
+			best = &list[i]
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	fixed := *best
+	return &fixed
+}
