@@ -138,6 +138,11 @@ type TransactionalReservationValidator interface {
 // from the same DALgo transaction snapshot as the owning domain command.
 // Apply must be called only after the owning extension has completed all of
 // its authorization checks and reads in that transaction.
+//
+// When the marker is new, Apply also updates each member's brief of the space
+// (users/{uid}.spaces.{spaceID}) in tx, so the owning command must not write
+// those user records itself in the same transaction: Firestore allows one
+// write per document per transaction.
 type PreparedRoleCapabilityActivation interface {
 	Apply(ctx context.Context, tx dal.ReadwriteTransaction) error
 }

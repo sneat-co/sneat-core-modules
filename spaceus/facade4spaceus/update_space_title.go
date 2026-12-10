@@ -32,14 +32,9 @@ func UpdateSpaceTitle(
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error {
 			space = params.Space
 
-			users := make([]dbo4userus.UserEntry, len(space.Data.UserIDs))
-			userRecords := make([]dalrecord.Record, len(users))
-			for i, userID := range space.Data.UserIDs {
-				users[i] = dbo4userus.NewUserEntry(userID)
-				userRecords[i] = users[i].Record
-			}
-			if err = tx.GetMulti(ctx, userRecords); err != nil {
-				return fmt.Errorf("failed to load space users: %w", err)
+			users, err := loadSpaceUsers(ctx, tx, request.SpaceID, space.Data)
+			if err != nil {
+				return err
 			}
 
 			actorUserID := ctx.User().GetUserID()
