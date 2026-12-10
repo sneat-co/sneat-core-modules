@@ -149,6 +149,17 @@ unchanged; the implementation was refined:
   the caller, and then copies the parent's modules from that read, not from
   the one taken before `CreateSpace`.
 
+**2026-12-10, fix-round review (Gemini Neon).** Three edge cases closed:
+
+- A cancelled or expired backfill run stops at once and returns the context
+  error. `LastSpaceID` is then the last space fully handled, so resuming from
+  it re-syncs the interrupted space rather than skipping the rest of its page,
+  and an interruption is never recorded as a failed space.
+- `CreateChildSpace` refuses a request ID that resolves to the parent space
+  itself, so a space can never become its own parent.
+- Replaying `CreateChildSpace` for a child already linked to that parent
+  changes nothing: modules the parent gained since are not copied onto it.
+
 ## Affected Features
 
 - `sneat-co/sneat-work` work-app home (companies and teams, product badges).

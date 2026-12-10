@@ -1489,7 +1489,7 @@ func TestMoreCreateChildSpaceBranches(t *testing.T) {
 		Title:   "Child Load Fail",
 	})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to load the child space just created")
+	assert.Contains(t, err.Error(), "failed to load the child and parent spaces")
 }
 
 type errorContactusContributor struct{}

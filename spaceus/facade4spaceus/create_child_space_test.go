@@ -111,6 +111,44 @@ func TestCreateChildSpace(t *testing.T) {
 		assert.Len(t, children, 1)
 	})
 
+	t.Run("a replay of a linked child leaves it as it is", func(t *testing.T) {
+		ctx := setupCreateChildSpace(t)
+		first, err := CreateChildSpace(ctx, newTeamRequest())
+		require.NoError(t, err)
+		seedParentModules(t, ctx, "club1", []string{"games"})
+
+		second, err := CreateChildSpace(ctx, newTeamRequest())
+		require.NoError(t, err)
+		assert.Equal(t, first.Space, second.Space)
+
+		db, err := facade.GetSneatDB(ctx)
+		require.NoError(t, err)
+		child := dbo4spaceus.NewSpaceEntry(first.Space.ID)
+		require.NoError(t, db.Get(ctx, child.Record))
+		assert.Empty(t, child.Data.Modules, "modules the parent gained later are not copied on a replay")
+	})
+
+	t.Run("a request ID that resolves to the parent itself is refused", func(t *testing.T) {
+		ctx := setupCreateChildSpace(t)
+		request := newTeamRequest()
+		standalone, err := CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{
+			Type:      coretypes.SpaceTypeTeam,
+			Title:     request.Title,
+			RequestID: request.RequestID,
+		})
+		require.NoError(t, err)
+		request.SpaceID = standalone.Space.ID
+
+		_, err = CreateChildSpace(ctx, request)
+		require.ErrorContains(t, err, "resolves to the parent space itself")
+
+		db, err := facade.GetSneatDB(ctx)
+		require.NoError(t, err)
+		space := dbo4spaceus.NewSpaceEntry(standalone.Space.ID)
+		require.NoError(t, db.Get(ctx, space.Record))
+		assert.Empty(t, space.Data.ParentSpaceID, "a space never becomes its own parent")
+	})
+
 	t.Run("non-member of the parent is unauthorized", func(t *testing.T) {
 		ctx := setupCreateChildSpace(t)
 		db, err := facade.GetSneatDB(ctx)

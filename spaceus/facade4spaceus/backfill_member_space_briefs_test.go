@@ -349,26 +349,25 @@ func TestBackfillMemberSpaceBriefs_FollowsFirestoreOrderNotStringOrder(t *testin
 	var asked []string
 	stubSpacePages(t, func(after string) ([]dalrecord.Record, error) {
 		asked = append(asked, after)
-		switch after {
-		case "":
-			page := fullPage("s")
-			page[len(page)-1] = spaceRecord("__id10__", &spaceScan{})
-			return page, nil
-		case "__id10__":
-			page := fullPage("t")
-			page[len(page)-1] = spaceRecord("__id9__", &spaceScan{})
-			return page, nil
-		default:
+		// Firestore's own order: __id9__, __id10__, then string IDs. In Go
+		// string order each page end is LESS than the cursor before it, so a
+		// "page end must grow" guard would stop this scan.
+		ends := map[string]string{"": "__id9__", "__id9__": "__id10__", "__id10__": "A"}
+		end, ok := ends[after]
+		if !ok {
 			return nil, nil
 		}
+		page := fullPage("p" + end)
+		page[len(page)-1] = spaceRecord(end, &spaceScan{})
+		return page, nil
 	})
 	result, err := BackfillMemberSpaceBriefs(context.Background(), sneatcoretesting.NewMemoryDB(), BackfillOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"", "__id10__", "__id9__"}, asked)
-	assert.Equal(t, 2*backfillPageSize, result.Scanned)
+	assert.Equal(t, []string{"", "__id9__", "__id10__", "A"}, asked)
+	assert.Equal(t, 3*backfillPageSize, result.Scanned)
 }
 
-func TestBackfillMemberSpaceBriefs_ResumesAfterStartAfter(t *testing.T) {
+func TestBackfillMemberSpaceBriefs_StartAfterIsTheFirstCursorAndCountsAsSeen(t *testing.T) {
 	var asked []string
 	stubSpacePages(t, func(after string) ([]dalrecord.Record, error) {
 		asked = append(asked, after)
@@ -416,6 +415,79 @@ func TestBackfillMemberSpaceBriefs_SpaceWithOnlyMalformedMemberIDsWritesNothing(
 	assert.Equal(t, 1, result.Candidates)
 	assert.Empty(t, result.FailedSpaces)
 	assert.Zero(t, result.UpdatedBriefs)
+	assert.Empty(t, contract.rwTxWrites, "no valid member: no transaction is opened")
+	assert.Empty(t, contract.reads, "nothing is read beyond the scan")
+}
+
+func TestBackfillMemberSpaceBriefs_MembersGoneSinceTheScanWritesNothing(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	insertSpaceDbo(t, db, "odd", coretypes.SpaceTypeCompany, []string{"gametable"}, "", "a/b")
+	// The scan still saw a valid member; the space re-read in the
+	// transaction has none left.
+	stubSpacePages(t, func(after string) ([]dalrecord.Record, error) {
+		if after != "" {
+			return nil, nil
+		}
+		return []dalrecord.Record{spaceRecord("odd", withModules1())}, nil
+	})
+	contract := newFirestoreContractDB(db)
+
+	result, err := BackfillMemberSpaceBriefs(context.Background(), contract, BackfillOptions{Apply: true})
+	require.NoError(t, err)
+	assert.Empty(t, result.FailedSpaces)
+	assert.Zero(t, result.UpdatedBriefs)
 	assert.Equal(t, []int{0}, contract.rwTxWrites, "one transaction, no member written")
-	assert.Equal(t, map[string]int{dbo4spaceus.NewSpaceKey("odd").String(): 1}, contract.reads, "only the space is read, no member")
+}
+
+// cancelOnTxDB cancels the run's context inside its first read-write
+// transaction and fails it, as an expired deadline would.
+type cancelOnTxDB struct {
+	dal.DB
+	cancel context.CancelFunc
+}
+
+func (db cancelOnTxDB) RunReadwriteTransaction(ctx context.Context, _ dal.RWTxWorker, _ ...dal.TransactionOption) error {
+	db.cancel()
+	return ctx.Err()
+}
+
+func TestBackfillMemberSpaceBriefs_CancelledMidSpaceStopsWithAnExactResumePoint(t *testing.T) {
+	stubSpacePages(t, func(after string) ([]dalrecord.Record, error) {
+		return []dalrecord.Record{
+			spaceRecord("a", &spaceScan{}),
+			spaceRecord("b", withModules1()),
+			spaceRecord("c", withModules1()),
+		}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	result, err := BackfillMemberSpaceBriefs(ctx, cancelOnTxDB{DB: sneatcoretesting.NewMemoryDB(), cancel: cancel}, BackfillOptions{Apply: true})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, "a", result.LastSpaceID, "resuming after a re-syncs b")
+	assert.Empty(t, result.FailedSpaces, "a cancelled run is not a failed space")
+	assert.Equal(t, 2, result.Scanned, "c is never reached")
+}
+
+func TestBackfillMemberSpaceBriefs_AlreadyCancelledReadsNoSpace(t *testing.T) {
+	stubSpacePages(t, func(after string) ([]dalrecord.Record, error) {
+		return []dalrecord.Record{spaceRecord("a", withModules1())}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	result, err := BackfillMemberSpaceBriefs(ctx, sneatcoretesting.NewMemoryDB(), BackfillOptions{Apply: true, StartAfter: "start"})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, "start", result.LastSpaceID)
+	assert.Zero(t, result.Scanned)
+}
+
+func TestBackfillMemberSpaceBriefs_StartAfterSkipsEarlierSpaces(t *testing.T) {
+	db := backfillFixture(t)
+	result, err := BackfillMemberSpaceBriefs(context.Background(), db, BackfillOptions{Apply: true, StartAfter: "devs"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"venue"}, result.UpdatedSpaceIDs)
+	assert.Empty(t, loadBrief(t, db, "u1", "devs").ParentSpaceID, "devs is at or before StartAfter: untouched")
+	assert.Equal(t, []string{"gametable"}, loadBrief(t, db, "u1", "venue").Modules)
+	assert.Equal(t, "venue", result.LastSpaceID)
 }

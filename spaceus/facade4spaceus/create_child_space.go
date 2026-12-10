@@ -56,6 +56,12 @@ func CreateChildSpace(
 		return response, fmt.Errorf("failed to create child space: %w", err)
 	}
 	childID := created.Space.ID
+	if childID == request.SpaceID {
+		// A replayed request ID that resolves to the parent itself must never
+		// make a space its own parent.
+		return response, validation.NewErrBadRequestFieldValue("requestID",
+			"resolves to the parent space itself")
+	}
 
 	parentID := string(request.SpaceID)
 	err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, childID,
@@ -65,25 +71,34 @@ func CreateChildSpace(
 			// changed since (its modules, its own parent, its members).
 			parent := dbo4spaceus.NewSpaceEntry(request.SpaceID)
 			if err := params.GetRecords(txCtx, tx, parent.Record); err != nil {
-				return fmt.Errorf("failed to load the child space just created: %w", err)
+				return fmt.Errorf("failed to load the child and parent spaces: %w", err)
 			}
 			if err := checkChildSpaceParent(parent, txCtx.User().GetUserID()); err != nil {
 				return err
 			}
 			parentModules := parent.Data.Modules
 			space := params.Space
-
-			if space.Data.ParentSpaceID != parentID {
-				if space.Data.ParentSpaceID != "" {
-					// An idempotent replay resolved to a space that belongs to a
-					// DIFFERENT parent — never silently re-parent it.
-					return validation.NewErrBadRequestFieldValue("requestID",
-						"resolves to a space under a different parent")
-				}
-				space.Data.ParentSpaceID = parentID
-				params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("parentSpaceID", parentID))
-				space.Record.MarkAsChanged()
+			response.Space = dto4spaceus.ChildSpaceBrief{
+				ID:    childID,
+				Title: space.Data.Title,
+				Type:  space.Data.Type,
 			}
+
+			if space.Data.ParentSpaceID == parentID {
+				// Already linked by an earlier attempt: the parent, the
+				// inherited modules and the briefs were written together then,
+				// so a replay changes nothing.
+				return nil
+			}
+			if space.Data.ParentSpaceID != "" {
+				// An idempotent replay resolved to a space that belongs to a
+				// DIFFERENT parent — never silently re-parent it.
+				return validation.NewErrBadRequestFieldValue("requestID",
+					"resolves to a space under a different parent")
+			}
+			space.Data.ParentSpaceID = parentID
+			params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("parentSpaceID", parentID))
+			space.Record.MarkAsChanged()
 
 			modulesChanged := false
 			for _, moduleID := range parentModules {
@@ -104,12 +119,6 @@ func CreateChildSpace(
 				return err
 			}
 			params.RecordUpdates = append(params.RecordUpdates, briefUpdates...)
-
-			response.Space = dto4spaceus.ChildSpaceBrief{
-				ID:    childID,
-				Title: space.Data.Title,
-				Type:  space.Data.Type,
-			}
 			return nil
 		})
 	if err != nil {

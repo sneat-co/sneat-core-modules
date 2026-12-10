@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -88,7 +89,14 @@ func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillO
 			return result, fmt.Errorf("failed to list spaces after %q: %w", after, err)
 		}
 		for _, rec := range page {
-			backfillRecord(ctx, db, rec, options.Apply, &result)
+			// A cancelled or expired context ends the run: LastSpaceID stays
+			// at the last space fully handled, so resuming from it is exact.
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+			if err := backfillRecord(ctx, db, rec, options.Apply, &result); err != nil {
+				return result, err
+			}
 		}
 		if len(page) < backfillPageSize {
 			return result, nil
@@ -107,24 +115,33 @@ func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillO
 }
 
 // backfillRecord syncs the members' briefs of one scanned space and adds the
-// outcome to result.
-func backfillRecord(ctx context.Context, db dal.DB, rec dalrecord.Record, apply bool, result *BackfillResult) {
+// outcome to result. A space's own failure is recorded in FailedSpaces; only
+// a cancelled or expired context is returned, and then LastSpaceID is not
+// advanced past this space.
+func backfillRecord(ctx context.Context, db dal.DB, rec dalrecord.Record, apply bool, result *BackfillResult) error {
 	result.Scanned++
 	spaceID, _ := rec.Key().ID.(string)
+	if err := backfillCandidate(ctx, db, spaceID, rec, apply, result); err != nil {
+		return err
+	}
 	if spaceID != "" {
 		result.LastSpaceID = spaceID
 	}
+	return nil
+}
+
+func backfillCandidate(ctx context.Context, db dal.DB, spaceID string, rec dalrecord.Record, apply bool, result *BackfillResult) error {
 	data, ok := rec.Data().(*spaceScan)
 	if !ok || data == nil || (len(data.Modules) == 0 && data.ParentSpaceID == "") {
-		return
+		return nil
 	}
 	result.Candidates++
 	if coretypes.ValidateSpaceID(coretypes.SpaceID(spaceID)) != nil {
 		result.InvalidSpaceIDs = append(result.InvalidSpaceIDs, spaceID)
-		return
+		return nil
 	}
-	if len(data.UserIDs) == 0 {
-		return // no member has a brief to sync
+	if !slices.ContainsFunc(data.UserIDs, validSpaceAccessUserID) {
+		return nil // no valid member has a brief to sync
 	}
 	briefs, vanished, err := backfillSpace(ctx, db, coretypes.SpaceID(spaceID), apply)
 	if briefs > 0 {
@@ -133,15 +150,19 @@ func backfillRecord(ctx context.Context, db dal.DB, rec dalrecord.Record, apply 
 		result.UpdatedBriefs += briefs
 	}
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if result.FailedSpaces == nil {
 			result.FailedSpaces = make(map[string]string)
 		}
 		result.FailedSpaces[spaceID] = err.Error()
-		return
+		return nil
 	}
 	if vanished {
 		result.Vanished++
 	}
+	return nil
 }
 
 // backfillSpace syncs one space's member briefs, a chunk of members per
