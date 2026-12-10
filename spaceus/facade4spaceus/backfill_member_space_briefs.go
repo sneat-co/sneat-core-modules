@@ -84,16 +84,17 @@ func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillO
 	// cursor that does not advance is "never the same page end twice".
 	pageEnds := map[string]bool{after: true}
 	for {
+		// A cancelled or expired context ends the run. Mid-page it surfaces
+		// from the next space's transaction (see backfillCandidate), so
+		// LastSpaceID stays at the last space fully handled either way.
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		page, err := readSpacePage(ctx, db, after, backfillPageSize)
 		if err != nil {
 			return result, fmt.Errorf("failed to list spaces after %q: %w", after, err)
 		}
 		for _, rec := range page {
-			// A cancelled or expired context ends the run: LastSpaceID stays
-			// at the last space fully handled, so resuming from it is exact.
-			if err := ctx.Err(); err != nil {
-				return result, err
-			}
 			if err := backfillRecord(ctx, db, rec, options.Apply, &result); err != nil {
 				return result, err
 			}

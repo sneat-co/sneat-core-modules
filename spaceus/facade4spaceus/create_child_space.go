@@ -122,7 +122,7 @@ func CreateChildSpace(
 			return nil
 		})
 	if err != nil {
-		return response, fmt.Errorf("child space %s was created but could not be linked to parent %s: %w",
+		return dto4spaceus.CreateChildSpaceResponse{}, fmt.Errorf("child space %s was created but could not be linked to parent %s: %w",
 			childID, parentID, err)
 	}
 	return response, nil
