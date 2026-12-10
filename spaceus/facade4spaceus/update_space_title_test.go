@@ -3,6 +3,7 @@ package facade4spaceus
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,8 +156,8 @@ func TestUpdateSpaceTitle_DuplicateMemberIDsWriteEachBriefOnce(t *testing.T) {
 }
 
 // legacyMembersDB makes every space record read in a read-write transaction
-// list blank and malformed member IDs as well, as a legacy record might: a
-// stored record with a blank one cannot be written by the in-memory DB.
+// list blank and malformed member IDs as well, as a legacy record might:
+// SpaceDbo.Validate rejects a blank one, so such a record cannot be seeded.
 type legacyMembersDB struct {
 	dal.DB
 	injected *int
@@ -215,6 +216,16 @@ func TestUpdateSpaceTitle_SkipsBlankAndMalformedMemberIDs(t *testing.T) {
 	require.NoError(t, err)
 	require.Positive(t, injected, "the space record was read with the legacy IDs")
 	require.Equal(t, []int{2}, contract.rwTxWrites, "the two members' briefs, nothing for the bad IDs")
+	var userReads []string
+	for key := range contract.reads {
+		if strings.HasPrefix(key, dbo4userus.Kind+"/") {
+			userReads = append(userReads, key)
+		}
+	}
+	require.ElementsMatch(t, []string{
+		dbo4userus.NewUserKey(managerID).String(),
+		dbo4userus.NewUserKey(memberID).String(),
+	}, userReads, "no blank or malformed member ID is read")
 	reloaded := dbo4userus.NewUserEntry(memberID)
 	require.NoError(t, db.Get(context.Background(), reloaded.Record))
 	require.Equal(t, "New name", reloaded.Data.Spaces[string(spaceID)].Title)

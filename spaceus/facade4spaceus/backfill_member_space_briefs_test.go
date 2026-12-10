@@ -386,6 +386,13 @@ func TestBackfillMemberSpaceBriefs_ResumesAfterStartAfter(t *testing.T) {
 	assert.Equal(t, "resume_here", result.LastSpaceID)
 }
 
+func TestBackfillMemberSpaceBriefs_FirstPageFailureKeepsTheStartAsResumePoint(t *testing.T) {
+	stubSpacePages(t, func(string) ([]dalrecord.Record, error) { return nil, errInjected })
+	result, err := BackfillMemberSpaceBriefs(context.Background(), sneatcoretesting.NewMemoryDB(), BackfillOptions{StartAfter: "s123"})
+	require.ErrorIs(t, err, errInjected)
+	assert.Equal(t, "s123", result.LastSpaceID)
+}
+
 func TestBackfillMemberSpaceBriefs_PageReadFailureReturnsTheResumePoint(t *testing.T) {
 	stubSpacePages(t, func(after string) ([]dalrecord.Record, error) {
 		if after == "" {
@@ -409,5 +416,6 @@ func TestBackfillMemberSpaceBriefs_SpaceWithOnlyMalformedMemberIDsWritesNothing(
 	assert.Equal(t, 1, result.Candidates)
 	assert.Empty(t, result.FailedSpaces)
 	assert.Zero(t, result.UpdatedBriefs)
-	assert.Equal(t, []int{0}, contract.rwTxWrites, "one transaction, no member read or written")
+	assert.Equal(t, []int{0}, contract.rwTxWrites, "one transaction, no member written")
+	assert.Equal(t, map[string]int{dbo4spaceus.NewSpaceKey("odd").String(): 1}, contract.reads, "only the space is read, no member")
 }

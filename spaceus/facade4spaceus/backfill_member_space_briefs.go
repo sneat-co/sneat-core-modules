@@ -76,6 +76,7 @@ type spaceScan struct {
 // on; a failure to read a page of spaces ends the run with the result so far.
 func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillOptions) (result BackfillResult, err error) {
 	after := options.StartAfter
+	result.LastSpaceID = after
 	// Page ends already used as a cursor, the current one included. Firestore
 	// orders document IDs by its own rules (Datastore-style __id<n>__ IDs sort
 	// first, numerically), not by Go string order, so the guard against a
