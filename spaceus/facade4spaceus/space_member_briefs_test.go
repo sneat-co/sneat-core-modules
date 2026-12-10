@@ -2,15 +2,17 @@ package facade4spaceus
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
 	dalrecord "github.com/dal-go/record"
-	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/const4contactus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -87,13 +89,16 @@ func TestSyncMemberBriefs_CopiesModulesAndParentOntoExistingBriefsOnly(t *testin
 	db := sneatcoretesting.NewMemoryDB()
 	const spaceID = coretypes.SpaceID("team1")
 	insertBriefUser(t, db, "stale", map[string]*dbo4userus.UserSpaceBrief{"team1": companyBrief(nil, "")})
-	insertBriefUser(t, db, "current", map[string]*dbo4userus.UserSpaceBrief{"team1": companyBrief([]string{"gametable"}, "acme")})
+	current := companyBrief([]string{"gametable"}, "acme")
+	current.CountryID = "IE"
+	insertBriefUser(t, db, "current", map[string]*dbo4userus.UserSpaceBrief{"team1": current})
 	insertBriefUser(t, db, "nobrief", map[string]*dbo4userus.UserSpaceBrief{"other": companyBrief(nil, "")})
 	// "ghost" is a member id with no user record.
 	space := &dbo4spaceus.SpaceDbo{}
 	space.UserIDs = []string{"stale", "current", "nobrief", "ghost"}
 	space.Modules = []string{"gametable"}
 	space.ParentSpaceID = "acme"
+	space.CountryID = "IE"
 
 	written := syncAndApply(t, db, spaceID, space)
 
@@ -101,6 +106,8 @@ func TestSyncMemberBriefs_CopiesModulesAndParentOntoExistingBriefsOnly(t *testin
 	stale := loadBrief(t, db, "stale", spaceID)
 	assert.Equal(t, []string{"gametable"}, stale.Modules)
 	assert.Equal(t, "acme", stale.ParentSpaceID)
+	assert.Equal(t, "IE", stale.CountryID)
+	assertUserValid(t, db, "stale")
 	assert.Equal(t, "Acme", stale.Title, "the rest of the brief is untouched")
 
 	nobrief := dbo4userus.NewUserEntry("nobrief")
@@ -120,6 +127,42 @@ func TestSyncMemberBriefs_ClearsFieldsTheSpaceNoLongerHas(t *testing.T) {
 	brief := loadBrief(t, db, "u1", spaceID)
 	assert.Empty(t, brief.Modules)
 	assert.Empty(t, brief.ParentSpaceID)
+	assertUserValid(t, db, "u1")
+}
+
+// assertUserValid checks the record still passes the validation the user
+// worker runs before the user's next write.
+func assertUserValid(t *testing.T, db dal.DB, userID string) {
+	t.Helper()
+	user := dbo4userus.NewUserEntry(userID)
+	require.NoError(t, db.Get(context.Background(), user.Record))
+	require.NoError(t, user.Data.Validate())
+}
+
+func TestSpaceMemberIDs_DedupesAndSkipsBlanks(t *testing.T) {
+	space := &dbo4spaceus.SpaceDbo{}
+	space.UserIDs = []string{"u1", "", "u2", "u1", "  "}
+	assert.Equal(t, []string{"u1", "u2"}, spaceMemberIDs(space))
+}
+
+func TestLoadUsers_ReusesRecordsAlreadyRead(t *testing.T) {
+	known := dbo4userus.NewUserEntry("u1")
+	// failingUsersTx fails any read: the known record must not be read again,
+	// and an entry with no record (an actor that was never loaded) is ignored.
+	users, err := loadUsers(context.Background(), failingUsersTx{}, []string{"u1"}, dbo4userus.UserEntry{}, known)
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	assert.Same(t, known.Data, users[0].Data)
+}
+
+func TestSyncMemberBriefsReusing_LeavesLargeSpacesToTheBackfill(t *testing.T) {
+	space := &dbo4spaceus.SpaceDbo{}
+	for i := range maxInlineBriefSyncMembers + 1 {
+		space.UserIDs = append(space.UserIDs, fmt.Sprintf("u%d", i))
+	}
+	updates, err := syncMemberBriefsReusing(context.Background(), failingUsersTx{}, "big", space, briefSyncNow)
+	require.NoError(t, err, "no member is read")
+	assert.Empty(t, updates)
 }
 
 func TestLoadSpaceUsers_NoMembersReadsNothing(t *testing.T) {
@@ -170,7 +213,7 @@ func TestRegisterSpace_CopiesModuleMarkerOntoCreatorBrief(t *testing.T) {
 	db, err := facade.GetSneatDB(ctx)
 	require.NoError(t, err)
 	// Reads must precede writes in a Firestore transaction.
-	ctx = withDB(ctx, strictReadsBeforeWritesDB{DB: db})
+	ctx = withDB(ctx, newFirestoreContractDB(db))
 
 	got, err := RegisterSpace(ctx, venueRegistration())
 	require.NoError(t, err)
@@ -190,16 +233,18 @@ func TestRegisterSpace_FailsWhenMembersCannotBeRead(t *testing.T) {
 
 func TestCreateChildSpace_CopiesParentAndModulesOntoCreatorBrief(t *testing.T) {
 	ctx := setupCreateChildSpace(t)
-	seedParentModules(t, ctx, "club1", []string{"sneatclub"})
+	// Two inherited modules: the child's modules field must be written once.
+	seedParentModules(t, ctx, "club1", []string{"sneatclub", "games"})
 	db, err := facade.GetSneatDB(ctx)
 	require.NoError(t, err)
 
-	got, err := CreateChildSpace(withDB(ctx, strictReadsBeforeWritesDB{DB: db}), newTeamRequest())
+	got, err := CreateChildSpace(withDB(ctx, newFirestoreContractDB(db)), newTeamRequest())
 	require.NoError(t, err)
 
 	brief := loadBrief(t, db, childTestUserID, got.Space.ID)
 	assert.Equal(t, "club1", brief.ParentSpaceID)
-	assert.Equal(t, []string{"sneatclub"}, brief.Modules)
+	assert.Equal(t, []string{"sneatclub", "games"}, brief.Modules)
+	assertUserValid(t, db, childTestUserID)
 }
 
 func TestCreateChildSpace_FailsWhenMembersCannotBeRead(t *testing.T) {
@@ -217,14 +262,133 @@ func TestCapabilityReserve_CopiesNewMarkerOntoMemberBriefs(t *testing.T) {
 		actorID = "member_1"
 	)
 	db := sneatcoretesting.NewMemoryDB()
-	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeClub, dbmodels.StatusActive, actorID)
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeClub, dbmodels.StatusActive, actorID, "member_2")
 	insertBriefUser(t, db, actorID, map[string]*dbo4userus.UserSpaceBrief{string(spaceID): companyBrief(nil, "")})
-	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), strictReadsBeforeWritesDB{DB: db}), actorID)
+	insertBriefUser(t, db, "member_2", map[string]*dbo4userus.UserSpaceBrief{string(spaceID): companyBrief(nil, "")})
+	contract := newFirestoreContractDB(db)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), contract), actorID)
 
-	_, err := NewCapabilityAuthority().Reserve(ctx, capabilityRequest(spaceID))
+	_, err := NewCapabilityAuthority().ReserveRoleCapability(ctx, contract4spaceus.ReserveRoleCapabilityRequest{
+		ReserveCapabilityRequest: capabilityRequest(spaceID),
+		RequiredRoles:            []string{const4contactus.SpaceMemberRoleMember},
+	})
 	require.NoError(t, err)
 
+	// Not only the acting user: every member's brief gets the marker.
 	assert.Equal(t, []string{"games"}, loadBrief(t, db, actorID, spaceID).Modules)
+	assert.Equal(t, []string{"games"}, loadBrief(t, db, "member_2", spaceID).Modules)
+	assert.Equal(t, 1, contract.reads[dbo4userus.NewUserKey(actorID).String()], "the actor's record is read once")
+	assertUserValid(t, db, "member_2")
+}
+
+func TestCapabilityReserve_LeavesLargeSpaceBriefsToTheBackfill(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("club_1")
+		actorID = "member_1"
+	)
+	members := []string{actorID}
+	for i := range maxInlineBriefSyncMembers {
+		members = append(members, fmt.Sprintf("m%d", i))
+	}
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeClub, dbmodels.StatusActive, members...)
+	insertBriefUser(t, db, actorID, map[string]*dbo4userus.UserSpaceBrief{string(spaceID): companyBrief(nil, "")})
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), newFirestoreContractDB(db)), actorID)
+
+	_, err := NewCapabilityAuthority().Reserve(ctx, capabilityRequest(spaceID))
+	require.NoError(t, err, "the reservation still succeeds")
+
+	assert.Empty(t, loadBrief(t, db, actorID, spaceID).Modules)
+}
+
+func TestPlanRoleCapabilityActivation_ApplySyncsEveryMemberBrief(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("family_plan_briefs")
+		actorID = "owner_plan"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeFamily, dbmodels.StatusActive, actorID, "member_2")
+	space := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), space.Record))
+	owner := newUserForRename(actorID, space, const4contactus.SpaceMemberRoleOwner)
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, owner.Record)
+	}))
+	insertBriefUser(t, db, "member_2", map[string]*dbo4userus.UserSpaceBrief{string(spaceID): companyBrief(nil, "")})
+	contract := newFirestoreContractDB(db)
+	ctx := facade.NewContextWithUserID(context.Background(), actorID)
+
+	require.NoError(t, contract.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		plan, err := NewCapabilityAuthority().PlanRoleCapabilityActivationInTransaction(ctx, tx, contract4spaceus.ReserveRoleCapabilityRequest{
+			ReserveCapabilityRequest: capabilityRequest(spaceID),
+			RequiredRoles:            []string{const4contactus.SpaceMemberRoleOwner},
+		}, briefSyncNow)
+		if err != nil {
+			return err
+		}
+		return plan.Apply(txCtx, tx)
+	}))
+
+	assert.Contains(t, loadBrief(t, db, actorID, spaceID).Modules, "games")
+	assert.Equal(t, []string{"games"}, loadBrief(t, db, "member_2", spaceID).Modules)
+	assert.Equal(t, 1, contract.reads[dbo4userus.NewUserKey(actorID).String()], "the actor's record is read once")
+}
+
+func TestPlanRoleCapabilityActivation_FailsWhenMembersCannotBeRead(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("family_plan_briefs")
+		actorID = "owner_plan"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeFamily, dbmodels.StatusActive, actorID, "member_2")
+	space := dbo4spaceus.NewSpaceEntry(spaceID)
+	require.NoError(t, db.Get(context.Background(), space.Record))
+	owner := newUserForRename(actorID, space, const4contactus.SpaceMemberRoleOwner)
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, owner.Record)
+	}))
+	ctx := facade.NewContextWithUserID(context.Background(), actorID)
+
+	err := db.RunReadwriteTransaction(context.Background(), func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+		// The actor is read with the space; only member_2's read fails.
+		_, err := NewCapabilityAuthority().PlanRoleCapabilityActivationInTransaction(ctx, failSecondUsersReadTx{ReadwriteTransaction: tx}, contract4spaceus.ReserveRoleCapabilityRequest{
+			ReserveCapabilityRequest: capabilityRequest(spaceID),
+			RequiredRoles:            []string{const4contactus.SpaceMemberRoleOwner},
+		}, briefSyncNow)
+		return err
+	})
+	require.ErrorIs(t, err, errInjected)
+}
+
+// failSecondUsersReadTx fails a multi-read made of user records only.
+type failSecondUsersReadTx struct{ dal.ReadwriteTransaction }
+
+func (tx failSecondUsersReadTx) GetMulti(ctx context.Context, records []dalrecord.Record) error {
+	for _, r := range records {
+		if r.Key().Collection() != dbo4userus.Kind {
+			return tx.ReadwriteTransaction.GetMulti(ctx, records)
+		}
+	}
+	return errInjected
+}
+
+func TestPlanPersonalCapabilityActivation_ApplySyncsOwnerBrief(t *testing.T) {
+	db := personalOwnerFixture(t)
+	contract := newFirestoreContractDB(db)
+	caller := facade.NewContextWithUserID(context.Background(), personalOwnerBuyer)
+	before := dbo4spaceus.NewSpaceEntry(personalOwnerSpace)
+	require.NoError(t, db.Get(context.Background(), before.Record))
+
+	require.NoError(t, contract.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		plan, err := NewCapabilityAuthority().PlanPersonalCapabilityActivationInTransaction(caller, tx, personalCapabilityRequest(), before.Data.UpdatedAt.Add(time.Minute))
+		if err != nil {
+			return err
+		}
+		return plan.Apply(ctx, tx)
+	}))
+
+	assert.Contains(t, loadBrief(t, db, personalOwnerBuyer, personalOwnerSpace).Modules, "datatug")
+	assert.Equal(t, 1, contract.reads[dbo4userus.NewUserKey(personalOwnerBuyer).String()], "the owner's record is read once")
 }
 
 func TestCapabilityReserve_FailsWhenMembersCannotBeRead(t *testing.T) {
@@ -240,54 +404,18 @@ func TestCapabilityReserve_FailsWhenMembersCannotBeRead(t *testing.T) {
 	require.ErrorIs(t, err, errInjected)
 }
 
-// strictReadsBeforeWritesDB fails any read made after a write of the same
-// transaction, as Firestore does. Unlike readsBeforeWritesDB it also counts
-// Set and Insert, which the registration and capability paths use.
-type strictReadsBeforeWritesDB struct{ dal.DB }
+func TestPlanPersonalCapabilityActivation_ApplyReportsSpaceWriteFailure(t *testing.T) {
+	db := personalOwnerFixture(t)
+	caller := facade.NewContextWithUserID(context.Background(), personalOwnerBuyer)
+	before := dbo4spaceus.NewSpaceEntry(personalOwnerSpace)
+	require.NoError(t, db.Get(context.Background(), before.Record))
 
-func (db strictReadsBeforeWritesDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
-	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return f(ctx, &strictReadsBeforeWritesTx{ReadwriteTransaction: tx})
-	}, options...)
-}
-
-type strictReadsBeforeWritesTx struct {
-	dal.ReadwriteTransaction
-	wrote bool
-}
-
-func (tx *strictReadsBeforeWritesTx) Get(ctx context.Context, record dalrecord.Record) error {
-	if tx.wrote {
-		return errReadAfterWrite
-	}
-	return tx.ReadwriteTransaction.Get(ctx, record)
-}
-
-func (tx *strictReadsBeforeWritesTx) GetMulti(ctx context.Context, records []dalrecord.Record) error {
-	if tx.wrote {
-		return errReadAfterWrite
-	}
-	return tx.ReadwriteTransaction.GetMulti(ctx, records)
-}
-
-func (tx *strictReadsBeforeWritesTx) ExecuteQueryToRecordsReader(ctx context.Context, query dal.Query) (dal.RecordsReader, error) {
-	if tx.wrote {
-		return nil, errReadAfterWrite
-	}
-	return tx.ReadwriteTransaction.ExecuteQueryToRecordsReader(ctx, query)
-}
-
-func (tx *strictReadsBeforeWritesTx) Set(ctx context.Context, record dalrecord.Record) error {
-	tx.wrote = true
-	return tx.ReadwriteTransaction.Set(ctx, record)
-}
-
-func (tx *strictReadsBeforeWritesTx) Insert(ctx context.Context, record dalrecord.Record, opts ...dal.InsertOption) error {
-	tx.wrote = true
-	return tx.ReadwriteTransaction.Insert(ctx, record, opts...)
-}
-
-func (tx *strictReadsBeforeWritesTx) Update(ctx context.Context, key *dalrecord.Key, updates []update.Update, preconditions ...dal.Precondition) error {
-	tx.wrote = true
-	return tx.ReadwriteTransaction.Update(ctx, key, updates, preconditions...)
+	err := (&faultyDeleteDB{DB: db, failUpdate: true}).RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		plan, err := NewCapabilityAuthority().PlanPersonalCapabilityActivationInTransaction(caller, tx, personalCapabilityRequest(), before.Data.UpdatedAt.Add(time.Minute))
+		if err != nil {
+			return err
+		}
+		return plan.Apply(ctx, tx)
+	})
+	require.ErrorIs(t, err, errInjected)
 }

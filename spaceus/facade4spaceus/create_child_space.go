@@ -78,12 +78,18 @@ func CreateChildSpace(
 				space.Record.MarkAsChanged()
 			}
 
+			modulesChanged := false
 			for _, moduleID := range parentModules {
 				if !slices.Contains(space.Data.Modules, moduleID) {
 					space.Data.Modules = append(space.Data.Modules, moduleID)
-					params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("modules", space.Data.Modules))
-					space.Record.MarkAsChanged()
+					modulesChanged = true
 				}
+			}
+			if modulesChanged {
+				// One write of the field: Firestore rejects an update that
+				// names the same field path twice.
+				params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("modules", space.Data.Modules))
+				space.Record.MarkAsChanged()
 			}
 
 			briefUpdates, err := syncMemberBriefs(txCtx, tx, childID, space.Data, params.Started)

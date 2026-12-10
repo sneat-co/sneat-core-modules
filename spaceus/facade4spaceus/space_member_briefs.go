@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -12,6 +13,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
+	"github.com/strongo/logus"
 )
 
 // Every member's user record holds a brief of each of their spaces
@@ -21,29 +23,59 @@ import (
 // GameTable venue) and its parent space (a team inside a company).
 //
 // Storage layout approved by the founder on 2026-12-10 ("1. yes"): copy each
-// space's modules and parentSpaceID onto every member's brief and keep them in
+// space's modules and parentSpaceID (and keep countryID, already on the brief,
+// in step) onto every member's brief and keep them in
 // step when they change, plus a one-off backfill for existing spaces.
 
-// loadSpaceUsers reads the user record of every member of the space. It only
+// maxInlineBriefSyncMembers caps how many member briefs one transaction
+// writes. Firestore allows 500 writes per transaction and the callers write a
+// few records of their own. A space with more members is left to
+// BackfillMemberSpaceBriefs, which syncs it in chunks of this size.
+const maxInlineBriefSyncMembers = 400
+
+// spaceMemberIDs returns the space's member IDs once each, without blanks:
+// two writes to one document, or a key with no ID, fail a Firestore commit.
+func spaceMemberIDs(space *dbo4spaceus.SpaceDbo) []string {
+	ids := make([]string, 0, len(space.UserIDs))
+	for _, id := range space.UserIDs {
+		if strings.TrimSpace(id) == "" || slices.Contains(ids, id) {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// loadUsers reads the user records of userIDs. Entries in known were already
+// read in this transaction and are reused instead of read again. It only
 // reads, so a caller runs it before the transaction's first write.
-func loadSpaceUsers(ctx context.Context, tx dal.ReadSession, space *dbo4spaceus.SpaceDbo) ([]dbo4userus.UserEntry, error) {
-	users := make([]dbo4userus.UserEntry, len(space.UserIDs))
-	if len(users) == 0 {
+func loadUsers(ctx context.Context, tx dal.ReadSession, userIDs []string, known ...dbo4userus.UserEntry) ([]dbo4userus.UserEntry, error) {
+	users := make([]dbo4userus.UserEntry, len(userIDs))
+	var toRead []dalrecord.Record
+	for i, userID := range userIDs {
+		if j := slices.IndexFunc(known, func(u dbo4userus.UserEntry) bool { return u.Record != nil && u.ID == userID }); j >= 0 {
+			users[i] = known[j]
+			continue
+		}
+		users[i] = dbo4userus.NewUserEntry(userID)
+		toRead = append(toRead, users[i].Record)
+	}
+	if len(toRead) == 0 {
 		return users, nil
 	}
-	userRecords := make([]dalrecord.Record, len(users))
-	for i, userID := range space.UserIDs {
-		users[i] = dbo4userus.NewUserEntry(userID)
-		userRecords[i] = users[i].Record
-	}
-	if err := tx.GetMulti(ctx, userRecords); err != nil {
+	if err := tx.GetMulti(ctx, toRead); err != nil {
 		return nil, fmt.Errorf("failed to load space users: %w", err)
 	}
 	return users, nil
 }
 
-// memberBriefSyncUpdates returns the writes that copy the space's modules and
-// parentSpaceID onto each loaded member's brief of the space. Members without a
+// loadSpaceUsers reads the user record of every member of the space.
+func loadSpaceUsers(ctx context.Context, tx dal.ReadSession, space *dbo4spaceus.SpaceDbo, known ...dbo4userus.UserEntry) ([]dbo4userus.UserEntry, error) {
+	return loadUsers(ctx, tx, spaceMemberIDs(space), known...)
+}
+
+// memberBriefSyncUpdates returns the writes that copy the space's modules,
+// parentSpaceID and countryID onto each loaded member's brief of the space. Members without a
 // user record, or whose record has no brief of this space, are skipped: a
 // field-path write there would create a partial brief that fails validation.
 // Briefs that already match produce no write.
@@ -69,6 +101,11 @@ func memberBriefSyncUpdates(
 		if brief.ParentSpaceID != space.ParentSpaceID {
 			brief.ParentSpaceID = space.ParentSpaceID
 			updates = append(updates, briefFieldUpdate(spaceID, "parentSpaceID", brief.ParentSpaceID, brief.ParentSpaceID == ""))
+		}
+		if brief.CountryID != space.CountryID {
+			// countryID is stored even when empty (not omitempty).
+			brief.CountryID = space.CountryID
+			updates = append(updates, briefFieldUpdate(spaceID, "countryID", brief.CountryID, false))
 		}
 		if len(updates) == 0 {
 			continue
@@ -102,7 +139,27 @@ func syncMemberBriefs(
 	space *dbo4spaceus.SpaceDbo,
 	now time.Time,
 ) ([]dalrecord.Updates, error) {
-	users, err := loadSpaceUsers(ctx, tx, space)
+	return syncMemberBriefsReusing(ctx, tx, spaceID, space, now)
+}
+
+// syncMemberBriefsReusing is syncMemberBriefs for a caller that already read
+// some members' user records in this transaction (e.g. the acting user). A
+// space with more than maxInlineBriefSyncMembers members is not synced here:
+// its writes would exceed what one transaction allows, so it is left to
+// BackfillMemberSpaceBriefs.
+func syncMemberBriefsReusing(
+	ctx context.Context,
+	tx dal.ReadSession,
+	spaceID coretypes.SpaceID,
+	space *dbo4spaceus.SpaceDbo,
+	now time.Time,
+	known ...dbo4userus.UserEntry,
+) ([]dalrecord.Updates, error) {
+	if len(spaceMemberIDs(space)) > maxInlineBriefSyncMembers {
+		logus.Warningf(ctx, "space %s has more than %d members: their briefs are left to the backfill", spaceID, maxInlineBriefSyncMembers)
+		return nil, nil
+	}
+	users, err := loadSpaceUsers(ctx, tx, space, known...)
 	if err != nil {
 		return nil, err
 	}

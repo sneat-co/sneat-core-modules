@@ -69,9 +69,12 @@ type preparedRoleCapabilityActivation struct {
 	observedAt time.Time
 	actorID    string
 	changed    bool
-	tx         dal.ReadwriteTransaction
-	mu         sync.Mutex
-	applied    bool
+	// briefUpdates bring the members' briefs of the space in step with the
+	// new marker; read while planning, written by Apply.
+	briefUpdates []dalrecord.Updates
+	tx           dal.ReadwriteTransaction
+	mu           sync.Mutex
+	applied      bool
 }
 
 func (p *preparedRoleCapabilityActivation) Apply(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -95,13 +98,41 @@ func (p *preparedRoleCapabilityActivation) Apply(ctx context.Context, tx dal.Rea
 	if err := p.space.Data.Validate(); err != nil {
 		return fmt.Errorf("space record is invalid before capability activation: %w", err)
 	}
-	return tx.Update(ctx, p.space.Key, []update.Update{
+	if err := tx.Update(ctx, p.space.Key, []update.Update{
 		update.ByFieldName("modules", p.modules),
 		update.ByFieldName("v", p.space.Data.Version),
 		update.ByFieldName("timestamp", p.observedAt),
 		update.ByFieldName("updatedAt", p.observedAt),
 		update.ByFieldName("updatedBy", p.actorID),
-	})
+	}); err != nil {
+		return err
+	}
+	return applyBriefUpdates(ctx, tx, p.briefUpdates)
+}
+
+// withModules returns a shallow copy of the space carrying modules, for
+// computing member briefs before the space itself is written.
+func withModules(space *dbo4spaceus.SpaceDbo, modules []string) *dbo4spaceus.SpaceDbo {
+	planned := *space
+	planned.Modules = modules
+	return &planned
+}
+
+// planActivation builds the single-use plan. A new marker changes the space's
+// modules, which every member's brief carries, so the members are read here,
+// in the caller's read phase.
+func planActivation(ctx context.Context, tx dal.ReadwriteTransaction, space dbo4spaceus.SpaceEntry, capability, actorID string, observedAt time.Time, known ...dbo4userus.UserEntry) (*preparedRoleCapabilityActivation, error) {
+	modules := append([]string(nil), space.Data.Modules...)
+	changed := !slices.Contains(modules, capability)
+	var briefUpdates []dalrecord.Updates
+	if changed {
+		modules = append(modules, capability)
+		var err error
+		if briefUpdates, err = syncMemberBriefsReusing(ctx, tx, space.ID, withModules(space.Data, modules), observedAt.UTC(), known...); err != nil {
+			return nil, err
+		}
+	}
+	return &preparedRoleCapabilityActivation{space: space, modules: modules, observedAt: observedAt.UTC(), actorID: actorID, changed: changed, briefUpdates: briefUpdates, tx: tx}, nil
 }
 
 func sameCapabilityActivationTransaction(left, right dal.ReadwriteTransaction) bool {
@@ -155,12 +186,7 @@ func (a *CapabilityAuthority) PlanRoleCapabilityActivationInTransaction(ctx faca
 	if err = validateCurrentRoles(request.SpaceID, space.Data, actor.Data, actorID, requiredRoles); err != nil {
 		return nil, err
 	}
-	modules := append([]string(nil), space.Data.Modules...)
-	changed := !slices.Contains(modules, request.Capability)
-	if changed {
-		modules = append(modules, request.Capability)
-	}
-	return &preparedRoleCapabilityActivation{space: space, modules: modules, observedAt: observedAt.UTC(), actorID: actorID, changed: changed, tx: tx}, nil
+	return planActivation(ctx, tx, space, request.Capability, actorID, observedAt, actor)
 }
 
 // PlanPersonalCapabilityActivationInTransaction is deliberately separate from
@@ -178,16 +204,11 @@ func (a *CapabilityAuthority) PlanPersonalCapabilityActivationInTransaction(ctx 
 	if err := validateCapabilityRequest(request); err != nil {
 		return nil, err
 	}
-	space, err := readVerifiedPersonalSpaceOwner(ctx, tx, actorID, request.SpaceID)
+	space, owner, err := readVerifiedPersonalSpaceOwner(ctx, tx, actorID, request.SpaceID)
 	if err != nil {
 		return nil, err
 	}
-	modules := append([]string(nil), space.Data.Modules...)
-	changed := !slices.Contains(modules, request.Capability)
-	if changed {
-		modules = append(modules, request.Capability)
-	}
-	return &preparedRoleCapabilityActivation{space: space, modules: modules, observedAt: observedAt.UTC(), actorID: actorID, changed: changed, tx: tx}, nil
+	return planActivation(ctx, tx, space, request.Capability, actorID, observedAt, owner)
 }
 
 // Reserve validates current authority and atomically records both the module
@@ -278,12 +299,14 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 				return fmt.Errorf("%w: required space capability is not enabled", facade.ErrUnauthorized)
 			}
 			// A new marker changes the space's modules, which every member's
-			// brief carries. Members are read here, before the evidence write.
-			var members []dbo4userus.UserEntry
+			// brief carries. Members are read here, before the evidence write;
+			// the acting user's record, if read above, is reused.
+			var briefUpdates []dalrecord.Updates
 			if markerMissing {
-				var loadErr error
-				if members, loadErr = loadSpaceUsers(txCtx, tx, params.Space.Data); loadErr != nil {
-					return loadErr
+				planned := withModules(params.Space.Data, append(slices.Clone(params.Space.Data.Modules), request.Capability))
+				var syncErr error
+				if briefUpdates, syncErr = syncMemberBriefsReusing(txCtx, tx, request.SpaceID, planned, params.Started, actor); syncErr != nil {
+					return syncErr
 				}
 			}
 			sourceRevision := params.Space.Data.Version
@@ -337,8 +360,7 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 				params.Space.Data.Modules = append(params.Space.Data.Modules, request.Capability)
 				params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("modules", params.Space.Data.Modules))
 				params.Space.Record.MarkAsChanged()
-				params.RecordUpdates = append(params.RecordUpdates,
-					memberBriefSyncUpdates(request.SpaceID, params.Space.Data, members, params.Started)...)
+				params.RecordUpdates = append(params.RecordUpdates, briefUpdates...)
 			}
 			return nil
 		})

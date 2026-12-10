@@ -104,6 +104,26 @@ breaking that record's validation.
 
 None yet.
 
+**2026-12-10, independent review before landing (Gemini Carbon).** The
+layout is unchanged; the implementation was refined:
+
+- **Correction to "Reads and writes" above:** Firestore allows 500 writes per
+  transaction, not "several thousand". A space with more than 400 members is
+  not synced inline (the change itself still succeeds and a warning is
+  logged); the backfill syncs it in transactions of 400 members. Until a
+  delayed task does that fan-out, such spaces keep stale badges until the
+  backfill runs again.
+- Also kept in step: an in-transaction capability activation
+  (`Plan*CapabilityActivationInTransaction`, then `Apply`) that adds a marker,
+  and the brief's `countryID` (already on the brief). An extension activating
+  a capability in its own transaction must not write the members' user
+  records itself in that transaction.
+- Member IDs are de-duplicated and a user record already read in the
+  transaction (the acting user) is reused: Firestore allows one write per
+  document per transaction.
+- The backfill is a dry run unless called with `Apply`, scans spaces a page at
+  a time, and skips spaces with an invalid ID or deleted since the scan.
+
 ## Affected Features
 
 - `sneat-co/sneat-work` work-app home (companies and teams, product badges).
