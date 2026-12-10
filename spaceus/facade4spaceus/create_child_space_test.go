@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
@@ -137,5 +138,79 @@ func TestCreateChildSpace(t *testing.T) {
 	t.Run("rejects missing title", func(t *testing.T) {
 		request := dto4spaceus.CreateChildSpaceRequest{SpaceID: "club1"}
 		assert.Error(t, request.Validate())
+	})
+}
+
+// changeParentBeforeLink runs change on the parent space after CreateSpace and
+// the pre-check, right before the transaction that links the child.
+func changeParentBeforeLink(t *testing.T, ctx facade.ContextWithUser, change func(ctx context.Context, tx dal.ReadwriteTransaction, parent dbo4spaceus.SpaceEntry) error) {
+	t.Helper()
+	db, err := facade.GetSneatDB(ctx)
+	require.NoError(t, err)
+	previous := dal4spaceus.RunSpaceWorkerWithUserContext
+	t.Cleanup(func() { dal4spaceus.RunSpaceWorkerWithUserContext = previous })
+	dal4spaceus.RunSpaceWorkerWithUserContext = func(ctx facade.ContextWithUser, spaceID coretypes.SpaceID, worker func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error) error {
+		parent := dbo4spaceus.NewSpaceEntry("club1")
+		require.NoError(t, db.Get(ctx, parent.Record))
+		require.NoError(t, db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
+			return change(txCtx, tx, parent)
+		}))
+		return previous(ctx, spaceID, worker)
+	}
+}
+
+func setParent(change func(parent *dbo4spaceus.SpaceDbo)) func(context.Context, dal.ReadwriteTransaction, dbo4spaceus.SpaceEntry) error {
+	return func(ctx context.Context, tx dal.ReadwriteTransaction, parent dbo4spaceus.SpaceEntry) error {
+		change(parent.Data)
+		return tx.Set(ctx, parent.Record)
+	}
+}
+
+func TestCreateChildSpace_ReadsTheParentInTheLinkingTransaction(t *testing.T) {
+	t.Run("copies the parent's current modules", func(t *testing.T) {
+		ctx := setupCreateChildSpace(t)
+		seedParentModules(t, ctx, "club1", []string{"sneatclub"})
+		changeParentBeforeLink(t, ctx, setParent(func(parent *dbo4spaceus.SpaceDbo) {
+			parent.Modules = append(parent.Modules, "games")
+		}))
+		db, err := facade.GetSneatDB(ctx)
+		require.NoError(t, err)
+
+		got, err := CreateChildSpace(withDB(ctx, newFirestoreContractDB(db)), newTeamRequest())
+		require.NoError(t, err)
+
+		child := dbo4spaceus.NewSpaceEntry(got.Space.ID)
+		require.NoError(t, db.Get(ctx, child.Record))
+		assert.Equal(t, []string{"sneatclub", "games"}, child.Data.Modules)
+		assert.Equal(t, []string{"sneatclub", "games"}, loadBrief(t, db, childTestUserID, got.Space.ID).Modules)
+	})
+
+	t.Run("refuses a parent that has since become a child", func(t *testing.T) {
+		ctx := setupCreateChildSpace(t)
+		changeParentBeforeLink(t, ctx, setParent(func(parent *dbo4spaceus.SpaceDbo) {
+			parent.ParentSpaceID = "holding"
+		}))
+		_, err := CreateChildSpace(ctx, newTeamRequest())
+		require.ErrorContains(t, err, "itself a child")
+	})
+
+	t.Run("refuses a caller who has since left the parent", func(t *testing.T) {
+		ctx := setupCreateChildSpace(t)
+		changeParentBeforeLink(t, ctx, setParent(func(parent *dbo4spaceus.SpaceDbo) {
+			parent.UserIDs = []string{"someone-else"}
+		}))
+		_, err := CreateChildSpace(ctx, newTeamRequest())
+		require.ErrorIs(t, err, facade.ErrUnauthorized)
+		assert.Contains(t, err.Error(), "not a member")
+	})
+
+	t.Run("refuses a parent deleted since", func(t *testing.T) {
+		ctx := setupCreateChildSpace(t)
+		changeParentBeforeLink(t, ctx, func(ctx context.Context, tx dal.ReadwriteTransaction, parent dbo4spaceus.SpaceEntry) error {
+			return tx.Delete(ctx, parent.Key)
+		})
+		_, err := CreateChildSpace(ctx, newTeamRequest())
+		require.ErrorIs(t, err, facade.ErrUnauthorized)
+		assert.Contains(t, err.Error(), "does not exist")
 	})
 }

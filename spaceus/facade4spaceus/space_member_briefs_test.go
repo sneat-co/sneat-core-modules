@@ -65,10 +65,11 @@ func loadBrief(t *testing.T, db dal.DB, userID string, spaceID coretypes.SpaceID
 	return brief
 }
 
-// syncAndApply runs syncMemberBriefs in one transaction and applies its writes.
+// syncAndApply runs syncMemberBriefs in one transaction, under the Firestore
+// transaction contract, and applies its writes.
 func syncAndApply(t *testing.T, db dal.DB, spaceID coretypes.SpaceID, space *dbo4spaceus.SpaceDbo) (written int) {
 	t.Helper()
-	require.NoError(t, db.RunReadwriteTransaction(context.Background(),
+	require.NoError(t, newFirestoreContractDB(db).RunReadwriteTransaction(context.Background(),
 		func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 			recordUpdates, err := syncMemberBriefs(ctx, tx, spaceID, space, briefSyncNow)
 			if err != nil {
@@ -88,7 +89,9 @@ func syncAndApply(t *testing.T, db dal.DB, spaceID coretypes.SpaceID, space *dbo
 func TestSyncMemberBriefs_CopiesModulesAndParentOntoExistingBriefsOnly(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	const spaceID = coretypes.SpaceID("team1")
-	insertBriefUser(t, db, "stale", map[string]*dbo4userus.UserSpaceBrief{"team1": companyBrief(nil, "")})
+	stale := companyBrief(nil, "")
+	stale.CountryID = "IE"
+	insertBriefUser(t, db, "stale", map[string]*dbo4userus.UserSpaceBrief{"team1": stale})
 	current := companyBrief([]string{"gametable"}, "acme")
 	current.CountryID = "IE"
 	insertBriefUser(t, db, "current", map[string]*dbo4userus.UserSpaceBrief{"team1": current})
@@ -98,17 +101,20 @@ func TestSyncMemberBriefs_CopiesModulesAndParentOntoExistingBriefsOnly(t *testin
 	space.UserIDs = []string{"stale", "current", "nobrief", "ghost"}
 	space.Modules = []string{"gametable"}
 	space.ParentSpaceID = "acme"
-	space.CountryID = "IE"
+	// SetUserCountry fills a brief's country without touching the space, so
+	// the space's unknown country must not overwrite the brief's.
+	space.CountryID = "--"
 
 	written := syncAndApply(t, db, spaceID, space)
 
 	assert.Equal(t, 1, written, "only the stale brief needs a write")
-	stale := loadBrief(t, db, "stale", spaceID)
+	stale = loadBrief(t, db, "stale", spaceID)
 	assert.Equal(t, []string{"gametable"}, stale.Modules)
 	assert.Equal(t, "acme", stale.ParentSpaceID)
-	assert.Equal(t, "IE", stale.CountryID)
+	assert.Equal(t, "IE", stale.CountryID, "countryID is not synced")
 	assertUserValid(t, db, "stale")
 	assert.Equal(t, "Acme", stale.Title, "the rest of the brief is untouched")
+	assert.Equal(t, "IE", loadBrief(t, db, "current", spaceID).CountryID)
 
 	nobrief := dbo4userus.NewUserEntry("nobrief")
 	require.NoError(t, db.Get(context.Background(), nobrief.Record))
@@ -139,10 +145,10 @@ func assertUserValid(t *testing.T, db dal.DB, userID string) {
 	require.NoError(t, user.Data.Validate())
 }
 
-func TestSpaceMemberIDs_DedupesAndSkipsBlanks(t *testing.T) {
-	space := &dbo4spaceus.SpaceDbo{}
-	space.UserIDs = []string{"u1", "", "u2", "u1", "  "}
-	assert.Equal(t, []string{"u1", "u2"}, spaceMemberIDs(space))
+func TestSpaceMemberIDs_DedupesAndSkipsBlankAndMalformedIDs(t *testing.T) {
+	ids := []string{"u1", "", "u2", "u1", "  ", "a/b", ".", "..", `a\b`, " u3", "u4\n", "u.5"}
+	assert.Equal(t, []string{"u1", "u2", "u.5"}, spaceMemberIDs(context.Background(), "s1", ids),
+		"a dot inside an ID is a valid document ID; only . and .. are not")
 }
 
 func TestLoadUsers_ReusesRecordsAlreadyRead(t *testing.T) {
@@ -166,7 +172,7 @@ func TestSyncMemberBriefsReusing_LeavesLargeSpacesToTheBackfill(t *testing.T) {
 }
 
 func TestLoadSpaceUsers_NoMembersReadsNothing(t *testing.T) {
-	users, err := loadSpaceUsers(context.Background(), failingUsersTx{}, &dbo4spaceus.SpaceDbo{})
+	users, err := loadSpaceUsers(context.Background(), failingUsersTx{}, "s1", &dbo4spaceus.SpaceDbo{})
 	require.NoError(t, err)
 	assert.Empty(t, users)
 }
@@ -220,7 +226,6 @@ func TestRegisterSpace_CopiesModuleMarkerOntoCreatorBrief(t *testing.T) {
 
 	brief := loadBrief(t, db, registerTestUserID, got.SpaceID)
 	assert.Equal(t, []string{string(gametableExtID)}, brief.Modules)
-	assert.Equal(t, venueRegistration().CountryID, brief.CountryID, "the registered country replaces the creator's")
 }
 
 func TestRegisterSpace_FailsWhenMembersCannotBeRead(t *testing.T) {
@@ -282,6 +287,32 @@ func TestCapabilityReserve_CopiesNewMarkerOntoMemberBriefs(t *testing.T) {
 	assertUserValid(t, db, "member_2")
 }
 
+func TestCapabilityReserve_WithoutRolesCopiesNewMarkerOntoEveryMemberBrief(t *testing.T) {
+	const (
+		spaceID = coretypes.SpaceID("club_1")
+		actorID = "member_1"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeClub, dbmodels.StatusActive, actorID, "member_2", "member_3", "no_brief")
+	for _, id := range []string{actorID, "member_2", "member_3"} {
+		insertBriefUser(t, db, id, map[string]*dbo4userus.UserSpaceBrief{string(spaceID): companyBrief(nil, "")})
+	}
+	insertBriefUser(t, db, "no_brief", map[string]*dbo4userus.UserSpaceBrief{"other": companyBrief(nil, "")})
+	contract := newFirestoreContractDB(db)
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), contract), actorID)
+
+	_, err := NewCapabilityAuthority().Reserve(ctx, capabilityRequest(spaceID))
+	require.NoError(t, err)
+
+	for _, id := range []string{actorID, "member_2", "member_3"} {
+		assert.Equal(t, []string{"games"}, loadBrief(t, db, id, spaceID).Modules, id)
+		assertUserValid(t, db, id)
+		assert.Equal(t, 1, contract.reads[dbo4userus.NewUserKey(id).String()], "%s is read once", id)
+	}
+	// The space, the evidence and three of the four members' briefs.
+	assert.Equal(t, []int{5}, contract.rwTxWrites)
+}
+
 func TestCapabilityReserve_LeavesLargeSpaceBriefsToTheBackfill(t *testing.T) {
 	const (
 		spaceID = coretypes.SpaceID("club_1")
@@ -325,6 +356,10 @@ func TestPlanRoleCapabilityActivation_ApplySyncsEveryMemberBrief(t *testing.T) {
 			RequiredRoles:            []string{const4contactus.SpaceMemberRoleOwner},
 		}, briefSyncNow)
 		if err != nil {
+			return err
+		}
+		// The owning command still reads after planning: planning wrote nothing.
+		if err = tx.Get(txCtx, dbo4spaceus.NewSpaceEntry(spaceID).Record); err != nil {
 			return err
 		}
 		return plan.Apply(txCtx, tx)
@@ -383,6 +418,10 @@ func TestPlanPersonalCapabilityActivation_ApplySyncsOwnerBrief(t *testing.T) {
 	require.NoError(t, contract.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		plan, err := NewCapabilityAuthority().PlanPersonalCapabilityActivationInTransaction(caller, tx, personalCapabilityRequest(), before.Data.UpdatedAt.Add(time.Minute))
 		if err != nil {
+			return err
+		}
+		// The owning command still reads after planning: planning wrote nothing.
+		if err = tx.Get(ctx, dbo4spaceus.NewSpaceEntry(personalOwnerSpace).Record); err != nil {
 			return err
 		}
 		return plan.Apply(ctx, tx)

@@ -13,13 +13,17 @@ import (
 )
 
 // BackfillOptions configures a BackfillMemberSpaceBriefs run. The zero value
-// is a dry run.
+// is a dry run from the first space.
 type BackfillOptions struct {
 	// Apply writes the updates. Without it the run makes every decision a
 	// real run makes — which spaces carry modules or a parent, which members'
 	// briefs are out of step — in read-only transactions and writes nothing,
 	// so its report is the real run's plan.
 	Apply bool
+	// StartAfter resumes a run after the space with this document ID, e.g.
+	// the LastSpaceID of a run that stopped on a page-read error. Empty starts
+	// from the first space.
+	StartAfter string
 }
 
 // BackfillResult reports a BackfillMemberSpaceBriefs run.
@@ -38,11 +42,26 @@ type BackfillResult struct {
 	UpdatedSpaceIDs []string
 	// UpdatedBriefs is the number of member briefs written (or that would be).
 	UpdatedBriefs int
+	// FailedSpaces maps the ID of each space whose sync failed to its error.
+	// The run carries on past such a space; a later run retries it.
+	FailedSpaces map[string]string
+	// LastSpaceID is the document ID of the last space scanned: pass it as
+	// StartAfter to resume a run that stopped on a page-read error.
+	LastSpaceID string
 }
 
 const backfillPageSize = 300
 
 var readSpacePage = spacePage
+
+// spaceScan is the part of a space record the backfill scan needs. Decoding
+// only these fields keeps an unrelated legacy field from failing the scan;
+// each candidate is re-read in full inside its own transaction.
+type spaceScan struct {
+	Modules       []string `json:"modules,omitempty" firestore:"modules,omitempty" dalgo:"modules,omitempty"`
+	ParentSpaceID string   `json:"parentSpaceID,omitempty" firestore:"parentSpaceID,omitempty" dalgo:"parentSpaceID,omitempty"`
+	UserIDs       []string `json:"userIDs,omitempty" firestore:"userIDs,omitempty" dalgo:"userIDs,omitempty"`
+}
 
 // BackfillMemberSpaceBriefs is the one-off backfill approved with the brief
 // layout (see space_member_briefs.go): for every space that has module markers
@@ -53,36 +72,22 @@ var readSpacePage = spacePage
 // Spaces are scanned a page at a time. Each space is synced in transactions of
 // at most maxInlineBriefSyncMembers members (the space is re-read in each),
 // and a brief already in step is never written, so the run is safe to repeat.
+// A failure to sync one space is recorded in FailedSpaces and the run goes
+// on; a failure to read a page of spaces ends the run with the result so far.
 func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillOptions) (result BackfillResult, err error) {
-	after := ""
+	after := options.StartAfter
+	// Page ends already used as a cursor, the current one included. Firestore
+	// orders document IDs by its own rules (Datastore-style __id<n>__ IDs sort
+	// first, numerically), not by Go string order, so the guard against a
+	// cursor that does not advance is "never the same page end twice".
+	pageEnds := map[string]bool{after: true}
 	for {
 		page, err := readSpacePage(ctx, db, after, backfillPageSize)
 		if err != nil {
 			return result, fmt.Errorf("failed to list spaces after %q: %w", after, err)
 		}
 		for _, rec := range page {
-			result.Scanned++
-			data, ok := rec.Data().(*dbo4spaceus.SpaceDbo)
-			if !ok || data == nil || (len(data.Modules) == 0 && data.ParentSpaceID == "") {
-				continue
-			}
-			result.Candidates++
-			spaceID, _ := rec.Key().ID.(string)
-			if coretypes.ValidateSpaceID(coretypes.SpaceID(spaceID)) != nil {
-				result.InvalidSpaceIDs = append(result.InvalidSpaceIDs, spaceID)
-				continue
-			}
-			briefs, vanished, err := backfillSpace(ctx, db, coretypes.SpaceID(spaceID), options.Apply)
-			if err != nil {
-				return result, fmt.Errorf("failed to sync member briefs of space %s: %w", spaceID, err)
-			}
-			if vanished {
-				result.Vanished++
-			}
-			if briefs > 0 {
-				result.UpdatedSpaceIDs = append(result.UpdatedSpaceIDs, spaceID)
-				result.UpdatedBriefs += briefs
-			}
+			backfillRecord(ctx, db, rec, options.Apply, &result)
 		}
 		if len(page) < backfillPageSize {
 			return result, nil
@@ -91,24 +96,65 @@ func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillO
 		if last == "" {
 			return result, fmt.Errorf("space page after %q ended with a record that has no string ID", after)
 		}
-		if after != "" && last <= after {
-			// Pages are in document-ID order; a cursor that does not advance
-			// would read the same page forever.
+		if pageEnds[last] {
+			// The same page end again would read the same pages forever.
 			return result, fmt.Errorf("space page after %q did not advance (last %q)", after, last)
 		}
+		pageEnds[last] = true
 		after = last
 	}
 }
 
+// backfillRecord syncs the members' briefs of one scanned space and adds the
+// outcome to result.
+func backfillRecord(ctx context.Context, db dal.DB, rec dalrecord.Record, apply bool, result *BackfillResult) {
+	result.Scanned++
+	spaceID, _ := rec.Key().ID.(string)
+	if spaceID != "" {
+		result.LastSpaceID = spaceID
+	}
+	data, ok := rec.Data().(*spaceScan)
+	if !ok || data == nil || (len(data.Modules) == 0 && data.ParentSpaceID == "") {
+		return
+	}
+	result.Candidates++
+	if coretypes.ValidateSpaceID(coretypes.SpaceID(spaceID)) != nil {
+		result.InvalidSpaceIDs = append(result.InvalidSpaceIDs, spaceID)
+		return
+	}
+	if len(data.UserIDs) == 0 {
+		return // no member has a brief to sync
+	}
+	briefs, vanished, err := backfillSpace(ctx, db, coretypes.SpaceID(spaceID), apply)
+	if briefs > 0 {
+		// Counted even if a later chunk failed: those writes committed.
+		result.UpdatedSpaceIDs = append(result.UpdatedSpaceIDs, spaceID)
+		result.UpdatedBriefs += briefs
+	}
+	if err != nil {
+		if result.FailedSpaces == nil {
+			result.FailedSpaces = make(map[string]string)
+		}
+		result.FailedSpaces[spaceID] = err.Error()
+		return
+	}
+	if vanished {
+		result.Vanished++
+	}
+}
+
 // backfillSpace syncs one space's member briefs, a chunk of members per
-// transaction. It reports vanished when the space no longer exists.
+// transaction. Each chunk takes members not yet synced from the space's
+// current member list, so a member leaving between chunks cannot make another
+// one be skipped. It reports vanished when the space no longer exists.
 func backfillSpace(ctx context.Context, db dal.DB, spaceID coretypes.SpaceID, apply bool) (briefs int, vanished bool, err error) {
-	for offset := 0; ; offset += maxInlineBriefSyncMembers {
+	synced := make(map[string]bool)
+	for {
 		var plan spaceChunkPlan
 		if apply {
 			err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 				var planErr error
-				if plan, planErr = planSpaceChunk(ctx, tx, spaceID, offset); planErr != nil {
+				if plan, planErr = planSpaceChunk(ctx, tx, spaceID, synced); planErr != nil {
 					return planErr
 				}
 				return applyBriefUpdates(ctx, tx, plan.updates)
@@ -116,7 +162,7 @@ func backfillSpace(ctx context.Context, db dal.DB, spaceID coretypes.SpaceID, ap
 		} else {
 			err = db.RunReadonlyTransaction(ctx, func(ctx context.Context, tx dal.ReadTransaction) error {
 				var planErr error
-				plan, planErr = planSpaceChunk(ctx, tx, spaceID, offset)
+				plan, planErr = planSpaceChunk(ctx, tx, spaceID, synced)
 				return planErr
 			})
 		}
@@ -127,21 +173,27 @@ func backfillSpace(ctx context.Context, db dal.DB, spaceID coretypes.SpaceID, ap
 		if plan.vanished {
 			return briefs, true, nil
 		}
-		if offset+maxInlineBriefSyncMembers >= plan.members {
+		for _, id := range plan.chunk {
+			synced[id] = true
+		}
+		if plan.remaining == 0 {
 			return briefs, false, nil
 		}
 	}
 }
 
 type spaceChunkPlan struct {
-	updates  []dalrecord.Updates
-	members  int
-	vanished bool
+	updates []dalrecord.Updates
+	// chunk is the members whose briefs this transaction syncs.
+	chunk []string
+	// remaining counts the members left for later transactions.
+	remaining int
+	vanished  bool
 }
 
-// planSpaceChunk re-reads the space and plans the brief writes for its
-// members from offset, at most maxInlineBriefSyncMembers of them.
-func planSpaceChunk(ctx context.Context, tx dal.ReadSession, spaceID coretypes.SpaceID, offset int) (plan spaceChunkPlan, err error) {
+// planSpaceChunk re-reads the space and plans the brief writes for up to
+// maxInlineBriefSyncMembers of its members not in synced.
+func planSpaceChunk(ctx context.Context, tx dal.ReadSession, spaceID coretypes.SpaceID, synced map[string]bool) (plan spaceChunkPlan, err error) {
 	space := dbo4spaceus.NewSpaceEntry(spaceID)
 	if err = tx.Get(ctx, space.Record); err != nil {
 		if dalrecord.IsNotFound(err) {
@@ -150,12 +202,18 @@ func planSpaceChunk(ctx context.Context, tx dal.ReadSession, spaceID coretypes.S
 		}
 		return plan, fmt.Errorf("failed to re-read the space: %w", err)
 	}
-	ids := spaceMemberIDs(space.Data)
-	plan.members = len(ids)
-	if offset >= len(ids) {
+	var pending []string
+	for _, id := range spaceMemberIDs(ctx, spaceID, space.Data.UserIDs) {
+		if !synced[id] {
+			pending = append(pending, id)
+		}
+	}
+	plan.chunk = pending[:min(maxInlineBriefSyncMembers, len(pending))]
+	plan.remaining = len(pending) - len(plan.chunk)
+	if len(plan.chunk) == 0 {
 		return plan, nil
 	}
-	users, err := loadUsers(ctx, tx, ids[offset:min(offset+maxInlineBriefSyncMembers, len(ids))])
+	users, err := loadUsers(ctx, tx, plan.chunk)
 	if err != nil {
 		return plan, err
 	}
@@ -174,7 +232,8 @@ func applyBriefUpdates(ctx context.Context, tx dal.ReadwriteTransaction, recordU
 }
 
 // spacePage reads up to limit space records, in document-ID order, after the
-// space with ID after ("" for the first page).
+// space with ID after ("" for the first page). Each record's data is a
+// *spaceScan.
 func spacePage(ctx context.Context, db dal.DB, after string, limit int) ([]dalrecord.Record, error) {
 	qb := dal.From(dal.NewRootCollectionRef(dbo4spaceus.SpacesCollection, "")).
 		NewQuery().
@@ -189,7 +248,7 @@ func spacePage(ctx context.Context, db dal.DB, after string, limit int) ([]dalre
 		// SetError(nil) marks the record ready for the query engine.
 		return dalrecord.NewRecordWithData(
 			dalrecord.NewIncompleteKey(dbo4spaceus.SpacesCollection, reflect.String, nil),
-			new(dbo4spaceus.SpaceDbo),
+			new(spaceScan),
 		).SetError(nil)
 	})
 	return dal.ExecuteQueryAndReadAllToRecords(ctx, q, db)

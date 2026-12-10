@@ -3,16 +3,23 @@ package facade4spaceus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"testing"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/dalgo/recordset"
 	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
+	"github.com/sneat-co/sneat-go-core/sneatcoretesting"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 var (
+	errDottedFieldName        = errors.New("field name with a '.' and no field path")
 	errDuplicateDocumentWrite = errors.New("document written twice in a transaction")
 	errDuplicateFieldPath     = errors.New("field path repeated, or a prefix of another, in one update")
 	errBadFieldPath           = errors.New("update has no fields, or a field path with an empty segment")
@@ -27,11 +34,12 @@ const firestoreMaxWritesPerTransaction = 500
 //   - every read precedes the first write;
 //   - a document is written at most once per transaction;
 //   - an update never names a field path twice, nor a path and its prefix;
+//   - a field name has no "." (dalgo2firestore wants a FieldPath for that);
 //   - a transaction writes at most 500 documents.
 //
 // It also counts reads per document key, across transactions, so a test can
 // prove a record is not read twice, and records how many documents each
-// read-write transaction wrote.
+// read-write transaction whose worker succeeded wrote.
 type firestoreContractDB struct {
 	dal.DB
 	reads      map[string]int
@@ -46,7 +54,10 @@ func (db *firestoreContractDB) RunReadwriteTransaction(ctx context.Context, f da
 	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		contractTx := &firestoreContractTx{ReadwriteTransaction: tx, db: db, written: map[string]bool{}}
 		err := f(ctx, contractTx)
-		db.rwTxWrites = append(db.rwTxWrites, len(contractTx.written))
+		if err == nil {
+			// Only a transaction that would commit counts.
+			db.rwTxWrites = append(db.rwTxWrites, len(contractTx.written))
+		}
 		return err
 	}, options...)
 }
@@ -89,7 +100,10 @@ func checkFieldPaths(updates []update.Update) error {
 	for _, u := range updates {
 		path := []string(u.FieldPath())
 		if len(path) == 0 {
-			path = strings.Split(u.FieldName(), ".")
+			if strings.Contains(u.FieldName(), ".") {
+				return errDottedFieldName
+			}
+			path = []string{u.FieldName()}
 		}
 		if slices.Contains(path, "") {
 			return errBadFieldPath
@@ -218,4 +232,74 @@ func (tx *firestoreContractTx) UpdateMulti(ctx context.Context, keys []*dalrecor
 		return err
 	}
 	return tx.ReadwriteTransaction.UpdateMulti(ctx, keys, updates, preconditions...)
+}
+
+// dottedNameUpdate is an update no constructor builds (update.ByFieldName
+// turns a dotted name into a path) but dalgo2firestore rejects.
+type dottedNameUpdate struct{}
+
+func (dottedNameUpdate) FieldName() string           { return "spaces.s1.title" }
+func (dottedNameUpdate) FieldPath() update.FieldPath { return nil }
+func (dottedNameUpdate) Value() any                  { return "x" }
+
+func TestFirestoreContractDB_RejectsWhatFirestoreRejects(t *testing.T) {
+	k1, k2 := dbo4userus.NewUserKey("u1"), dbo4userus.NewUserKey("u2")
+	tooMany := make([]*dalrecord.Key, firestoreMaxWritesPerTransaction+1)
+	for i := range tooMany {
+		tooMany[i] = dbo4userus.NewUserKey(fmt.Sprintf("u%d", i))
+	}
+	for name, tc := range map[string]struct {
+		worker dal.RWTxWorker
+		want   error
+	}{
+		"read after write": {func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			if err := tx.Delete(ctx, k1); err != nil {
+				return err
+			}
+			return tx.Get(ctx, dbo4userus.NewUserEntry("u2").Record)
+		}, errReadAfterWrite},
+		"document written twice": {func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			if err := tx.Delete(ctx, k1); err != nil {
+				return err
+			}
+			return tx.DeleteMulti(ctx, []*dalrecord.Key{k2, k1})
+		}, errDuplicateDocumentWrite},
+		"same field path twice": {func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, k1, []update.Update{update.ByFieldName("a", 1), update.ByFieldPath([]string{"a"}, 2)})
+		}, errDuplicateFieldPath},
+		"a path and its prefix": {func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, k1, []update.Update{
+				update.ByFieldPath([]string{"spaces", "s1", "title"}, "x"),
+				update.ByFieldPath([]string{"spaces", "s1"}, nil),
+			})
+		}, errDuplicateFieldPath},
+		"dotted field name": {func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, k1, []update.Update{dottedNameUpdate{}})
+		}, errDottedFieldName},
+		"no updates": {func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, k1, nil)
+		}, errBadFieldPath},
+		"more than 500 writes": {func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.DeleteMulti(ctx, tooMany)
+		}, errTooManyWrites},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := newFirestoreContractDB(sneatcoretesting.NewMemoryDB())
+			err := db.RunReadwriteTransaction(context.Background(), tc.worker)
+			require.ErrorIs(t, err, tc.want)
+			assert.Empty(t, db.rwTxWrites, "a failed transaction is not recorded")
+		})
+	}
+}
+
+func TestFirestoreContractDB_RecordsCommittedWritesAndReads(t *testing.T) {
+	db := newFirestoreContractDB(sneatcoretesting.NewMemoryDB())
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		if _, err := tx.Exists(ctx, dbo4userus.NewUserKey("u1")); err != nil {
+			return err
+		}
+		return tx.DeleteMulti(ctx, []*dalrecord.Key{dbo4userus.NewUserKey("u1"), dbo4userus.NewUserKey("u2")})
+	}))
+	assert.Equal(t, []int{2}, db.rwTxWrites)
+	assert.Equal(t, 1, db.reads[dbo4userus.NewUserKey("u1").String()])
 }

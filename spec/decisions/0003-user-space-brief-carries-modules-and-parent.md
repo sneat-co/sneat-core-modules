@@ -124,6 +124,31 @@ layout is unchanged; the implementation was refined:
 - The backfill is a dry run unless called with `Apply`, scans spaces a page at
   a time, and skips spaces with an invalid ID or deleted since the scan.
 
+**2026-12-10, second independent review (Gemini Carbon).** The layout is
+unchanged; the implementation was refined:
+
+- **`countryID` is no longer synced** (this supersedes the `countryID` part of
+  the entry above). `SetUserCountry` sets a member's personal and family
+  briefs' `countryID` without updating the space record, so copying the
+  space's country would overwrite a known country with `--` or an empty one.
+  Only `modules` and `parentSpaceID` are synced.
+- The backfill can resume (`StartAfter`, with `LastSpaceID` reported) and
+  isolates failures: a space that fails to sync is recorded in `FailedSpaces`
+  and the run continues; a failed page read ends the run with the result so
+  far. Its scan decodes only `modules`, `parentSpaceID` and `userIDs`, so an
+  unrelated legacy field cannot fail it, and spaces with no members are
+  skipped without a transaction. Its cursor guard refuses a repeated page end
+  rather than assuming Go string order, which Datastore-style `__id<n>__`
+  document IDs break. A large space is chunked by the set of members already
+  synced, re-read in each transaction, so a member leaving between chunks
+  cannot make another be skipped.
+- Malformed member IDs (blank, `.`, `..`, containing `/`, `\` or control
+  characters) are skipped with a warning.
+- `CreateChildSpace` reads the parent again in the linking transaction. It
+  re-checks that the parent exists, has no parent of its own and still lists
+  the caller, and then copies the parent's modules from that read, not from
+  the one taken before `CreateSpace`.
+
 ## Affected Features
 
 - `sneat-co/sneat-work` work-app home (companies and teams, product badges).

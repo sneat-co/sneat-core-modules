@@ -128,3 +128,94 @@ func insertRenameFixtures(t *testing.T, db dal.DB, records ...record.Record) {
 		},
 	))
 }
+
+func TestUpdateSpaceTitle_DuplicateMemberIDsWriteEachBriefOnce(t *testing.T) {
+	const (
+		managerID = "manager-1"
+		memberID  = "member-1"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	spaceID := coretypes.SpaceID("space1")
+	space := newSpaceForRename(spaceID, "Old name", managerID, memberID, memberID, managerID)
+	manager := newUserForRename(managerID, space, const4contactus.SpaceMemberRoleOwner)
+	member := newUserForRename(memberID, space, const4contactus.SpaceMemberRoleMember)
+	insertRenameFixtures(t, db, space.Record, manager.Record, member.Record)
+	contract := newFirestoreContractDB(db)
+
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), contract), managerID)
+	_, err := UpdateSpaceTitle(ctx, dto4spaceus.UpdateSpaceTitleRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+		Title:        "New name",
+	})
+	require.NoError(t, err, "a user listed twice is written once")
+	require.Equal(t, []int{3}, contract.rwTxWrites, "the space and two user records")
+	reloaded := dbo4userus.NewUserEntry(memberID)
+	require.NoError(t, db.Get(context.Background(), reloaded.Record))
+	require.Equal(t, "New name", reloaded.Data.Spaces[string(spaceID)].Title)
+}
+
+// legacyMembersDB makes every space record read in a read-write transaction
+// list blank and malformed member IDs as well, as a legacy record might: a
+// stored record with a blank one cannot be written by the in-memory DB.
+type legacyMembersDB struct {
+	dal.DB
+	injected *int
+}
+
+func (db legacyMembersDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
+	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return f(ctx, legacyMembersTx{ReadwriteTransaction: tx, injected: db.injected})
+	}, options...)
+}
+
+type legacyMembersTx struct {
+	dal.ReadwriteTransaction
+	injected *int
+}
+
+func (tx legacyMembersTx) GetMulti(ctx context.Context, records []record.Record) error {
+	if err := tx.ReadwriteTransaction.GetMulti(ctx, records); err != nil {
+		return err
+	}
+	for _, r := range records {
+		if !r.Exists() {
+			continue
+		}
+		if space, ok := r.Data().(*dbo4spaceus.SpaceDbo); ok {
+			space.UserIDs = append(space.UserIDs, "", "  ", "a/b")
+			*tx.injected++
+		}
+	}
+	return nil
+}
+
+func TestUpdateSpaceTitle_SkipsBlankAndMalformedMemberIDs(t *testing.T) {
+	const (
+		managerID = "manager-1"
+		memberID  = "member-1"
+	)
+	db := sneatcoretesting.NewMemoryDB()
+	spaceID := coretypes.SpaceID("space1")
+	// The members' briefs still carry the old title; the space has the new
+	// one, so only the briefs are written (a space record with a blank
+	// member ID could not be written at all).
+	stale := newSpaceForRename(spaceID, "Old name", managerID, memberID)
+	manager := newUserForRename(managerID, stale, const4contactus.SpaceMemberRoleOwner)
+	member := newUserForRename(memberID, stale, const4contactus.SpaceMemberRoleMember)
+	space := newSpaceForRename(spaceID, "New name", managerID, memberID)
+	insertRenameFixtures(t, db, space.Record, manager.Record, member.Record)
+	contract := newFirestoreContractDB(db)
+	var injected int
+
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), legacyMembersDB{DB: contract, injected: &injected}), managerID)
+	_, err := UpdateSpaceTitle(ctx, dto4spaceus.UpdateSpaceTitleRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: spaceID},
+		Title:        "New name",
+	})
+	require.NoError(t, err)
+	require.Positive(t, injected, "the space record was read with the legacy IDs")
+	require.Equal(t, []int{2}, contract.rwTxWrites, "the two members' briefs, nothing for the bad IDs")
+	reloaded := dbo4userus.NewUserEntry(memberID)
+	require.NoError(t, db.Get(context.Background(), reloaded.Record))
+	require.Equal(t, "New name", reloaded.Data.Spaces[string(spaceID)].Title)
+}

@@ -7,6 +7,7 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -42,9 +43,8 @@ func CreateChildSpace(
 	if err != nil {
 		return response, err
 	}
-	if parent.Data.ParentSpaceID != "" {
-		return response, validation.NewErrBadRequestFieldValue("spaceID",
-			"cannot create a child space under a space that is itself a child")
+	if err = checkChildSpaceParent(parent, ctx.User().GetUserID()); err != nil {
+		return response, err
 	}
 
 	created, err := CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{
@@ -58,12 +58,19 @@ func CreateChildSpace(
 	childID := created.Space.ID
 
 	parentID := string(request.SpaceID)
-	parentModules := parent.Data.Modules
 	err = dal4spaceus.RunSpaceWorkerWithUserContext(ctx, childID,
 		func(txCtx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error {
-			if err := params.GetRecords(txCtx, tx); err != nil {
+			// The parent is re-read with the child, in this transaction: the
+			// check above ran before CreateSpace, and the parent may have
+			// changed since (its modules, its own parent, its members).
+			parent := dbo4spaceus.NewSpaceEntry(request.SpaceID)
+			if err := params.GetRecords(txCtx, tx, parent.Record); err != nil {
 				return fmt.Errorf("failed to load the child space just created: %w", err)
 			}
+			if err := checkChildSpaceParent(parent, txCtx.User().GetUserID()); err != nil {
+				return err
+			}
+			parentModules := parent.Data.Modules
 			space := params.Space
 
 			if space.Data.ParentSpaceID != parentID {
@@ -110,4 +117,21 @@ func CreateChildSpace(
 			childID, parentID, err)
 	}
 	return response, nil
+}
+
+// checkChildSpaceParent reports why a child space cannot be created under
+// parent by userID: the parent is gone, the caller is not its member, or it
+// is itself a child (depth is capped at one).
+func checkChildSpaceParent(parent dbo4spaceus.SpaceEntry, userID string) error {
+	if !parent.Record.Exists() {
+		return fmt.Errorf("%w: parent space %s does not exist", facade.ErrUnauthorized, parent.ID)
+	}
+	if !slices.Contains(parent.Data.UserIDs, userID) {
+		return fmt.Errorf("%w: you are not a member of parent space %s", facade.ErrUnauthorized, parent.ID)
+	}
+	if parent.Data.ParentSpaceID != "" {
+		return validation.NewErrBadRequestFieldValue("spaceID",
+			"cannot create a child space under a space that is itself a child")
+	}
+	return nil
 }

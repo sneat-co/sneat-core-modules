@@ -32,7 +32,7 @@ func UpdateSpaceTitle(
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error {
 			space = params.Space
 
-			users, err := loadSpaceUsers(ctx, tx, space.Data)
+			users, err := loadSpaceUsers(ctx, tx, request.SpaceID, space.Data)
 			if err != nil {
 				return err
 			}

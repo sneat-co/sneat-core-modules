@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
@@ -23,9 +22,12 @@ import (
 // GameTable venue) and its parent space (a team inside a company).
 //
 // Storage layout approved by the founder on 2026-12-10 ("1. yes"): copy each
-// space's modules and parentSpaceID (and keep countryID, already on the brief,
-// in step) onto every member's brief and keep them in
+// space's modules and parentSpaceID onto every member's brief and keep them in
 // step when they change, plus a one-off backfill for existing spaces.
+//
+// The brief's countryID is deliberately not synced: SetUserCountry sets it on
+// a member's personal and family briefs without touching the space record, so
+// copying the space's (often unknown) country would overwrite a known one.
 
 // maxInlineBriefSyncMembers caps how many member briefs one transaction
 // writes. Firestore allows 500 writes per transaction and the callers write a
@@ -33,16 +35,22 @@ import (
 // BackfillMemberSpaceBriefs, which syncs it in chunks of this size.
 const maxInlineBriefSyncMembers = 400
 
-// spaceMemberIDs returns the space's member IDs once each, without blanks:
-// two writes to one document, or a key with no ID, fail a Firestore commit.
-func spaceMemberIDs(space *dbo4spaceus.SpaceDbo) []string {
-	ids := make([]string, 0, len(space.UserIDs))
-	seen := make(map[string]struct{}, len(space.UserIDs))
-	for _, id := range space.UserIDs {
-		if _, dup := seen[id]; dup || strings.TrimSpace(id) == "" {
+// spaceMemberIDs returns the space's member IDs once each, without blank or
+// malformed IDs (see validSpaceAccessUserID): two writes to one document, or a
+// key that is not a valid document ID, fail a Firestore commit. Each malformed
+// ID is logged and skipped.
+func spaceMemberIDs(ctx context.Context, spaceID coretypes.SpaceID, userIDs []string) []string {
+	ids := make([]string, 0, len(userIDs))
+	seen := make(map[string]struct{}, len(userIDs))
+	for _, id := range userIDs {
+		if _, dup := seen[id]; dup {
 			continue
 		}
 		seen[id] = struct{}{}
+		if !validSpaceAccessUserID(id) {
+			logus.Warningf(ctx, "space %s lists a malformed member ID %q: its brief is not synced", spaceID, id)
+			continue
+		}
 		ids = append(ids, id)
 	}
 	return ids
@@ -72,12 +80,12 @@ func loadUsers(ctx context.Context, tx dal.ReadSession, userIDs []string, known 
 }
 
 // loadSpaceUsers reads the user record of every member of the space.
-func loadSpaceUsers(ctx context.Context, tx dal.ReadSession, space *dbo4spaceus.SpaceDbo, known ...dbo4userus.UserEntry) ([]dbo4userus.UserEntry, error) {
-	return loadUsers(ctx, tx, spaceMemberIDs(space), known...)
+func loadSpaceUsers(ctx context.Context, tx dal.ReadSession, spaceID coretypes.SpaceID, space *dbo4spaceus.SpaceDbo, known ...dbo4userus.UserEntry) ([]dbo4userus.UserEntry, error) {
+	return loadUsers(ctx, tx, spaceMemberIDs(ctx, spaceID, space.UserIDs), known...)
 }
 
-// memberBriefSyncUpdates returns the writes that copy the space's modules,
-// parentSpaceID and countryID onto each loaded member's brief of the space. Members without a
+// memberBriefSyncUpdates returns the writes that copy the space's modules and
+// parentSpaceID onto each loaded member's brief of the space. Members without a
 // user record, or whose record has no brief of this space, are skipped: a
 // field-path write there would create a partial brief that fails validation.
 // Briefs that already match produce no write.
@@ -104,11 +112,6 @@ func memberBriefSyncUpdates(
 			brief.ParentSpaceID = space.ParentSpaceID
 			updates = append(updates, briefFieldUpdate(spaceID, "parentSpaceID", brief.ParentSpaceID, brief.ParentSpaceID == ""))
 		}
-		if brief.CountryID != space.CountryID {
-			// countryID is stored even when empty (not omitempty).
-			brief.CountryID = space.CountryID
-			updates = append(updates, briefFieldUpdate(spaceID, "countryID", brief.CountryID, false))
-		}
 		if len(updates) == 0 {
 			continue
 		}
@@ -121,8 +124,8 @@ func memberBriefSyncUpdates(
 }
 
 // briefFieldUpdate sets users/{uid}.spaces.{spaceID}.{field}, or deletes it
-// when empty is true. Callers pass empty only for omitempty fields (modules,
-// parentSpaceID); countryID is always stored, so it is never deleted.
+// when empty is true: both synced fields are omitempty, so an empty value is
+// stored as an absent field.
 func briefFieldUpdate(spaceID coretypes.SpaceID, field string, value any, empty bool) update.Update {
 	path := []string{dbo4spaceus.SpacesFiled, string(spaceID), field}
 	if empty {
@@ -158,7 +161,7 @@ func syncMemberBriefsReusing(
 	now time.Time,
 	known ...dbo4userus.UserEntry,
 ) ([]dalrecord.Updates, error) {
-	ids := spaceMemberIDs(space)
+	ids := spaceMemberIDs(ctx, spaceID, space.UserIDs)
 	if len(ids) > maxInlineBriefSyncMembers {
 		logus.Warningf(ctx, "space %s has more than %d members: their briefs are left to the backfill", spaceID, maxInlineBriefSyncMembers)
 		return nil, nil

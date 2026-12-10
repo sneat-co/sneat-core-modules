@@ -13,6 +13,7 @@ import (
 	"github.com/dal-go/dalgo2firestore"
 	"github.com/google/uuid"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
+	"github.com/sneat-co/sneat-core-modules/userus/dbo4userus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
@@ -36,8 +37,13 @@ func TestCapabilityReservationFirestoreEmulatorRoundtrip(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	db := dalgo2firestore.NewDatabase("(default)", client)
-	const actorID = "precision_member"
+	// Unique per run, like the space: a run that died before cleanup must not
+	// make the next one's user insert fail.
+	actorID := "precision_member_" + string(spaceID)
 	insertCapabilitySpace(t, db, spaceID, coretypes.SpaceTypeClub, dbmodels.StatusActive, actorID)
+	// The member's brief of the space, which the reservation's new marker
+	// must reach through real Firestore field-path writes.
+	insertBriefUser(t, db, actorID, map[string]*dbo4userus.UserSpaceBrief{string(spaceID): companyBrief(nil, "")})
 	userCtx := facade.NewContextWithUserID(facade.WithSneatDB(ctx, db), actorID)
 	clock := time.Date(2026, time.October, 6, 12, 0, 0, 123456789, time.UTC)
 	authority := NewCapabilityAuthority()
@@ -51,9 +57,13 @@ func TestCapabilityReservationFirestoreEmulatorRoundtrip(t *testing.T) {
 		require.NoError(t, cleanupErr)
 		_, cleanupErr = space.Delete(cleanupCtx)
 		require.NoError(t, cleanupErr)
+		_, cleanupErr = client.Collection(dbo4userus.UsersCollection).Doc(actorID).Delete(cleanupCtx)
+		require.NoError(t, cleanupErr)
 	})
 	first, err := authority.Reserve(userCtx, request)
 	require.NoError(t, err)
+	require.Equal(t, []string{"games"}, loadBrief(t, db, actorID, spaceID).Modules)
+	assertUserValid(t, db, actorID)
 	// Read through the actual SDK/DAL, without a test truncation update.
 	snapshot, err := client.Collection(dbo4spaceus.SpacesCollection).Doc(string(spaceID)).Collection(dbo4spaceus.CapabilityReservationsCollection).Doc(first.CommandDigest).Get(ctx)
 	require.NoError(t, err)
