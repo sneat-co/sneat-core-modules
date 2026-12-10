@@ -298,6 +298,19 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 			if requiresExistingCapability && markerMissing {
 				return fmt.Errorf("%w: required space capability is not enabled", facade.ErrUnauthorized)
 			}
+			// Stored evidence is checked first: a conflicting replay must not
+			// cost a read of every member.
+			if evidence.Record.Exists() {
+				if err := evidence.Data.Validate(); err != nil {
+					return fmt.Errorf("stored capability evidence is invalid: %w", err)
+				}
+				if err := validateEvidenceIntegrity(request.SpaceID, evidence); err != nil {
+					return err
+				}
+				if evidence.Data.BindingDigest != bindingDigest {
+					return fmt.Errorf("%w", ErrCapabilityReservationConflict)
+				}
+			}
 			// A new marker changes the space's modules, which every member's
 			// brief carries. Members are read here, before the evidence write;
 			// the acting user's record, if read above, is reused.
@@ -314,15 +327,6 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 				sourceRevision++
 			}
 			if evidence.Record.Exists() {
-				if err := evidence.Data.Validate(); err != nil {
-					return fmt.Errorf("stored capability evidence is invalid: %w", err)
-				}
-				if err := validateEvidenceIntegrity(request.SpaceID, evidence); err != nil {
-					return err
-				}
-				if evidence.Data.BindingDigest != bindingDigest {
-					return fmt.Errorf("%w", ErrCapabilityReservationConflict)
-				}
 				if observedAt.Before(evidence.Data.ExpiresAt) {
 					reservation = reservationFromDbo(request.SpaceID, *evidence.Data)
 				} else {

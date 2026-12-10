@@ -37,10 +37,12 @@ const maxInlineBriefSyncMembers = 400
 // two writes to one document, or a key with no ID, fail a Firestore commit.
 func spaceMemberIDs(space *dbo4spaceus.SpaceDbo) []string {
 	ids := make([]string, 0, len(space.UserIDs))
+	seen := make(map[string]struct{}, len(space.UserIDs))
 	for _, id := range space.UserIDs {
-		if strings.TrimSpace(id) == "" || slices.Contains(ids, id) {
+		if _, dup := seen[id]; dup || strings.TrimSpace(id) == "" {
 			continue
 		}
+		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
 	return ids
@@ -119,7 +121,8 @@ func memberBriefSyncUpdates(
 }
 
 // briefFieldUpdate sets users/{uid}.spaces.{spaceID}.{field}, or deletes it
-// when the value is empty (both fields are omitempty on the brief).
+// when empty is true. Callers pass empty only for omitempty fields (modules,
+// parentSpaceID); countryID is always stored, so it is never deleted.
 func briefFieldUpdate(spaceID coretypes.SpaceID, field string, value any, empty bool) update.Update {
 	path := []string{dbo4spaceus.SpacesFiled, string(spaceID), field}
 	if empty {
@@ -155,11 +158,12 @@ func syncMemberBriefsReusing(
 	now time.Time,
 	known ...dbo4userus.UserEntry,
 ) ([]dalrecord.Updates, error) {
-	if len(spaceMemberIDs(space)) > maxInlineBriefSyncMembers {
+	ids := spaceMemberIDs(space)
+	if len(ids) > maxInlineBriefSyncMembers {
 		logus.Warningf(ctx, "space %s has more than %d members: their briefs are left to the backfill", spaceID, maxInlineBriefSyncMembers)
 		return nil, nil
 	}
-	users, err := loadSpaceUsers(ctx, tx, space, known...)
+	users, err := loadUsers(ctx, tx, ids, known...)
 	if err != nil {
 		return nil, err
 	}

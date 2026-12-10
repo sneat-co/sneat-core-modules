@@ -51,9 +51,11 @@ func backfillFixture(t *testing.T) dal.DB {
 
 func TestBackfillMemberSpaceBriefs_ZeroOptionsIsADryRun(t *testing.T) {
 	db := backfillFixture(t)
+	contract := newFirestoreContractDB(db)
 
-	result, err := BackfillMemberSpaceBriefs(context.Background(), db, BackfillOptions{})
+	result, err := BackfillMemberSpaceBriefs(context.Background(), contract, BackfillOptions{})
 	require.NoError(t, err)
+	assert.Empty(t, contract.rwTxWrites, "a dry run opens no read-write transaction")
 
 	assert.Equal(t, 4, result.Scanned)
 	assert.Equal(t, 3, result.Candidates, "the family space has no modules or parent")
@@ -89,9 +91,11 @@ func TestBackfillMemberSpaceBriefs_SyncsLargeSpacesInChunks(t *testing.T) {
 	}
 	insertSpaceDbo(t, db, "big", coretypes.SpaceTypeCompany, []string{"gametable"}, "", members...)
 
-	result, err := BackfillMemberSpaceBriefs(context.Background(), newFirestoreContractDB(db), BackfillOptions{Apply: true})
+	contract := newFirestoreContractDB(db)
+	result, err := BackfillMemberSpaceBriefs(context.Background(), contract, BackfillOptions{Apply: true})
 	require.NoError(t, err)
 
+	assert.Equal(t, []int{maxInlineBriefSyncMembers, 1}, contract.rwTxWrites, "one transaction per chunk of members")
 	assert.Equal(t, maxInlineBriefSyncMembers+1, result.UpdatedBriefs)
 	assert.Equal(t, []string{"gametable"}, loadBrief(t, db, members[len(members)-1], "big").Modules)
 }
@@ -223,7 +227,15 @@ func TestSpacePage_ReadsKeysAndDataInPages(t *testing.T) {
 	assert.Equal(t, []string{"devs", "empty", "home", "venue"}, ids, "in document-ID order")
 }
 
-func TestSpacePage_RejectsAnInvalidCursor(t *testing.T) {
-	_, err := spacePage(context.Background(), sneatcoretesting.NewMemoryDB(), "a%b", 2)
-	require.ErrorContains(t, err, "invalid document ID cursor")
+func TestBackfillMemberSpaceBriefs_StopsWhenThePageCursorDoesNotAdvance(t *testing.T) {
+	// An adapter that ignores StartAfter returns the same full page again.
+	stubSpacePages(t, func(string) ([]dalrecord.Record, error) {
+		page := make([]dalrecord.Record, backfillPageSize)
+		for i := range page {
+			page[i] = spaceRecord(fmt.Sprintf("s%03d", i), &dbo4spaceus.SpaceDbo{})
+		}
+		return page, nil
+	})
+	_, err := BackfillMemberSpaceBriefs(context.Background(), sneatcoretesting.NewMemoryDB(), BackfillOptions{})
+	require.ErrorContains(t, err, "did not advance")
 }

@@ -220,6 +220,7 @@ func TestRegisterSpace_CopiesModuleMarkerOntoCreatorBrief(t *testing.T) {
 
 	brief := loadBrief(t, db, registerTestUserID, got.SpaceID)
 	assert.Equal(t, []string{string(gametableExtID)}, brief.Modules)
+	assert.Equal(t, venueRegistration().CountryID, brief.CountryID, "the registered country replaces the creator's")
 }
 
 func TestRegisterSpace_FailsWhenMembersCannotBeRead(t *testing.T) {

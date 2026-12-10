@@ -15,19 +15,27 @@ import (
 var (
 	errDuplicateDocumentWrite = errors.New("document written twice in a transaction")
 	errDuplicateFieldPath     = errors.New("field path repeated, or a prefix of another, in one update")
+	errBadFieldPath           = errors.New("update has no fields, or a field path with an empty segment")
+	errTooManyWrites          = errors.New("more than 500 writes in a transaction")
 )
+
+// firestoreMaxWritesPerTransaction is Firestore's per-transaction write cap.
+const firestoreMaxWritesPerTransaction = 500
 
 // firestoreContractDB wraps the in-memory DB with the transaction rules that
 // dalgo2memory relaxes but Firestore enforces:
 //   - every read precedes the first write;
 //   - a document is written at most once per transaction;
-//   - an update never names a field path twice, nor a path and its prefix.
+//   - an update never names a field path twice, nor a path and its prefix;
+//   - a transaction writes at most 500 documents.
 //
 // It also counts reads per document key, across transactions, so a test can
-// prove a record is not read twice.
+// prove a record is not read twice, and records how many documents each
+// read-write transaction wrote.
 type firestoreContractDB struct {
 	dal.DB
-	reads map[string]int
+	reads      map[string]int
+	rwTxWrites []int
 }
 
 func newFirestoreContractDB(db dal.DB) *firestoreContractDB {
@@ -36,7 +44,10 @@ func newFirestoreContractDB(db dal.DB) *firestoreContractDB {
 
 func (db *firestoreContractDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
 	return db.DB.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return f(ctx, &firestoreContractTx{ReadwriteTransaction: tx, db: db, written: map[string]bool{}})
+		contractTx := &firestoreContractTx{ReadwriteTransaction: tx, db: db, written: map[string]bool{}}
+		err := f(ctx, contractTx)
+		db.rwTxWrites = append(db.rwTxWrites, len(contractTx.written))
+		return err
 	}, options...)
 }
 
@@ -64,15 +75,24 @@ func (tx *firestoreContractTx) beforeWrite(keys ...*dalrecord.Key) error {
 		}
 		tx.written[k] = true
 	}
+	if len(tx.written) > firestoreMaxWritesPerTransaction {
+		return errTooManyWrites
+	}
 	return nil
 }
 
 func checkFieldPaths(updates []update.Update) error {
+	if len(updates) == 0 {
+		return errBadFieldPath
+	}
 	paths := make([][]string, 0, len(updates))
 	for _, u := range updates {
 		path := []string(u.FieldPath())
 		if len(path) == 0 {
 			path = strings.Split(u.FieldName(), ".")
+		}
+		if slices.Contains(path, "") {
+			return errBadFieldPath
 		}
 		for _, other := range paths {
 			n := min(len(path), len(other))

@@ -91,6 +91,11 @@ func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillO
 		if last == "" {
 			return result, fmt.Errorf("space page after %q ended with a record that has no string ID", after)
 		}
+		if after != "" && last <= after {
+			// Pages are in document-ID order; a cursor that does not advance
+			// would read the same page forever.
+			return result, fmt.Errorf("space page after %q did not advance (last %q)", after, last)
+		}
 		after = last
 	}
 }
@@ -176,11 +181,9 @@ func spacePage(ctx context.Context, db dal.DB, after string, limit int) ([]dalre
 		OrderBy(dal.Ascending(dal.DocumentID())).
 		Limit(limit)
 	if after != "" {
-		cursor, err := dal.NewDocumentIDCursor(after)
-		if err != nil {
-			return nil, err
-		}
-		qb = qb.StartAfter(cursor)
+		// A raw document-ID cursor, not dal.NewDocumentIDCursor: that rejects
+		// "%", which a legacy Firestore document ID may contain.
+		qb = qb.StartAfter(dal.Cursor(after))
 	}
 	q := qb.SelectIntoRecord(func() dalrecord.Record {
 		// SetError(nil) marks the record ready for the query engine.
