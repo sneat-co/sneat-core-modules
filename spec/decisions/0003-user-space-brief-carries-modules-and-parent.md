@@ -1,0 +1,109 @@
+---
+format: https://specscore.md/decision-specification
+status: Approved
+---
+
+# Decision: A member's space brief carries the space's modules and parent
+
+**Status:** Approved
+**Date:** 2026-12-10
+**Owner:** alex
+**Tags:** spaces,users,firestore,storage-layout
+**Source Idea:** —
+**Supersedes:** —
+**Superseded By:** —
+**Scope:** The brief of a space held on each member's user record, `users/{uid}.spaces.{spaceID}` (`dbo4userus.UserSpaceBrief`, which embeds `dbo4spaceus.SpaceBrief`).
+**Related:** `spaceus/facade4spaceus/space_member_briefs.go`, `spaceus/facade4spaceus/backfill_member_space_briefs.go`, `sneat-co/sneat-work` `apps/work-app/src/app/home/work-spaces.ts`.
+**Implementation:** Implemented on branch `space-brief-modules-sync` (2026-12-10).
+
+## Context
+
+Apps list a user's spaces from the user record alone — one Firestore read.
+The Sneat.work home groups them as companies and teams, shows which product a
+company was registered for (a GameTable venue, a Schoolus school), names a
+team's parent company, and hides Sneat Club squads.
+
+What it needs lives on the space record: `modules` (the extension ids that
+registered or enabled the space, decision 0006 in `sneat-specs`) and
+`parentSpaceID` (set on a team created inside an organisation). The brief
+type already has both fields, but they were only filled when a member joined
+by invite. A creator's brief is written by `CreateSpace` before
+`RegisterSpace`, `CreateChildSpace` or a capability reservation sets them, so
+creators never saw them.
+
+## Decision
+
+Every member's brief of a space carries the space's `modules` and
+`parentSpaceID`, kept in step whenever they change:
+
+- `RegisterSpace` — after the product's marker is added;
+- `CreateChildSpace` — after the parent and the inherited modules are set;
+- a capability reservation that adds a new marker.
+
+Each path reads the members' user records before the transaction's first
+write and updates only briefs that exist and differ (a field-path write to a
+missing brief would create a partial brief that fails validation).
+`BackfillMemberSpaceBriefs` brings existing spaces in step once: dry run by
+default, one transaction per space, and safe to re-run.
+
+Example, after the change:
+
+```json
+users/u1.spaces.cafe = {
+  "title": "Board Game Cafe", "type": "company", "status": "active",
+  "modules": ["gametable"],
+  "userContactID": "c1", "roles": ["owner"]
+}
+users/u1.spaces.devs = {
+  "title": "Developers", "type": "team", "parentSpaceID": "acme", ...
+}
+```
+
+Reads and writes: listing spaces stays one read (the user record). A change
+to a space's modules or parent costs one read and at most one write per
+member. These changes are rare (registering a product, creating a team,
+enabling a capability). Large spaces grow the transaction: a space with
+several thousand members should move this fan-out to a delayed task before
+it gets there.
+
+## Approval
+
+Founder, 2026-12-10, in answer to "Approve copying each space's `modules`
+and `parentSpaceID` onto every member's `users/{uid}.spaces.{spaceID}`
+entry?": **"1. yes"**.
+
+## Rationale
+
+The home of every Sneat app reads the user record already; putting the two
+fields on the brief keeps that page at one read. Watching each space record
+instead would cost one read per space on every visit.
+
+## Declined Alternatives
+
+### Read each space record on the home page
+
+Rejected by the founder: listing spaces must be one Firestore read.
+
+### Write the fields only for the acting user
+
+Leaves other members' briefs stale when a capability marker is added later.
+
+### Blind field-path writes without reading members
+
+Would create a partial brief on any member whose record lacks the space,
+breaking that record's validation.
+
+## Consequences at Decision Time
+
+- Apps can show product badges and team parents without extra reads.
+- Every member's user record is written when a space's modules or parent
+  change; the transaction grows with the member count.
+- Briefs copied at invite time already matched; this makes creators match too.
+
+## Observed Consequences
+
+None yet.
+
+## Affected Features
+
+- `sneat-co/sneat-work` work-app home (companies and teams, product badges).

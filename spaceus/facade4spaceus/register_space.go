@@ -116,6 +116,13 @@ func configureRegisteredSpace(
 				space.Record.MarkAsChanged()
 			}
 
+			// Reads the members, so it runs before claimRegisteredSlug writes.
+			briefUpdates, err := syncMemberBriefs(txCtx, tx, response.SpaceID, space.Data, params.Started)
+			if err != nil {
+				return err
+			}
+			params.RecordUpdates = append(params.RecordUpdates, briefUpdates...)
+
 			if err := claimRegisteredSlug(txCtx, tx, request, profile, params, response); err != nil {
 				return err
 			}

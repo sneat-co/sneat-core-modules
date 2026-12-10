@@ -86,6 +86,12 @@ func CreateChildSpace(
 				}
 			}
 
+			briefUpdates, err := syncMemberBriefs(txCtx, tx, childID, space.Data, params.Started)
+			if err != nil {
+				return err
+			}
+			params.RecordUpdates = append(params.RecordUpdates, briefUpdates...)
+
 			response.Space = dto4spaceus.ChildSpaceBrief{
 				ID:    childID,
 				Title: space.Data.Title,

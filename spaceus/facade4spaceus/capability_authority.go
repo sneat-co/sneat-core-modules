@@ -277,6 +277,15 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 			if requiresExistingCapability && markerMissing {
 				return fmt.Errorf("%w: required space capability is not enabled", facade.ErrUnauthorized)
 			}
+			// A new marker changes the space's modules, which every member's
+			// brief carries. Members are read here, before the evidence write.
+			var members []dbo4userus.UserEntry
+			if markerMissing {
+				var loadErr error
+				if members, loadErr = loadSpaceUsers(txCtx, tx, params.Space.Data); loadErr != nil {
+					return loadErr
+				}
+			}
 			sourceRevision := params.Space.Data.Version
 			if markerMissing {
 				sourceRevision++
@@ -328,6 +337,8 @@ func (a *CapabilityAuthority) reserve(ctx facade.ContextWithUser, request contra
 				params.Space.Data.Modules = append(params.Space.Data.Modules, request.Capability)
 				params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("modules", params.Space.Data.Modules))
 				params.Space.Record.MarkAsChanged()
+				params.RecordUpdates = append(params.RecordUpdates,
+					memberBriefSyncUpdates(request.SpaceID, params.Space.Data, members, params.Started)...)
 			}
 			return nil
 		})
