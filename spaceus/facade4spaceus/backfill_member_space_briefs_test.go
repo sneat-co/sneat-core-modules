@@ -497,9 +497,11 @@ func TestBackfillMemberSpaceBriefs_StartAfterSkipsEarlierSpaces(t *testing.T) {
 type cancelAfterTxDB struct {
 	dal.DB
 	cancel context.CancelFunc
+	txs    int
 }
 
-func (db cancelAfterTxDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
+func (db *cancelAfterTxDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
+	db.txs++
 	err := db.DB.RunReadwriteTransaction(ctx, f, options...)
 	db.cancel()
 	return err
@@ -516,7 +518,7 @@ func TestBackfillMemberSpaceBriefs_CancelledAfterACommitStopsBeforeTheNextSpace(
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	result, err := BackfillMemberSpaceBriefs(ctx, cancelAfterTxDB{DB: db, cancel: cancel}, BackfillOptions{Apply: true})
+	result, err := BackfillMemberSpaceBriefs(ctx, &cancelAfterTxDB{DB: db, cancel: cancel}, BackfillOptions{Apply: true})
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, "venue", result.LastSpaceID, "venue committed; x was never handled")
 	assert.Equal(t, 1, result.Scanned)
@@ -528,31 +530,44 @@ func TestBackfillMemberSpaceBriefs_CancelledBetweenChunksStopsTheSpace(t *testin
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	result, err := BackfillMemberSpaceBriefs(ctx, cancelAfterTxDB{DB: db, cancel: cancel}, BackfillOptions{Apply: true})
+	cancelling := &cancelAfterTxDB{DB: db, cancel: cancel}
+	result, err := BackfillMemberSpaceBriefs(ctx, cancelling, BackfillOptions{Apply: true})
 	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 1, cancelling.txs, "no second chunk is started after the cancel")
 	assert.Equal(t, maxInlineBriefSyncMembers, result.UpdatedBriefs, "the first chunk committed")
 	assert.Empty(t, result.FailedSpaces, "an interruption is not a failed space")
 	assert.Empty(t, result.LastSpaceID, "big is synced again on resume")
+
+	resumed, err := BackfillMemberSpaceBriefs(context.Background(), db, BackfillOptions{Apply: true, StartAfter: result.LastSpaceID})
+	require.NoError(t, err)
+	assert.Equal(t, 1, resumed.UpdatedBriefs, "the resumed run syncs the member left over")
 }
 
 func TestBackfillMemberSpaceBriefs_FieldOfTheWrongTypeFailsOnlyItsSpace(t *testing.T) {
 	db := backfillFixture(t)
-	stubSpacePages(t, func(after string) ([]dalrecord.Record, error) {
-		if after != "" {
-			return nil, nil
+	// Stored as raw documents, so the real scan decodes them.
+	raw := map[string]map[string]any{
+		"m": {"modules": map[string]any{"a": true}, "userIDs": []any{"u1"}},
+		"p": {"parentSpaceID": 5, "userIDs": []any{"u1"}},
+		"u": {"modules": []any{"gametable"}, "userIDs": []any{"u1", 7}},
+		// Not a candidate: its odd userIDs are never looked at.
+		"n": {"userIDs": "u1"},
+	}
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		for id, data := range raw {
+			if err := tx.Set(ctx, dalrecord.NewRecordWithData(dalrecord.NewKeyWithID(dbo4spaceus.SpacesCollection, id), data)); err != nil {
+				return err
+			}
 		}
-		return []dalrecord.Record{
-			spaceRecord("m", &spaceScan{Modules: map[string]any{"a": true}}),
-			spaceRecord("p", &spaceScan{ParentSpaceID: 5}),
-			spaceRecord("u", &spaceScan{Modules: []any{"gametable"}, UserIDs: []any{"u1", 7}}),
-			spaceRecord("venue", &spaceScan{Modules: []any{"gametable"}, UserIDs: []any{"u1", "u2"}}),
-		}, nil
-	})
+		return nil
+	}))
+
 	result, err := BackfillMemberSpaceBriefs(context.Background(), db, BackfillOptions{Apply: true})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"m", "p", "u"}, keysOf(result.FailedSpaces))
-	assert.Equal(t, []string{"venue"}, result.UpdatedSpaceIDs, "decoded lists of strings still sync")
-	assert.Equal(t, "venue", result.LastSpaceID)
+	assert.ElementsMatch(t, []string{"venue", "devs"}, result.UpdatedSpaceIDs, "well-typed spaces still sync")
+	assert.Equal(t, "venue", result.LastSpaceID, "the scan reached the last space")
+	assert.Equal(t, 6, result.Candidates, "devs, empty, venue, m, p, u")
 }
 
 func keysOf(m map[string]string) (keys []string) {

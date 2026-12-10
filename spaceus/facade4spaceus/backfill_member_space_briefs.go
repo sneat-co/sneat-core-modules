@@ -122,9 +122,9 @@ func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillO
 	// cursor that does not advance is "never the same page end twice".
 	pageEnds := map[string]bool{after: true}
 	for {
-		// A cancelled or expired context ends the run. Mid-page it surfaces
-		// from the next space's transaction (see backfillCandidate), so
-		// LastSpaceID stays at the last space fully handled either way.
+		// A cancelled or expired context ends the run. It is checked before
+		// every page, every space and every chunk of a space's members, so
+		// LastSpaceID stays at the last space fully handled.
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
@@ -133,8 +133,6 @@ func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillO
 			return result, fmt.Errorf("failed to list spaces after %q: %w", after, err)
 		}
 		for _, rec := range page {
-			// Checked per space too: spaces that open no transaction would
-			// otherwise advance LastSpaceID after the run was cancelled.
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
@@ -181,18 +179,17 @@ func backfillCandidate(ctx context.Context, db dal.DB, spaceID string, rec dalre
 	}
 	modules, modulesOK := scannedStrings(data.Modules)
 	parentSpaceID, parentOK := scannedString(data.ParentSpaceID)
-	userIDs, userIDsOK := scannedStrings(data.UserIDs)
-	if !modulesOK || !parentOK || !userIDsOK {
-		result.Candidates++
-		result.failed(spaceID, "modules, parentSpaceID or userIDs has an unexpected type")
-		return nil
-	}
-	if len(modules) == 0 && parentSpaceID == "" {
-		return nil
+	if modulesOK && parentOK && len(modules) == 0 && parentSpaceID == "" {
+		return nil // nothing to copy onto briefs
 	}
 	result.Candidates++
 	if coretypes.ValidateSpaceID(coretypes.SpaceID(spaceID)) != nil {
 		result.InvalidSpaceIDs = append(result.InvalidSpaceIDs, spaceID)
+		return nil
+	}
+	userIDs, userIDsOK := scannedStrings(data.UserIDs)
+	if !modulesOK || !parentOK || !userIDsOK {
+		result.failed(spaceID, "modules, parentSpaceID or userIDs has an unexpected type")
 		return nil
 	}
 	if !slices.ContainsFunc(userIDs, validSpaceAccessUserID) {
