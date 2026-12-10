@@ -56,12 +56,50 @@ const backfillPageSize = 300
 var readSpacePage = spacePage
 
 // spaceScan is the part of a space record the backfill scan needs. Decoding
-// only these fields keeps an unrelated legacy field from failing the scan;
-// each candidate is re-read in full inside its own transaction.
+// only these fields keeps an unrelated legacy field from failing the scan,
+// and decoding them untyped keeps a legacy value of the wrong type from
+// failing the whole page: such a space is reported in FailedSpaces instead.
+// Each candidate is re-read in full inside its own transaction.
 type spaceScan struct {
-	Modules       []string `json:"modules,omitempty" firestore:"modules,omitempty" dalgo:"modules,omitempty"`
-	ParentSpaceID string   `json:"parentSpaceID,omitempty" firestore:"parentSpaceID,omitempty" dalgo:"parentSpaceID,omitempty"`
-	UserIDs       []string `json:"userIDs,omitempty" firestore:"userIDs,omitempty" dalgo:"userIDs,omitempty"`
+	Modules       any `json:"modules,omitempty" firestore:"modules,omitempty" dalgo:"modules,omitempty"`
+	ParentSpaceID any `json:"parentSpaceID,omitempty" firestore:"parentSpaceID,omitempty" dalgo:"parentSpaceID,omitempty"`
+	UserIDs       any `json:"userIDs,omitempty" firestore:"userIDs,omitempty" dalgo:"userIDs,omitempty"`
+}
+
+// scannedStrings reads a scanned list of strings; ok is false for a value of
+// any other type.
+func scannedStrings(v any) (values []string, ok bool) {
+	switch v := v.(type) {
+	case nil:
+		return nil, true
+	case []string:
+		return v, true
+	case []any:
+		values = make([]string, 0, len(v))
+		for _, item := range v {
+			s, isString := item.(string)
+			if !isString {
+				return nil, false
+			}
+			values = append(values, s)
+		}
+		return values, true
+	default:
+		return nil, false
+	}
+}
+
+// scannedString reads a scanned string; ok is false for a value of any other
+// type.
+func scannedString(v any) (value string, ok bool) {
+	switch v := v.(type) {
+	case nil:
+		return "", true
+	case string:
+		return v, true
+	default:
+		return "", false
+	}
 }
 
 // BackfillMemberSpaceBriefs is the one-off backfill approved with the brief
@@ -95,6 +133,11 @@ func BackfillMemberSpaceBriefs(ctx context.Context, db dal.DB, options BackfillO
 			return result, fmt.Errorf("failed to list spaces after %q: %w", after, err)
 		}
 		for _, rec := range page {
+			// Checked per space too: spaces that open no transaction would
+			// otherwise advance LastSpaceID after the run was cancelled.
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
 			if err := backfillRecord(ctx, db, rec, options.Apply, &result); err != nil {
 				return result, err
 			}
@@ -133,7 +176,18 @@ func backfillRecord(ctx context.Context, db dal.DB, rec dalrecord.Record, apply 
 
 func backfillCandidate(ctx context.Context, db dal.DB, spaceID string, rec dalrecord.Record, apply bool, result *BackfillResult) error {
 	data, ok := rec.Data().(*spaceScan)
-	if !ok || data == nil || (len(data.Modules) == 0 && data.ParentSpaceID == "") {
+	if !ok || data == nil {
+		return nil
+	}
+	modules, modulesOK := scannedStrings(data.Modules)
+	parentSpaceID, parentOK := scannedString(data.ParentSpaceID)
+	userIDs, userIDsOK := scannedStrings(data.UserIDs)
+	if !modulesOK || !parentOK || !userIDsOK {
+		result.Candidates++
+		result.failed(spaceID, "modules, parentSpaceID or userIDs has an unexpected type")
+		return nil
+	}
+	if len(modules) == 0 && parentSpaceID == "" {
 		return nil
 	}
 	result.Candidates++
@@ -141,7 +195,7 @@ func backfillCandidate(ctx context.Context, db dal.DB, spaceID string, rec dalre
 		result.InvalidSpaceIDs = append(result.InvalidSpaceIDs, spaceID)
 		return nil
 	}
-	if !slices.ContainsFunc(data.UserIDs, validSpaceAccessUserID) {
+	if !slices.ContainsFunc(userIDs, validSpaceAccessUserID) {
 		return nil // no valid member has a brief to sync
 	}
 	briefs, vanished, err := backfillSpace(ctx, db, coretypes.SpaceID(spaceID), apply)
@@ -154,16 +208,20 @@ func backfillCandidate(ctx context.Context, db dal.DB, spaceID string, rec dalre
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		if result.FailedSpaces == nil {
-			result.FailedSpaces = make(map[string]string)
-		}
-		result.FailedSpaces[spaceID] = err.Error()
+		result.failed(spaceID, err.Error())
 		return nil
 	}
 	if vanished {
 		result.Vanished++
 	}
 	return nil
+}
+
+func (result *BackfillResult) failed(spaceID, reason string) {
+	if result.FailedSpaces == nil {
+		result.FailedSpaces = make(map[string]string)
+	}
+	result.FailedSpaces[spaceID] = reason
 }
 
 // backfillSpace syncs one space's member briefs, a chunk of members per
@@ -173,6 +231,9 @@ func backfillCandidate(ctx context.Context, db dal.DB, spaceID string, rec dalre
 func backfillSpace(ctx context.Context, db dal.DB, spaceID coretypes.SpaceID, apply bool) (briefs int, vanished bool, err error) {
 	synced := make(map[string]bool)
 	for {
+		if err = ctx.Err(); err != nil {
+			return briefs, false, err
+		}
 		var plan spaceChunkPlan
 		if apply {
 			err = db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {

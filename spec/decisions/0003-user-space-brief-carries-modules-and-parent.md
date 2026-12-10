@@ -160,6 +160,16 @@ unchanged; the implementation was refined:
 - Replaying `CreateChildSpace` for a child already linked to that parent
   changes nothing: modules the parent gained since are not copied onto it.
 
+**2026-12-10, final-gate review (Gemini Carbon).** The backfill checks for
+cancellation before every space and every chunk, so `LastSpaceID` never moves
+past a space after the run was cancelled. Its scan decodes `modules`,
+`parentSpaceID` and `userIDs` untyped: a legacy value of the wrong type fails
+only its own space (recorded in `FailedSpaces`), not the whole page.
+Two issues it raised exist on `main` already and are left to their own change:
+`UpdateSpaceTitle` writes every member's brief in one transaction (over the
+500-write limit for spaces of 500 or more members), and `CreateChildSpace`
+does not refuse to link a space that already has child spaces.
+
 ## Affected Features
 
 - `sneat-co/sneat-work` work-app home (companies and teams, product badges).

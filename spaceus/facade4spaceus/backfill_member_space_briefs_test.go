@@ -319,9 +319,9 @@ func TestSpacePage_ReadsKeysAndDataInPages(t *testing.T) {
 	}
 	assert.Equal(t, []string{"devs", "empty", "home", "venue"}, ids, "in document-ID order")
 	// The scan decodes the three fields it needs, and only those.
-	assert.Equal(t, &spaceScan{Modules: []string{"gametable"}, UserIDs: []string{"u1", "u2"}}, scanned["venue"])
-	assert.Equal(t, &spaceScan{ParentSpaceID: "venue", UserIDs: []string{"u1"}}, scanned["devs"])
-	assert.Equal(t, &spaceScan{Modules: []string{"gametable"}}, scanned["empty"])
+	assert.Equal(t, &spaceScan{Modules: []any{"gametable"}, UserIDs: []any{"u1", "u2"}}, scanned["venue"])
+	assert.Equal(t, &spaceScan{ParentSpaceID: "venue", UserIDs: []any{"u1"}}, scanned["devs"])
+	assert.Equal(t, &spaceScan{Modules: []any{"gametable"}}, scanned["empty"])
 }
 
 func TestBackfillMemberSpaceBriefs_StopsWhenThePageCursorDoesNotAdvance(t *testing.T) {
@@ -490,4 +490,74 @@ func TestBackfillMemberSpaceBriefs_StartAfterSkipsEarlierSpaces(t *testing.T) {
 	assert.Empty(t, loadBrief(t, db, "u1", "devs").ParentSpaceID, "devs is at or before StartAfter: untouched")
 	assert.Equal(t, []string{"gametable"}, loadBrief(t, db, "u1", "venue").Modules)
 	assert.Equal(t, "venue", result.LastSpaceID)
+}
+
+// cancelAfterTxDB cancels the run's context once its first read-write
+// transaction has committed, as a deadline expiring just then would.
+type cancelAfterTxDB struct {
+	dal.DB
+	cancel context.CancelFunc
+}
+
+func (db cancelAfterTxDB) RunReadwriteTransaction(ctx context.Context, f dal.RWTxWorker, options ...dal.TransactionOption) error {
+	err := db.DB.RunReadwriteTransaction(ctx, f, options...)
+	db.cancel()
+	return err
+}
+
+func TestBackfillMemberSpaceBriefs_CancelledAfterACommitStopsBeforeTheNextSpace(t *testing.T) {
+	db := backfillFixture(t)
+	stubSpacePages(t, func(after string) ([]dalrecord.Record, error) {
+		return []dalrecord.Record{
+			spaceRecord("venue", withModules1()),
+			spaceRecord("x", &spaceScan{}), // opens no transaction
+		}, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	result, err := BackfillMemberSpaceBriefs(ctx, cancelAfterTxDB{DB: db, cancel: cancel}, BackfillOptions{Apply: true})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, "venue", result.LastSpaceID, "venue committed; x was never handled")
+	assert.Equal(t, 1, result.Scanned)
+}
+
+func TestBackfillMemberSpaceBriefs_CancelledBetweenChunksStopsTheSpace(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	bigSpaceFixture(t, db)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	result, err := BackfillMemberSpaceBriefs(ctx, cancelAfterTxDB{DB: db, cancel: cancel}, BackfillOptions{Apply: true})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, maxInlineBriefSyncMembers, result.UpdatedBriefs, "the first chunk committed")
+	assert.Empty(t, result.FailedSpaces, "an interruption is not a failed space")
+	assert.Empty(t, result.LastSpaceID, "big is synced again on resume")
+}
+
+func TestBackfillMemberSpaceBriefs_FieldOfTheWrongTypeFailsOnlyItsSpace(t *testing.T) {
+	db := backfillFixture(t)
+	stubSpacePages(t, func(after string) ([]dalrecord.Record, error) {
+		if after != "" {
+			return nil, nil
+		}
+		return []dalrecord.Record{
+			spaceRecord("m", &spaceScan{Modules: map[string]any{"a": true}}),
+			spaceRecord("p", &spaceScan{ParentSpaceID: 5}),
+			spaceRecord("u", &spaceScan{Modules: []any{"gametable"}, UserIDs: []any{"u1", 7}}),
+			spaceRecord("venue", &spaceScan{Modules: []any{"gametable"}, UserIDs: []any{"u1", "u2"}}),
+		}, nil
+	})
+	result, err := BackfillMemberSpaceBriefs(context.Background(), db, BackfillOptions{Apply: true})
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"m", "p", "u"}, keysOf(result.FailedSpaces))
+	assert.Equal(t, []string{"venue"}, result.UpdatedSpaceIDs, "decoded lists of strings still sync")
+	assert.Equal(t, "venue", result.LastSpaceID)
+}
+
+func keysOf(m map[string]string) (keys []string) {
+	for k := range m {
+		keys = append(keys, k)
+	}
+	return keys
 }
