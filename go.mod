@@ -30,13 +30,13 @@ require (
 	github.com/sneat-co/sneat-translations v0.11.3
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.11
-	github.com/strongo/delaying v0.3.0
-	github.com/strongo/i18n v0.8.27
+	github.com/strongo/delaying v0.3.1
+	github.com/strongo/i18n v0.8.28
 	github.com/strongo/logus v0.4.9
 	github.com/strongo/random v0.0.3
 	github.com/strongo/slice v0.3.17
 	github.com/strongo/strongoapp v0.31.76
-	github.com/strongo/validation v0.0.19
+	github.com/strongo/validation v0.0.20
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.60.0
 	golang.org/x/oauth2 v0.38.0
