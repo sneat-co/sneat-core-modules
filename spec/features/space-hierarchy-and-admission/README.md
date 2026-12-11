@@ -592,8 +592,9 @@ write:
   a retried create finds its items and changes nothing. The port stores no
   result.
 - **Replay outcome.** A worker that recognises a replay (every item it would
-  create already exists, or the item it would delete is already gone)
-  returns `Replayed`, with the existing IDs. The runner then does not call
+  create already exists, the item it would delete is already gone, or its
+  update would change no persisted value) returns `Replayed`, with the
+  existing IDs. The runner then does not call
   `ApplyWrite`: a replay adds no product record and no audit row, and the
   response carries the existing IDs. A worker that changed anything never
   returns `Replayed`.
@@ -1032,7 +1033,7 @@ Sneat Work storage review.
 **Scenario:** renaming an ancestor
 **Given** Acme has 1,200 descendant spaces
 **When** an admin renames Acme to "Acme Corp"
-**Then** the rename commits on Acme alone; delayed tasks update `ancestors` titles on every descendant in bounded batches; no user record is written; and a descendant created afterwards copies the new title
+**Then** the rename commits on Acme alone; delayed tasks update `ancestors` titles on every descendant space record in bounded batches, writing no user record for that propagation; Acme's own members' briefs get the new title through the normal brief fan-out (REQ brief-status-sync); and a descendant created afterwards copies the new title
 
 ### AC: write-gate-apply-error-aborts (verifies REQ:write-gate-port)
 
