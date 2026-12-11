@@ -351,7 +351,7 @@ A product registers its policy for its marker module (for example `work`):
 (`Maintenance() error`, read from host configuration), and may name unmarked
 space trees it is about to mark (by root ID). While it does, in a space
 carrying its marker **or in a named tree**, spaceus refuses with that error,
-before any write:
+before any write, except for the product's own cutover job (below):
 
 - every grant;
 - every removal (leaving, admin removal, contact archive, space deletion);
@@ -363,6 +363,13 @@ before any write:
 
 This is the only refusal open to the removal and status hooks. It exists so a
 product can recompute its records from a still source (Sneat Work's cutover).
+
+**The cutover job's exemption.** The product's operator-only cutover job runs
+its grants (the upward propagation of existing memberships) through the
+standard grant path with a maintenance pass, `MaintenancePass{Product,
+RootIDs}`, set only in that job's server-side context, never from a request.
+A grant carrying the pass is exempt only in the trees it names, and only
+while maintenance is on; every other grant in those trees is still refused.
 
 #### REQ: all-grant-paths-use-the-port
 
@@ -567,7 +574,13 @@ write:
 - **Mutation ID to the worker.** The runner passes the mutation ID to the
   module's worker, which derives the IDs of the items it creates from it, so
   a retried create finds its items and changes nothing. The port stores no
-  result and has no replay path.
+  result.
+- **Replay outcome.** A worker that recognises a replay (every item it would
+  create already exists, or the item it would delete is already gone)
+  returns `Replayed`, with the existing IDs. The runner then does not call
+  `ApplyWrite`: a replay adds no product record and no audit row, and the
+  response carries the existing IDs. A worker that changed anything never
+  returns `Replayed`.
 - **Fail closed.** In a marked space, an operation with no classification is
   refused with `operation_unclassified`.
 - **Gate required.** A host that mounts a product declaring a write gate
@@ -955,6 +968,20 @@ Sneat Work storage review.
 **Given** on the Firestore emulator, a registered gate whose `PrepareWrite` reads two records by ID and whose `ApplyWrite` writes one, and a listus worker that reads an item and then writes it
 **When** a member edits a list item in a marked space, once allowed and once refused
 **Then** the allowed edit commits the item and the gate's record together, with every read before the first write; the refused edit returns 403 with the gate's code, and the worker did not run and nothing was written
+
+### AC: replay-skips-apply (verifies REQ:write-gate-port)
+
+**Scenario:** a recognised replay
+**Given** a test gate that counts `ApplyWrite` calls, and a list-item create with mutation ID m1 that committed
+**When** the create is retried with m1
+**Then** the worker returns `Replayed` with the existing item ID, `ApplyWrite` is not called, nothing is written, and the response carries that ID
+
+### AC: cutover-job-passes-maintenance (verifies REQ:policy-required-for-marked-spaces)
+
+**Scenario:** the cutover's own grants
+**Given** maintenance is on for Sneat Work naming the root Acme, and Ana is in Backend but not yet in Acme
+**When** the cutover job grants Ana's missing Acme membership with its maintenance pass, and a user request grants Bob into Acme
+**Then** Ana's grant commits through the standard path; Bob's is refused with the maintenance error; and a grant outside Acme with the pass is refused
 
 ### AC: write-gate-apply-error-aborts (verifies REQ:write-gate-port)
 
