@@ -486,7 +486,10 @@ in one transaction, with **every read before the first write**:
 
 1. **Read.** The invitation, both spaces (whose `ancestorSpaceIDs` the
    policy and the propagation use) and the user.
-2. **Prepare the removal.** The leaving set is `leaveSpaceID` and, in an
+2. **Prepare the removal.** In an `inheritUpward` tree, a `leaveSpaceID`
+   that is an ancestor of another of the user's memberships is refused with
+   `leave_descendants_first` (REQ removal-hook), as a plain leave would be.
+   The leaving set is `leaveSpaceID` and, in an
    `inheritUpward` tree, each ancestor of it that is not the target space,
    not an ancestor of the target, and not an ancestor of another of the
    user's memberships. The product names those spaces in its switch prompt.
@@ -1092,7 +1095,7 @@ Sneat Work storage review.
 **Scenario:** switching to another company
 **Given** Ana is in Acme › Engineering › Backend, and has an invitation to Globex › Data
 **When** she switches from Backend to Data
-**Then** she leaves Backend, Engineering and Acme, joins Data and Globex, in one transaction; each `Removed` call and `Admit` sees her without any brief of the leaving set; a test policy's counter on Engineering and Acme ends exactly 1 lower, never raised in between; a switch to Acme › Product › Design leaves only Backend and Engineering
+**Then** she leaves Backend, Engineering and Acme, joins Data and Globex, in one transaction; each `Removed` call and `Admit` sees her without any brief of the leaving set; a test policy's counter on Engineering and Acme ends exactly 1 lower, never raised in between; a switch to Acme › Product › Design leaves only Backend and Engineering; and a switch naming Engineering as `leaveSpaceID` while she is still in Backend is refused with `leave_descendants_first`, writing nothing
 
 ### AC: re-parenting-refused (verifies REQ:no-re-parenting)
 
