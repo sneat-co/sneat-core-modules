@@ -363,8 +363,8 @@ before the member that would take it past **450 writes**:
   and parent-counter writes.
 - The rest run as Cloud Tasks, one transaction each.
 
-Firestore does not cap the number of documents a transaction writes (its
-quotas page, checked 2026-12-11). The hard limits are 10 MiB per request and
+Firestore's quotas page lists no per-transaction document cap (checked
+2026-12-11). The hard limits are 10 MiB per request and
 270 seconds per transaction. The 450-write budget keeps every batch well inside
 both, keeps a retry cheap and stays valid on dalgo backends that keep a
 500-write cap.
@@ -507,15 +507,22 @@ write:
 transaction in the modules mounted on a host that registers a gate. It fails
 on any transaction that writes under `spaces/{S}` and is not opened by a
 guarded runner. Excluded are the runners themselves and an explicit list of
-transactions that write no space content, each listed with its reason. Today
-these open their own transactions and MUST move onto a guarded runner
-(verified at `origin/HEAD`, 2026-12-11):
+transactions that write no space content, each listed with its reason.
 
-- listus `facade4listus/listitem_reorder.go:31`;
-- listus `facade4listus/item_date_task.go:40`;
-- meetingus `scrumus/facade4scrumus/reorder_task.go:16`;
-- meetingus `retrospectus/facade4retrospectus/tx.go:11`;
-- meetingus `facade4meetingus/db_helpers.go:72`.
+Today these MUST move onto a guarded runner (verified at `origin/HEAD`,
+2026-12-11):
+
+- **listus.** `facade4listus/listitem_reorder.go:31` and
+  `facade4listus/item_date_task.go:40` open their own transactions. Other list
+  writes already use a runner, through `RunListWorker`.
+- **meetingus.** None of its writes uses a `dal4spaceus` runner. Its own
+  `RunMeetingWorker` (`facade4meetingus/db_helpers.go:72`) carries every
+  scrumus task write, `toggle_timer` and the retro helper. It MUST become a
+  guarded runner by calling `RunGuardedWrite`. These open their own
+  transactions through the `runReadwriteTransaction` alias:
+  - scrumus `reorder_task.go` and `get_scrum.go` (which writes);
+  - retrospectus `add_retro_item.go`, `delete_retro_item.go`,
+    `move_retro_item.go` and `fix_counts.go`.
 
 The meetingus room, consent and feed transactions are classified by the
 product. They join the exclusion list only if they write no space content.
@@ -577,6 +584,7 @@ document is added.
 | `childCount`, `activeChildCount` | `spaces/{P}` | `12`, `11` | child create, archive, restore, delete | 2 integers |
 | `inheritedSpaceIDs` | `users/{uid}` | `["s_acme", "s_eng"]` | `SetSpaceBrief` / `RemoveSpaceBrief` | the user's ancestors in opted-in trees |
 | `status` | `users/{uid}.spaces.{S}` (exists, now synced) | `"archived"` | brief sync | — |
+| `statusTransition` | `spaces/{S}` | `{to:"active", rev:3, afterUserID:"u_k"}`, cleared when done | archive and restore, and each batch | about 60 B, only while a transition runs |
 
 New index: single-field on `spaces.parentSpaceID`, for listings outside
 transactions. The `ancestorSpaceIDs` array-contains index is used by the rename
