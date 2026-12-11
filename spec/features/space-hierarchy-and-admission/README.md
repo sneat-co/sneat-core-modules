@@ -330,8 +330,9 @@ Every grant of direct membership MUST go through one spaceus function pair:
 - the roles;
 - the requesting user.
 
-A refusal returns a typed `ErrAdmissionRefused{Code}`, mapped to HTTP 403 with
-the code, and the transaction writes nothing.
+A refusal returns a typed `ErrAdmissionRefused{Code, Details}`, mapped to HTTP
+403 with the code and the optional product payload `Details`, and the
+transaction writes nothing.
 
 `ClaimPersonalInvite` MUST move its `PrepareGrant` call before
 `updateContactusSpaceRecord` and `updateMemberRecord`. Every other grant path
@@ -375,6 +376,8 @@ standard grant path with a maintenance pass, `MaintenancePass{Product,
 RootIDs}`, set only in that job's server-side context, never from a request.
 A grant carrying the pass is exempt only in the trees it names, and only
 while maintenance is on; every other grant in those trees is still refused.
+The same pass exempts the job's guarded writes from the product gate's
+maintenance refusal (REQ write-gate-port).
 
 #### REQ: all-grant-paths-use-the-port
 
@@ -418,6 +421,10 @@ applies with its own writes. These count as removals:
 The hook never refuses, except for maintenance (REQ
 policy-required-for-marked-spaces). Leaving stays governed by the last-member
 rule.
+
+**The removal path** (`leave`, `admin_remove`, `archive_contact`,
+`delete_space`) is passed to `Removed`, so a product can tell a deletion,
+where its cleanup participant deletes the space's records, from a removal.
 
 **Descendants first.** In an `inheritUpward` tree, the removal function
 refuses to remove a user from a space while they remain a member of one of its
@@ -560,7 +567,9 @@ phases:
    - the client's mutation ID.
 
    It returns one of:
-   - a refusal: a typed `ErrWriteRefused{Code, HTTPStatus}`. The runner
+   - a refusal: a typed `ErrWriteRefused{Code, HTTPStatus, Details}`, where
+     `Details` is an optional product payload returned in the response body
+     (Sneat Work's refusal sheet data). The runner
      answers with that status and code (for example 400 for a missing
      mutation ID, 403 for a plan refusal,
      503 for maintenance). A refusal without a status is 403;
