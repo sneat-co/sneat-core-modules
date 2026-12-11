@@ -27,7 +27,10 @@ This feature specifies:
   collaboration modules;
 - status sync of member briefs;
 - the admission port: prepare (reads) before apply (writes), a removal hook, a
-  status hook, and failing closed when a product's policy is missing;
+  status hook with write-budgeted, resumable batches, and failing closed when a
+  product's policy is missing;
+- the write-gate port: a product's two-phase hook in every guarded module
+  write, with write classification and replay results;
 - deletion and archiving of a space by its last member.
 
 It is the platform prerequisite for Sneat Work pricing: sneat-co/sneat-specs
@@ -264,7 +267,9 @@ Every grant of direct membership MUST go through one spaceus function pair:
    - reads, by ID, the user record and the space record (with type, modules
      and `ancestorSpaceIDs`), unless the caller has already read them;
    - calls the policy's `Admit`, which may read further records by ID and may
-     refuse;
+     refuse. It reads through a transaction view, which returns pending
+     in-memory updates when a composite operation (REQ switch-team) has
+     prepared any;
    - returns a prepared grant.
 2. **`ApplyGrant(ctx, tx, prepared)`** writes only:
    - the space's `userIDs`;
@@ -327,8 +332,9 @@ it again later, for example after upgrading.
 #### REQ: removal-hook
 
 Every removal of direct membership calls `AdmissionPolicy.Removed` in its
-transaction, after the reads and before the writes, and it may return record
-updates. These count as removals:
+transaction, before the transaction's first write. `Removed` may read further
+records by ID, like `Admit`, and returns record updates that the removal
+applies with its own writes. These count as removals:
 
 - leaving;
 - removal by an admin;
@@ -344,11 +350,41 @@ The hook never refuses. Leaving stays governed by the last-member rule.
 
 Archiving or restoring a space changes whether its memberships count. Both
 `TransitionRootSpaceStatus` and child archive/restore MUST call
-`AdmissionPolicy.StatusChanged(space, from, to, memberBatch)` for each batch of
-direct members:
+`AdmissionPolicy.StatusChanged(space, from, to, member)` for every direct
+member. The hook may read records by ID and returns that member's record
+updates; it never writes.
 
-- inline for up to 400 members;
-- then by delayed Cloud Tasks in batches of at most 400.
+**Batches are cut by a write budget, not by member count.** The transition
+runner prepares members in `userID` order. It adds up the distinct documents
+each member's brief sync and policy updates would write, and cuts the batch
+before the member that would take it past **450 writes**:
+
+- The first batch runs in the transition's own transaction, after its space
+  and parent-counter writes.
+- The rest run as Cloud Tasks, one transaction each.
+
+Firestore does not cap the number of documents a transaction writes (its
+quotas page, checked 2026-12-11). The hard limits are 10 MiB per request and
+270 seconds per transaction. The 450-write budget keeps every batch well inside
+both, keeps a retry cheap and stays valid on dalgo backends that keep a
+500-write cap.
+
+**Progress is persisted, and batches are idempotent.**
+
+- The transition writes `statusTransition {to, rev, afterUserID}` on the space
+  record, and every batch advances `afterUserID` in its own transaction.
+- A batch first re-reads the space. If `status` or `statusTransition.rev` no
+  longer matches its task, a newer transition owns the members and the batch
+  does nothing.
+- Otherwise it re-reads each member's user record and the policy's records, and
+  writes only for members whose brief or policy state does not yet match the
+  space's status. A retried batch therefore writes nothing twice.
+- The last batch clears `statusTransition`.
+
+A product can therefore detect an unfinished transition: a member's brief
+`status` differs from the space record's `status`. Its `Admit` may read the
+space records it needs and converge that member in the grant's own transaction
+(REQ admission-port). Sneat Work does this for Free users.
 
 The hook never refuses a transition. Restoring cannot be blocked by one member's
 plan. The product decides what a restored membership means for its users, for
@@ -357,13 +393,21 @@ example suspending a Free user's extra team.
 #### REQ: switch-team
 
 A product may offer an atomic switch. `SwitchTeam{inviteID, leaveSpaceID}` runs
-in one transaction:
+in one transaction, with **every read before the first write**:
 
-1. reads everything: the invitation, both spaces, the user and the policy's
-   records;
-2. removes the user from `leaveSpaceID` (`Removed`);
-3. prepares and applies the invitation's grant (`Admit` sees the user without
-   the old team).
+1. **Read.** The invitation, both spaces and the user.
+2. **Prepare the removal.** Call `Removed` for `leaveSpaceID`. Its reads happen
+   here, and its updates are kept in memory.
+3. **Prepare the grant against the post-removal view.** `PrepareGrant` gets a
+   transaction view: the user record with the old brief removed, plus a record
+   cache. Any record that `Removed` updated is returned from the cache with
+   that update applied, and any other record is read by ID.
+
+   `Admit` therefore sees the user without the old team. All its reads,
+   including the invitation's, happen here.
+4. **Apply.** Write the removal's and the grant's updates. Two updates to the
+   same document, such as the user record or a shared counter, are merged into
+   one write.
 
 If any step fails (the invitation expired or was revoked, the user is the last
 member of the old team, or `Admit` refuses), nothing is written, and the user
@@ -376,8 +420,11 @@ keeps the old team.
 The last direct member of a `company` or `team` space can:
 
 - **delete it**, if it has no children (`childCount == 0`) and every module in
-  it has a registered `SpaceDataCleanupParticipant`. Sneat Work registers one
-  for `work`. `DeleteSpace`'s refusal of non-`group` spaces is lifted for
+  it has a registered `SpaceDataCleanupParticipant`. `DeleteSpace` already
+  refuses a space with any module that has none (`delete_space.go`
+  `participantsFor`). Today listus and meetingus register none, so every
+  module stamped on a Sneat Work space MUST register one. Sneat Work registers
+  one for `work`. `DeleteSpace`'s refusal of non-`group` spaces is lifted for
   `company` and `team` spaces with exactly one member;
 - **archive it**, through a new HTTP route for `TransitionRootSpaceStatus` and
   a child archive route, subject to REQ child-counters.
@@ -390,12 +437,88 @@ The last-member rule for leaving stays as it is.
 
 The member-brief sync MUST copy `status`, `ancestorSpaceIDs` and `ancestors`,
 as well as `modules` and `parentSpaceID`. Archive and restore MUST run the sync
-in the transition's transaction for up to 400 members, and by delayed Cloud
-Tasks over batches of at most 400 beyond that. No polling or scheduled job is
-added.
+in the same write-budgeted, persisted and idempotent batches as REQ
+status-hook. A member's brief sync and their policy updates go in the same
+batch, and a write to that member's user record counts once. No polling or
+scheduled job is added.
 
 A product decision that must not depend on sync lag uses the product's own
 records, maintained by REQ status-hook, not brief `status`.
+
+### Module writes
+
+#### REQ: write-gate-port
+
+A product may need to decide, audit or refuse a module's content write in its
+spaces (Sneat Work's billable gate). spaceus offers one port for this, with two
+parts.
+
+**`WriteClassifier`.** Each module registers every write operation it exposes,
+with a kind the product defines. Sneat Work's kinds are `standup`, `retro`,
+`list`, `task` and `unbillable`.
+
+**`WriteGate`.** A product registers it for its marker module. It has two
+phases:
+
+1. **`PrepareWrite(ctx, tx, req)`** runs after the space record is loaded and
+   **before the module's worker**. It may read records by ID, and it never
+   writes. `req` carries:
+   - the space record;
+   - the operation and its classification;
+   - the **authenticated** `actorID`;
+   - the client's mutation ID and a hash of the payload.
+
+   It returns one of:
+   - a refusal, mapped to HTTP 403 with its code;
+   - a replay, carrying the stored `WriteResult`;
+   - an allow, carrying the decision.
+2. **`ApplyWrite(ctx, tx, decision, result)`** runs **after the worker**. It
+   only writes, so the gate's reads (in phase 1) and the worker's reads all
+   happen before any write.
+
+**The guarded runners.** The gate runs in every `dal4spaceus` runner that can
+write:
+
+- `RunModuleSpaceWorkerWithUserCtx`;
+- `RunModuleSpaceWorkerTx`;
+- `RunModuleSpaceWorkerNoUpdates` (when a gate is registered, it loads the
+  space record, +1 read);
+- `RunSpaceItemWorker`;
+- `RunGuardedWrite`, a new runner for a module write that does not fit a
+  worker, such as a reorder across items.
+
+**The rules.**
+
+- **Refusal.** The runner writes nothing: the worker does not run.
+- **Replay.** The runner returns the stored `WriteResult` without running the
+  worker.
+- **`WriteResult`.** The worker reports a result through
+  `params.SetWriteResult`, at most 1 KiB: the IDs it created, keyed by role
+  (for example `{item: "i1"}`). A create endpoint builds its response from
+  `WriteResult` both on the first call and on a replay.
+- **Fail closed.** In a marked space, an operation with no classification is
+  refused with `operation_unclassified`.
+- **Resource access.** A module may let a non-member write a resource shared
+  with them (a shared list), by a `ResourceAccess` check in place of the
+  membership rule. The gate still receives the authenticated `actorID`, never
+  a substituted ID.
+
+**No write outside a guarded runner.** A guard test lists every read-write
+transaction in the modules mounted on a host that registers a gate. It fails
+on any transaction that writes under `spaces/{S}` and is not opened by a
+guarded runner. Excluded are the runners themselves and an explicit list of
+transactions that write no space content, each listed with its reason. Today
+these open their own transactions and MUST move onto a guarded runner
+(verified at `origin/HEAD`, 2026-12-11):
+
+- listus `facade4listus/listitem_reorder.go:31`;
+- listus `facade4listus/item_date_task.go:40`;
+- meetingus `scrumus/facade4scrumus/reorder_task.go:16`;
+- meetingus `retrospectus/facade4retrospectus/tx.go:11`;
+- meetingus `facade4meetingus/db_helpers.go:72`.
+
+The meetingus room, consent and feed transactions are classified by the
+product. They join the exclusion list only if they write no space content.
 
 ### Membership grant paths (re-verified 2026-12-11)
 
@@ -472,8 +595,13 @@ and backfill tasks.
   member's read costs no extra.
 - **An inherited member's write in an allowed module:** 1 extra get-by-ID of
   `users/{uid}`, in the transaction.
-- **Archive or restore:** 1 user write per member, inline up to 400 members,
-  then in Cloud Task batches of 400. Plus the product's status-hook writes.
+- **Archive or restore:** 1 user write per member plus the product's
+  status-hook writes, in batches of at most 450 writes; the first batch is
+  inline. Each batch reads the space, each member's user record and the
+  product's records.
+- **A guarded module write:** whatever the product's `PrepareWrite` reads, plus
+  1 space read in `RunModuleSpaceWorkerNoUpdates`; then the product's
+  `ApplyWrite` writes.
 - **Rename of an ancestor:** 1 write per descendant space and per member brief
   below it, by tasks.
 
@@ -661,7 +789,14 @@ and backfill tasks.
 **Scenario:** restore is admission-relevant
 **Given** an archived space with 1,000 members and a recording policy
 **When** it is restored
-**Then** `StatusChanged(archived → active)` is called for 400 members inline and for the rest in Cloud Task batches, and the restore itself is never refused
+**Then** `StatusChanged(archived → active)` is called once per member; no transaction writes more than 450 documents; `statusTransition` is cleared after the last batch; and the restore itself is never refused
+
+### AC: status-batch-retry-idempotent (verifies REQ:status-hook)
+
+**Scenario:** a retried or superseded batch
+**Given** a restore of a 1,000-member space whose second Cloud Task batch committed but whose response was lost, and a second space that was archived again while its restore batches were queued
+**When** the second batch is delivered again, and the stale restore batches of the second space run
+**Then** the retried batch writes nothing, and the stale batches write nothing because `statusTransition.rev` no longer matches
 
 ### AC: switch-team-atomic (verifies REQ:switch-team)
 
@@ -670,12 +805,26 @@ and backfill tasks.
 **When** she switches from Backend to Frontend
 **Then** the switch is refused, and she is still a member of Backend
 
+### AC: switch-team-reads-before-writes (verifies REQ:switch-team)
+
+**Scenario:** a switch that changes two other users' state
+**Given** on the Firestore emulator, Ana and Chloe are the only members of Backend, Frontend's only member is Erin, Ana has an open invitation to Frontend, and a policy whose `Removed` and `Admit` each read records by ID
+**When** Ana switches from Backend to Frontend
+**Then** it succeeds with every read before the first write; Backend becomes single-member and Frontend multi-member in the same commit; and `Admit` saw Ana without Backend
+
 ### AC: last-member-deletes-team (verifies REQ:last-member-can-close)
 
 **Scenario:** closing a solo team
-**Given** Ana is the only member of the team Frontend, which has no children
+**Given** Ana is the only member of the team Frontend, which has no children and holds listus and meetingus data
 **When** she deletes it
-**Then** it is deleted, with the `work` cleanup participant run, and her record no longer lists it
+**Then** it is deleted; the listus, meetingus and `work` cleanup participants ran; and her record no longer lists it
+
+### AC: last-member-delete-refused-without-participant (verifies REQ:last-member-can-close)
+
+**Scenario:** a module with no cleanup participant
+**Given** a single-member team whose `modules` include a module with no registered `SpaceDataCleanupParticipant`
+**When** its member deletes it
+**Then** the deletion is refused naming that module, and nothing is deleted
 
 ### AC: archive-syncs-brief-status (verifies REQ:brief-status-sync)
 
@@ -686,10 +835,45 @@ and backfill tasks.
 
 ### AC: large-space-archive-syncs-in-batches (verifies REQ:brief-status-sync)
 
-**Scenario:** more than 400 members
-**Given** a space with 1,000 members
+**Scenario:** a large space
+**Given** a space with 1,000 members and a policy that writes 1 extra document per member
 **When** it is archived
-**Then** 400 briefs are synced inline and the rest by delayed Cloud Tasks in batches of at most 400, with no scheduled job
+**Then** every brief shows `status: archived` once the batches finish; each member's brief and policy updates commit in the same transaction; no transaction writes more than 450 documents; and no scheduled job exists
+
+### AC: write-gate-two-phase (verifies REQ:write-gate-port)
+
+**Scenario:** reads before writes in a guarded write
+**Given** on the Firestore emulator, a registered gate whose `PrepareWrite` reads two records by ID and whose `ApplyWrite` writes one, and a listus worker that reads an item and then writes it
+**When** a member edits a list item in a marked space, once allowed and once refused
+**Then** the allowed edit commits the item and the gate's record together, with every read before the first write; the refused edit returns 403 with the gate's code, and the worker did not run and nothing was written
+
+### AC: write-gate-replay-returns-result (verifies REQ:write-gate-port)
+
+**Scenario:** a lost response to a create
+**Given** a list-item create that committed with `WriteResult` `{item: "i1"}`, whose response was lost
+**When** the client retries with the same mutation ID and payload
+**Then** the response carries item ID `i1`, the worker did not run again, and no second item exists
+
+### AC: write-gate-actor-is-authenticated (verifies REQ:write-gate-port)
+
+**Scenario:** a non-member editing a shared resource
+**Given** a list shared with Zoe, who is not a member of the space, and a module that grants her `ResourceAccess`
+**When** Zoe edits it
+**Then** `PrepareWrite` receives Zoe's authenticated user ID as `actorID`
+
+### AC: own-transaction-write-fails-guard (verifies REQ:write-gate-port)
+
+**Scenario:** no module write bypasses the gate
+**Given** the modules mounted on the Sneat Work host, including listus `ReorderListItem` as it is at `origin/HEAD`
+**When** the guard test runs
+**Then** it fails, naming every read-write transaction that writes under `spaces/{S}` outside a guarded runner and not on the exclusion list
+
+### AC: unclassified-write-refused (verifies REQ:write-gate-port)
+
+**Scenario:** fail closed
+**Given** a marked space and a module operation with no registered classification
+**When** it is called through a guarded runner
+**Then** it is refused with `operation_unclassified`, and nothing is written
 
 ## Rehearse Integration
 
@@ -697,7 +881,10 @@ These ACs are Go-level behaviours against spaceus and contactus, on the
 Firestore emulator, plus Firestore rules tests in sneat-firebase for
 `child-member-is-ancestor-member`, `club-tree-unchanged`,
 `inherited-member-cannot-administer` and `parent-member-cannot-enter-child`.
-Rehearse stubs are deferred to plan time.
+Rehearse stubs are deferred to plan time. The `(verifies …)` heading suffix is
+the repository's convention. Note that `specscore rehearse new` v0.65.6 cannot
+resolve an AC heading that carries it; the scaffolding task converts the AC to
+the upstream body form (`**Requirements:**`) first, as `sneat-work-plans` did.
 
 ## Open Questions
 
