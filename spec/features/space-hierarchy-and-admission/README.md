@@ -633,7 +633,9 @@ phases:
    happen before any write.
    It may also publish an idempotent external record with a bounded timeout
    (Sneat Work's BigQuery audit, keyed so that a rerun of the transaction
-   function publishes the same record). An `ApplyWrite` error aborts the
+   function publishes a record with the same identity, such as Sneat
+   Work's `action_id`, though values sampled per attempt, like a
+   timestamp, may differ). An `ApplyWrite` error aborts the
    transaction, and the runner answers with its typed status.
 
 **The guarded runners.** The gate runs in every `dal4spaceus` runner that can
