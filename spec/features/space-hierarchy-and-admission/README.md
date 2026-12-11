@@ -11,20 +11,24 @@ status: Draft
 
 ## Summary
 
-Spaces nest to several levels (Acme › Engineering › Backend). A direct member
-of a team is automatically an inherited member of its ancestors, never of its
-children. Every grant of direct membership passes one admission port, inside
-its transaction, where a product can refuse it.
+Spaces nest to any depth (Acme › Engineering › Backend). In a tree that opts
+in, a direct member of a team is automatically an inherited member of its
+ancestors, never of its children. Every grant of direct membership, and every
+change that makes an existing membership count again, passes one admission
+port where a product can refuse it.
 
 This feature specifies:
 
-- explicit parent-type rules;
-- child creation and linking in one transaction, which fixes the replay
-  re-link bug;
-- a child marker and an ancestor list, written by get-by-ID;
-- upward membership propagation, derived rather than copied into ancestors;
-- status sync of member briefs for archived spaces;
-- the admission port, with a removal hook.
+- explicit parent-type rules and unlimited depth;
+- space registration and child creation, each in one transaction, which fixes
+  the replay re-link bug;
+- child counters and an ancestor list, written by get-by-ID;
+- upward membership: derived, opt-in per tree, and limited to reading and
+  collaboration modules;
+- status sync of member briefs;
+- the admission port: prepare (reads) before apply (writes), a removal hook, a
+  status hook, and failing closed when a product's policy is missing;
+- deletion and archiving of a space by its last member.
 
 It is the platform prerequisite for Sneat Work pricing: sneat-co/sneat-specs
 decision 0008 and feature `sneat-work-plans`. In the founder's words of
@@ -39,29 +43,40 @@ Umbrella: [sneat-co/backstage#898](https://github.com/sneat-co/backstage/issues/
 
 ## Problem
 
-Today's hierarchy has four gaps.
+Today's hierarchy has these gaps (verified at `origin/HEAD`):
 
 - **Depth is capped at one.** `CreateChildSpace` rejects a parent that has a
-  parent (`spaceus/facade4spaceus/create_child_space.go`, `checkChildSpaceParent`).
-  Acme › Engineering › Backend cannot be built.
+  parent (`checkChildSpaceParent` in `spaceus/facade4spaceus/create_child_space.go`).
 - **Creation is not atomic.**
-  - Creating and linking a child takes two transactions, and a parent's type is
-    never checked.
-  - A replayed request ID can resolve to a space that was not created as this
-    parent's child, such as an existing root team that already has children. It
-    then links that space, creating depth 2 by the back door.
-- **Children are found by a query.** No child list or count exists, so children
-  are found only by a `parentSpaceID ==` query, and `DeleteSpace` runs that query
-  inside a transaction (`refuseIfHasChildSpaces`). This breaks the get-by-ID rule
-  for transactions.
-- **Access is direct only.** A parent member lists child titles but cannot enter
-  them, and a child member has no access to the parent.
+  - `RegisterSpace` runs two transactions: `createSpaceWithCreatorRoles`
+    creates the space with no modules and grants the creator membership, then
+    `configureRegisteredSpace` appends the product's modules
+    (`register_space.go`). A product policy keyed on a module marker therefore
+    sees an unmarked space at the grant.
+  - Creating and linking a child also takes two transactions, and a replayed
+    request ID can link a space that was not created as this parent's child.
+- **Children are found by a query.** `DeleteSpace` runs a `parentSpaceID ==`
+  query inside a transaction (`refuseIfHasChildSpaces`), which breaks the
+  get-by-ID rule for transactions.
+- **A last member is stuck.** `DeleteSpace` refuses every space that is not a
+  `group` (`ErrDeleteSpaceNotGroup`, `delete_space.go:156`), the last member
+  cannot leave (contactus `remove_member.go:148`), and
+  `TransitionRootSpaceStatus` (archive and restore) has no HTTP route.
+- **Access is direct only.** A child member has no access to the parent.
+- **Member-only workers have no role checks.** `SetSpaceTimezone`, `AddMetric`
+  and `RemoveMetrics` check only `RunSpaceMemberWorker`. Widening "member" to
+  inherited members would let a team member change the company's settings.
 - **No single grant choke point.** Four production paths in two repositories
   grant direct membership, each writing `userIDs` and the user's brief itself.
-  A product therefore cannot apply a membership limit to all of them. Member briefs copy only
-  `modules` and `parentSpaceID` (`space_member_briefs.go`), so `brief.status`
-  goes stale when a space is archived. Spaces above 400 members are not synced
-  inline at all.
+  `ClaimPersonalInvite` also writes (`updateMemberRecord`, line 205) before
+  updating the user record (line 209), so a policy that reads inside the grant
+  would fail with Firestore's read-after-write error.
+- **Archiving a contact leaves membership in place.** contactus
+  `archive_contact` drops the `member` role but leaves `userIDs` and the user's
+  brief, so the person keeps access, and a product counts them as a member.
+- **Briefs go stale.** Member briefs copy only `modules` and `parentSpaceID`
+  (`space_member_briefs.go`), so `brief.status` is stale after archiving.
+  Spaces above 400 members are not synced inline at all.
 
 ## Behavior
 
@@ -69,11 +84,11 @@ Today's hierarchy has four gaps.
 
 #### REQ: multi-level-nesting
 
-`CreateChildSpace` MUST accept a parent that itself has a parent. The depth is
-limited to a maximum: the root is depth 0, and the maximum depth of a child is
-PROPOSED as 4 (OQ-1). For example, company › division › department › team ›
-sub-team. A request beyond the maximum is refused with a validation error naming
-the limit.
+`CreateChildSpace` MUST accept a parent that itself has a parent, at any depth.
+There is no product depth limit. The brief asks for unlimited depth, and the
+founder ruled that lifting the cap is a prerequisite. The cost of depth is
+linear: `ancestorSpaceIDs` and the ancestor titles on a brief grow by about
+60 bytes per level.
 
 #### REQ: parent-type-rules
 
@@ -82,19 +97,32 @@ the limit.
 - **Refused parents.** `family`, `personal`, `group`, `spot`, `system` and
   `space`, and an archived, draft or deleted parent, are refused.
 - **Child type.** A child is always of type `team`. A department is a `team`
-  that has children (PROPOSED, OQ-2), and no `department` type is added.
+  that has children, and no `department` type is added.
 - **Modules.** The child inherits the parent's `modules`, as today. This also
-  carries a product marker, such as Sneat Work's, down the tree.
+  carries a product marker, such as Sneat Work's `work`, down the tree.
+- **Who may create.** A direct member of the parent with the `owner` or `admin`
+  role. Inherited membership never allows creating a child.
 
-#### REQ: atomic-child-creation
+#### REQ: one-transaction-registration
 
-Creating a child MUST happen in **one** transaction that:
+`RegisterSpace`, `CreateSpace` with a registration profile, and
+`CreateChildSpace` MUST each complete in **one** transaction. That transaction:
 
-- creates the child with its `parentSpaceID` and `ancestorSpaceIDs`;
-- reads the parent by ID;
-- re-checks the parent rules and the depth;
-- appends the child to the parent's `childSpaceIDs`;
-- writes the creator's membership and brief.
+- reads, by ID, the parent if there is one, and every record any admission
+  policy needs (REQ admission-port, prepare phase);
+- creates the space with its final `modules`, `parentSpaceID`,
+  `ancestorSpaceIDs` and `inheritUpward` flag, so the admission policy sees the
+  product marker;
+- increments the parent's `childCount` and `activeChildCount`;
+- grants the creator's membership through `GrantDirectMembership`.
+
+This is what decision 0006 (unified space registration) intended.
+
+A product module that carries a policy marker (Sneat Work's `work`) can be set
+only at creation. Adding it to an existing space through any user-facing API is
+refused. The only exception is the operator backfill of the product, which
+admits every current member and seeds the product's records (sneat-specs
+`sneat-work-plans` REQ cutover).
 
 A replayed request ID that resolves to an existing space:
 
@@ -102,65 +130,98 @@ A replayed request ID that resolves to an existing space:
   idempotent replay);
 - is refused with `requestID already used` in every other case, including a
   root space or a space under another parent. A request never links a space
-  that it did not create as a child of this parent.
+  it did not create as a child of this parent.
 
 #### REQ: no-re-parenting
 
 Moving a space to another parent, or making a child a root, stays refused, as
 today. Because of this, `ancestorSpaceIDs` never changes after creation. Moving
-and merging spaces are out of scope (OQ-5).
+and merging spaces are out of scope (OQ-3).
 
 ### Markers
 
 #### REQ: ancestor-list
 
-Every child space's record and every member's brief of it carry
-`ancestorSpaceIDs`, the IDs from the root down to the parent. It is computed at
-creation from the parent, read by ID: the parent's `ancestorSpaceIDs` plus the
-parent's ID. A root space has none.
+Every child space's record, and every member's brief of it, carries:
 
-#### REQ: child-marker
+- `ancestorSpaceIDs`: the IDs from the root down to the parent;
+- `ancestors`: `[{id, title, type}]` in the same order, so a home page can show
+  the parent names without reading the parents.
 
-A parent's record carries `childSpaceIDs`, its direct children:
+Both are computed at creation from the parent, read by ID: the parent's lists
+plus the parent itself. A root space has neither.
 
-- **Written by** `REQ atomic-child-creation`, and by deleting a child, which
-  reads the parent by ID and removes the child from the list in the same
-  transaction.
-- **DeleteSpace** MUST refuse a space whose `childSpaceIDs` is non-empty. It
-  MUST NOT run the `parentSpaceID ==` query inside a transaction. The query may
-  remain in non-transactional listings.
-- **Size.** The number of direct children per parent is limited, PROPOSED to
-  1,000 (OQ-3). A creation beyond that is refused.
+When an ancestor is renamed, the `ancestors` titles on its descendants and
+their members' briefs are updated by delayed Cloud Tasks in batches of at most
+400. The tasks list descendants with an `ancestorSpaceIDs array-contains`
+query, outside any transaction. A stale title is cosmetic: no decision reads
+it.
+
+#### REQ: child-counters
+
+A parent's record carries two integers instead of a list of children:
+
+- `childCount`: children that are not deleted;
+- `activeChildCount`: children whose status is `active`.
+
+They are updated in the same transaction that creates, archives, restores or
+deletes a child. That transaction reads the parent by ID. Listings ("show
+Acme's departments") use a `parentSpaceID ==` query outside any transaction,
+with a single-field index on `parentSpaceID`.
+
+- **Delete.** `DeleteSpace` MUST refuse a space with `childCount > 0`. It MUST
+  NOT run the `parentSpaceID ==` query inside a transaction.
+- **Archive.** Archiving a space with `activeChildCount > 0` is refused, naming
+  the condition. A parent whose children are all archived can be archived.
+
+There is no limit on the number of children.
 
 ### Upward membership
 
 #### REQ: upward-membership
 
-A direct member of a space is automatically an **inherited member** of every
-ancestor.
+In a tree whose root has `inheritUpward: true`, a direct member of a space is
+automatically an **inherited member** of every ancestor.
 
-- **Rights.** An inherited member satisfies every "is a member" check for
-  reading the ancestor's space record and module records (R5). PROPOSED (OQ-8):
-  also for member-level module writes there, such as adding a retro item at
-  company level.
-  Inherited membership never grants admin actions: rename, invite, settings,
-  roles, archive and delete need direct membership with the role (PROPOSED,
-  OQ-8).
+- **Opt-in per tree.** Sneat Work sets `inheritUpward` on the roots it creates.
+  Trees without it, such as Sneat Club squads under their club, keep today's
+  direct-only access, and the backfill of `ancestorSpaceIDs` changes nothing
+  in what their members can see.
 - **Derived, never stored on the ancestor.** Inherited membership is never
-  written into the ancestor's `userIDs` or contacts. A company with thousands of
-  inherited members keeps a small record.
-- **How it resolves.** Through `users/{uid}.inheritedSpaceIDs`, the union of
-  `ancestorSpaceIDs` over the user's direct spaces, minus the direct spaces:
-  - **Firestore rules** add `isInheritedMember(space)`, which checks that the
-    space is in `get(users/{uid}).inheritedSpaceIDs`. It runs after the
-    existing direct-member checks, so a direct member's read costs nothing
-    extra.
-  - **Go membership checks** (`GetSpace`, the `dal4spaceus` space and module
-    workers, and backend-only module reads such as meetingus) accept the user
-    when the space is in their user record's `inheritedSpaceIDs`. The user
-    record is read only when the user is not in `userIDs`.
-- **Listing.** How an ancestor lists its inherited members (for example "312
-  members through teams") is OQ-4.
+  written into the ancestor's `userIDs` or contacts. A company with thousands
+  of inherited members keeps a small record.
+- **How it resolves.** Through `users/{uid}.inheritedSpaceIDs`: the union of
+  `ancestorSpaceIDs` over the user's direct spaces in opted-in trees, minus the
+  direct spaces.
+
+#### REQ: inherited-rights-allowlist
+
+Inherited membership is accepted **only** where it is listed. Everything else
+stays direct-member-only, which is the fail-closed default.
+
+- **Go.** `dal4spaceus` space and module workers stay direct-only by default.
+  These opt in:
+  - `GetSpace` and the space read endpoint;
+  - the module workers of collaboration modules: meetingus (scrumus and
+    retrospectus) and listus.
+
+  A product decides whether an inherited member's write in an opted-in module
+  is allowed. Sneat Work's billable gate refuses Free actors there (R26).
+- **Firestore rules** (sneat-firebase). `isInheritedMember(space)` checks
+  `get(users/{uid}).inheritedSpaceIDs`. It runs after the direct-member checks,
+  so a direct member's read costs nothing extra. It is allowed on:
+  - `spaces/{S}`;
+  - `spaces/{S}/ext/meetingus/**`;
+  - `spaces/{S}/ext/listus/**`.
+
+  It is never allowed on `contactus` (contacts hold emails and phone numbers),
+  `invitus`, `paymentus` or `work`.
+- **Never through inheritance.** Settings (time zone, metrics), roles, invites,
+  renaming, creating children, archiving, deleting, and every contact detail of
+  any member.
+
+A guard test lists every `dal4spaceus` worker call and fails on one that
+accepts inherited members without being on the allowlist.
 
 #### REQ: no-downward-access
 
@@ -181,40 +242,81 @@ sites write `spaces` and `spaceIDs` directly today and MUST move to
 A guard test fails on any non-test write of the `spaces` or `spaceIDs` field
 outside `dbo4userus`.
 
+#### REQ: user-record-size
+
+A user record holds one brief per direct space: about 0.5 KB, plus about 60
+bytes per ancestor. Firestore's document limit is 1 MiB, which is roughly 1,500
+direct spaces at depth 3.
+
+`GrantDirectMembership` refuses a grant with `user_record_full` when the
+encoded user record would exceed 900 KiB (PROPOSED, OQ-6). This is a storage
+ceiling, not a commercial limit. The user sees "You are in too many spaces;
+leave some to join this one", and nothing is written.
+
 ### Admission
 
 #### REQ: admission-port
 
-Every grant of direct membership MUST go through one spaceus function,
-`GrantDirectMembership`. Inside the caller's transaction it:
+Every grant of direct membership MUST go through one spaceus function pair:
 
-1. calls the registered `AdmissionPolicy.Admit` with:
-   - the user's record (with briefs);
-   - the space's record (type, modules, `ancestorSpaceIDs`);
-   - the grant path (`create`, `invite_claim`, `ensure_member`, `sso`,
-     `private_role`);
-   - the roles;
-2. stops if the policy refuses. It returns a typed `ErrAdmissionRefused{Code}`,
-   mapped to HTTP 403 with the code, and the whole transaction writes nothing;
-3. otherwise applies the space's `userIDs`, the user's brief through
-   `SetSpaceBrief`, and any record updates the policy returned (for example a
-   product's member counters).
+1. **`PrepareGrant(ctx, tx, req)`** runs before the transaction's first write.
+   It:
+   - reads, by ID, the user record and the space record (with type, modules
+     and `ancestorSpaceIDs`), unless the caller has already read them;
+   - calls the policy's `Admit`, which may read further records by ID and may
+     refuse;
+   - returns a prepared grant.
+2. **`ApplyGrant(ctx, tx, prepared)`** writes only:
+   - the space's `userIDs`;
+   - the user's brief, through `SetSpaceBrief`;
+   - every record update the policy returned.
 
-The policy is supplied by the product, through sneat-go wiring only (backstage
-rule `sneat-go-wire-and-configure-only`). With no product policy registered,
-every grant is admitted. The policy reads only records already read by the
-grant, plus any it reads by ID. It never queries.
+`Admit` receives:
+
+- the user record (with briefs);
+- the space record;
+- the grant path (`create`, `invite_claim`, `ensure_member`, `sso`,
+  `private_role`, `switch_team`, `backfill`);
+- the roles;
+- the requesting user.
+
+A refusal returns a typed `ErrAdmissionRefused{Code}`, mapped to HTTP 403 with
+the code, and the transaction writes nothing.
+
+`ClaimPersonalInvite` MUST move its `PrepareGrant` call before
+`updateContactusSpaceRecord` and `updateMemberRecord`. Every other grant path
+reads first as well.
+
+The policy never queries.
+
+#### REQ: policy-required-for-marked-spaces
+
+A product registers its policy for its marker module (for example `work`):
+
+- A grant into a space that carries a registered marker, when no policy is
+  registered for it, is refused with `admission_unavailable`. It is never
+  admitted by default.
+- A host whose configuration mounts a product that declares a marker, but has
+  no policy for it, fails at startup.
+- Spaces with no marker module use the default policy, which admits as today.
 
 #### REQ: all-grant-paths-use-the-port
 
-The four production grant paths in § Membership grant paths (and every caller of them)
-MUST call `GrantDirectMembership` and
-nothing else to grant membership. Two of them are in sneat-co/contactus, a
-dependency of this feature outside this repository.
+The grant paths in § Membership grant paths, and every caller of them, MUST
+grant only through `PrepareGrant` and `ApplyGrant`. Two of them are in
+sneat-co/contactus, a dependency of this feature outside this repository.
 
-A guard test fails on any non-test call to the space's `AddUserID` or to
-`UserDbo.SetSpaceBrief` outside `GrantDirectMembership` and the brief sync. A
-derived module `userIDs` index (contactus) is not a grant and stays as it is.
+A guard test fails on any non-test:
+
+- call to the space's `AddUserID`;
+- assignment or literal of `UserIDs` on `dbo4spaceus.SpaceDbo`;
+- call to `UserDbo.SetSpaceBrief`;
+
+outside `ApplyGrant`, the removal function and the brief sync. The brief sync
+may only update briefs that already exist. It never creates a brief, so it can
+never create a membership.
+
+A derived module `userIDs` index (contactus) is not a grant and stays as it is.
 
 #### REQ: refused-invite-stays-open
 
@@ -225,50 +327,91 @@ it again later, for example after upgrading.
 #### REQ: removal-hook
 
 Every removal of direct membership calls `AdmissionPolicy.Removed` in its
-transaction, which can return record updates. This covers leaving, removal by
-an admin, and deletion of a space. The hook never refuses. Leaving stays
-governed only by the existing last-member rule.
+transaction, after the reads and before the writes, and it may return record
+updates. These count as removals:
+
+- leaving;
+- removal by an admin;
+- deletion of a space;
+- **archiving a member's contact.** contactus `archive_contact` MUST, for a
+  contact with a user, remove the direct membership through the removal
+  function: `userIDs`, `RemoveSpaceBrief`, then `Removed`. Today it keeps
+  access by design; this changes that behaviour in contactus.
+
+The hook never refuses. Leaving stays governed by the last-member rule.
+
+#### REQ: status-hook
+
+Archiving or restoring a space changes whether its memberships count. Both
+`TransitionRootSpaceStatus` and child archive/restore MUST call
+`AdmissionPolicy.StatusChanged(space, from, to, memberBatch)` for each batch of
+direct members:
+
+- inline for up to 400 members;
+- then by delayed Cloud Tasks in batches of at most 400.
+
+The hook never refuses a transition. Restoring cannot be blocked by one member's
+plan. The product decides what a restored membership means for its users, for
+example suspending a Free user's extra team.
+
+#### REQ: switch-team
+
+A product may offer an atomic switch. `SwitchTeam{inviteID, leaveSpaceID}` runs
+in one transaction:
+
+1. reads everything: the invitation, both spaces, the user and the policy's
+   records;
+2. removes the user from `leaveSpaceID` (`Removed`);
+3. prepares and applies the invitation's grant (`Admit` sees the user without
+   the old team).
+
+If any step fails (the invitation expired or was revoked, the user is the last
+member of the old team, or `Admit` refuses), nothing is written, and the user
+keeps the old team.
+
+### Last member
+
+#### REQ: last-member-can-close
+
+The last direct member of a `company` or `team` space can:
+
+- **delete it**, if it has no children (`childCount == 0`) and every module in
+  it has a registered `SpaceDataCleanupParticipant`. Sneat Work registers one
+  for `work`. `DeleteSpace`'s refusal of non-`group` spaces is lifted for
+  `company` and `team` spaces with exactly one member;
+- **archive it**, through a new HTTP route for `TransitionRootSpaceStatus` and
+  a child archive route, subject to REQ child-counters.
+
+The last-member rule for leaving stays as it is.
 
 ### Status
 
 #### REQ: brief-status-sync
 
-The member-brief sync MUST copy `status` and `ancestorSpaceIDs` as well as
-`modules` and `parentSpaceID`. `TransitionRootSpaceStatus` (archive and
-restore) MUST run that sync in the transition's transaction. For a space whose
-member count exceeds the inline limit (400), the sync MUST be completed by
-delayed Cloud Tasks over batches of at most 400 members. This replaces relying
-on an unspecified backfill, and no polling or scheduled job is added.
+The member-brief sync MUST copy `status`, `ancestorSpaceIDs` and `ancestors`,
+as well as `modules` and `parentSpaceID`. Archive and restore MUST run the sync
+in the transition's transaction for up to 400 members, and by delayed Cloud
+Tasks over batches of at most 400 beyond that. No polling or scheduled job is
+added.
 
-#### REQ: archive-with-children
-
-Archiving a space whose `childSpaceIDs` is non-empty is PROPOSED to be refused
-until its children are archived (OQ-6). An archived space's children keep their
-own status.
+A product decision that must not depend on sync lag uses the product's own
+records, maintained by REQ status-hook, not brief `status`.
 
 ### Membership grant paths (re-verified 2026-12-11)
 
 Verified fleet-wide by `git grep` at each clone's `origin/HEAD` across every
-clone under `~/projects`, including function-value wiring. Every path that
-grants **direct space membership** writes `spaces/{S}.userIDs` and calls
-`UserDbo.SetSpaceBrief`. These are the paths REQ all-grant-paths-use-the-port
-moves onto the admission port.
+clone under `~/projects`, including function-value wiring.
 
 | Path | Code |
 |---|---|
-| Create, register and create-child space | core `spaceus/facade4spaceus/create_space.go:319`; reached from `RegisterSpace`, `CreateChildSpace`, `auth/authority/space_journey.go` and ovdb `demo4ovdb/space_creator.go` |
+| Create, register and create-child space | core `spaceus/facade4spaceus/create_space.go` (the `UserIDs: []string{creator}` literal at lines 168-169, the brief at line 319); reached from `RegisterSpace` (`register_space.go`), `CreateChildSpace`, `auth/authority/space_journey.go` and ovdb `demo4ovdb/space_creator.go` |
 | Personal invite claim (including "invite link for member", the DataTug `AllowGate` claim and project invites `host4datatug/project_invites.go`, sneat-go `pkg/modules/sportius/invitations.go`, and the debtus bot claim `debtusdal/invite_dal.go`) | core `invitus/facade4invitus/claim_personal_invite.go:594` (`userIDs`) and `:668` (brief) |
 | EnsureSpaceMember | contactus `facade4contactus/ensure_space_member.go:149-175`; wired by sneat-go `pkg/modules/sportius/core_port.go` **and `pkg/modules/sso/membership.go` (SSO membership)** |
 | ProvisionPrivateRoleSpace (group spaces) | contactus `contactusext/private_role_space.go:162-165`; called by sneat-go `pkg/modules/qnastageoperator/command.go` |
 
-Space `userIDs` are written in exactly three places at `origin/HEAD`: the
-`UserIDs: []string{creator}` literal in `create_space.go:168-169`, and
-`AddUserID` in the invite claim and in EnsureSpaceMember. The only other write
-is the removal in contactus `remove_member.go:202`. The guard test in REQ
-all-grant-paths-use-the-port therefore covers three things: `AddUserID` calls,
-`UserIDs` assignments or literals on `dbo4spaceus.SpaceDbo`, and
-`UserDbo.SetSpaceBrief` calls, everywhere outside `GrantDirectMembership`, the
-removal function and the brief sync.
+Space `userIDs` are written in exactly three places: the `create_space.go`
+literal, and `AddUserID` in the invite claim and in EnsureSpaceMember. They are
+removed only in contactus `remove_member.go:202`.
 
 These hits are **not** space grants:
 
@@ -279,17 +422,15 @@ These hits are **not** space grants:
 - **Other records' own `userIDs`:**
   - listus `listitem_create.go:143` (a list);
   - calendarius `show_*_roles.go` (a happening);
-  - logistus `set_logist_space_settings.go:153` (copies the space's `userIDs`
-    onto its module record).
+  - logistus `set_logist_space_settings.go:153`.
 - **Test support:** datatug `testsupport4datatug`, sneat-go `walletwiringtest`.
 
 Not found:
 
 - **mergeus:** the merge facade writes no `userIDs`, `spaces` or `spaceIDs`, and
-  no `MergeRekeyer` is registered by any repository at `origin/HEAD` (a
-  fleet-wide search for `RegisterMergeRekeyer`). Account merge does not move
-  memberships today. A future rekeyer that moves memberships MUST grant through
-  `GrantDirectMembership`, or a merge would bypass a product's limit.
+  no repository registers a `MergeRekeyer` (fleet-wide search for
+  `RegisterMergeRekeyer`). A future rekeyer that moves memberships MUST grant
+  through the port.
 - **join_space:** absent from `origin/HEAD`. It exists only in the stale
   `sneat-core-modules-wt-yardius` clone, commented out.
 
@@ -297,41 +438,44 @@ Not found:
 
 **PROPOSAL, not approved.** Every field below needs the founder's approval
 (backstage rule `storage-layout-needs-human-approval`) before it is built. So
-does the one-off backfill of existing child spaces: today these are Sneat Club
-squads at depth 1.
+does the one-off backfill of existing child spaces (today these are Sneat Club
+squads at depth 1); their trees get no `inheritUpward`.
 
 **Reuse considered.** `parentSpaceID` already exists on both the space and the
 brief and is kept. `SpaceBrief` is embedded in the user brief, so a field added
 to `SpaceBrief` reaches the brief with no new record. No new collection or
 document is added.
 
-| Field | On | Example | Written by | Size bound |
+| Field | On | Example | Written by | Size |
 |---|---|---|---|---|
-| `ancestorSpaceIDs` | `spaces/{S}` (in `SpaceBrief`, so also on `users/{uid}.spaces.{S}`) | `["s_acme", "s_eng"]` | atomic child creation; brief sync | ≤ max depth (4) |
-| `childSpaceIDs` | `spaces/{P}` | `["s_backend", "s_frontend"]` | atomic child creation; child deletion | ≤ 1,000 per parent (OQ-3) |
-| `inheritedSpaceIDs` | `users/{uid}` | `["s_acme", "s_eng"]` | `UserDbo.SetSpaceBrief` / `RemoveSpaceBrief` | the user's ancestors; tens |
+| `ancestorSpaceIDs` | `spaces/{S}`, in `SpaceBrief`, so also `users/{uid}.spaces.{S}` | `["s_acme", "s_eng"]` | creation; brief sync | about 20 B per level |
+| `ancestors` | same | `[{id:"s_acme", title:"Acme", type:"company"}, …]` | creation; rename tasks | about 60 B per level |
+| `inheritUpward` | `spaces/{root}` | `true` | creation by an opted-in product | 1 B |
+| `childCount`, `activeChildCount` | `spaces/{P}` | `12`, `11` | child create, archive, restore, delete | 2 integers |
+| `inheritedSpaceIDs` | `users/{uid}` | `["s_acme", "s_eng"]` | `SetSpaceBrief` / `RemoveSpaceBrief` | the user's ancestors in opted-in trees |
 | `status` | `users/{uid}.spaces.{S}` (exists, now synced) | `"archived"` | brief sync | — |
+
+New index: single-field on `spaces.parentSpaceID`, for listings outside
+transactions. The `ancestorSpaceIDs` array-contains index is used by the rename
+and backfill tasks.
 
 **Reads and writes:**
 
-- **Create a child:** 1 parent read, which the second transaction already does
-  today, and 1 extra parent write. One transaction instead of two.
-- **Delete a space:** the in-transaction query is gone; deleting a child adds 1
-  parent read and 1 parent write.
-- **An inherited member reads an ancestor space or its module records:** 1
-  extra rules `get` of `users/{uid}`, billed as a read. A direct member's read
-  costs no extra.
-- **An inherited member's write in an ancestor:** 1 extra get-by-ID of
-  `users/{uid}` in the transaction.
-- **A grant:** no extra reads from the port itself; the product policy states
-  its own.
+- **Create a child:** 1 parent read and 1 parent write, in one transaction
+  instead of two, plus whatever the product's policy reads.
+- **Delete or archive a child:** 1 parent read and 1 parent write. The
+  in-transaction query is gone.
+- **A grant:** the user and the space are read by every path today. The port
+  adds only what the product's policy reads.
+- **An inherited member reads an ancestor space or an allowed module
+  record:** 1 extra rules `get` of `users/{uid}`, billed as a read. A direct
+  member's read costs no extra.
+- **An inherited member's write in an allowed module:** 1 extra get-by-ID of
+  `users/{uid}`, in the transaction.
 - **Archive or restore:** 1 user write per member, inline up to 400 members,
-  then in Cloud Task batches of 400.
-
-**Large case.** A company with 1,000 teams has a `childSpaceIDs` of about 25 KB.
-It is written only when a team is created or deleted, so there is no
-concurrent-writer list. A user in 200 spaces under 20 organisations has 20 to 60
-`inheritedSpaceIDs`.
+  then in Cloud Task batches of 400. Plus the product's status-hook writes.
+- **Rename of an ancestor:** 1 write per descendant space and per member brief
+  below it, by tasks.
 
 **Approved by:** pending
 
@@ -340,16 +484,16 @@ concurrent-writer list. A user in 200 spaces under 20 organisations has 20 to 60
 ### AC: three-level-tree (verifies REQ:multi-level-nesting)
 
 **Scenario:** company › department › team
-**Given** a company space Acme and a member of Acme
+**Given** a company space Acme and an admin of Acme
 **When** they create Engineering under Acme and then Backend under Engineering
-**Then** both succeed, and Backend has `parentSpaceID` = Engineering and `ancestorSpaceIDs` = [Acme, Engineering]
+**Then** both succeed; Backend has `parentSpaceID` = Engineering, `ancestorSpaceIDs` = [Acme, Engineering] and `ancestors` with both titles
 
-### AC: depth-limit (verifies REQ:multi-level-nesting)
+### AC: deep-tree-allowed (verifies REQ:multi-level-nesting)
 
-**Scenario:** too deep
-**Given** a chain at the maximum depth
-**When** a member creates a child under its deepest space
-**Then** the request is refused with a validation error naming the depth limit
+**Scenario:** no depth limit
+**Given** a chain of 8 nested spaces
+**When** an admin of the deepest creates a child under it
+**Then** it succeeds
 
 ### AC: parent-type-refused (verifies REQ:parent-type-rules)
 
@@ -358,61 +502,75 @@ concurrent-writer list. A user in 200 spaces under 20 organisations has 20 to 60
 **When** the member requests a child space under it
 **Then** the request is refused, and no space is created
 
-### AC: archived-parent-refused (verifies REQ:parent-type-rules)
+### AC: inherited-member-cannot-create-child (verifies REQ:parent-type-rules)
 
-**Scenario:** an archived parent
-**Given** an archived company space
-**When** a member requests a child under it
+**Scenario:** creating children needs direct admin rights
+**Given** Ana is a direct member of Backend only, under Acme
+**When** she requests a child space under Acme
 **Then** the request is refused
 
-### AC: create-and-link-atomic (verifies REQ:atomic-child-creation)
+### AC: registration-one-transaction (verifies REQ:one-transaction-registration)
 
-**Scenario:** one transaction
-**Given** a parent space
-**When** child creation fails after the child record is prepared
-**Then** no child space, no brief and no `childSpaceIDs` entry exist
+**Scenario:** the policy sees the product marker
+**Given** a registered policy for the `work` marker that records what it was called with
+**When** a user registers a Sneat Work company
+**Then** the policy was called once, with a space whose `modules` contain `work`, and the space, membership and policy writes committed in one transaction
 
-### AC: replay-returns-same-child (verifies REQ:atomic-child-creation)
+### AC: marker-not-addable-later (verifies REQ:one-transaction-registration)
 
-**Scenario:** an idempotent replay
-**Given** a child was created under Acme with request ID r1
-**When** the same request with r1 is replayed
-**Then** the same child is returned, and nothing changes
+**Scenario:** no late marking
+**Given** an existing company space without `work`
+**When** a member requests to add the `work` module through any user-facing endpoint
+**Then** the request is refused
 
-### AC: replay-never-links-foreign-space (verifies REQ:atomic-child-creation)
+### AC: replay-never-links-foreign-space (verifies REQ:one-transaction-registration)
 
 **Scenario:** the replay re-link bug
 **Given** request ID r2 was used to create the root team T, which has its own child
 **When** a child-creation request under Acme carries r2
-**Then** it is refused with `requestID already used`, T keeps no parent, and Acme's `childSpaceIDs` is unchanged
+**Then** it is refused with `requestID already used`, T keeps no parent, and Acme's counters are unchanged
 
-### AC: delete-uses-marker (verifies REQ:child-marker)
+### AC: delete-uses-counter (verifies REQ:child-counters)
 
 **Scenario:** DeleteSpace without a query
-**Given** a space with one child in `childSpaceIDs`
+**Given** a space with `childCount` 1
 **When** its owner deletes it
 **Then** deletion is refused for having children, and no query runs inside the transaction
 
-### AC: deleting-child-updates-parent (verifies REQ:child-marker)
+### AC: archive-after-children-archived (verifies REQ:child-counters)
 
-**Scenario:** deleting a child
-**Given** Backend under Engineering
-**When** Backend is deleted
-**Then** Engineering's `childSpaceIDs` no longer contains Backend, in the same transaction
+**Scenario:** archiving a parent
+**Given** Engineering has two children
+**When** its owner archives Engineering while one child is active, and again after archiving both children
+**Then** the first request is refused, naming the active child count, and the second succeeds
 
 ### AC: child-member-is-ancestor-member (verifies REQ:upward-membership)
 
-**Scenario:** upward membership
-**Given** Ana is a direct member of Backend only, under Engineering under Acme
-**When** her client reads the Acme and Engineering space and module records, and (PROPOSED, OQ-8) she adds a retro item at Acme level
-**Then** the reads succeed, the write succeeds if OQ-8 is accepted, her `inheritedSpaceIDs` is [Acme, Engineering], and Acme's `userIDs` does not contain her
+**Scenario:** upward membership in an opted-in tree
+**Given** Ana is a direct member of Backend only, under Engineering under Acme, and Acme has `inheritUpward`
+**When** her client reads the Acme and Engineering space records and their meetingus and listus records
+**Then** the reads succeed, her `inheritedSpaceIDs` is [Acme, Engineering], and Acme's `userIDs` does not contain her
 
-### AC: inherited-member-cannot-administer (verifies REQ:upward-membership)
+### AC: club-tree-unchanged (verifies REQ:upward-membership)
 
-**Scenario:** no admin through inheritance
+**Scenario:** opt-in only
+**Given** a Sneat Club squad under its club, after the backfill
+**When** a squad member reads the club's space record
+**Then** the read is denied, as before
+
+### AC: inherited-member-cannot-administer (verifies REQ:inherited-rights-allowlist)
+
+**Scenario:** no admin and no contacts through inheritance
 **Given** Ana is an inherited member of Acme
-**When** she tries to rename Acme, invite to it, or change its settings
+**When** she sets Acme's time zone, adds a metric, renames it, invites to it, or reads `spaces/{acme}/ext/contactus/contacts/*`
 **Then** each request is refused as for a non-member
+
+### AC: worker-allowlist-guard (verifies REQ:inherited-rights-allowlist)
+
+**Scenario:** fail-closed workers
+**Given** the repositories that call `dal4spaceus` workers
+**When** the guard test runs
+**Then** every worker that accepts inherited members is on the allowlist
 
 ### AC: parent-member-cannot-enter-child (verifies REQ:no-downward-access)
 
@@ -435,12 +593,26 @@ concurrent-writer list. A user in 200 spaces under 20 organisations has 20 to 60
 **When** the guard test runs
 **Then** it finds no non-test write of the `spaces` or `spaceIDs` field outside `dbo4userus`
 
+### AC: full-user-record-refused (verifies REQ:user-record-size)
+
+**Scenario:** storage ceiling
+**Given** a user record whose encoded size is 899 KiB
+**When** a grant would add a 2 KiB brief
+**Then** it is refused with `user_record_full`, and nothing is written
+
 ### AC: policy-refuses-grant (verifies REQ:admission-port)
 
 **Scenario:** a product refuses a grant
 **Given** a registered policy that refuses user U for space S with code `pro_required`
 **When** U accepts an invitation to S
-**Then** the response is 403 `pro_required`, and neither S's `userIDs` nor U's record changes
+**Then** the response is 403 `pro_required`, and S's `userIDs`, U's record, the contact, the policy's counters and the invitation are all unchanged
+
+### AC: claim-reads-before-writes (verifies REQ:admission-port)
+
+**Scenario:** no read-after-write
+**Given** a policy whose `Admit` reads one record by ID
+**When** a personal invitation is claimed on the Firestore emulator
+**Then** the claim succeeds, with every read before the first write
 
 ### AC: policy-updates-applied-atomically (verifies REQ:admission-port)
 
@@ -449,18 +621,25 @@ concurrent-writer list. A user in 200 spaces under 20 organisations has 20 to 60
 **When** a grant is admitted
 **Then** the membership, the brief and the counter update commit in one transaction, or none of them does
 
-### AC: no-policy-admits (verifies REQ:admission-port)
+### AC: missing-policy-fails-closed (verifies REQ:policy-required-for-marked-spaces)
+
+**Scenario:** wiring forgotten
+**Given** a host where the `work` marker is declared but no policy is registered
+**When** the host starts, or (in a test host that skips startup checks) a grant into a `work` space runs
+**Then** startup fails, or the grant is refused with `admission_unavailable`
+
+### AC: unmarked-space-admits (verifies REQ:policy-required-for-marked-spaces)
 
 **Scenario:** the default policy
-**Given** no product policy is registered
-**When** any grant runs
+**Given** a family space
+**When** a member is added
 **Then** it is admitted as today
 
 ### AC: every-grant-path-calls-port (verifies REQ:all-grant-paths-use-the-port)
 
 **Scenario:** no bypass
 **Given** a recording policy
-**When** each grant path runs once (create, create child, register, personal invite claim, EnsureSpaceMember, SSO membership, private role space)
+**When** each grant entry point runs once (create, create child, register, personal invite claim, its replay, EnsureSpaceMember, SSO membership, private role space)
 **Then** the policy is called once for each, and the guard test finds no other non-test grant call
 
 ### AC: refused-claim-keeps-invite (verifies REQ:refused-invite-stays-open)
@@ -474,8 +653,29 @@ concurrent-writer list. A user in 200 spaces under 20 organisations has 20 to 60
 
 **Scenario:** bookkeeping on leave
 **Given** a recording policy
-**When** a member leaves, is removed, or their space is deleted
-**Then** `Removed` is called once in that transaction, and its updates commit with it
+**When** a member leaves, is removed, has their contact archived, or their space is deleted
+**Then** `Removed` is called once in that transaction, the membership is gone in every case, and the policy's updates commit with it
+
+### AC: restore-calls-status-hook (verifies REQ:status-hook)
+
+**Scenario:** restore is admission-relevant
+**Given** an archived space with 1,000 members and a recording policy
+**When** it is restored
+**Then** `StatusChanged(archived → active)` is called for 400 members inline and for the rest in Cloud Task batches, and the restore itself is never refused
+
+### AC: switch-team-atomic (verifies REQ:switch-team)
+
+**Scenario:** switch rolls back
+**Given** Ana is a member of Backend, with an invitation to Frontend that was revoked a moment ago
+**When** she switches from Backend to Frontend
+**Then** the switch is refused, and she is still a member of Backend
+
+### AC: last-member-deletes-team (verifies REQ:last-member-can-close)
+
+**Scenario:** closing a solo team
+**Given** Ana is the only member of the team Frontend, which has no children
+**When** she deletes it
+**Then** it is deleted, with the `work` cleanup participant run, and her record no longer lists it
 
 ### AC: archive-syncs-brief-status (verifies REQ:brief-status-sync)
 
@@ -491,44 +691,36 @@ concurrent-writer list. A user in 200 spaces under 20 organisations has 20 to 60
 **When** it is archived
 **Then** 400 briefs are synced inline and the rest by delayed Cloud Tasks in batches of at most 400, with no scheduled job
 
-### AC: archive-with-children-refused (verifies REQ:archive-with-children)
-
-**Scenario:** archiving a parent
-**Given** Engineering has an active child
-**When** its owner archives Engineering
-**Then** the request is refused, naming the active child
-
 ## Rehearse Integration
 
-These ACs are Go-level behaviours against spaceus and contactus, plus Firestore
-rules tests in sneat-firebase for `child-member-is-ancestor-member` and
-`parent-member-cannot-enter-child`. Rehearse stubs are deferred to plan time.
-`specscore rehearse new` v0.65.6 reads an AC heading's "(verifies …)" suffix as
-part of the AC ID, so it cannot scaffold a stub for these headings yet.
+These ACs are Go-level behaviours against spaceus and contactus, on the
+Firestore emulator, plus Firestore rules tests in sneat-firebase for
+`child-member-is-ancestor-member`, `club-tree-unchanged`,
+`inherited-member-cannot-administer` and `parent-member-cannot-enter-child`.
+Rehearse stubs are deferred to plan time.
 
 ## Open Questions
 
-- **OQ-1.** Maximum depth. Recommendation: 4 levels below the root.
-- **OQ-2.** A `department` space type. Recommendation: none; a department is a
+- **OQ-1.** A `department` space type. Recommendation: none; a department is a
   `team` with children.
-- **OQ-3.** Maximum direct children per parent. Recommendation: 1,000, which
-  keeps `childSpaceIDs` under about 25 KB.
-- **OQ-4.** How does an ancestor show its inherited members, and can they see
-  its direct members' contact details? Recommendation: show "N members through
-  teams" from the product's counters, and show names and roles only, never
-  contact channels. This needs a contactus read rule.
-- **OQ-5.** Moving and merging spaces. Recommendation: out of scope. If added,
-  recompute `ancestorSpaceIDs` for the moved subtree and its members'
-  `inheritedSpaceIDs` in Cloud Task batches.
-- **OQ-6.** Archiving a parent with active children. Recommendation: refuse
-  until the children are archived.
-- **OQ-7.** The backfill of existing depth-1 child spaces (Sneat Club squads).
+- **OQ-2.** How an ancestor shows its inherited members. Recommendation: "N
+  members through teams" from the product's counters, and names only (no
+  contact channels) through a listing that reads briefs by an
+  `ancestorSpaceIDs array-contains` query outside any transaction.
+- **OQ-3.** Moving and merging spaces. Recommendation: out of scope. If added,
+  recompute `ancestorSpaceIDs` for the moved subtree, and its members'
+  `inheritedSpaceIDs`, in Cloud Task batches, and call the products' status hook.
+- **OQ-4.** The backfill of existing depth-1 child spaces (Sneat Club squads).
   Recommendation: a one-off operator command that writes `ancestorSpaceIDs`,
-  `childSpaceIDs` and `inheritedSpaceIDs`. It needs founder approval of the
-  layout first.
-- **OQ-8.** The rights of inherited members. Recommendation: read, plus
-  member-level module writes such as retro items, standups and lists; never
-  admin actions.
+  `ancestors` and the child counters, sets no `inheritUpward`, and so changes
+  nobody's access.
+- **OQ-5.** Archiving a contact removes membership (REQ removal-hook). This
+  changes contactus behaviour that is currently intentional ("not leave the
+  space"). Recommendation: yes. A person who should keep access is not
+  archived.
+- **OQ-6.** The user-record ceiling. Recommendation: refuse at 900 KiB, about
+  1,500 direct spaces. Cost of the alternative: moving briefs to a
+  subcollection would cost every home page more than one read.
 
 ---
 *This document follows the https://specscore.md/feature-specification*
