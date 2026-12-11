@@ -31,7 +31,7 @@ This feature specifies:
   status hook with write-budgeted, resumable batches, and failing closed when a
   product's policy is missing;
 - the write-gate port: a product's two-phase hook in every guarded module
-  write, with write classification and replay results;
+  write, with write classification and an after-commit call;
 - deletion and archiving of a space by its last member.
 
 It is the platform prerequisite for Sneat Work pricing: sneat-co/sneat-specs
@@ -516,18 +516,21 @@ phases:
    - the space record;
    - the operation and its classification;
    - the **authenticated** `actorID`;
-   - the client's mutation ID and a hash of the payload.
+   - the client's mutation ID.
 
    It returns one of:
    - a refusal: a typed `ErrWriteRefused{Code, HTTPStatus}`. The runner
      answers with that status and code (for example 400 for a missing
-     mutation ID, 403 for a plan refusal, 409 for a conflicting mutation ID,
+     mutation ID, 403 for a plan refusal,
      503 for maintenance). A refusal without a status is 403;
-   - a replay, carrying the stored `WriteResult`;
    - an allow, carrying the decision.
-2. **`ApplyWrite(ctx, tx, decision, result)`** runs **after the worker**. It
+2. **`ApplyWrite(ctx, tx, decision)`** runs **after the worker**. It
    only writes, so the gate's reads (in phase 1) and the worker's reads all
    happen before any write.
+3. **`AfterCommit(ctx, decision)`** runs **once, after the transaction has
+   committed**, never inside it: a transaction function can run several
+   times. It may publish (Sneat Work's BigQuery audit) and must not fail the
+   request; a transaction that does not commit never calls it.
 
 **The guarded runners.** The gate runs in every `dal4spaceus` runner that can
 write:
@@ -543,12 +546,10 @@ write:
 **The rules.**
 
 - **Refusal.** The runner writes nothing: the worker does not run.
-- **Replay.** The runner returns the stored `WriteResult` without running the
-  worker.
-- **`WriteResult`.** The worker reports a result through
-  `params.SetWriteResult`, at most 1 KiB: the IDs it created, keyed by role
-  (for example `{item: "i1"}`). A create endpoint builds its response from
-  `WriteResult` both on the first call and on a replay.
+- **Mutation ID to the worker.** The runner passes the mutation ID to the
+  module's worker, which derives the IDs of the items it creates from it, so
+  a retried create finds its items and changes nothing. The port stores no
+  result and has no replay path.
 - **Fail closed.** In a marked space, an operation with no classification is
   refused with `operation_unclassified`.
 - **Gate required.** A host that mounts a product declaring a write gate
@@ -927,12 +928,12 @@ and backfill tasks.
 **When** a member edits a list item in a marked space, once allowed and once refused
 **Then** the allowed edit commits the item and the gate's record together, with every read before the first write; the refused edit returns 403 with the gate's code, and the worker did not run and nothing was written
 
-### AC: write-gate-replay-returns-result (verifies REQ:write-gate-port)
+### AC: write-gate-after-commit-once (verifies REQ:write-gate-port)
 
-**Scenario:** a lost response to a create
-**Given** a list-item create that committed with `WriteResult` `{item: "i1"}`, whose response was lost
-**When** the client retries with the same mutation ID and payload
-**Then** the response carries item ID `i1`, the worker did not run again, and no second item exists
+**Scenario:** the after-commit call
+**Given** a test gate recording `AfterCommit` calls
+**When** one list-item create's transaction function runs twice before it commits, and another create's transaction fails
+**Then** `AfterCommit` was called exactly once, for the committed create, and never for the failed one; and the worker received the mutation ID
 
 ### AC: write-gate-actor-is-authenticated (verifies REQ:write-gate-port)
 
@@ -965,9 +966,9 @@ and backfill tasks.
 ### AC: gate-refusal-status (verifies REQ:write-gate-port)
 
 **Scenario:** typed refusals through the real runner
-**Given** a test gate that refuses with 400, 403 and 409
+**Given** a test gate that refuses with 400, 403 and 503
 **When** a list-item create runs through `RunModuleSpaceWorkerNoUpdates` with each
-**Then** the responses carry 400, 403 and 409 with their codes, and nothing is written
+**Then** the responses carry 400, 403 and 503 with their codes, and nothing is written
 
 ### AC: gate-required-at-startup (verifies REQ:write-gate-port)
 
