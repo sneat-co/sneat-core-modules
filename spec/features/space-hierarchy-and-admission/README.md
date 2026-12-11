@@ -236,8 +236,9 @@ A propagated member has the `member` role, so every manager action that checks
 member-level workers do no role check at all, and with propagation every team
 member would reach the company's settings through them:
 
-- `SetSpaceTimezone`, `AddMetric` and `RemoveMetrics` check only
-  `RunSpaceMemberWorker`. They MUST require `owner` or `admin`.
+- `SetSpaceTimezone`, `AddMetric`, `RemoveMetrics`, `ClaimPublicSlug` and
+  `RenamePublicSlug` check only `RunSpaceMemberWorker`. They MUST require
+  `owner` or `admin`.
 - Roles, invites, renaming, creating children, archiving and deleting already
   require a manager role.
 
@@ -485,7 +486,9 @@ A product may offer an atomic switch. `SwitchTeam{inviteID, leaveSpaceID}` runs
 in one transaction, with **every read before the first write**:
 
 1. **Read.** The invitation, both spaces (whose `ancestorSpaceIDs` the
-   policy and the propagation use) and the user.
+   policy and the propagation use) and the user; then, once the leaving set
+   is known from `leaveSpaceID`'s ancestors and the user's briefs, the
+   space and contactus records of each leaving ancestor, by ID.
 2. **Prepare the removal.** In an `inheritUpward` tree, a `leaveSpaceID`
    that is an ancestor of another of the user's memberships is refused with
    `leave_descendants_first` (REQ removal-hook), as a plain leave would be.
@@ -497,9 +500,13 @@ in one transaction, with **every read before the first write**:
    A transaction view is created here: the user record with every brief of
    the leaving set removed, and the leaving spaces with the user removed
    from `userIDs`, plus a record cache. `Removed` is then called for each
-   space of the set, bottom-up, through that view, and each call's updates
-   are applied to the cache before the next call. Because the whole set is
-   already removed in the view, no ancestor in it is briefly counted again.
+   space of the set, top-down (the highest leaving ancestor first,
+   `leaveSpaceID` last), through that view, and each call's updates are
+   applied to the cache before the next call. Because the whole set is
+   already removed in the view, no ancestor in it is briefly counted again
+   for the user; and because a remaining member's lower team still shadows
+   each ancestor while that ancestor turns solo, none is briefly counted
+   for them either, so their active space never moves.
    Their reads happen here, and their updates are kept in memory.
 3. **Prepare the grant against the post-removal view.** `PrepareGrant` gets
    the same transaction view. Any record that `Removed` updated is returned
@@ -543,6 +550,12 @@ The last direct member of a `company` or `team` space can:
   `company` and `team` spaces with exactly one member;
 - **archive it**, through a new HTTP route for `TransitionRootSpaceStatus` and
   a child archive route, subject to REQ child-counters.
+
+**Authorisation.** For a `company` or `team` space whose `userIDs` is exactly
+the actor, `DeleteSpace` and both archive routes authorise that last member
+whatever their role (a propagated `member` included), since no one else
+remains who could. With more members, the current checks stay: `owner` to
+delete, `owner` or `admin` to archive; other space types are unchanged.
 
 The last-member rule for leaving stays as it is.
 
@@ -999,6 +1012,13 @@ Sneat Work storage review.
 **When** she deletes it
 **Then** it is deleted; the listus, meetingus and `work` cleanup participants ran; and her record no longer lists it
 
+### AC: last-member-closes-whatever-role (verifies REQ:last-member-can-close)
+
+**Scenario:** the last member is not an owner
+**Given** Ben joined Backend as `member`, propagated into Acme as `member`, and every other member of both has left
+**When** he archives Acme and deletes Backend
+**Then** both are allowed; while a second member remained, the same requests were refused for lack of a manager role
+
 ### AC: last-member-delete-refused-without-participant (verifies REQ:last-member-can-close)
 
 **Scenario:** a module with no cleanup participant
@@ -1095,7 +1115,7 @@ Sneat Work storage review.
 **Scenario:** switching to another company
 **Given** Ana is in Acme › Engineering › Backend, and has an invitation to Globex › Data
 **When** she switches from Backend to Data
-**Then** she leaves Backend, Engineering and Acme, joins Data and Globex, in one transaction; each `Removed` call and `Admit` sees her without any brief of the leaving set; a test policy's counter on Engineering and Acme ends exactly 1 lower, never raised in between; a switch to Acme › Product › Design leaves only Backend and Engineering; and a switch naming Engineering as `leaveSpaceID` while she is still in Backend is refused with `leave_descendants_first`, writing nothing
+**Then** she leaves Backend, Engineering and Acme, joins Data and Globex, in one transaction; each `Removed` call and `Admit` sees her without any brief of the leaving set; a test policy's counter on Engineering and Acme ends exactly 1 lower, never raised in between; a switch to Acme › Product › Design leaves only Backend and Engineering; when Chloe is the only other member of all three, with Backend active, she ends with all three solo and Backend still active; and a switch naming Engineering as `leaveSpaceID` while she is still in Backend is refused with `leave_descendants_first`, writing nothing
 
 ### AC: re-parenting-refused (verifies REQ:no-re-parenting)
 
