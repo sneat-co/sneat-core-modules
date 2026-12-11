@@ -455,7 +455,9 @@ task `brief-fanout-batched` (sneat-specs `sneat-work-pricing`):
 
 - **The transition commits alone.** Its transaction reads everything first,
   then writes the space's `status`, a raised `briefRev`, `briefFanout` with
-  the new revision and an empty cursor (so a product sees a fan-out in
+  the new revision, an empty cursor and `affectsRank` (true for an archive
+  or a restore, false for a rename, which cannot change anyone's place;
+  Sneat Work R51) (so a product sees a fan-out in
   progress from the commit on, until the chain clears it; and a task whose
   revision equals `briefRev` but finds `briefFanout` cleared knows its chain
   finished, and writes nothing), and the parent's
@@ -764,7 +766,7 @@ new collection or document is added, and no new field on `users/{uid}`.
 | `childCount`, `activeChildCount` | `spaces/{P}` | `12`, `11` | child create, archive, restore, delete | 2 integers |
 | `status` | `users/{uid}.spaces.{S}` (exists, now synced) | `"archived"` | brief sync | — |
 | `briefRev` | `spaces/{S}` | `3`, raised by every change to brief fields (rename, archive, restore) | the space transaction | 1 integer |
-| fan-out progress | `spaces/{S}` | `briefFanout: {rev:3, afterUserID:"u_k"}`, cleared when done | the brief-change commit (empty cursor), then the fan-out task chain | about 40 B, only while it runs |
+| fan-out progress | `spaces/{S}` | `briefFanout: {rev:3, afterUserID:"u_k", affectsRank:true}`, cleared when done; `affectsRank` true for an archive or restore, false for a rename (Sneat Work R51) | the brief-change commit (empty cursor), then the fan-out task chain | about 40 B, only while it runs |
 
 New index: single-field on `spaces.parentSpaceID`, for listings outside
 transactions. The `ancestorSpaceIDs` array-contains index is used by the rename
