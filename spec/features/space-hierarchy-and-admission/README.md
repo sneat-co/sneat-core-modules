@@ -12,8 +12,9 @@ status: Draft
 ## Summary
 
 Spaces nest to any depth (Acme › Engineering › Backend). In a tree that opts
-in, a direct member of a team is automatically an inherited member of its
-ancestors, never of its children. Every grant of direct membership, and every
+in, joining a team also makes the user an ordinary member of each ancestor,
+through the standard add-member path of spaceus and contactus, with the
+`member` role; never of its children. Every grant of direct membership, and every
 change that makes an existing membership count again, passes one admission
 port where a product can refuse it.
 
@@ -23,8 +24,8 @@ This feature specifies:
 - space registration and child creation, each in one transaction, which fixes
   the replay re-link bug;
 - child counters and an ancestor list, written by get-by-ID;
-- upward membership: derived, opt-in per tree, and limited to reading and
-  collaboration modules;
+- upward propagation: ordinary membership of each ancestor, opt-in per tree,
+  with the `member` role, and role checks on settings;
 - status sync of member briefs;
 - the admission port: prepare (reads) before apply (writes), a removal hook, a
   status hook with write-budgeted, resumable batches, and failing closed when a
@@ -103,8 +104,9 @@ linear: `ancestorSpaceIDs` and the ancestor titles on a brief grow by about
   that has children, and no `department` type is added.
 - **Modules.** The child inherits the parent's `modules`, as today. This also
   carries a product marker, such as Sneat Work's `work`, down the tree.
-- **Who may create.** A direct member of the parent with the `owner` or `admin`
-  role. Inherited membership never allows creating a child.
+- **Who may create.** A member of the parent with the `owner` or `admin`
+  role. A propagated membership has only `member`, so it never allows creating
+  a child.
 
 #### REQ: one-transaction-registration
 
@@ -145,20 +147,27 @@ and merging spaces are out of scope (OQ-3).
 
 #### REQ: ancestor-list
 
-Every child space's record, and every member's brief of it, carries:
+The hierarchy belongs to spaceus (R33: "Spaces hiearchy belongs to speceus. It
+has no place on user record"). Every child **space record** carries:
 
 - `ancestorSpaceIDs`: the IDs from the root down to the parent;
-- `ancestors`: `[{id, title, type}]` in the same order, so a home page can show
-  the parent names without reading the parents.
+- `ancestors`: `[{id, title, type}]` in the same order, so a page that has
+  loaded the space can show its parent chain without reading the parents.
 
 Both are computed at creation from the parent, read by ID: the parent's lists
 plus the parent itself. A root space has neither.
 
-When an ancestor is renamed, the `ancestors` titles on its descendants and
-their members' briefs are updated by delayed Cloud Tasks in batches of at most
-400. The tasks list descendants with an `ancestorSpaceIDs array-contains`
-query, outside any transaction. A stale title is cosmetic: no decision reads
-it.
+**User briefs carry no ancestors.** The only hierarchy fields on a brief
+(`users/{uid}.spaces.{id}`) are `parentSpaceID` and `modules` (R34: "Keep
+it"). A transaction that needs only the direct parent may use the brief's
+`parentSpaceID`. Any ancestor beyond the parent comes from the space records,
+read by ID.
+
+When an ancestor is renamed, the `ancestors` titles on its descendant space
+records are updated by delayed Cloud Tasks in bounded batches, listing
+descendants with an `ancestorSpaceIDs array-contains` query outside any
+transaction. No user record is touched. A stale title is cosmetic: no decision
+reads it.
 
 #### REQ: child-counters
 
@@ -187,48 +196,56 @@ There is no limit on the number of children.
 
 #### REQ: upward-membership
 
-In a tree whose root has `inheritUpward: true`, a direct member of a space is
-automatically an **inherited member** of every ancestor.
+In a tree whose root has `inheritUpward: true`, a user granted membership of a
+space also becomes a **member of every ancestor** (R35: "Spaceus has standard
+way to add memebers to space - we should use that. It's not concern of sneat
+work how it's done"; "Spaceus and contactius probably").
 
+- **Ordinary membership.** Propagation uses the standard add-member path,
+  owned by spaceus and contactus, in the grant's own transaction: the
+  ancestor's `userIDs`, the user's brief of it (with `parentSpaceID` and
+  `modules`, R34), and the member contact with its roles. The entry points are
+  contactus `EnsureSpaceMember` (`facade4contactus/ensure_space_member.go`)
+  and the invite claim (`invitus/facade4invitus/claim_personal_invite.go`),
+  both through `GrantDirectMembership` (REQ admission-port). There is no
+  separate "inherited" record, and existing membership rules give the access.
+- **Role.** A propagated membership gets the contact role `member`
+  (`const4contactus.SpaceMemberRoleMember`) and nothing else. A user already
+  a member of the ancestor keeps their roles.
+- **Each propagated grant passes the admission port** with grant path
+  `propagate`, so a product sees it like any grant. Its reads (the ancestor's
+  space record and contactus record, from the child's `ancestorSpaceIDs`)
+  happen before any write.
+- **Leaving.** A propagated membership is ordinary: leaving a child keeps the
+  ancestors (PROPOSED, OQ-7). Leaving an ancestor while a member of one of its
+  descendants is refused with `leave_descendants_first`, naming them, so the
+  tree stays consistent (PROPOSED, OQ-7).
 - **Opt-in per tree.** Sneat Work sets `inheritUpward` on the roots it creates.
   Trees without it, such as Sneat Club squads under their club, keep today's
-  direct-only access, and the backfill of `ancestorSpaceIDs` changes nothing
-  in what their members can see.
-- **Derived, never stored on the ancestor.** Inherited membership is never
-  written into the ancestor's `userIDs` or contacts. A company with thousands
-  of inherited members keeps a small record.
-- **How it resolves.** Through `users/{uid}.inheritedSpaceIDs`: the union of
-  `ancestorSpaceIDs` over the user's direct spaces in opted-in trees, minus the
-  direct spaces.
+  behaviour.
+- **Scale.** A company record holding hundreds of `userIDs` is acceptable.
+  Known bug, a prerequisite: `UpdateSpaceTitle` updates every member's brief
+  in one transaction and fails above 500 members. It moves to bounded batches
+  (plan task 2 in sneat-specs `sneat-work-pricing`).
 
 #### REQ: inherited-rights-allowlist
 
-Inherited membership is accepted **only** where it is listed. Everything else
-stays direct-member-only, which is the fail-closed default.
+A propagated member has the `member` role, so every manager action that checks
+`owner`, `admin` or `contributor` stays closed to them. Today some
+member-level workers do no role check at all, and with propagation every team
+member would reach the company's settings through them:
 
-- **Go.** `dal4spaceus` space and module workers stay direct-only by default.
-  These opt in:
-  - `GetSpace` and the space read endpoint;
-  - the module workers of collaboration modules: meetingus (scrumus and
-    retrospectus) and listus.
+- `SetSpaceTimezone`, `AddMetric` and `RemoveMetrics` check only
+  `RunSpaceMemberWorker`. They MUST require `owner` or `admin`.
+- Roles, invites, renaming, creating children, archiving and deleting already
+  require a manager role.
 
-  A product decides whether an inherited member's write in an opted-in module
-  is allowed. Sneat Work's billable gate refuses Free actors there (R26).
-- **Firestore rules** (sneat-firebase). `isInheritedMember(space)` checks
-  `get(users/{uid}).inheritedSpaceIDs`. It runs after the direct-member checks,
-  so a direct member's read costs nothing extra. It is allowed on:
-  - `spaces/{S}`;
-  - `spaces/{S}/ext/meetingus/**`;
-  - `spaces/{S}/ext/listus/**`.
+A guard test lists every `dal4spaceus` worker that changes space settings and
+fails on one with no role check.
 
-  It is never allowed on `contactus` (contacts hold emails and phone numbers),
-  `invitus`, `paymentus` or `work`.
-- **Never through inheritance.** Settings (time zone, metrics), roles, invites,
-  renaming, creating children, archiving, deleting, and every contact detail of
-  any member.
-
-A guard test lists every `dal4spaceus` worker call and fails on one that
-accepts inherited members without being on the allowlist.
+**Contact details.** Members can read the space's contacts today. With
+propagation, every team member can read the company's member contacts. This is
+a consequence of R35 (OQ-8).
 
 #### REQ: no-downward-access
 
@@ -237,10 +254,9 @@ Membership of a parent never grants any access to a child. The existing
 
 #### REQ: inherited-members-maintained-in-dbo
 
-`inheritedSpaceIDs` MUST be recomputed inside the `UserDbo` methods that add or
-remove a space brief: `SetSpaceBrief` and a new `RemoveSpaceBrief`. Two call
-sites write `spaces` and `spaceIDs` directly today and MUST move to
-`RemoveSpaceBrief`:
+User briefs MUST be added and removed only through `UserDbo` methods:
+`SetSpaceBrief` and a new `RemoveSpaceBrief`. Two call sites write `spaces` and
+`spaceIDs` directly today and MUST move to `RemoveSpaceBrief`:
 
 - contactus `facade4contactus/remove_member.go`
   (`updateUserRecordOnSpaceMemberRemoved`);
@@ -251,9 +267,9 @@ outside `dbo4userus`.
 
 #### REQ: user-record-size
 
-A user record holds one brief per direct space: about 0.5 KB, plus about 60
-bytes per ancestor. Firestore's document limit is 1 MiB, which is roughly 1,500
-direct spaces at depth 3.
+A user record holds one brief per direct space: about 0.5 KB, with no
+ancestor data (R33). Firestore's document limit is 1 MiB, which is roughly
+1,800 direct spaces.
 
 `GrantDirectMembership` refuses a grant with `user_record_full` when the
 encoded user record would exceed 900 KiB (PROPOSED, OQ-6). This is a storage
@@ -314,13 +330,18 @@ A product registers its policy for its marker module (for example `work`):
 - Spaces with no marker module use the default policy, which admits as today.
 
 **Maintenance.** A policy may report that its product is in maintenance
-(`Maintenance() error`, read from host configuration). While it does, in a
-space carrying its marker, spaceus refuses with that error, before any write:
+(`Maintenance() error`, read from host configuration), and may name unmarked
+space trees it is about to mark (by root ID). While it does, in a space
+carrying its marker **or in a named tree**, spaceus refuses with that error,
+before any write:
 
 - every grant;
 - every removal (leaving, admin removal, contact archive, space deletion);
 - every archive and restore. A transition already running continues, because
-  its later batches only converge members to a status that has committed.
+  its later batches only converge members to a status that has committed;
+- every guarded content write (REQ write-gate-port), even where no gate is
+  resolved yet, so an approved but not yet marked space takes no unaudited
+  write.
 
 This is the only refusal open to the removal and status hooks. It exists so a
 product can recompute its records from a still source (Sneat Work's cutover).
@@ -372,82 +393,39 @@ rule.
 
 Archiving or restoring a space changes whether its memberships count. Both
 `TransitionRootSpaceStatus` and child archive/restore MUST call
-`AdmissionPolicy.StatusChanged(space, from, to, member)` for every direct
-member. The hook may read records by ID and returns that member's record
-updates; it never writes.
+`AdmissionPolicy.StatusChanged(space, from, to, member)` for every member. The
+hook may read records by ID and returns that member's record updates; it never
+writes.
 
-**Every read before any write.** The transition's own transaction:
+**Invariants.** The protocol is implementation, specified and tested in plan
+task `brief-fanout-batched` (sneat-specs `sneat-work-pricing`):
 
-1. reads the space, the parent (for its counter, and for the restore rule in
-   REQ child-counters), the first members' user records, and every record
-   the policy asks for those members;
-2. only then writes: the space's `status` and `statusTransition`, the parent
-   counter, and the first batch.
+- **The transition commits alone.** Its transaction reads everything first,
+  then writes the space's `status`, a raised `briefRev`, and the parent's
+  counters. From that commit on, the space record is authoritative.
+- **Members are converged by the brief fan-out** (REQ brief-status-sync), one
+  task chain per space and revision: each member's brief sync and policy
+  updates commit together, in bounded batches.
+- **Exactly once in effect.** Batches are idempotent, resumable after an
+  interruption, never act before the transition's commit is visible, and do
+  nothing once a newer revision exists.
 
-The space, parent and policy-record writes count toward the first batch's
-budget.
-
-**Batches are bounded twice: by writes and by size.** The transition runner
-prepares members in `userID` order, and cuts the batch before the member that
-would take it past either bound:
-
-- **450 writes**, counting each distinct document once;
-- **4 MiB of encoded mutations**, estimated from the documents being written.
-
-Firestore's quotas page lists no per-transaction document cap (checked
-2026-12-11). Its hard limits are 10 MiB per request and 270 seconds per
-transaction. Both bounds keep each batch well inside them, and stay valid on
-dalgo backends that keep a 500-write cap. A batch that still fails on request
-size or deadline is retried with half as many members, down to one.
-
-The first batch runs in the transition's own transaction. The rest run as
-unnamed Cloud Tasks, one transaction each.
-
-**Progress is persisted, and batches are idempotent.**
-
-- The space record carries `statusRev`, a monotonic counter raised by every
-  transition, and `statusTransition {to, rev, afterUserID}`. Every batch
-  advances `afterUserID` in its own transaction.
-- **A follower batch acts only on committed state.** It re-reads the space:
-  - `statusRev` below the task's rev: the transition is not yet visible. The
-    task retries, and exits only once it is older than 5 minutes (a
-    transaction cannot commit after 270 seconds). It never exits as done
-    before then;
-  - `statusRev` above the task's rev: a newer transition owns the members, and
-    the batch does nothing;
-  - equal, and `afterUserID` behind the task's cursor: the previous batch is
-    not yet visible, and it retries the same way;
-  - equal, and `statusTransition` cleared: the transition is complete, and it
-    does nothing;
-  - otherwise it runs.
-- A running batch re-reads each member's user record and the policy's
-  records, and writes only for members whose brief or policy state does not
-  yet match the space's status. A retried batch writes nothing twice.
-- Each batch enqueues the next batch's task before its own commit. The last
-  batch clears `statusTransition`.
-
-A product can therefore detect an unfinished transition: a member's brief
-`status` differs from the space record's `status`. Its `Admit` may read the
-space records it needs and decide on a corrected view in memory (REQ
-admission-port). A refused grant writes nothing; the transition's own batch
-persists the correction. An allowed grant may persist it with the grant.
-
-**Archived spaces refuse content.** From the archive's commit on, the space
-record's `status` is authoritative, whatever the batches have reached. A
-product's write gate and policy read it (Sneat Work refuses writes and grants
-in an archived space).
+A product detects an unfinished transition where a member's brief `status`
+differs from the space record's. Its `Admit` and write gate decide on a view
+corrected in memory; a refusal writes nothing, and the fan-out persists the
+correction.
 
 The hook never refuses a transition, except for maintenance, which refuses the
 transition's start (REQ policy-required-for-marked-spaces). Restoring cannot be
-blocked by one member's plan. The product decides what a restored membership means for its users, for
-example suspending a Free user's extra team.
+blocked by one member's plan.
 
 #### REQ: switch-team
 
 A product may offer an atomic switch. `SwitchTeam{inviteID, leaveSpaceID}` runs
 in one transaction, with **every read before the first write**:
 
-1. **Read.** The invitation, both spaces and the user.
+1. **Read.** The invitation, both spaces (whose `ancestorSpaceIDs` the
+   policy and the propagation use) and the user.
 2. **Prepare the removal.** Call `Removed` for `leaveSpaceID`. Its reads happen
    here, and its updates are kept in memory.
 3. **Prepare the grant against the post-removal view.** `PrepareGrant` gets a
@@ -476,12 +454,19 @@ The last direct member of a `company` or `team` space can:
   refuses a space with any module that has none (`delete_space.go`
   `participantsFor`). Today listus and meetingus register none, so every
   module stamped on a Sneat Work space MUST register one. Sneat Work registers
-  one for `work`. **Every participant is bounded:** in the delete transaction
-  it reads and writes a fixed number of documents by ID (typically a
-  tombstone) and runs no query. It enqueues an unnamed, delayed task before
-  the commit, and that task deletes the content in batches once it sees the
-  tombstone. A reader that sees a tombstone with content left re-enqueues the
-  task. `DeleteSpace`'s refusal of non-`group` spaces is lifted for
+  one for `work`.
+
+  **A deferred outcome.** Today a prepared cleanup must report `IsEmpty()`,
+  and core refuses deletion otherwise (`contract4spaceus/space_data_cleanup.go`
+  `SpaceDataCleanup.IsEmpty`, `delete_space.go` `prepareDeleteSpace`). A
+  module with history cannot honestly say `true`. The contract gains a third
+  outcome, **deferred**: the participant writes a tombstone in the delete
+  transaction and enqueues a delayed, unnamed task that deletes the rest in
+  batches once it sees the tombstone. Core accepts deferred as it accepts
+  empty. A participant that is neither empty nor deferred still refuses the
+  deletion. **Every participant is bounded:** in the delete transaction it
+  reads and writes a fixed number of documents by ID and runs no query. A
+  reader that sees a tombstone with content left re-enqueues the task. `DeleteSpace`'s refusal of non-`group` spaces is lifted for
   `company` and `team` spaces with exactly one member;
 - **archive it**, through a new HTTP route for `TransitionRootSpaceStatus` and
   a child archive route, subject to REQ child-counters.
@@ -492,15 +477,23 @@ The last-member rule for leaving stays as it is.
 
 #### REQ: brief-status-sync
 
-The member-brief sync MUST copy `status`, `ancestorSpaceIDs` and `ancestors`,
-as well as `modules` and `parentSpaceID`. Archive and restore MUST run the sync
-in the same write-budgeted, persisted and idempotent batches as REQ
-status-hook. A member's brief sync and their policy updates go in the same
-batch, and a write to that member's user record counts once. No polling or
-scheduled job is added.
+A member's brief (`users/{uid}.spaces.{id}`) copies `title`, `status`,
+`parentSpaceID` and `modules` from the space, and nothing else of the
+hierarchy (R33, R34).
 
-A product decision that must not depend on sync lag uses the product's own
-records, maintained by REQ status-hook, not brief `status`.
+**Brief updates are a batched task** (R36: "Updateding members with space
+brief should be a task that run bach updates"). Any change to a space's brief
+fields, including a rename, an archive or a restore, commits on the space
+record with a raised revision. A Cloud Task chain then updates the members'
+briefs in bounded batches: idempotent per space and revision, resumable from a
+cursor, and superseded by a newer revision. Archive and restore use the same
+chain, which also carries the policy's status-hook updates. No space
+transaction writes member briefs inline, so `UpdateSpaceTitle` no longer fails
+above 500 members. Plan task `brief-fanout-batched` specifies and tests it.
+
+Other members may briefly see an old title or status on their home pages.
+Every decision that depends on status (admission, the write gate) reads the
+space record by ID.
 
 ### Module writes
 
@@ -526,7 +519,10 @@ phases:
    - the client's mutation ID and a hash of the payload.
 
    It returns one of:
-   - a refusal, mapped to HTTP 403 with its code;
+   - a refusal: a typed `ErrWriteRefused{Code, HTTPStatus}`. The runner
+     answers with that status and code (for example 400 for a missing
+     mutation ID, 403 for a plan refusal, 409 for a conflicting mutation ID,
+     503 for maintenance). A refusal without a status is 403;
    - a replay, carrying the stored `WriteResult`;
    - an allow, carrying the decision.
 2. **`ApplyWrite(ctx, tx, decision, result)`** runs **after the worker**. It
@@ -633,20 +629,19 @@ does the one-off backfill of existing child spaces (today these are Sneat Club
 squads at depth 1); their trees get no `inheritUpward`.
 
 **Reuse considered.** `parentSpaceID` already exists on both the space and the
-brief and is kept. `SpaceBrief` is embedded in the user brief, so a field added
-to `SpaceBrief` reaches the brief with no new record. No new collection or
-document is added.
+brief and is kept (R34). The hierarchy lives on space records only (R33).
+Upward access is ordinary membership (R35), so no access record is added. No
+new collection or document is added, and no new field on `users/{uid}`.
 
 | Field | On | Example | Written by | Size |
 |---|---|---|---|---|
-| `ancestorSpaceIDs` | `spaces/{S}`, in `SpaceBrief`, so also `users/{uid}.spaces.{S}` | `["s_acme", "s_eng"]` | creation; brief sync | about 20 B per level |
-| `ancestors` | same | `[{id:"s_acme", title:"Acme", type:"company"}, …]` | creation; rename tasks | about 60 B per level |
+| `ancestorSpaceIDs` | `spaces/{S}` only | `["s_acme", "s_eng"]` | creation | about 20 B per level |
+| `ancestors` | `spaces/{S}` only | `[{id:"s_acme", title:"Acme", type:"company"}, …]` | creation; rename tasks | about 60 B per level |
 | `inheritUpward` | `spaces/{root}` | `true` | creation by an opted-in product | 1 B |
 | `childCount`, `activeChildCount` | `spaces/{P}` | `12`, `11` | child create, archive, restore, delete | 2 integers |
-| `inheritedSpaceIDs` | `users/{uid}` | `["s_acme", "s_eng"]` | `SetSpaceBrief` / `RemoveSpaceBrief` | the user's ancestors in opted-in trees |
 | `status` | `users/{uid}.spaces.{S}` (exists, now synced) | `"archived"` | brief sync | — |
-| `statusRev` | `spaces/{S}` | `3`, raised by every archive or restore | archive and restore | 1 integer |
-| `statusTransition` | `spaces/{S}` | `{to:"active", rev:3, afterUserID:"u_k"}`, cleared when done | archive and restore, and each batch | about 60 B, only while a transition runs |
+| `briefRev` | `spaces/{S}` | `3`, raised by every change to brief fields (rename, archive, restore) | the space transaction | 1 integer |
+| fan-out progress | `spaces/{S}` | `briefFanout: {rev:3, afterUserID:"u_k"}`, cleared when done | the fan-out task chain | about 40 B, only while it runs |
 
 New index: single-field on `spaces.parentSpaceID`, for listings outside
 transactions. The `ancestorSpaceIDs` array-contains index is used by the rename
@@ -660,21 +655,21 @@ and backfill tasks.
   in-transaction query is gone.
 - **A grant:** the user and the space are read by every path today. The port
   adds only what the product's policy reads.
-- **An inherited member reads an ancestor space or an allowed module
-  record:** 1 extra rules `get` of `users/{uid}`, billed as a read. A direct
-  member's read costs no extra.
-- **An inherited member's write in an allowed module:** 1 extra get-by-ID of
-  `users/{uid}`, in the transaction.
-- **Archive or restore:** 1 user write per member plus the product's
-  status-hook writes, in batches of at most 450 writes and 4 MiB; the first
-  batch is inline, after all its reads. Each batch reads the space, each
-  member's user record and the product's records. Restoring a child adds no
-  read: the parent is read for its counter already.
+- **A grant in an opted-in tree:** per ancestor the user is not yet in, the
+  ancestor's space and contactus records (+2 reads) and its `userIDs`, brief
+  and contact (+2 to 3 writes: the space record, the contactus record, and the
+  user record shared with the child's brief).
+- **A propagated member's reads and writes** cost what any member's do: no
+  extra rules `get`.
+- **Archive, restore or rename:** the space transaction writes only the
+  space (and the parent's counters). The fan-out then reads and writes each
+  member's user record once, plus the product's status-hook records, in
+  bounded batches.
 - **A guarded module write:** whatever the product's `PrepareWrite` reads, plus
   1 space read in `RunModuleSpaceWorkerNoUpdates`; then the product's
   `ApplyWrite` writes.
-- **Rename of an ancestor:** 1 write per descendant space and per member brief
-  below it, by tasks.
+- **Rename of an ancestor:** 1 write per descendant space (its `ancestors`),
+  by tasks; member briefs carry no ancestor titles.
 
 **Approved by:** pending
 
@@ -703,8 +698,8 @@ and backfill tasks.
 
 ### AC: inherited-member-cannot-create-child (verifies REQ:parent-type-rules)
 
-**Scenario:** creating children needs direct admin rights
-**Given** Ana is a direct member of Backend only, under Acme
+**Scenario:** creating children needs a manager role
+**Given** Ana joined Backend, under Acme, and was propagated into Acme with the `member` role
 **When** she requests a child space under Acme
 **Then** the request is refused
 
@@ -748,7 +743,7 @@ and backfill tasks.
 **Scenario:** upward membership in an opted-in tree
 **Given** Ana is a direct member of Backend only, under Engineering under Acme, and Acme has `inheritUpward`
 **When** her client reads the Acme and Engineering space records and their meetingus and listus records
-**Then** the reads succeed, her `inheritedSpaceIDs` is [Acme, Engineering], and Acme's `userIDs` does not contain her
+**Then** the reads succeed; Acme's and Engineering's `userIDs` contain her; her briefs of both exist with `parentSpaceID`; her contact in each has only the `member` role; and each propagated grant passed the admission port with path `propagate`
 
 ### AC: club-tree-unchanged (verifies REQ:upward-membership)
 
@@ -760,16 +755,16 @@ and backfill tasks.
 ### AC: inherited-member-cannot-administer (verifies REQ:inherited-rights-allowlist)
 
 **Scenario:** no admin and no contacts through inheritance
-**Given** Ana is an inherited member of Acme
-**When** she sets Acme's time zone, adds a metric, renames it, invites to it, or reads `spaces/{acme}/ext/contactus/contacts/*`
-**Then** each request is refused as for a non-member
+**Given** Ana was propagated into Acme with the `member` role
+**When** she sets Acme's time zone, adds a metric, renames it, or invites to it
+**Then** each request is refused for lacking a manager role
 
 ### AC: worker-allowlist-guard (verifies REQ:inherited-rights-allowlist)
 
 **Scenario:** fail-closed workers
 **Given** the repositories that call `dal4spaceus` workers
 **When** the guard test runs
-**Then** every worker that accepts inherited members is on the allowlist
+**Then** every worker that changes space settings checks a manager role
 
 ### AC: parent-member-cannot-enter-child (verifies REQ:no-downward-access)
 
@@ -778,12 +773,12 @@ and backfill tasks.
 **When** his client reads Backend's space record or module records
 **Then** the reads are denied, and Bob sees Backend only in the child-title listing
 
-### AC: leaving-drops-inherited (verifies REQ:inherited-members-maintained-in-dbo)
+### AC: leaving-keeps-ancestors (verifies REQ:upward-membership)
 
-**Scenario:** removal updates inherited membership
-**Given** Ana's only membership under Acme is Backend
-**When** she leaves Backend, or Backend is deleted
-**Then** Acme and Engineering are removed from her `inheritedSpaceIDs` in the same transaction, and her access to Acme ends
+**Scenario:** leaving a child
+**Given** Ana joined Backend and was propagated into Engineering and Acme
+**When** she leaves Backend, and later tries to leave Acme while still in Engineering
+**Then** she stays a member of Engineering and Acme; leaving Acme is refused with `leave_descendants_first`, naming Engineering
 
 ### AC: no-direct-brief-writes (verifies REQ:inherited-members-maintained-in-dbo)
 
@@ -867,14 +862,14 @@ and backfill tasks.
 **Scenario:** restore is admission-relevant
 **Given** an archived space with 1,000 members and a recording policy
 **When** it is restored
-**Then** `StatusChanged(archived → active)` is called once per member; no transaction writes more than 450 documents; `statusTransition` is cleared after the last batch; and the restore itself is never refused
+**Then** `StatusChanged(archived → active)` takes effect once per member, in the fan-out; the restore transaction writes no member brief; and the restore itself is never refused
 
 ### AC: status-batch-retry-idempotent (verifies REQ:status-hook)
 
 **Scenario:** a retried or superseded batch
 **Given** a restore of a 1,000-member space whose second Cloud Task batch committed but whose response was lost, and a second space that was archived again while its restore batches were queued
 **When** the second batch is delivered again, and the stale restore batches of the second space run
-**Then** the retried batch writes nothing, and the stale batches write nothing because the space's `statusRev` is above theirs
+**Then** the retried batch writes nothing, and the stale batches write nothing because a newer revision exists
 
 ### AC: switch-team-atomic (verifies REQ:switch-team)
 
@@ -909,14 +904,21 @@ and backfill tasks.
 **Scenario:** archive
 **Given** a space with 3 members
 **When** it is archived
-**Then** each member's brief shows `status: archived` after the transaction
+**Then** the archive transaction writes no member brief, and each member's brief shows `status: archived` once the fan-out has run
 
 ### AC: large-space-archive-syncs-in-batches (verifies REQ:brief-status-sync)
 
 **Scenario:** a large space
 **Given** a space with 1,000 members and a policy that writes 1 extra document per member
 **When** it is archived
-**Then** every brief shows `status: archived` once the batches finish; each member's brief and policy updates commit in the same transaction; no transaction writes more than 450 documents; and no scheduled job exists
+**Then** every brief shows `status: archived` once the fan-out finishes; each member's brief and policy updates commit in the same transaction; and no scheduled job exists
+
+### AC: rename-large-space (verifies REQ:brief-status-sync)
+
+**Scenario:** a rename above 500 members
+**Given** a space with 1,200 members
+**When** an admin renames it, the fan-out is interrupted after one batch, and the space is renamed again before it resumes
+**Then** the rename transaction succeeds and writes no member brief, and every brief ends with the second title
 
 ### AC: write-gate-two-phase (verifies REQ:write-gate-port)
 
@@ -960,19 +962,12 @@ and backfill tasks.
 **When** an admin restores Engineering
 **Then** the restore is refused with `parent_not_active`, nothing is written, and after Acme is restored the same request succeeds
 
-### AC: status-follower-waits-for-commit (verifies REQ:status-hook)
+### AC: gate-refusal-status (verifies REQ:write-gate-port)
 
-**Scenario:** a follower batch runs early
-**Given** archiving a space with 900 members, where the transition's transaction is slow to commit
-**When** the second batch's task runs before that commit is visible, and again after it
-**Then** the first run retries without writing and does not finish the task; the later run applies batch 2; no batch read a record after the transition's first write; and every batch stayed within 450 writes and 4 MiB
-
-### AC: status-batch-halves-on-size (verifies REQ:status-hook)
-
-**Scenario:** an oversized batch
-**Given** a transition batch whose request is refused as too large (emulator fault injection)
-**When** the runner retries
-**Then** it retries with half the members, and all members are converged exactly once
+**Scenario:** typed refusals through the real runner
+**Given** a test gate that refuses with 400, 403 and 409
+**When** a list-item create runs through `RunModuleSpaceWorkerNoUpdates` with each
+**Then** the responses carry 400, 403 and 409 with their codes, and nothing is written
 
 ### AC: gate-required-at-startup (verifies REQ:write-gate-port)
 
@@ -997,12 +992,11 @@ the upstream body form (`**Requirements:**`) first, as `sneat-work-plans` did.
 - **OQ-1.** A `department` space type. Recommendation: none; a department is a
   `team` with children.
 - **OQ-2.** How an ancestor shows its inherited members. Recommendation: "N
-  members through teams" from the product's counters, and names only (no
-  contact channels) through a listing that reads briefs by an
-  `ancestorSpaceIDs array-contains` query outside any transaction.
+  members" as today, since propagated members are ordinary members.
 - **OQ-3.** Moving and merging spaces. Recommendation: out of scope. If added,
-  recompute `ancestorSpaceIDs` for the moved subtree, and its members'
-  `inheritedSpaceIDs`, in Cloud Task batches, and call the products' status hook.
+  recompute `ancestorSpaceIDs` for the moved subtree, propagate memberships
+  into the new ancestors in Cloud Task batches, and call the products' status
+  hook.
 - **OQ-4.** The backfill of existing depth-1 child spaces (Sneat Club squads).
   Recommendation: a one-off operator command that writes `ancestorSpaceIDs`,
   `ancestors` and the child counters, sets no `inheritUpward`, and so changes
@@ -1014,6 +1008,15 @@ the upstream body form (`**Requirements:**`) first, as `sneat-work-plans` did.
 - **OQ-6.** The user-record ceiling. Recommendation: refuse at 900 KiB, about
   1,500 direct spaces. Cost of the alternative: moving briefs to a
   subcollection would cost every home page more than one read.
+- **OQ-7.** Leaving under propagation (R35). Recommendation: leaving a child
+  keeps the ancestor memberships, and leaving an ancestor while a member of a
+  descendant is refused with `leave_descendants_first`. The alternative, also
+  leaving propagated ancestors when the last child goes, needs a record of how
+  each membership arose, which R35 does not have.
+- **OQ-8.** Contact details under propagation. Every team member becomes a
+  company member and can read the company's member contacts. Recommendation:
+  accept for phase 1; restrict contact reads to manager roles if customers
+  object.
 
 ---
 *This document follows the https://specscore.md/feature-specification*
