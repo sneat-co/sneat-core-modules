@@ -451,6 +451,16 @@ task `brief-fanout-batched` (sneat-specs `sneat-work-pricing`):
 - **Members are converged by the brief fan-out** (REQ brief-status-sync), one
   task chain per space and revision: each member's brief sync and policy
   updates commit together, in bounded batches.
+- **One view per batch.** A batch transaction reads its members' user
+  records, then calls `StatusChanged` for each member, in turn, through one
+  shared transaction view (REQ admission-port): a record that an earlier
+  member's call updated is returned with that update applied. Every read
+  happens before the batch's first write, and updates to the same document,
+  such as the space's or an ancestor's shared counter, are merged into one
+  write.
+- **Status changes only.** The fan-out calls `StatusChanged` only when a
+  member's brief `status` changes. A rename's fan-out updates titles and
+  calls no hook.
 - **Exactly once in effect.** Batches are idempotent, resumable after an
   interruption, never act before the transition's commit is visible, and do
   nothing once a newer revision exists.
@@ -471,18 +481,25 @@ in one transaction, with **every read before the first write**:
 
 1. **Read.** The invitation, both spaces (whose `ancestorSpaceIDs` the
    policy and the propagation use) and the user.
-2. **Prepare the removal.** Call `Removed` for `leaveSpaceID`, then, in an
-   `inheritUpward` tree, for each ancestor of it, bottom-up, that is not the
-   target space, not an ancestor of the target, and not an ancestor of another
-   of the user's memberships. Their reads happen here, and their updates are
-   kept in memory. The product names those spaces in its switch prompt.
-3. **Prepare the grant against the post-removal view.** `PrepareGrant` gets a
-   transaction view: the user record with the old brief removed, plus a record
-   cache. Any record that `Removed` updated is returned from the cache with
-   that update applied, and any other record is read by ID.
+2. **Prepare the removal.** The leaving set is `leaveSpaceID` and, in an
+   `inheritUpward` tree, each ancestor of it that is not the target space,
+   not an ancestor of the target, and not an ancestor of another of the
+   user's memberships. The product names those spaces in its switch prompt.
 
-   `Admit` therefore sees the user without the old team. All its reads,
-   including the invitation's, happen here.
+   A transaction view is created here: the user record with every brief of
+   the leaving set removed, and the leaving spaces with the user removed
+   from `userIDs`, plus a record cache. `Removed` is then called for each
+   space of the set, bottom-up, through that view, and each call's updates
+   are applied to the cache before the next call. Because the whole set is
+   already removed in the view, no ancestor in it is briefly counted again.
+   Their reads happen here, and their updates are kept in memory.
+3. **Prepare the grant against the post-removal view.** `PrepareGrant` gets
+   the same transaction view. Any record that `Removed` updated is returned
+   from the cache with that update applied, and any other record is read by
+   ID.
+
+   `Admit` therefore sees the user without the old team or its left
+   ancestors. All its reads, including the invitation's, happen here.
 4. **Apply.** Write the removal's and the grant's updates. Two updates to the
    same document, such as the user record or a shared counter, are merged into
    one write.
@@ -597,6 +614,12 @@ write:
 - `RunGuardedWrite`, a new runner for a module write that does not fit a
   worker, such as a reorder across items.
 
+Runners nest: `RunSpaceItemWorker` wraps `RunModuleSpaceWorkerWithUserCtx`,
+which runs `runSpaceWorkerTx`. Within one transaction, the gate runs once, at
+the outermost guarded runner: it calls `PrepareWrite` and `ApplyWrite` once
+and marks the transaction context as gated, and a nested runner that sees the
+mark calls neither.
+
 **The rules.**
 
 - **Refusal.** The runner writes nothing: the worker does not run.
@@ -612,7 +635,9 @@ write:
   existing IDs. The runner then does not call
   `ApplyWrite`: a replay adds no product record and no audit row, and the
   response carries the existing IDs. A worker that changed anything never
-  returns `Replayed`.
+  returns `Replayed`. The shared `dal4spaceus.DeleteSpaceItem` returns
+  `Replayed`, writing nothing (module briefs included), when the item is
+  already absent.
 - **Fail closed.** In a marked space, an operation with no classification is
   refused with `operation_unclassified`.
 - **Gate required.** A host that mounts a product declaring a write gate
@@ -987,6 +1012,20 @@ Sneat Work storage review.
 **When** it is archived
 **Then** every brief shows `status: archived` once the fan-out finishes; each member's brief and policy updates commit in the same transaction; and no scheduled job exists
 
+### AC: archive-batch-shares-one-view (verifies REQ:status-hook)
+
+**Scenario:** a batch updates one shared counter
+**Given** a space with 10 members in one fan-out batch, and a policy whose `StatusChanged` adds or subtracts 1 on a counter document shared by all members
+**When** the space is archived and then restored
+**Then** each batch transaction makes every read before its first write and writes the shared counter once; after the archive the counter has dropped by exactly 10, and after the restore it is back to its starting value
+
+### AC: rename-calls-no-status-hook (verifies REQ:status-hook)
+
+**Scenario:** a title-only fan-out
+**Given** a space with 3 members
+**When** an admin renames it
+**Then** every brief gets the new title and `StatusChanged` is not called
+
 ### AC: rename-large-space (verifies REQ:brief-status-sync)
 
 **Scenario:** a rename above 500 members
@@ -1007,6 +1046,20 @@ Sneat Work storage review.
 **Given** a test gate that counts `ApplyWrite` calls, and a list-item create with mutation ID m1 that committed
 **When** the create is retried with m1
 **Then** the worker returns `Replayed` with the existing item ID, `ApplyWrite` is not called, nothing is written, and the response carries that ID
+
+### AC: replayed-delete-skips-apply (verifies REQ:write-gate-port)
+
+**Scenario:** a retried delete
+**Given** a test gate that counts `ApplyWrite` calls, and a list delete with mutation ID m2 that committed
+**When** the delete is retried with m2
+**Then** `DeleteSpaceItem` finds the item absent and returns `Replayed`, `ApplyWrite` is not called, and nothing is written, module briefs included
+
+### AC: nested-runners-gate-once (verifies REQ:write-gate-port)
+
+**Scenario:** nested guarded runners
+**Given** a test gate that counts `PrepareWrite` and `ApplyWrite` calls
+**When** a member creates a list item through `RunSpaceItemWorker`, which nests two guarded runners
+**Then** each gate method is called exactly once
 
 ### AC: cutover-job-passes-maintenance (verifies REQ:policy-required-for-marked-spaces)
 
@@ -1034,7 +1087,7 @@ Sneat Work storage review.
 **Scenario:** switching to another company
 **Given** Ana is in Acme › Engineering › Backend, and has an invitation to Globex › Data
 **When** she switches from Backend to Data
-**Then** she leaves Backend, Engineering and Acme, joins Data and Globex, in one transaction; a switch to Acme › Product › Design leaves only Backend and Engineering
+**Then** she leaves Backend, Engineering and Acme, joins Data and Globex, in one transaction; each `Removed` call and `Admit` sees her without any brief of the leaving set; a test policy's counter on Engineering and Acme ends exactly 1 lower, never raised in between; a switch to Acme › Product › Design leaves only Backend and Engineering
 
 ### AC: re-parenting-refused (verifies REQ:no-re-parenting)
 
