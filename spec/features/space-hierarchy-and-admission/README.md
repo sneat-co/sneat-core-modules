@@ -457,7 +457,9 @@ task `brief-fanout-batched` (sneat-specs `sneat-work-pricing`):
   then writes the space's `status`, a raised `briefRev`, `briefFanout` with
   the new revision, an empty cursor and `affectsRank` (true for an archive
   or a restore, false for a rename, which cannot change anyone's place;
-  Sneat Work R51) (so a product sees a fan-out in
+  Sneat Work R51; a brief change that supersedes an unfinished chain whose
+  `affectsRank` is true keeps it true, so a rename during a restore keeps
+  the restore's guard until the new chain finishes) (so a product sees a fan-out in
   progress from the commit on, until the chain clears it; and a task whose
   revision equals `briefRev` but finds `briefFanout` cleared knows its chain
   finished, and writes nothing), and the parent's
