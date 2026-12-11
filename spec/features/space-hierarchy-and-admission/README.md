@@ -227,7 +227,7 @@ work how it's done"; "Spaceus and contactius probably").
 - **Scale.** A company record holding hundreds of `userIDs` is acceptable.
   Known bug, a prerequisite: `UpdateSpaceTitle` updates every member's brief
   in one transaction and fails above 500 members. It moves to bounded batches
-  (plan task 2 in sneat-specs `sneat-work-pricing`).
+  (plan task 22 in sneat-specs `sneat-work-pricing`).
 
 #### REQ: inherited-rights-allowlist
 
@@ -306,22 +306,27 @@ Every grant of direct membership MUST go through one spaceus function pair:
      and `ancestorSpaceIDs`), unless the caller has already read them;
    - calls the policy's `Admit`, which may read further records by ID and may
      refuse. It reads through a transaction view, which returns pending
-     in-memory updates when a composite operation (REQ switch-team) has
-     prepared any;
+     in-memory updates when a composite operation has prepared any: a grant
+     with its propagated grants (REQ upward-membership), prepared child
+     first and then each ancestor upward, or a switch (REQ switch-team);
    - returns a prepared grant.
 2. **`ApplyGrant(ctx, tx, prepared)`** writes only:
    - the space's `userIDs`;
    - the user's brief, through `SetSpaceBrief`;
-   - the `status` of any other brief of the user that the policy converged
-     from an unfinished transition (REQ status-hook);
-   - every record update the policy returned.
+   - every record update the policy returned, with updates to the same
+     document from the grant and its propagated grants merged into one
+     write.
+
+   A grant never writes the `status` of another brief: only the fan-out does
+   (REQ status-hook), so the fan-out never skips a member whose product
+   records still need converging.
 
 `Admit` receives:
 
 - the user record (with briefs);
 - the space record;
 - the grant path (`create`, `invite_claim`, `ensure_member`, `sso`,
-  `private_role`, `switch_team`, `backfill`);
+  `private_role`, `switch_team`, `propagate`, `backfill`);
 - the roles;
 - the requesting user.
 
@@ -414,6 +419,14 @@ The hook never refuses, except for maintenance (REQ
 policy-required-for-marked-spaces). Leaving stays governed by the last-member
 rule.
 
+**Descendants first.** In an `inheritUpward` tree, the removal function
+refuses to remove a user from a space while they remain a member of one of its
+descendants: `leave_descendants_first` when leaving,
+`remove_from_descendants_first` for an admin removal or a contact archive,
+naming the descendants. Every ancestor of a membership therefore stays a
+membership, which products rely on to find a brief's ancestors through
+`parentSpaceID`.
+
 #### REQ: status-hook
 
 Archiving or restoring a space changes whether its memberships count. Both
@@ -451,8 +464,11 @@ in one transaction, with **every read before the first write**:
 
 1. **Read.** The invitation, both spaces (whose `ancestorSpaceIDs` the
    policy and the propagation use) and the user.
-2. **Prepare the removal.** Call `Removed` for `leaveSpaceID`. Its reads happen
-   here, and its updates are kept in memory.
+2. **Prepare the removal.** Call `Removed` for `leaveSpaceID`, then, in an
+   `inheritUpward` tree, for each ancestor of it, bottom-up, that is not the
+   target space, not an ancestor of the target, and not an ancestor of another
+   of the user's memberships. Their reads happen here, and their updates are
+   kept in memory. The product names those spaces in its switch prompt.
 3. **Prepare the grant against the post-removal view.** `PrepareGrant` gets a
    transaction view: the user record with the old brief removed, plus a record
    cache. Any record that `Removed` updated is returned from the cache with
@@ -982,6 +998,41 @@ Sneat Work storage review.
 **Given** maintenance is on for Sneat Work naming the root Acme, and Ana is in Backend but not yet in Acme
 **When** the cutover job grants Ana's missing Acme membership with its maintenance pass, and a user request grants Bob into Acme
 **Then** Ana's grant commits through the standard path; Bob's is refused with the maintenance error; and a grant outside Acme with the pass is refused
+
+### AC: grant-with-propagation-one-view (verifies REQ:admission-port)
+
+**Scenario:** a grant and its propagated grants
+**Given** Ana alone set up Acme › Engineering › Backend, all solo for her, in an `inheritUpward` tree
+**When** Chloe accepts an invitation to Backend
+**Then** core prepares Backend, then Engineering, then Acme through one transaction view; each `Admit` sees the updates prepared before it; Ana's records are written once each; and no other brief's `status` is written
+
+### AC: admin-removal-descendants-first (verifies REQ:removal-hook)
+
+**Scenario:** removing a middle membership
+**Given** Ana is in Acme, Engineering and Backend in an `inheritUpward` tree
+**When** an admin removes her from Engineering, and separately archives her Engineering contact
+**Then** both are refused with `remove_from_descendants_first`, naming Backend, and nothing is written
+
+### AC: switch-leaves-old-ancestors (verifies REQ:switch-team)
+
+**Scenario:** switching to another company
+**Given** Ana is in Acme › Engineering › Backend, and has an invitation to Globex › Data
+**When** she switches from Backend to Data
+**Then** she leaves Backend, Engineering and Acme, joins Data and Globex, in one transaction; a switch to Acme › Product › Design leaves only Backend and Engineering
+
+### AC: re-parenting-refused (verifies REQ:no-re-parenting)
+
+**Scenario:** moving a space
+**Given** Backend under Engineering under Acme
+**When** an admin tries to move Backend under Product, or to make it a root
+**Then** both are refused as today, and Backend's `ancestorSpaceIDs` is unchanged
+
+### AC: ancestor-rename-updates-titles (verifies REQ:ancestor-list)
+
+**Scenario:** renaming an ancestor
+**Given** Acme has 1,200 descendant spaces
+**When** an admin renames Acme to "Acme Corp"
+**Then** the rename commits on Acme alone; delayed tasks update `ancestors` titles on every descendant in bounded batches; no user record is written; and a descendant created afterwards copies the new title
 
 ### AC: write-gate-apply-error-aborts (verifies REQ:write-gate-port)
 
