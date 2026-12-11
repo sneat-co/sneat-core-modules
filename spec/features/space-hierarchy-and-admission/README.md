@@ -458,9 +458,14 @@ task `brief-fanout-batched` (sneat-specs `sneat-work-pricing`):
   happens before the batch's first write, and updates to the same document,
   such as the space's or an ancestor's shared counter, are merged into one
   write.
-- **Status changes only.** The fan-out calls `StatusChanged` only when a
-  member's brief `status` changes. A rename's fan-out updates titles and
-  calls no hook.
+- **Every revision calls the hook.** A newer revision stops an unfinished
+  chain, so a rename can supersede an archive or restore before it reached
+  every member, and a member's brief `status` alone cannot show whether
+  their product records still need converging (a grant may have corrected
+  them meanwhile). Every fan-out, a rename's included, therefore calls
+  `StatusChanged` for every member with the space record's current status;
+  the policy's own skip check makes the call a no-op where its records
+  already match.
 - **Exactly once in effect.** Batches are idempotent, resumable after an
   interruption, never act before the transition's commit is visible, and do
   nothing once a newer revision exists.
@@ -1019,12 +1024,12 @@ Sneat Work storage review.
 **When** the space is archived and then restored
 **Then** each batch transaction makes every read before its first write and writes the shared counter once; after the archive the counter has dropped by exactly 10, and after the restore it is back to its starting value
 
-### AC: rename-calls-no-status-hook (verifies REQ:status-hook)
+### AC: rename-supersedes-archive (verifies REQ:status-hook)
 
-**Scenario:** a title-only fan-out
-**Given** a space with 3 members
-**When** an admin renames it
-**Then** every brief gets the new title and `StatusChanged` is not called
+**Scenario:** a rename before the archive's fan-out finishes
+**Given** a space with 5 members in batches of 2, and a policy whose `StatusChanged` adds or subtracts 1 on a shared counter, skipping a member whose own record already matches
+**When** the space is archived, the fan-out is paused after its first batch, and the space is renamed
+**Then** the rename's chain calls `StatusChanged` for every member; the first two are skipped; every brief ends `archived` with the new title; and the counter has dropped by exactly 5
 
 ### AC: rename-large-space (verifies REQ:brief-status-sync)
 
