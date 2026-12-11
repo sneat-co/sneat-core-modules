@@ -176,6 +176,10 @@ with a single-field index on `parentSpaceID`.
   NOT run the `parentSpaceID ==` query inside a transaction.
 - **Archive.** Archiving a space with `activeChildCount > 0` is refused, naming
   the condition. A parent whose children are all archived can be archived.
+- **Restore.** Restoring a child whose parent is not `active` is refused with
+  `parent_not_active`. The restore transaction reads the parent anyway, for
+  its counter. Restore the parent first. A tree is therefore never an active
+  child under an archived parent.
 
 There is no limit on the number of children.
 
@@ -274,6 +278,8 @@ Every grant of direct membership MUST go through one spaceus function pair:
 2. **`ApplyGrant(ctx, tx, prepared)`** writes only:
    - the space's `userIDs`;
    - the user's brief, through `SetSpaceBrief`;
+   - the `status` of any other brief of the user that the policy converged
+     from an unfinished transition (REQ status-hook);
    - every record update the policy returned.
 
 `Admit` receives:
@@ -302,8 +308,22 @@ A product registers its policy for its marker module (for example `work`):
   registered for it, is refused with `admission_unavailable`. It is never
   admitted by default.
 - A host whose configuration mounts a product that declares a marker, but has
-  no policy for it, fails at startup.
+  no policy for it, fails at startup. The same holds for a product that
+  declares a write gate (REQ write-gate-port): the host fails at startup
+  without it.
 - Spaces with no marker module use the default policy, which admits as today.
+
+**Maintenance.** A policy may report that its product is in maintenance
+(`Maintenance() error`, read from host configuration). While it does, in a
+space carrying its marker, spaceus refuses with that error, before any write:
+
+- every grant;
+- every removal (leaving, admin removal, contact archive, space deletion);
+- every archive and restore. A transition already running continues, because
+  its later batches only converge members to a status that has committed.
+
+This is the only refusal open to the removal and status hooks. It exists so a
+product can recompute its records from a still source (Sneat Work's cutover).
 
 #### REQ: all-grant-paths-use-the-port
 
@@ -344,7 +364,9 @@ applies with its own writes. These count as removals:
   function: `userIDs`, `RemoveSpaceBrief`, then `Removed`. Today it keeps
   access by design; this changes that behaviour in contactus.
 
-The hook never refuses. Leaving stays governed by the last-member rule.
+The hook never refuses, except for maintenance (REQ
+policy-required-for-marked-spaces). Leaving stays governed by the last-member
+rule.
 
 #### REQ: status-hook
 
@@ -354,40 +376,70 @@ Archiving or restoring a space changes whether its memberships count. Both
 member. The hook may read records by ID and returns that member's record
 updates; it never writes.
 
-**Batches are cut by a write budget, not by member count.** The transition
-runner prepares members in `userID` order. It adds up the distinct documents
-each member's brief sync and policy updates would write, and cuts the batch
-before the member that would take it past **450 writes**:
+**Every read before any write.** The transition's own transaction:
 
-- The first batch runs in the transition's own transaction, after its space
-  and parent-counter writes.
-- The rest run as Cloud Tasks, one transaction each.
+1. reads the space, the parent (for its counter, and for the restore rule in
+   REQ child-counters), the first members' user records, and every record
+   the policy asks for those members;
+2. only then writes: the space's `status` and `statusTransition`, the parent
+   counter, and the first batch.
+
+The space, parent and policy-record writes count toward the first batch's
+budget.
+
+**Batches are bounded twice: by writes and by size.** The transition runner
+prepares members in `userID` order, and cuts the batch before the member that
+would take it past either bound:
+
+- **450 writes**, counting each distinct document once;
+- **4 MiB of encoded mutations**, estimated from the documents being written.
 
 Firestore's quotas page lists no per-transaction document cap (checked
-2026-12-11). The hard limits are 10 MiB per request and
-270 seconds per transaction. The 450-write budget keeps every batch well inside
-both, keeps a retry cheap and stays valid on dalgo backends that keep a
-500-write cap.
+2026-12-11). Its hard limits are 10 MiB per request and 270 seconds per
+transaction. Both bounds keep each batch well inside them, and stay valid on
+dalgo backends that keep a 500-write cap. A batch that still fails on request
+size or deadline is retried with half as many members, down to one.
+
+The first batch runs in the transition's own transaction. The rest run as
+unnamed Cloud Tasks, one transaction each.
 
 **Progress is persisted, and batches are idempotent.**
 
-- The transition writes `statusTransition {to, rev, afterUserID}` on the space
-  record, and every batch advances `afterUserID` in its own transaction.
-- A batch first re-reads the space. If `status` or `statusTransition.rev` no
-  longer matches its task, a newer transition owns the members and the batch
-  does nothing.
-- Otherwise it re-reads each member's user record and the policy's records, and
-  writes only for members whose brief or policy state does not yet match the
-  space's status. A retried batch therefore writes nothing twice.
-- The last batch clears `statusTransition`.
+- The space record carries `statusRev`, a monotonic counter raised by every
+  transition, and `statusTransition {to, rev, afterUserID}`. Every batch
+  advances `afterUserID` in its own transaction.
+- **A follower batch acts only on committed state.** It re-reads the space:
+  - `statusRev` below the task's rev: the transition is not yet visible. The
+    task retries, and exits only once it is older than 5 minutes (a
+    transaction cannot commit after 270 seconds). It never exits as done
+    before then;
+  - `statusRev` above the task's rev: a newer transition owns the members, and
+    the batch does nothing;
+  - equal, and `afterUserID` behind the task's cursor: the previous batch is
+    not yet visible, and it retries the same way;
+  - equal, and `statusTransition` cleared: the transition is complete, and it
+    does nothing;
+  - otherwise it runs.
+- A running batch re-reads each member's user record and the policy's
+  records, and writes only for members whose brief or policy state does not
+  yet match the space's status. A retried batch writes nothing twice.
+- Each batch enqueues the next batch's task before its own commit. The last
+  batch clears `statusTransition`.
 
 A product can therefore detect an unfinished transition: a member's brief
 `status` differs from the space record's `status`. Its `Admit` may read the
-space records it needs and converge that member in the grant's own transaction
-(REQ admission-port). Sneat Work does this for Free users.
+space records it needs and decide on a corrected view in memory (REQ
+admission-port). A refused grant writes nothing; the transition's own batch
+persists the correction. An allowed grant may persist it with the grant.
 
-The hook never refuses a transition. Restoring cannot be blocked by one member's
-plan. The product decides what a restored membership means for its users, for
+**Archived spaces refuse content.** From the archive's commit on, the space
+record's `status` is authoritative, whatever the batches have reached. A
+product's write gate and policy read it (Sneat Work refuses writes and grants
+in an archived space).
+
+The hook never refuses a transition, except for maintenance, which refuses the
+transition's start (REQ policy-required-for-marked-spaces). Restoring cannot be
+blocked by one member's plan. The product decides what a restored membership means for its users, for
 example suspending a Free user's extra team.
 
 #### REQ: switch-team
@@ -424,7 +476,12 @@ The last direct member of a `company` or `team` space can:
   refuses a space with any module that has none (`delete_space.go`
   `participantsFor`). Today listus and meetingus register none, so every
   module stamped on a Sneat Work space MUST register one. Sneat Work registers
-  one for `work`. `DeleteSpace`'s refusal of non-`group` spaces is lifted for
+  one for `work`. **Every participant is bounded:** in the delete transaction
+  it reads and writes a fixed number of documents by ID (typically a
+  tombstone) and runs no query. It enqueues an unnamed, delayed task before
+  the commit, and that task deletes the content in batches once it sees the
+  tombstone. A reader that sees a tombstone with content left re-enqueues the
+  task. `DeleteSpace`'s refusal of non-`group` spaces is lifted for
   `company` and `team` spaces with exactly one member;
 - **archive it**, through a new HTTP route for `TransitionRootSpaceStatus` and
   a child archive route, subject to REQ child-counters.
@@ -481,8 +538,8 @@ write:
 
 - `RunModuleSpaceWorkerWithUserCtx`;
 - `RunModuleSpaceWorkerTx`;
-- `RunModuleSpaceWorkerNoUpdates` (when a gate is registered, it loads the
-  space record, +1 read);
+- `RunModuleSpaceWorkerNoUpdates` (when a gate is registered, it always loads
+  the space record, +1 read);
 - `RunSpaceItemWorker`;
 - `RunGuardedWrite`, a new runner for a module write that does not fit a
   worker, such as a reorder across items.
@@ -498,6 +555,10 @@ write:
   `WriteResult` both on the first call and on a replay.
 - **Fail closed.** In a marked space, an operation with no classification is
   refused with `operation_unclassified`.
+- **Gate required.** A host that mounts a product declaring a write gate
+  fails at startup without it (REQ policy-required-for-marked-spaces). If the
+  gate for a space's marker cannot be resolved at write time, a content write
+  is refused with `write_gate_unavailable`, and nothing is written.
 - **Resource access.** A module may let a non-member write a resource shared
   with them (a shared list), by a `ResourceAccess` check in place of the
   membership rule. The gate still receives the authenticated `actorID`, never
@@ -584,6 +645,7 @@ document is added.
 | `childCount`, `activeChildCount` | `spaces/{P}` | `12`, `11` | child create, archive, restore, delete | 2 integers |
 | `inheritedSpaceIDs` | `users/{uid}` | `["s_acme", "s_eng"]` | `SetSpaceBrief` / `RemoveSpaceBrief` | the user's ancestors in opted-in trees |
 | `status` | `users/{uid}.spaces.{S}` (exists, now synced) | `"archived"` | brief sync | — |
+| `statusRev` | `spaces/{S}` | `3`, raised by every archive or restore | archive and restore | 1 integer |
 | `statusTransition` | `spaces/{S}` | `{to:"active", rev:3, afterUserID:"u_k"}`, cleared when done | archive and restore, and each batch | about 60 B, only while a transition runs |
 
 New index: single-field on `spaces.parentSpaceID`, for listings outside
@@ -604,9 +666,10 @@ and backfill tasks.
 - **An inherited member's write in an allowed module:** 1 extra get-by-ID of
   `users/{uid}`, in the transaction.
 - **Archive or restore:** 1 user write per member plus the product's
-  status-hook writes, in batches of at most 450 writes; the first batch is
-  inline. Each batch reads the space, each member's user record and the
-  product's records.
+  status-hook writes, in batches of at most 450 writes and 4 MiB; the first
+  batch is inline, after all its reads. Each batch reads the space, each
+  member's user record and the product's records. Restoring a child adds no
+  read: the parent is read for its counter already.
 - **A guarded module write:** whatever the product's `PrepareWrite` reads, plus
   1 space read in `RunModuleSpaceWorkerNoUpdates`; then the product's
   `ApplyWrite` writes.
@@ -771,6 +834,13 @@ and backfill tasks.
 **When** a member is added
 **Then** it is admitted as today
 
+### AC: maintenance-refuses-membership-changes (verifies REQ:policy-required-for-marked-spaces)
+
+**Scenario:** a product in maintenance
+**Given** a marked space whose policy reports maintenance
+**When** a user accepts an invitation, a member leaves, an admin archives the space, and the last member deletes it
+**Then** each is refused with the policy's maintenance error, nothing is written, and the invitation stays open
+
 ### AC: every-grant-path-calls-port (verifies REQ:all-grant-paths-use-the-port)
 
 **Scenario:** no bypass
@@ -804,7 +874,7 @@ and backfill tasks.
 **Scenario:** a retried or superseded batch
 **Given** a restore of a 1,000-member space whose second Cloud Task batch committed but whose response was lost, and a second space that was archived again while its restore batches were queued
 **When** the second batch is delivered again, and the stale restore batches of the second space run
-**Then** the retried batch writes nothing, and the stale batches write nothing because `statusTransition.rev` no longer matches
+**Then** the retried batch writes nothing, and the stale batches write nothing because the space's `statusRev` is above theirs
 
 ### AC: switch-team-atomic (verifies REQ:switch-team)
 
@@ -882,6 +952,34 @@ and backfill tasks.
 **Given** a marked space and a module operation with no registered classification
 **When** it is called through a guarded runner
 **Then** it is refused with `operation_unclassified`, and nothing is written
+
+### AC: restore-child-under-archived-parent-refused (verifies REQ:child-counters)
+
+**Scenario:** restoring out of order
+**Given** Acme and its child Engineering are both archived
+**When** an admin restores Engineering
+**Then** the restore is refused with `parent_not_active`, nothing is written, and after Acme is restored the same request succeeds
+
+### AC: status-follower-waits-for-commit (verifies REQ:status-hook)
+
+**Scenario:** a follower batch runs early
+**Given** archiving a space with 900 members, where the transition's transaction is slow to commit
+**When** the second batch's task runs before that commit is visible, and again after it
+**Then** the first run retries without writing and does not finish the task; the later run applies batch 2; no batch read a record after the transition's first write; and every batch stayed within 450 writes and 4 MiB
+
+### AC: status-batch-halves-on-size (verifies REQ:status-hook)
+
+**Scenario:** an oversized batch
+**Given** a transition batch whose request is refused as too large (emulator fault injection)
+**When** the runner retries
+**Then** it retries with half the members, and all members are converged exactly once
+
+### AC: gate-required-at-startup (verifies REQ:write-gate-port)
+
+**Scenario:** a host without the gate
+**Given** a host that mounts Sneat Work with its policy and classifier but no write gate; and, separately, a running host whose gate lookup fails for a marked space
+**When** the first host starts, and the second receives a list-item reorder in that space
+**Then** the first refuses to start; the second refuses the reorder with `write_gate_unavailable`, and the item order is unchanged
 
 ## Rehearse Integration
 
