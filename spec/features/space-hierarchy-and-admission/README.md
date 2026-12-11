@@ -1015,9 +1015,14 @@ Sneat Work storage review.
 ### AC: last-member-closes-whatever-role (verifies REQ:last-member-can-close)
 
 **Scenario:** the last member is not an owner
-**Given** Ben joined Backend as `member`, propagated into Acme as `member`, and every other member of both has left
-**When** he archives Acme and deletes Backend
-**Then** both are allowed; while a second member remained, the same requests were refused for lack of a manager role
+**Given** Acme has one child, Backend; Ben joined Backend as `member`, propagated into Acme as `member`, and every other member of both has left
+**When** he deletes Backend, then archives Acme
+**Then** both are allowed
+
+**Scenario:** another member remains
+**Given** the same tree, with Backend deleted (so Acme has no active child) and Ana, Acme's owner, still a member
+**When** Ben archives Acme
+**Then** it is refused for lack of a manager role
 
 ### AC: last-member-delete-refused-without-participant (verifies REQ:last-member-can-close)
 
