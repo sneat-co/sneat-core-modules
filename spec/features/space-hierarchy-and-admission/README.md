@@ -429,6 +429,11 @@ rule.
 `delete_space`) is passed to `Removed`, so a product can tell a deletion,
 where its cleanup participant deletes the space's records, from a removal.
 
+**Which tree.** Only the root carries `inheritUpward`, so for a child space
+the removal function and `SwitchTeam` read the root,
+`spaces/{ancestorSpaceIDs[0]}`, by ID in their read phase (unless already
+read) to learn whether the tree is `inheritUpward`.
+
 **Descendants first.** In an `inheritUpward` tree, the removal function
 refuses to remove a user from a space while they remain a member of one of its
 descendants: `leave_descendants_first` when leaving,
@@ -492,7 +497,8 @@ A product may offer an atomic switch. `SwitchTeam{inviteID, leaveSpaceID}` runs
 in one transaction, with **every read before the first write**:
 
 1. **Read.** The invitation, both spaces (whose `ancestorSpaceIDs` the
-   policy and the propagation use) and the user; then, once the leaving set
+   policy and the propagation use), the root of the old tree (for
+   `inheritUpward`, REQ removal-hook) and the user; then, once the leaving set
    is known from `leaveSpaceID`'s ancestors and the user's briefs, the
    space and contactus records of each leaving ancestor, by ID.
 2. **Prepare the removal.** In an `inheritUpward` tree, a `leaveSpaceID`
