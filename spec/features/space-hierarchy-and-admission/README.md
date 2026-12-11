@@ -217,9 +217,10 @@ work how it's done"; "Spaceus and contactius probably").
   space record and contactus record, from the child's `ancestorSpaceIDs`)
   happen before any write.
 - **Leaving.** A propagated membership is ordinary: leaving a child keeps the
-  ancestors (PROPOSED, OQ-7). Leaving an ancestor while a member of one of its
-  descendants is refused with `leave_descendants_first`, naming them, so the
-  tree stays consistent (PROPOSED, OQ-7).
+  ancestors. Leaving an ancestor while a member of one of its descendants is
+  refused with `leave_descendants_first`, naming them, so the tree stays
+  consistent. (Former OQ-7: (Recommended) default, founder pre-approval,
+  2026-12-11.)
 - **Opt-in per tree.** Sneat Work sets `inheritUpward` on the roots it creates.
   Trees without it, such as Sneat Club squads under their club, keep today's
   behaviour.
@@ -243,9 +244,26 @@ member would reach the company's settings through them:
 A guard test lists every `dal4spaceus` worker that changes space settings and
 fails on one with no role check.
 
-**Contact details.** Members can read the space's contacts today. With
-propagation, every team member can read the company's member contacts. This is
-a consequence of R35 (OQ-8).
+**Contact details** (former OQ-8: (Recommended) default, founder
+pre-approval, 2026-12-11). Members can read the space's contacts today; with
+propagation, every team member would read the company's. In a tree with
+`inheritUpward`:
+
+- **Names and roles for everyone.** Every member of a space sees its member
+  contacts' names and roles.
+- **Phone, email and other details** (the contact documents, and brief
+  fields beyond name and roles, such as date of birth and accounts) are
+  shown to a reader only where they are a manager (`owner` or `admin`), or
+  where the space is one of the reader's own teams: one of their lowest
+  memberships in the tree, the same test R27 counting uses. A member
+  propagated into Acme from Backend sees Acme's names and roles; in
+  Backend, her team, she sees her teammates' details as today.
+- **Enforcement.** Firestore rules cannot filter fields or scan briefs, so
+  in such a tree a non-manager's direct reads of the space's contactus
+  record and contact documents are denied, and contactus serves the member
+  list through its backend with the rule above (one call per members page
+  instead of a direct listener). Trees without `inheritUpward` keep today's
+  rules.
 
 #### REQ: no-downward-access
 
@@ -624,10 +642,11 @@ Not found:
 
 ## Storage layout
 
-**PROPOSAL, not approved.** Every field below needs the founder's approval
-(backstage rule `storage-layout-needs-human-approval`) before it is built. So
-does the one-off backfill of existing child spaces (today these are Sneat Club
-squads at depth 1); their trees get no `inheritUpward`.
+**Approved (R50 of Sneat Work decision 0008, 2026-12-11).** The founder
+approved these fields from the Sneat Work storage review (backstage rule
+`storage-layout-needs-human-approval`). The one-off backfill of existing child
+spaces (today these are Sneat Club squads at depth 1) writes only these
+fields; their trees get no `inheritUpward`.
 
 **Reuse considered.** `parentSpaceID` already exists on both the space and the
 brief and is kept (R34). The hierarchy lives on space records only (R33).
@@ -672,7 +691,9 @@ and backfill tasks.
 - **Rename of an ancestor:** 1 write per descendant space (its `ancestors`),
   by tasks; member briefs carry no ancestor titles.
 
-**Approved by:** pending
+**Approved by:** founder, 2026-12-11, "Approve layout" (Sneat Work decision
+0008, R50), for the space record fields above, as shown in section 1 of the
+Sneat Work storage review.
 
 ## Acceptance Criteria
 
@@ -759,6 +780,13 @@ and backfill tasks.
 **Given** Ana was propagated into Acme with the `member` role
 **When** she sets Acme's time zone, adds a metric, renames it, or invites to it
 **Then** each request is refused for lacking a manager role
+
+### AC: propagated-member-sees-names-only (verifies REQ:inherited-rights-allowlist)
+
+**Scenario:** contact details under propagation
+**Given** in an `inheritUpward` tree, Ana is a member of Backend and was propagated into Acme; Carl, Acme's admin, and Ben, Ana's teammate in Backend, have phone numbers
+**When** Ana opens Acme's members and Backend's members, and her client reads Acme's contactus record directly
+**Then** in Acme she sees names and roles only; in Backend she sees Ben's phone; the direct read is denied; and Carl sees every Acme member's details
 
 ### AC: worker-allowlist-guard (verifies REQ:inherited-rights-allowlist)
 
@@ -1009,15 +1037,12 @@ the upstream body form (`**Requirements:**`) first, as `sneat-work-plans` did.
 - **OQ-6.** The user-record ceiling. Recommendation: refuse at 900 KiB, about
   1,500 direct spaces. Cost of the alternative: moving briefs to a
   subcollection would cost every home page more than one read.
-- **OQ-7.** Leaving under propagation (R35). Recommendation: leaving a child
-  keeps the ancestor memberships, and leaving an ancestor while a member of a
-  descendant is refused with `leave_descendants_first`. The alternative, also
-  leaving propagated ancestors when the last child goes, needs a record of how
-  each membership arose, which R35 does not have.
-- **OQ-8.** Contact details under propagation. Every team member becomes a
-  company member and can read the company's member contacts. Recommendation:
-  accept for phase 1; restrict contact reads to manager roles if customers
-  object.
+
+Closed at their (Recommended) defaults by the founder's pre-approval
+(2026-12-11, Sneat Work decision 0008): OQ-7 (leaving an ancestor while in a
+descendant is refused; REQ upward-membership) and OQ-8 (names and roles for
+every member, details for managers and the person's own teams; REQ
+inherited-rights-allowlist).
 
 ---
 *This document follows the https://specscore.md/feature-specification*
