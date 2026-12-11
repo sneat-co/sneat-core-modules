@@ -451,7 +451,9 @@ task `brief-fanout-batched` (sneat-specs `sneat-work-pricing`):
 - **The transition commits alone.** Its transaction reads everything first,
   then writes the space's `status`, a raised `briefRev`, `briefFanout` with
   the new revision and an empty cursor (so a product sees a fan-out in
-  progress from the commit on, until the chain clears it), and the parent's
+  progress from the commit on, until the chain clears it; and a task whose
+  revision equals `briefRev` but finds `briefFanout` cleared knows its chain
+  finished, and writes nothing), and the parent's
   counters. From that commit on, the space record is authoritative.
 - **Members are converged by the brief fan-out** (REQ brief-status-sync), one
   task chain per space and revision: each member's brief sync and policy
