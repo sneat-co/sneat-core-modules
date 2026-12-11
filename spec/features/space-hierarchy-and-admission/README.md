@@ -31,7 +31,7 @@ This feature specifies:
   status hook with write-budgeted, resumable batches, and failing closed when a
   product's policy is missing;
 - the write-gate port: a product's two-phase hook in every guarded module
-  write, with write classification and an after-commit call;
+  write, with write classification;
 - deletion and archiving of a space by its last member.
 
 It is the platform prerequisite for Sneat Work pricing: sneat-co/sneat-specs
@@ -527,10 +527,10 @@ phases:
 2. **`ApplyWrite(ctx, tx, decision)`** runs **after the worker**. It
    only writes, so the gate's reads (in phase 1) and the worker's reads all
    happen before any write.
-3. **`AfterCommit(ctx, decision)`** runs **once, after the transaction has
-   committed**, never inside it: a transaction function can run several
-   times. It may publish (Sneat Work's BigQuery audit) and must not fail the
-   request; a transaction that does not commit never calls it.
+   It may also publish an idempotent external record with a bounded timeout
+   (Sneat Work's BigQuery audit, keyed so that a rerun of the transaction
+   function publishes the same record). An `ApplyWrite` error aborts the
+   transaction, and the runner answers with its typed status.
 
 **The guarded runners.** The gate runs in every `dal4spaceus` runner that can
 write:
@@ -928,12 +928,12 @@ and backfill tasks.
 **When** a member edits a list item in a marked space, once allowed and once refused
 **Then** the allowed edit commits the item and the gate's record together, with every read before the first write; the refused edit returns 403 with the gate's code, and the worker did not run and nothing was written
 
-### AC: write-gate-after-commit-once (verifies REQ:write-gate-port)
+### AC: write-gate-apply-error-aborts (verifies REQ:write-gate-port)
 
-**Scenario:** the after-commit call
-**Given** a test gate recording `AfterCommit` calls
-**When** one list-item create's transaction function runs twice before it commits, and another create's transaction fails
-**Then** `AfterCommit` was called exactly once, for the committed create, and never for the failed one; and the worker received the mutation ID
+**Scenario:** an apply-phase error
+**Given** a test gate whose `ApplyWrite` returns `ErrWriteRefused{Code:"audit_unavailable", HTTPStatus:503}` on its first call
+**When** a list-item create runs through the runner, and then is retried with the same mutation ID
+**Then** the first call answers 503 with that code and commits nothing; the retry commits the item; and the worker received the mutation ID both times
 
 ### AC: write-gate-actor-is-authenticated (verifies REQ:write-gate-port)
 
