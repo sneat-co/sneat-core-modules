@@ -140,8 +140,9 @@ A direct member of a space is automatically an **inherited member** of every
 ancestor.
 
 - **Rights.** An inherited member satisfies every "is a member" check for
-  reading the ancestor's space record and module records, and for member-level
-  module writes there (for example adding a retro item at company level).
+  reading the ancestor's space record and module records (R5). PROPOSED (OQ-8):
+  also for member-level module writes there, such as adding a retro item at
+  company level.
   Inherited membership never grants admin actions: rename, invite, settings,
   roles, archive and delete need direct membership with the role (PROPOSED,
   OQ-8).
@@ -206,7 +207,8 @@ grant, plus any it reads by ID. It never queries.
 
 #### REQ: all-grant-paths-use-the-port
 
-The four production grant paths below MUST call `GrantDirectMembership` and
+The four production grant paths in § Membership grant paths (and every caller of them)
+MUST call `GrantDirectMembership` and
 nothing else to grant membership. Two of them are in sneat-co/contactus, a
 dependency of this feature outside this repository.
 
@@ -255,9 +257,18 @@ moves onto the admission port.
 | Path | Code |
 |---|---|
 | Create, register and create-child space | core `spaceus/facade4spaceus/create_space.go:319`; reached from `RegisterSpace`, `CreateChildSpace`, `auth/authority/space_journey.go` and ovdb `demo4ovdb/space_creator.go` |
-| Personal invite claim (including "invite link for member", the DataTug `AllowGate` claim and the debtus bot claim) | core `invitus/facade4invitus/claim_personal_invite.go:594` (`userIDs`) and `:668` (brief) |
+| Personal invite claim (including "invite link for member", the DataTug `AllowGate` claim and project invites `host4datatug/project_invites.go`, sneat-go `pkg/modules/sportius/invitations.go`, and the debtus bot claim `debtusdal/invite_dal.go`) | core `invitus/facade4invitus/claim_personal_invite.go:594` (`userIDs`) and `:668` (brief) |
 | EnsureSpaceMember | contactus `facade4contactus/ensure_space_member.go:149-175`; wired by sneat-go `pkg/modules/sportius/core_port.go` **and `pkg/modules/sso/membership.go` (SSO membership)** |
-| ProvisionPrivateRoleSpace (group spaces) | contactus `contactusext/private_role_space.go:162-165` |
+| ProvisionPrivateRoleSpace (group spaces) | contactus `contactusext/private_role_space.go:162-165`; called by sneat-go `pkg/modules/qnastageoperator/command.go` |
+
+Space `userIDs` are written in exactly three places at `origin/HEAD`: the
+`UserIDs: []string{creator}` literal in `create_space.go:168-169`, and
+`AddUserID` in the invite claim and in EnsureSpaceMember. The only other write
+is the removal in contactus `remove_member.go:202`. The guard test in REQ
+all-grant-paths-use-the-port therefore covers three things: `AddUserID` calls,
+`UserIDs` assignments or literals on `dbo4spaceus.SpaceDbo`, and
+`UserDbo.SetSpaceBrief` calls, everywhere outside `GrantDirectMembership`, the
+removal function and the brief sync.
 
 These hits are **not** space grants:
 
@@ -274,8 +285,11 @@ These hits are **not** space grants:
 
 Not found:
 
-- **mergeus:** no write of `userIDs`, `spaces` or `spaceIDs` at `origin/HEAD`,
-  so account merge does not move memberships.
+- **mergeus:** the merge facade writes no `userIDs`, `spaces` or `spaceIDs`, and
+  no `MergeRekeyer` is registered by any repository at `origin/HEAD` (a
+  fleet-wide search for `RegisterMergeRekeyer`). Account merge does not move
+  memberships today. A future rekeyer that moves memberships MUST grant through
+  `GrantDirectMembership`, or a merge would bypass a product's limit.
 - **join_space:** absent from `origin/HEAD`. It exists only in the stale
   `sneat-core-modules-wt-yardius` clone, commented out.
 
@@ -390,8 +404,8 @@ concurrent-writer list. A user in 200 spaces under 20 organisations has 20 to 60
 
 **Scenario:** upward membership
 **Given** Ana is a direct member of Backend only, under Engineering under Acme
-**When** her client reads the Acme and Engineering space and module records, and she adds a retro item at Acme level
-**Then** the reads and the write succeed, her `inheritedSpaceIDs` is [Acme, Engineering], and Acme's `userIDs` does not contain her
+**When** her client reads the Acme and Engineering space and module records, and (PROPOSED, OQ-8) she adds a retro item at Acme level
+**Then** the reads succeed, the write succeeds if OQ-8 is accepted, her `inheritedSpaceIDs` is [Acme, Engineering], and Acme's `userIDs` does not contain her
 
 ### AC: inherited-member-cannot-administer (verifies REQ:upward-membership)
 
