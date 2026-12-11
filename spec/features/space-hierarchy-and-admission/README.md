@@ -587,6 +587,10 @@ write:
 
 - `RunModuleSpaceWorkerWithUserCtx`;
 - `RunModuleSpaceWorkerTx`;
+- `RunSpaceWorkerWithUserContext` and `RunSpaceWorkerTx`, which
+  `RunSpaceMemberWorker` wraps (space settings, renames, public slugs: all
+  classified `unbillable`, so they pass the maintenance and archive steps
+  and nothing else);
 - `RunModuleSpaceWorkerNoUpdates` (when a gate is registered, it always loads
   the space record, +1 read);
 - `RunSpaceItemWorker`;
@@ -596,8 +600,10 @@ write:
 **The rules.**
 
 - **Refusal.** The runner writes nothing: the worker does not run.
-- **Mutation ID to the worker.** The runner passes the mutation ID to the
-  module's worker, which derives the IDs of the items it creates from it, so
+- **Mutation ID to the worker.** The runner passes the mutation ID, when the
+  request has one, to the module's worker, which derives the IDs of the
+  items it creates from it (a request without one, possible only outside
+  marked spaces, keeps the module's current IDs), so
   a retried create finds its items and changes nothing. The port stores no
   result.
 - **Replay outcome.** A worker that recognises a replay (every item it would
