@@ -263,8 +263,10 @@ propagation, every team member would read the company's. In a tree with
   in such a tree a non-manager's direct reads of the space's contactus
   record and contact documents are denied, and contactus serves the member
   list through its backend with the rule above (one call per members page
-  instead of a direct listener). Trees without `inheritUpward` keep today's
-  rules.
+  instead of a direct listener). Only the root carries `inheritUpward`, so
+  for a child the rule reads it from the root, `ancestorSpaceIDs[0]` (root
+  first; +1 rules `get`), and the app routes the members page by the root's
+  flag too. Trees without `inheritUpward` keep today's rules.
 
 #### REQ: no-downward-access
 
@@ -876,8 +878,8 @@ Sneat Work storage review.
 
 **Scenario:** contact details under propagation
 **Given** in an `inheritUpward` tree, Ana is a member of Backend and was propagated into Acme; Carl, Acme's admin, and Ben, Ana's teammate in Backend, have phone numbers
-**When** Ana opens Acme's members and Backend's members, and her client reads Acme's contactus record directly
-**Then** in Acme she sees names and roles only; in Backend she sees Ben's phone; the direct read is denied; and Carl sees every Acme member's details
+**When** Ana opens Acme's members and Backend's members, and her client reads Acme's and Engineering's (a non-root department she was propagated into) contactus records directly
+**Then** in Acme she sees names and roles only; in Backend she sees Ben's phone; both direct reads are denied, the department's by the root's flag; and Carl sees every Acme member's details
 
 ### AC: worker-allowlist-guard (verifies REQ:inherited-rights-allowlist)
 
