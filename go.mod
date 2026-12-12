@@ -15,7 +15,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/crediterra/money v0.4.3
 	github.com/crewjam/saml v0.6.3
-	github.com/dal-go/dalgo v0.105.2
+	github.com/dal-go/dalgo v0.105.3
 	github.com/dal-go/dalgo2firestore v0.11.8
 	github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a
 	github.com/go-jose/go-jose/v4 v4.1.9
@@ -29,13 +29,13 @@ require (
 	github.com/sneat-co/sneat-go-core v0.90.4
 	github.com/sneat-co/sneat-translations v0.11.3
 	github.com/stretchr/testify v1.12.1
-	github.com/strongo/aichat v0.15.11
+	github.com/strongo/aichat v0.15.12
 	github.com/strongo/delaying v0.3.1
 	github.com/strongo/i18n v0.8.28
 	github.com/strongo/logus v0.4.9
 	github.com/strongo/random v0.0.3
 	github.com/strongo/slice v0.3.17
-	github.com/strongo/strongoapp v0.31.76
+	github.com/strongo/strongoapp v0.31.77
 	github.com/strongo/validation v0.0.20
 	go.uber.org/mock v0.6.0
 	golang.org/x/crypto v0.60.0
