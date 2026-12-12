@@ -14,8 +14,12 @@ on:
   pull_request:
     branches:
       - '**'
+    # spec/** is listed because branch protection requires this workflow's
+    # checks: without it a spec-only pull request can never merge.
     paths:
       - 'README.md'
+      - 'spec/**'
+      - 'specscore.yaml'
       - 'firebase/policy.json'
       - '.github/workflows/**.yml'
       - '**/go.*'
