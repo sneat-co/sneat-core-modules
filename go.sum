@@ -144,8 +144,8 @@ github.com/strongo/delaying v0.3.1 h1:8dJdyHIs+PA2C1MNdmAyuBAgbdkZNPcvqPgHnCjbKw
 github.com/strongo/delaying v0.3.1/go.mod h1:W0Xc5qtfjrtum1N4x7Xi5YVTkk+11tqE7djpLJi2Cww=
 github.com/strongo/i18n v0.8.28 h1:HNXINU+dG+cXRkpEDyOvcDwUGh+92KXqGjeD3rz0WKk=
 github.com/strongo/i18n v0.8.28/go.mod h1:DK6CkLQr8KkKocQOUAx2A43GqBOWfJhE7SlcU1HTuuY=
-github.com/strongo/logus v0.4.9 h1:r2e5P96M3oqBCm1MyDrVSrixQaFaSIYnNJi6StFT/Ag=
-github.com/strongo/logus v0.4.9/go.mod h1:ylHN4tfT7HJVrC6gHje95QU1Yf8iF/9GfzMx0T0Y0Rs=
+github.com/strongo/logus v0.4.10 h1:OldDBPaluH2P+X+8k7CUxrF1RRt0MvR8DBrKELdEdcc=
+github.com/strongo/logus v0.4.10/go.mod h1:m34juQCRv76Rq9gHbdmkzTg5aBGdy1MjX6vvYSrF654=
 github.com/strongo/random v0.0.3 h1:R4XNjyBvlqL5Mln0meQO9d/Wy1SSN8CpCJ8sKSkIifw=
 github.com/strongo/random v0.0.3/go.mod h1:V/TldevwaA3XYhJApc5kQUmpAVUZhoEcsdl5m1+emx4=
 github.com/strongo/slice v0.3.17 h1:EU80UEK1C9p5KggsDm9lhxCqrD/NLkhCralekiqXOa0=

@@ -32,7 +32,7 @@ require (
 	github.com/strongo/aichat v0.15.12
 	github.com/strongo/delaying v0.3.1
 	github.com/strongo/i18n v0.8.28
-	github.com/strongo/logus v0.4.9
+	github.com/strongo/logus v0.4.10
 	github.com/strongo/random v0.0.3
 	github.com/strongo/slice v0.3.17
 	github.com/strongo/strongoapp v0.31.77
