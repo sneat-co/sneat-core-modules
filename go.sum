@@ -134,8 +134,8 @@ github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+
 github.com/stretchr/testify v1.5.1/go.mod h1:5W2xD1RspED5o8YsWQXVCued0rvSQ+mT+I5cxcmMvtA=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/strongo/aichat v0.15.12 h1:IagTEwFfh49aGrLnTGnn2fcgSvOGNqE3MoxaTTwb8nI=
-github.com/strongo/aichat v0.15.12/go.mod h1:5qZI7GNs6LPoA8ONlUyvN2WpBJMah+U0uiX6+cBhRNQ=
+github.com/strongo/aichat v0.15.13 h1:79mizxMioGMHRNTh+T5PAUTSIgBDKie+Bx1X94ngECs=
+github.com/strongo/aichat v0.15.13/go.mod h1:5qZI7GNs6LPoA8ONlUyvN2WpBJMah+U0uiX6+cBhRNQ=
 github.com/strongo/analytics v0.2.14 h1:qEKFbrw4qdONhk8+Dih+CWYleqoEwb96OF2vQuDEeHI=
 github.com/strongo/analytics v0.2.14/go.mod h1:3J8YN1msEH9uzVapEFsxdvTY5WM/okIOYVWmhYPQ0so=
 github.com/strongo/decimal v0.1.2 h1:/LHdX9zJTUPpEM2cuQhnwCWNWLCUwG0BJMyOetpryY8=
