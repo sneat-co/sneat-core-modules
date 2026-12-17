@@ -9,14 +9,14 @@ go 1.27.0
 //replace github.com/dal-go/dalgo => ../../dal-go/dalgo
 
 require (
-	cloud.google.com/go/firestore v1.29.2
+	cloud.google.com/go/firestore v1.30.0
 	firebase.google.com/go/v4 v4.23.0
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/crediterra/money v0.4.3
 	github.com/crewjam/saml v0.6.3
 	github.com/dal-go/dalgo v0.105.3
-	github.com/dal-go/dalgo2firestore v0.11.9
+	github.com/dal-go/dalgo2firestore v0.11.10
 	github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
@@ -103,7 +103,7 @@ require (
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/appengine/v2 v2.0.6 // indirect
 	google.golang.org/genproto v0.0.0-20261123191846-1e707ab9fbc2 // indirect
-	google.golang.org/genproto/googleapis/api v0.0.0-20261123191846-1e707ab9fbc2 // indirect
+	google.golang.org/genproto/googleapis/api v0.0.0-20261208174415-ec42e8b014cb // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261208174415-ec42e8b014cb // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
