@@ -125,10 +125,10 @@ github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf
 github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6/go.mod h1:aF74sNNs6PPD1tyoOU0XGPLTWaypLnY2xXDcGZKFqZA=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2 h1:xskxD0M5c3yiA/GPr12he3XJDbYogjOuB7yB0GDc1FI=
 github.com/sneat-co/sneat-ext-contracts/media v0.1.2/go.mod h1:h9Oe1tfafplZzHu8JhDNmyHkKKiYSP77qKPH6TAFj9k=
-github.com/sneat-co/sneat-go-core v0.91.5 h1:4XE4Ow9lnL1YKNLUnbCBoE9XfDnLGoUWoH+5ts3fkOM=
-github.com/sneat-co/sneat-go-core v0.91.5/go.mod h1:xN1jnzlnmt11Z651YQFhv4qdegCcTCVj7/5AW3tKJiA=
-github.com/sneat-co/sneat-translations v0.11.4 h1:3eKeYPVxg48czNb48N45bIkTl/+R0xmmQTNqPIE4l1I=
-github.com/sneat-co/sneat-translations v0.11.4/go.mod h1:b0+vLud+lSQboNPaXcWEJ6DFpyZ1SX+OEIMbR0plsTE=
+github.com/sneat-co/sneat-go-core v0.91.11 h1:nMkoEZHTXWHBcSux/tX4Ly7FyPOTYSsecWvp6RujAeI=
+github.com/sneat-co/sneat-go-core v0.91.11/go.mod h1:n1eQ4yG4tNRXoTHoLj+/Ifxhx7qSMF4tR4INyBv4I2Q=
+github.com/sneat-co/sneat-translations v0.11.6 h1:RDDV6BX0J6RaT6a9W0M/QdRwQsAkViQqu2GZW/Hho5k=
+github.com/sneat-co/sneat-translations v0.11.6/go.mod h1:b0+vLud+lSQboNPaXcWEJ6DFpyZ1SX+OEIMbR0plsTE=
 github.com/spiffe/go-spiffe/v2 v2.9.0 h1:g5qTg3qIP1HXV+GzuyEfSJFVxUCpEP5Ui1OINVJHPB4=
 github.com/spiffe/go-spiffe/v2 v2.9.0/go.mod h1:w2CLWKLMTX/PPYUEUPv3ltH0RXsw5S8suwNF46w9/Aw=
 github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
@@ -137,8 +137,8 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/strongo/aichat v0.15.14 h1:PgTYtjfwSSjOfKbOjkYv2/j7CbpXo+u6OxV+pjj5wK4=
 github.com/strongo/aichat v0.15.14/go.mod h1:TwuneGk6uap78y2lAHiDbmlD2gM4c0RM9EwpX9J/gBA=
-github.com/strongo/analytics v0.2.15 h1:DteO2gCATm/84Kjtel49TuTCZ35+TXCteerbnuwvs6M=
-github.com/strongo/analytics v0.2.15/go.mod h1:/yn3X1wOe28ggXURijM4gpudgn4S3r3noqiwCbHohk0=
+github.com/strongo/analytics v0.2.16 h1:Rx84/a5Z6JRP4V0zER9NNTubgmPmsYqDkLhCEbqBoIk=
+github.com/strongo/analytics v0.2.16/go.mod h1:/yn3X1wOe28ggXURijM4gpudgn4S3r3noqiwCbHohk0=
 github.com/strongo/decimal v0.1.2 h1:/LHdX9zJTUPpEM2cuQhnwCWNWLCUwG0BJMyOetpryY8=
 github.com/strongo/decimal v0.1.2/go.mod h1:uKFgetJbR2uT026stdbK54ELXTH9h0vZOPPOp7DAODk=
 github.com/strongo/delaying v0.3.1 h1:8dJdyHIs+PA2C1MNdmAyuBAgbdkZNPcvqPgHnCjbKw8=
