@@ -35,9 +35,9 @@ jobs:
         # strongo/cicd#52). Bump this deliberately, in the same commit that
         # updates spec/features/README.md rows to match.
         env:
-          SPECSCORE_VERSION: v0.38.4
+          SPECSCORE_VERSION: v0.68.1
         run: |
-          curl -fsSL https://specscore.md/install/get-cli | sh
+          curl -fsSL https://specscore.org/install/get-cli | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Lint spec tree
         run: specscore spec lint
