@@ -13,7 +13,7 @@ require (
 	firebase.google.com/go/v4 v4.23.0
 	github.com/bots-go-framework/bots-fw-store v0.14.2
 	github.com/coreos/go-oidc/v3 v3.22.0
-	github.com/crediterra/money v0.4.3
+	github.com/crediterra/money v0.4.4
 	github.com/crewjam/saml v0.6.3
 	github.com/dal-go/dalgo v0.105.5
 	github.com/dal-go/dalgo2firestore v0.11.12
@@ -26,7 +26,7 @@ require (
 	github.com/russellhaering/goxmldsig v1.6.1
 	github.com/sneat-co/sneat-ext-contracts/contactus v0.12.14-0.20261128103951-7adf1035b7e6
 	github.com/sneat-co/sneat-ext-contracts/media v0.1.2
-	github.com/sneat-co/sneat-go-core v0.91.11
+	github.com/sneat-co/sneat-go-core v0.91.13
 	github.com/sneat-co/sneat-translations v0.11.6
 	github.com/stretchr/testify v1.12.1
 	github.com/strongo/aichat v0.15.15
@@ -82,7 +82,7 @@ require (
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/rogpeppe/go-internal v1.16.0 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.9.0 // indirect
-	github.com/strongo/analytics v0.2.16 // indirect
+	github.com/strongo/analytics v0.2.17 // indirect
 	github.com/strongo/decimal v0.1.2 // indirect
 	github.com/tuigoff/tuigoff v0.8.1 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
