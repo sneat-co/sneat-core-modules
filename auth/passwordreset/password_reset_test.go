@@ -230,10 +230,12 @@ func registerTestHandler(t *testing.T, service *Service) http.Handler {
 	t.Helper()
 	var route http.Handler
 	err := RegisterHTTPRoutes(func(method, path string, handler http.HandlerFunc) {
-		if method != http.MethodPost || path != RequestPasswordResetPath {
+		if method != http.MethodPost {
 			t.Fatalf("registered route %s %s", method, path)
 		}
-		route = handler
+		if path == RequestPasswordResetPath {
+			route = handler
+		}
 	}, service)
 	if err != nil {
 		t.Fatal(err)

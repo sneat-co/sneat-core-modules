@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -544,6 +545,35 @@ func TestFreeMoneyReplayAndSettlementRejectInvalidCallState(t *testing.T) {
 	}
 	if err := f.s.SettleFreeMoney(f.ctx, aicloud.FreeMoneySettlement{CallID: "plain", FinalKnown: true}); err == nil {
 		t.Fatal("non-money call settled")
+	}
+}
+
+func TestFreeMoneySettlementCounterReadFaultKeepsReservation(t *testing.T) {
+	for _, collection := range []string{freePersonKey("u1", "2026-10").Collection(), freeGlobalKey("2026-10").Collection()} {
+		t.Run(collection, func(t *testing.T) {
+			f := newFixture(t)
+			seedFreeSettings(f, 100, 50, 100)
+			f.admit(freeMoneyRequest("u1", "q", "call", 50))
+			f.faulty(func(k *record.Key) error {
+				if k.Collection() == collection {
+					return errors.New("fake read fault")
+				}
+				return nil
+			}, func(*record.Key) error { return nil })
+			err := f.s.SettleFreeMoney(f.ctx, aicloud.FreeMoneySettlement{CallID: "call", FinalKnown: true, FinalCostMicroEUR: 20})
+			if !errors.Is(err, aicloud.ErrFreeMoneyUnresolved) || !strings.Contains(err.Error(), "fake read fault") {
+				t.Fatalf("settlement error = %v, want the unresolved error naming the read fault", err)
+			}
+			f.faulty(func(*record.Key) error { return nil }, func(*record.Key) error { return nil })
+			for _, key := range []*record.Key{freePersonKey("u1", "2026-10"), freeGlobalKey("2026-10")} {
+				if got := freeMonth(f, key); got.OutstandingMicroEUR != 50 || got.SettledMicroEUR != 0 {
+					t.Fatalf("read fault released liability: %+v", got)
+				}
+			}
+			if call, _ := f.call("call"); call.FreeMoney.State != "reserved" {
+				t.Fatalf("read fault settled call: %+v", call)
+			}
+		})
 	}
 }
 
