@@ -32,8 +32,8 @@ github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapp
 github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.62.0/go.mod h1:sg6Wqbl0BKKZ5zKnQj2q0qic/3ziF894SCx1LpbX37Y=
 github.com/MicahParks/keyfunc v1.9.0 h1:lhKd5xrFHLNOWrDc4Tyb/Q1AJ4LCzQ48GVJyVIID3+o=
 github.com/MicahParks/keyfunc v1.9.0/go.mod h1:IdnCilugA0O/99dW+/MkvlyrsX8+L8+x95xuVNtM5jw=
-github.com/RoaringBitmap/roaring/v2 v2.34.0 h1:skfME6MO8OUV8SHAoYeUqgEm8hYQNNBVH/Y6RkqfdUA=
-github.com/RoaringBitmap/roaring/v2 v2.34.0/go.mod h1:BZufmFbox589n3j5eOmyTaLSGXbRLc2LmQvjKjzSEGU=
+github.com/RoaringBitmap/roaring/v2 v2.36.0 h1:5C8DG2NueScfh9wg3he+vlpakFF9YfZXvN1jJMTiifc=
+github.com/RoaringBitmap/roaring/v2 v2.36.0/go.mod h1:BZufmFbox589n3j5eOmyTaLSGXbRLc2LmQvjKjzSEGU=
 github.com/alexsergivan/transliterator v1.0.1 h1:vON2ilWCHjq+S5Y4obhLGhHK4Y1VIhsHEtQlij5d9pI=
 github.com/alexsergivan/transliterator v1.0.1/go.mod h1:0IrumukulURJ4PD0z6UcdJKP2job1DYDhnHAP5y+5pE=
 github.com/beevik/etree v1.8.1 h1:MchsAnqPGCGsfQezhwcouHPlAHlcAOqWpyCVZoyWfjU=
@@ -53,8 +53,8 @@ github.com/crediterra/money v0.4.4 h1:OJSL2EwFUd2MVP0okVPBiXzmNLkxeNm5c7p+bh3Bht
 github.com/crediterra/money v0.4.4/go.mod h1:v1LjiUrGIVmK0L070iz4ghVDhqVGiyd9vNX0XJOLGak=
 github.com/crewjam/saml v0.6.3 h1:Hs1bP4ttHUsmFuBmCUJr/lwmLbnwey17PQyeouolad0=
 github.com/crewjam/saml v0.6.3/go.mod h1:7H5d46arM5wE5h/KXGIXFFEKq1Rv1H8jiwxzRUfQ3Ys=
-github.com/dal-go/dalgo v0.105.5 h1:hFEeasc7vlawibZ9i3tE3bcOXMCoIAN7JaGP9qU80+I=
-github.com/dal-go/dalgo v0.105.5/go.mod h1:phnBOlB2WTlOf3wcRp6YC/h8nX4X/F39M+EquXZSJLw=
+github.com/dal-go/dalgo v0.105.6 h1:m1eB3fvyy6Sz9cslJrGBEHUbl+kFgwCFCjeIjYzS+Lc=
+github.com/dal-go/dalgo v0.105.6/go.mod h1:s3uj6ja8Le+eR5ijVKVboWF2WkusLOeASGNboZkup2k=
 github.com/dal-go/dalgo2firestore v0.11.13 h1:AAuN825+fvV4HCcMRr+IB5/ZoafcvdaifzhUm+f7BOs=
 github.com/dal-go/dalgo2firestore v0.11.13/go.mod h1:tKtk7smfDFl6voWG2BHDim6B5Q4PI4eYaGUp0ZXzKTs=
 github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a h1:2Nx+YDFp67QSudMeLX/W/G5tWrP1tk5+H7ANR4pdK3E=
