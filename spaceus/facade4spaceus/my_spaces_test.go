@@ -105,7 +105,7 @@ func TestGetMySpacesErrors(t *testing.T) {
 	failure := errors.New("storage is down")
 
 	_, err := GetMySpaces(facade.NewContextWithUser(context.Background(), nil))
-	require.ErrorIs(t, err, facade.ErrUnauthorized)
+	require.ErrorIs(t, err, facade.ErrUnauthenticated)
 	for name, ctx := range map[string]facade.ContextWithUser{
 		"no database": childSpacesCtx(nil, failure, "u1"),
 		"user":        childSpacesCtx(failingReadsDB{DB: db, get: failure}, nil, "u1"),
