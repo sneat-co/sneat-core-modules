@@ -83,6 +83,7 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		"POST /v0/spaces/create_space",
 		"POST /v0/spaces/register_space",
 		"POST /v0/spaces/list_manageable",
+		"GET /v0/spaces/my_spaces",
 		"POST /v0/spaces/list_child_spaces",
 		"POST /v0/spaces/create_child_space",
 		"POST /v0/spaces/delete_space",
@@ -259,6 +260,36 @@ func TestHttpPostCreateSpace(t *testing.T) {
 			t.Fatalf("expected 201, got %d", w.Code)
 		}
 	})
+}
+
+func TestHttpGetMySpaces(t *testing.T) {
+	original := getMySpaces
+	t.Cleanup(func() { getMySpaces = original })
+	getMySpaces = func(ctx facade.ContextWithUser) (response dto4spaceus.MySpacesResponse, err error) {
+		switch ctx.User().GetUserID() {
+		case "u1":
+			response.Spaces = []dto4spaceus.MySpace{{ID: "s1", Type: coretypes.SpaceTypeFamily}}
+		default:
+			err = errors.New("storage is down")
+		}
+		return
+	}
+	for _, tt := range []struct {
+		userID string
+		status int
+		body   string
+	}{
+		{"", http.StatusUnauthorized, ""},
+		{"u1", http.StatusOK, `{"spaces":[{"id":"s1","type":"family","title":""}]}`},
+		{"u2", http.StatusInternalServerError, "storage is down"},
+	} {
+		mockAuth(t, tt.userID)
+		w := httptest.NewRecorder()
+		httpGetMySpaces(w, httptest.NewRequest(http.MethodGet, "/v0/spaces/my_spaces", nil))
+		if w.Code != tt.status || !strings.Contains(w.Body.String(), tt.body) {
+			t.Errorf("user %q got %d: %s", tt.userID, w.Code, w.Body.String())
+		}
+	}
 }
 
 func TestHttpGetSpace(t *testing.T) {
