@@ -191,10 +191,20 @@ func ClaimPersonalInviteWithOptions(
 						grantedRole); err != nil {
 						return err
 					}
+					// Nobody adds an authority-conferring role to their own contact:
+					// the rule of a direct role edit (ValidateSpaceMemberRoleWrite)
+					// holds for an inviter who claims their own invite.
+					if response.Invite.Data.FromUserID == uid &&
+						IsAuthorityConferringSpaceMemberRole(grantedRole) && !slices.Contains(targetRoles, grantedRole) {
+						return ErrCannotElevateOwnContact
+					}
 					userSpaceBrief := user.Data.GetUserSpaceInfoByID(request.SpaceID)
 					if grantsSpaceUserID(ctx, grantedRole) && userSpaceBrief != nil && userSpaceBrief.UserContactID != member.ID() {
 						return fmt.Errorf("%w: user Space brief has another contact binding", facade.ErrForbidden)
 					}
+					// A repeated claim adds no role, so it can not give back one
+					// that was taken away since.
+					addsRoleToMember := userSpaceBrief != nil && grantsSpaceUserID(ctx, grantedRole) && !slices.Contains(targetRoles, grantedRole)
 					membershipTransition := grantsSpaceUserID(ctx, grantedRole) && inviteRepairsMembership(session.Space().Data, user.Data, request.SpaceID, uid, member.ID())
 					if spaceMember, err = updateContactusSpaceRecord(ctx, uid, response.Invite.Data.ToSpaceContactID, grantedRole, session, member); err != nil {
 						return fmt.Errorf("failed to update space record: %w", err)
@@ -208,6 +218,11 @@ func ClaimPersonalInviteWithOptions(
 
 					if err = createOrUpdateUserRecord(ctx, tx, now, user, request, member, session, spaceMember, response.Invite, grantedRole); err != nil {
 						return fmt.Errorf("failed to create or update user record: %w", err)
+					}
+					if addsRoleToMember {
+						if err = updateUserSpaceRoles(ctx, tx, user, request.SpaceID, userSpaceBrief, spaceMember.Roles); err != nil {
+							return err
+						}
 					}
 				}
 			case InviteClaimOperationDecline:
@@ -710,6 +725,26 @@ func createOrUpdateUserRecord(
 		}
 	}
 	return err
+}
+
+// updateUserSpaceRoles copies the roles of a member's contact, which an invite
+// has just extended, to their brief of the Space in the user record. Commands
+// such as archiving and deleting a Space read the caller's authority there, so
+// a member whom an invite makes an owner needs the role in both places.
+func updateUserSpaceRoles(
+	ctx context.Context, tx dal.ReadwriteTransaction,
+	user dbo4userus.UserEntry, spaceID coretypes.SpaceID, spaceBrief *dbo4userus.UserSpaceBrief, roles []string,
+) error {
+	spaceBrief.Roles = slices.Clone(roles)
+	if err := user.Data.Validate(); err != nil {
+		return dbo4userus.InvalidRecordError("user record prepared for update is not valid", user.ID, err)
+	}
+	if err := tx.Update(ctx, user.Key, []update.Update{
+		update.ByFieldPath([]string{"spaces", string(spaceID), "roles"}, spaceBrief.Roles),
+	}); err != nil {
+		return fmt.Errorf("failed to update the member's roles in the user record: %w", err)
+	}
+	return nil
 }
 
 func updatePersonDetails(personContact *briefs4contactus.ContactBase, member *briefs4contactus.ContactBase, spaceMember *briefs4contactus.ContactBase, updates []update.Update) []update.Update {
