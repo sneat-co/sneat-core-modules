@@ -22,10 +22,16 @@ var createSpaceTxWorker = facade4spaceus.CreateSpaceTxWorker
 // defaultUserSpaceTypes are the Spaces init with default Spaces ensures the user has.
 var defaultUserSpaceTypes = []coretypes.SpaceType{coretypes.SpaceTypeFamily, coretypes.SpaceTypePersonal}
 
+// hasSpaceOfType reports whether the user has a Space of the type, archived ones included: signing in must
+// not replace a family Space that its owner archived.
+func hasSpaceOfType(user *dbo4userus.UserDbo, spaceType coretypes.SpaceType) bool {
+	return len(user.GetSpaceBriefsByType(spaceType)) > 0
+}
+
 // hasAllDefaultSpaces reports whether the user already has a Space of every default type.
 func hasAllDefaultSpaces(user *dbo4userus.UserDbo) bool {
 	for _, spaceType := range defaultUserSpaceTypes {
-		if spaceID, _ := user.GetFirstSpaceBriefBySpaceType(spaceType); spaceID == "" {
+		if !hasSpaceOfType(user, spaceType) {
 			return false
 		}
 	}
@@ -93,7 +99,7 @@ var verifyPersonalSpaceOwner = facade4spaceus.VerifyPersonalSpaceOwner
 // createDefaultUserSpacesTx creates each default Space type the user does not have yet.
 func createDefaultUserSpacesTx(ctx context.Context, tx dal.ReadwriteTransaction, params *CreateUserWorkerParams) (err error) {
 	for _, spaceType := range defaultUserSpaceTypes {
-		if spaceID, _ := params.User.Data.GetFirstSpaceBriefBySpaceType(spaceType); spaceID == "" {
+		if !hasSpaceOfType(params.User.Data, spaceType) {
 			createSpaceParams := facade4spaceus.CreateSpaceParams{
 				User:    params.User,
 				Changes: &params.Changes,

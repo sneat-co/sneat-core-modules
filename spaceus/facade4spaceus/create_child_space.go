@@ -11,6 +11,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/strongo/validation"
 )
 
@@ -96,6 +97,13 @@ func CreateChildSpace(
 				return validation.NewErrBadRequestFieldValue("requestID",
 					"resolves to a space under a different parent")
 			}
+			// The parent's managers may archive the child, so linking hands
+			// them authority over it. A replay can resolve to a space whose
+			// creator no longer manages it: they may not give it away.
+			_, actor, err := dal4spaceus.ReadSpaceManagerInSession(txCtx, tx, childID, txCtx.User().GetUserID())
+			if err != nil {
+				return err
+			}
 			space.Data.ParentSpaceID = parentID
 			params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("parentSpaceID", parentID))
 			space.Record.MarkAsChanged()
@@ -114,7 +122,7 @@ func CreateChildSpace(
 				space.Record.MarkAsChanged()
 			}
 
-			briefUpdates, err := syncMemberBriefs(txCtx, tx, childID, space.Data, params.Started)
+			briefUpdates, err := syncMemberBriefsReusing(txCtx, tx, childID, space.Data, params.Started, actor)
 			if err != nil {
 				return err
 			}
@@ -129,14 +137,19 @@ func CreateChildSpace(
 }
 
 // checkChildSpaceParent reports why a child space cannot be created under
-// parent by userID: the parent is gone, the caller is not its member, or it
-// is itself a child (depth is capped at one).
+// parent by userID: the parent is gone, the caller is not its member, it is not
+// active (see checkSpaceStatusTransition), or it is itself a child (depth is
+// capped at one).
 func checkChildSpaceParent(parent dbo4spaceus.SpaceEntry, userID string) error {
 	if !parent.Record.Exists() {
 		return fmt.Errorf("%w: parent space %s does not exist", facade.ErrUnauthorized, parent.ID)
 	}
 	if !slices.Contains(parent.Data.UserIDs, userID) {
 		return fmt.Errorf("%w: you are not a member of parent space %s", facade.ErrUnauthorized, parent.ID)
+	}
+	if parent.Data.Status != dbmodels.StatusActive {
+		return validation.NewErrBadRequestFieldValue("spaceID",
+			"cannot create a child space under a space that is not active")
 	}
 	if parent.Data.ParentSpaceID != "" {
 		return validation.NewErrBadRequestFieldValue("spaceID",

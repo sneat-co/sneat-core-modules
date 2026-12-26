@@ -58,7 +58,7 @@ func TestBackfillMemberSpaceBriefs_ZeroOptionsIsADryRun(t *testing.T) {
 	assert.Empty(t, contract.rwTxWrites, "a dry run opens no read-write transaction")
 
 	assert.Equal(t, 4, result.Scanned)
-	assert.Equal(t, 3, result.Candidates, "the family space has no modules or parent")
+	assert.Equal(t, 4, result.Candidates)
 	assert.ElementsMatch(t, []string{"venue", "devs"}, result.UpdatedSpaceIDs)
 	assert.Equal(t, 2, result.UpdatedBriefs, "u1 twice; u2 is already in step")
 	assert.Empty(t, loadBrief(t, db, "u1", "venue").Modules, "nothing is written")
@@ -259,13 +259,13 @@ func assertFailedSpaces(t *testing.T, result BackfillResult, err error, spaceIDs
 func TestBackfillMemberSpaceBriefs_RecordsSpaceReadFailure(t *testing.T) {
 	db := backfillFixture(t)
 	result, err := BackfillMemberSpaceBriefs(context.Background(), failSpaceReadDB{DB: db}, BackfillOptions{})
-	assertFailedSpaces(t, result, err, "devs", "venue")
+	assertFailedSpaces(t, result, err, "devs", "home", "venue")
 }
 
 func TestBackfillMemberSpaceBriefs_RecordsMemberReadFailure(t *testing.T) {
 	db := backfillFixture(t)
 	result, err := BackfillMemberSpaceBriefs(context.Background(), failUsersReadDB{DB: db}, BackfillOptions{Apply: true})
-	assertFailedSpaces(t, result, err, "devs", "venue")
+	assertFailedSpaces(t, result, err, "devs", "home", "venue")
 }
 
 func TestBackfillMemberSpaceBriefs_RecordsWriteFailure(t *testing.T) {
@@ -550,7 +550,6 @@ func TestBackfillMemberSpaceBriefs_FieldOfTheWrongTypeFailsOnlyItsSpace(t *testi
 		"m": {"modules": map[string]any{"a": true}, "userIDs": []any{"u1"}},
 		"p": {"parentSpaceID": 5, "userIDs": []any{"u1"}},
 		"u": {"modules": []any{"gametable"}, "userIDs": []any{"u1", 7}},
-		// Not a candidate: its odd userIDs are never looked at.
 		"n": {"userIDs": "u1"},
 	}
 	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
@@ -564,10 +563,10 @@ func TestBackfillMemberSpaceBriefs_FieldOfTheWrongTypeFailsOnlyItsSpace(t *testi
 
 	result, err := BackfillMemberSpaceBriefs(context.Background(), db, BackfillOptions{Apply: true})
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"m", "p", "u"}, keysOf(result.FailedSpaces))
+	assert.ElementsMatch(t, []string{"m", "n", "p", "u"}, keysOf(result.FailedSpaces))
 	assert.ElementsMatch(t, []string{"venue", "devs"}, result.UpdatedSpaceIDs, "well-typed spaces still sync")
 	assert.Equal(t, "venue", result.LastSpaceID, "the scan reached the last space")
-	assert.Equal(t, 6, result.Candidates, "devs, empty, venue, m, p, u")
+	assert.Equal(t, 8, result.Candidates)
 }
 
 func keysOf(m map[string]string) (keys []string) {

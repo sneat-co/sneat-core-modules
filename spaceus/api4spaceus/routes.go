@@ -18,6 +18,8 @@ func RegisterHttpRoutes(handle extension.HTTPHandleFunc) {
 	handle(http.MethodPost, "/v0/spaces/list_child_spaces", httpPostListChildSpaces)
 	handle(http.MethodPost, "/v0/spaces/create_child_space", httpPostCreateChildSpace)
 	handle(http.MethodPost, "/v0/spaces/delete_space", httpPostDeleteSpace)
+	handle(http.MethodPost, "/v0/spaces/archive_space", httpPostArchiveSpace)
+	handle(http.MethodPost, "/v0/spaces/restore_space", httpPostRestoreSpace)
 	//
 	handle(http.MethodPost, "/v0/space/join_info", httpPostGetSpaceJoinInfo)
 	handle(http.MethodPost, "/v0/space/refuse_to_join_space", httpPostRefuseToJoinSpace)
