@@ -23,7 +23,9 @@ import (
 //
 // Storage layout approved by the founder on 2026-12-10 ("1. yes"): copy each
 // space's modules and parentSpaceID onto every member's brief and keep them in
-// step when they change, plus a one-off backfill for existing spaces.
+// step when they change, plus a one-off backfill for existing spaces. The
+// brief's status, an existing field, is kept in step too, so that an archived
+// space can leave its members' lists.
 //
 // The brief's countryID is deliberately not synced: SetUserCountry sets it on
 // a member's personal and family briefs without touching the space record, so
@@ -84,8 +86,8 @@ func loadSpaceUsers(ctx context.Context, tx dal.ReadSession, spaceID coretypes.S
 	return loadUsers(ctx, tx, spaceMemberIDs(ctx, spaceID, space.UserIDs), known...)
 }
 
-// memberBriefSyncUpdates returns the writes that copy the space's modules and
-// parentSpaceID onto each loaded member's brief of the space. Members without a
+// memberBriefSyncUpdates returns the writes that copy the space's status, modules
+// and parentSpaceID onto each loaded member's brief of the space. Members without a
 // user record, or whose record has no brief of this space, are skipped: a
 // field-path write there would create a partial brief that fails validation.
 // Briefs that already match produce no write.
@@ -104,6 +106,10 @@ func memberBriefSyncUpdates(
 			continue
 		}
 		var updates []update.Update
+		if space.Status != "" && brief.Status != space.Status {
+			brief.Status = space.Status
+			updates = append(updates, briefFieldUpdate(spaceID, "status", brief.Status, false))
+		}
 		if !slices.Equal(brief.Modules, space.Modules) {
 			brief.Modules = slices.Clone(space.Modules)
 			updates = append(updates, briefFieldUpdate(spaceID, "modules", brief.Modules, len(brief.Modules) == 0))
@@ -124,7 +130,7 @@ func memberBriefSyncUpdates(
 }
 
 // briefFieldUpdate sets users/{uid}.spaces.{spaceID}.{field}, or deletes it
-// when empty is true: both synced fields are omitempty, so an empty value is
+// when empty is true: modules and parentSpaceID are omitempty, so an empty value is
 // stored as an absent field.
 func briefFieldUpdate(spaceID coretypes.SpaceID, field string, value any, empty bool) update.Update {
 	path := []string{dbo4spaceus.SpacesFiled, string(spaceID), field}
