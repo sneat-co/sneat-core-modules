@@ -63,10 +63,14 @@ func readSpaceForStatusTransition(ctx context.Context, tx dal.ReadSession, space
 	space dbo4spaceus.SpaceEntry, actor dbo4userus.UserEntry, err error,
 ) {
 	space, actor, err = dal4spaceus.ReadSpaceManagerInSession(ctx, tx, spaceID, actorID)
-	if !dal4spaceus.IsNotSpaceManager(err) || space.Record == nil || !space.Record.Exists() || space.Data.ParentSpaceID == "" {
+	if !dal4spaceus.IsNotSpaceManager(err) || space.Record == nil || !space.Record.Exists() {
 		return space, actor, err
 	}
-	_, actor, err = dal4spaceus.ReadSpaceManagerInSession(ctx, tx, coretypes.SpaceID(space.Data.ParentSpaceID), actorID)
+	parentID := coretypes.SpaceID(space.Data.ParentSpaceID)
+	if coretypes.ValidateSpaceID(parentID) != nil { // none, or a corrupt record
+		return space, actor, err
+	}
+	_, actor, err = dal4spaceus.ReadSpaceManagerInSession(ctx, tx, parentID, actorID)
 	return space, actor, err
 }
 
@@ -94,7 +98,11 @@ func checkSpaceStatusTransition(ctx context.Context, tx dal.ReadSession, space d
 	if space.Data.ParentSpaceID == "" {
 		return nil
 	}
-	parent := dbo4spaceus.NewSpaceEntry(coretypes.SpaceID(space.Data.ParentSpaceID))
+	parentID := coretypes.SpaceID(space.Data.ParentSpaceID)
+	if err := coretypes.ValidateSpaceID(parentID); err != nil {
+		return fmt.Errorf("the space has a malformed parent space ID: %w", err)
+	}
+	parent := dbo4spaceus.NewSpaceEntry(parentID)
 	if err := tx.Get(ctx, parent.Record); err != nil {
 		return fmt.Errorf("failed to read the parent space: %w", err)
 	}

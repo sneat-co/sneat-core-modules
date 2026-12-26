@@ -229,6 +229,64 @@ func TestArchiveSpace_ParentManagersMayArchiveAChildTheyDoNotBelongTo(t *testing
 	require.ErrorIs(t, ArchiveSpace(owner, dto4spaceus.SpaceRequest{SpaceID: "missing"}), dal4spaceus.ErrNotSpaceManager)
 }
 
+func TestArchiveSpace_MalformedParentIDIsAnError(t *testing.T) {
+	db := newArchiveFixture(t, coretypes.SpaceTypeTeam, func(space *dbo4spaceus.SpaceDbo) {
+		space.ParentSpaceID = "a/b"
+		space.Status = dbmodels.StatusArchived
+	})
+	require.ErrorIs(t, RestoreSpace(archiveCtx(db, archiveOtherID), archiveRequest), dal4spaceus.ErrNotSpaceManager)
+	require.ErrorContains(t, RestoreSpace(archiveCtx(db, archiveOwnerID), archiveRequest), "malformed parent")
+	requireSpaceStatus(t, db, dbmodels.StatusArchived)
+}
+
+// A creator who no longer manages their team must not hand it to a Space they
+// own by replaying the create call.
+func TestCreateChildSpace_ReplayByACreatorWhoLostOwnershipDoesNotLink(t *testing.T) {
+	registeredBefore := contactusSpaceContributor
+	RegisterContactusSpaceContributor(noopContactusContributor{})
+	t.Cleanup(func() { RegisterContactusSpaceContributor(registeredBefore) })
+	db := newArchiveFixture(t, coretypes.SpaceTypeClub, nil)
+	creator := archiveCtx(db, archiveOwnerID)
+	team, err := CreateSpace(creator, dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeTeam, Title: "Team", RequestID: "r1"})
+	require.NoError(t, err)
+	setRoles := func(role string) {
+		t.Helper()
+		require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, dbo4userus.NewUserKey(archiveOwnerID), []update.Update{
+				update.ByFieldPath([]string{"spaces", string(team.Space.ID), "roles"}, []string{role}),
+			})
+		}))
+	}
+	link := func() error {
+		_, err := CreateChildSpace(creator, dto4spaceus.CreateChildSpaceRequest{SpaceID: archiveSpaceID, Title: "Team", RequestID: "r1"})
+		return err
+	}
+	parentID := func() string {
+		t.Helper()
+		space := dbo4spaceus.NewSpaceEntry(team.Space.ID)
+		require.NoError(t, db.Get(context.Background(), space.Record))
+		return space.Data.ParentSpaceID
+	}
+
+	setRoles(const4contactus.SpaceMemberRoleMember)
+	require.ErrorIs(t, link(), dal4spaceus.ErrNotSpaceManager)
+	require.Empty(t, parentID())
+
+	setRoles(const4contactus.SpaceMemberRoleOwner)
+	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Update(ctx, team.Space.Key, []update.Update{update.ByFieldName("userIDs", []string{archiveOwnerID, archiveOtherID})})
+	}))
+	creator = archiveCtx(lifecycleFaultDB{DB: db, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+		return archiveFaultTx{ReadwriteTransaction: tx, failGetMulti: 3, getMulti: new(int), updates: new(int)}
+	}}, archiveOwnerID)
+	require.ErrorIs(t, link(), errArchiveFault, "the other members can not be read")
+	require.Empty(t, parentID())
+
+	creator = archiveCtx(db, archiveOwnerID)
+	require.NoError(t, link(), "an interrupted create is finished by a retry")
+	require.Equal(t, string(archiveSpaceID), parentID())
+}
+
 // archiveFaultTx fails the nth call of one operation.
 type archiveFaultTx struct {
 	dal.ReadwriteTransaction

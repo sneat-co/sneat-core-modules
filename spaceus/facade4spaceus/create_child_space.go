@@ -97,6 +97,13 @@ func CreateChildSpace(
 				return validation.NewErrBadRequestFieldValue("requestID",
 					"resolves to a space under a different parent")
 			}
+			// The parent's managers may archive the child, so linking hands
+			// them authority over it. A replay can resolve to a space whose
+			// creator no longer manages it: they may not give it away.
+			_, actor, err := dal4spaceus.ReadSpaceManagerInSession(txCtx, tx, childID, txCtx.User().GetUserID())
+			if err != nil {
+				return err
+			}
 			space.Data.ParentSpaceID = parentID
 			params.SpaceUpdates = append(params.SpaceUpdates, update.ByFieldName("parentSpaceID", parentID))
 			space.Record.MarkAsChanged()
@@ -115,7 +122,7 @@ func CreateChildSpace(
 				space.Record.MarkAsChanged()
 			}
 
-			briefUpdates, err := syncMemberBriefs(txCtx, tx, childID, space.Data, params.Started)
+			briefUpdates, err := syncMemberBriefsReusing(txCtx, tx, childID, space.Data, params.Started, actor)
 			if err != nil {
 				return err
 			}
