@@ -191,6 +191,13 @@ func ClaimPersonalInviteWithOptions(
 						grantedRole); err != nil {
 						return err
 					}
+					// Nobody adds an authority-conferring role to their own contact:
+					// the rule of a direct role edit (ValidateSpaceMemberRoleWrite)
+					// holds for an inviter who claims their own invite.
+					if response.Invite.Data.FromUserID == uid &&
+						IsAuthorityConferringSpaceMemberRole(grantedRole) && !slices.Contains(targetRoles, grantedRole) {
+						return ErrCannotElevateOwnContact
+					}
 					userSpaceBrief := user.Data.GetUserSpaceInfoByID(request.SpaceID)
 					if grantsSpaceUserID(ctx, grantedRole) && userSpaceBrief != nil && userSpaceBrief.UserContactID != member.ID() {
 						return fmt.Errorf("%w: user Space brief has another contact binding", facade.ErrForbidden)

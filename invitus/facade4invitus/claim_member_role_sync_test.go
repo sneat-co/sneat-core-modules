@@ -31,6 +31,8 @@ func TestClaimByAMemberCopiesTheAddedRoleToTheUserRecord(t *testing.T) {
 	for _, tt := range []struct {
 		name          string
 		contactRoles  []string
+		ownInvite     bool // the member claims an invite they made
+		granted       string
 		userRoles     []string
 		invalidUser   bool
 		updateErr     error
@@ -39,6 +41,9 @@ func TestClaimByAMemberCopiesTheAddedRoleToTheUserRecord(t *testing.T) {
 	}{
 		{name: "added_role", contactRoles: []string{member}, userRoles: []string{member}, wantUserRoles: []string{member, admin}},
 		{name: "role_held_already", contactRoles: []string{member, admin}, userRoles: []string{member}},
+		{name: "own_invite_adding_a_role", contactRoles: []string{member, admin}, userRoles: []string{member, admin}, ownInvite: true,
+			granted: const4contactus.SpaceMemberRoleOwner, wantErr: ErrCannotElevateOwnContact.Error()},
+		{name: "own_invite_with_a_role_held", contactRoles: []string{member, admin}, userRoles: []string{member, admin}, ownInvite: true},
 		{name: "invalid_user_record", contactRoles: []string{member}, userRoles: []string{member}, invalidUser: true, wantErr: "not valid"},
 		{name: "failed_update", contactRoles: []string{member}, userRoles: []string{member}, updateErr: failure,
 			wantUserRoles: []string{member, admin}, wantErr: failure.Error()},
@@ -56,6 +61,12 @@ func TestClaimByAMemberCopiesTheAddedRoleToTheUserRecord(t *testing.T) {
 			invite.MemberRole = admin
 			invite.FromUserID, invite.From.UserID, invite.From.ContactID = takeoverOwnerUID, takeoverOwnerUID, takeoverOwnerContact
 			invite.To = &dbo4invitus.InviteTo{InviteContact: dbo4invitus.InviteContact{ContactID: memberContact, Channel: "link", Title: "Member"}}
+			if tt.granted != "" {
+				invite.MemberRole = tt.granted
+			}
+			if tt.ownInvite {
+				invite.FromUserID, invite.From.UserID, invite.From.ContactID = memberUID, memberUID, memberContact
+			}
 			session.storedInvite = invite
 
 			tx := mock_dal.NewMockReadwriteTransaction(gomock.NewController(t))
