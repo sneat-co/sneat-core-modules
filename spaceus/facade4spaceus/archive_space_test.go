@@ -3,6 +3,7 @@ package facade4spaceus
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
@@ -97,6 +98,26 @@ func TestArchiveSpace_ArchivesAndRestoresForEveryMember(t *testing.T) {
 	}
 }
 
+func TestArchiveSpace_BackfillFinishesALargeSpace(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	space := newArchiveSpace(t, archiveSpaceID, coretypes.SpaceTypeGroup)
+	records := []dalrecord.Record{space.Record}
+	for i := range maxInlineBriefSyncMembers {
+		userID := fmt.Sprintf("extra%03d", i)
+		space.Data.UserIDs = append(space.Data.UserIDs, userID)
+		records = append(records, newUserForRename(userID, space, const4contactus.SpaceMemberRoleMember).Record)
+	}
+	insertRenameFixtures(t, db, append(records,
+		newUserForRename(archiveOwnerID, space, const4contactus.SpaceMemberRoleOwner).Record,
+		newUserForRename(archiveOtherID, space, const4contactus.SpaceMemberRoleMember).Record)...)
+
+	require.NoError(t, ArchiveSpace(archiveCtx(newFirestoreContractDB(db), archiveOwnerID), archiveRequest))
+	result, err := BackfillMemberSpaceBriefs(context.Background(), newFirestoreContractDB(db), BackfillOptions{Apply: true})
+	require.NoError(t, err)
+	require.Equal(t, len(space.Data.UserIDs), result.UpdatedBriefs)
+	requireSpaceStatus(t, db, dbmodels.StatusArchived)
+}
+
 func TestCreateSpace_FamilyAfterArchivingTheOldOne(t *testing.T) {
 	registeredBefore := contactusSpaceContributor
 	RegisterContactusSpaceContributor(noopContactusContributor{})
@@ -175,6 +196,37 @@ func TestArchiveSpace_KeepsActiveChildrenUnderActiveParents(t *testing.T) {
 	require.ErrorIs(t, RestoreSpace(owner, childRequest), ErrRestoreParentNotActive)
 	_, err := CreateChildSpace(owner, dto4spaceus.CreateChildSpaceRequest{SpaceID: archiveSpaceID, Title: "Another", RequestID: "r1"})
 	require.ErrorContains(t, err, "not active")
+}
+
+func TestArchiveSpace_ParentManagersMayArchiveAChildTheyDoNotBelongTo(t *testing.T) {
+	db := newArchiveFixture(t, coretypes.SpaceTypeClub, nil)
+	const childOwnerID = "child_owner"
+	child := newArchiveSpace(t, "child_space", coretypes.SpaceTypeTeam)
+	child.Data.UserIDs = []string{childOwnerID}
+	child.Data.ParentSpaceID = string(archiveSpaceID)
+	insertRenameFixtures(t, db, child.Record, newUserForRename(childOwnerID, child, const4contactus.SpaceMemberRoleOwner).Record)
+	childRequest := dto4spaceus.SpaceRequest{SpaceID: child.ID}
+	requireChildBrief := func(want dbmodels.Status) {
+		t.Helper()
+		user := dbo4userus.NewUserEntry(childOwnerID)
+		require.NoError(t, db.Get(context.Background(), user.Record))
+		require.Equal(t, want, user.Data.GetUserSpaceInfoByID(child.ID).Status)
+	}
+
+	require.ErrorIs(t, ArchiveSpace(archiveCtx(db, archiveOtherID), childRequest), dal4spaceus.ErrNotSpaceManager,
+		"an ordinary member of the parent")
+	require.ErrorIs(t, ArchiveSpace(archiveCtx(db, childOwnerID), archiveRequest), dal4spaceus.ErrNotSpaceManager,
+		"a child's owner has no say over the parent")
+	requireChildBrief(dbmodels.StatusActive)
+
+	owner := archiveCtx(db, archiveOwnerID)
+	require.NoError(t, ArchiveSpace(owner, childRequest))
+	requireChildBrief(dbmodels.StatusArchived)
+	require.NoError(t, RestoreSpace(owner, childRequest))
+	requireChildBrief(dbmodels.StatusActive)
+	require.NoError(t, ArchiveSpace(owner, childRequest))
+	require.NoError(t, ArchiveSpace(owner, archiveRequest))
+	require.ErrorIs(t, ArchiveSpace(owner, dto4spaceus.SpaceRequest{SpaceID: "missing"}), dal4spaceus.ErrNotSpaceManager)
 }
 
 // archiveFaultTx fails the nth call of one operation.

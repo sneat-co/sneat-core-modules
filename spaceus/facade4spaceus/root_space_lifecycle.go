@@ -11,7 +11,6 @@ import (
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
-	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -52,7 +51,8 @@ func (a *RootSpaceLifecycleAuthority) ReadRootSpaceLifecycleInSession(
 	return rootSpaceLifecycleSnapshotFromSpace(space)
 }
 
-// TransitionRootSpaceStatus authenticates the current owner/admin and rotates
+// TransitionRootSpaceStatus authenticates the current owner/admin of the Space
+// or of its parent, and rotates
 // the lifecycle epoch atomically only for a genuine active<->archived
 // transition. A no-op status preserves both status and epoch. It applies the
 // rules of checkSpaceStatusTransition and brings the members' briefs in step.
@@ -90,7 +90,7 @@ func (a *RootSpaceLifecycleAuthority) transitionRootSpaceStatusTx(
 	observedAt time.Time,
 	enrolLegacy bool,
 ) (snapshot contract4spaceus.RootSpaceLifecycleSnapshot, err error) {
-	space, actor, err := dal4spaceus.ReadSpaceManagerInSession(ctx, tx, request.SpaceID, actorID)
+	space, actor, err := readSpaceForStatusTransition(ctx, tx, request.SpaceID, actorID)
 	if err != nil {
 		return snapshot, err
 	}

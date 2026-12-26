@@ -106,7 +106,7 @@ func memberBriefSyncUpdates(
 			continue
 		}
 		var updates []update.Update
-		if brief.Status != space.Status {
+		if space.Status != "" && brief.Status != space.Status {
 			brief.Status = space.Status
 			updates = append(updates, briefFieldUpdate(spaceID, "status", brief.Status, false))
 		}

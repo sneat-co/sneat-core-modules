@@ -155,22 +155,18 @@ func (v *UserDbo) GetSpaceBriefsByType(t coretypes.SpaceType) (spaces map[string
 // like they have none, and callers such as CreateSpaceTxWorker would create a
 // duplicate personal space instead of reusing the existing one.
 //
-// An archived space is returned only when the user has no other of the type.
-// Among equals the lowest ID wins, so the answer does not depend on map order.
+// It never returns an archived space: callers open the space, add to it, or
+// create one when there is none. To ask whether the user ever had a space of
+// the type, use GetSpaceBriefsByType. With several spaces of the type the
+// lowest ID wins, so the answer does not depend on map order.
 func (v *UserDbo) GetFirstSpaceBriefBySpaceType(spaceType coretypes.SpaceType) (spaceID coretypes.SpaceID, spaceBrief *UserSpaceBrief) {
 	for _, id := range slices.Sorted(maps.Keys(v.Spaces)) {
 		space := v.Spaces[id]
-		if coretypes.CanonicalSpaceType(space.Type) != spaceType {
-			continue
-		}
-		if space.Status != dbmodels.StatusArchived {
+		if coretypes.CanonicalSpaceType(space.Type) == spaceType && space.Status != dbmodels.StatusArchived {
 			return coretypes.SpaceID(id), space
 		}
-		if spaceBrief == nil {
-			spaceID, spaceBrief = coretypes.SpaceID(id), space
-		}
 	}
-	return spaceID, spaceBrief
+	return "", nil
 }
 
 // Validate validates user record

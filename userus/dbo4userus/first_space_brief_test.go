@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestGetFirstSpaceBriefBySpaceType_PrefersSpacesThatAreNotArchived(t *testing.T) {
+func TestGetFirstSpaceBriefBySpaceType_SkipsArchivedSpaces(t *testing.T) {
 	brief := func(status dbmodels.Status) *UserSpaceBrief {
 		return &UserSpaceBrief{SpaceBrief: dbo4spaceus.SpaceBrief{Type: coretypes.SpaceTypeFamily, Status: status}}
 	}
@@ -18,8 +18,8 @@ func TestGetFirstSpaceBriefBySpaceType_PrefersSpacesThatAreNotArchived(t *testin
 		"b": brief(dbmodels.StatusArchived),
 	}}
 	id, got := user.GetFirstSpaceBriefBySpaceType(coretypes.SpaceTypeFamily)
-	require.Equal(t, coretypes.SpaceID("a"), id)
-	require.Same(t, user.Spaces["a"], got)
+	require.Empty(t, id)
+	require.Nil(t, got)
 
 	user.Spaces["d"] = brief(dbmodels.StatusActive)
 	user.Spaces["c"] = brief(dbmodels.StatusActive)

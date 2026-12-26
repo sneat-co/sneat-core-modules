@@ -112,11 +112,8 @@ func createSpaceTxWithCreatorRoles(
 		return err
 	}
 	if request.Title == "" && (request.Type == coretypes.SpaceTypeFamily || request.Type == coretypes.SpaceTypePersonal) {
-		// An archived Space is not reused: whoever archived their family Space
-		// and asks for one again gets a new one.
-		existingID, brief := params.User.Data.GetFirstSpaceBriefBySpaceType(request.Type)
-		if brief != nil && brief.Status != dbmodels.StatusArchived {
-			params.Space.ID = existingID
+		params.Space.ID, _ = params.User.Data.GetFirstSpaceBriefBySpaceType(request.Type)
+		if params.Space.ID != "" {
 			params.Space = dbo4spaceus.NewSpaceEntry(params.Space.ID)
 			err = tx.Get(ctx, params.Space.Record)
 			if err == nil && params.Space.Data.InviteGate != gate {

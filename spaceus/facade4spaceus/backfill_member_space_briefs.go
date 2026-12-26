@@ -17,7 +17,7 @@ import (
 // is a dry run from the first space.
 type BackfillOptions struct {
 	// Apply writes the updates. Without it the run makes every decision a
-	// real run makes — which spaces carry modules or a parent, which members'
+	// real run makes — which spaces to sync, which members'
 	// briefs are out of step — in read-only transactions and writes nothing,
 	// so its report is the real run's plan.
 	Apply bool
@@ -31,7 +31,7 @@ type BackfillOptions struct {
 type BackfillResult struct {
 	// Scanned is the number of space records read.
 	Scanned int
-	// Candidates is the number of spaces that carry modules or a parent.
+	// Candidates is the number of spaces considered for a sync.
 	Candidates int
 	// InvalidSpaceIDs lists candidate spaces skipped because their record ID
 	// is not a valid space ID.
@@ -103,8 +103,8 @@ func scannedString(v any) (value string, ok bool) {
 }
 
 // BackfillMemberSpaceBriefs is the one-off backfill approved with the brief
-// layout (see space_member_briefs.go): for every space that has module markers
-// or a parent space, it copies them onto each member's brief of the space.
+// layout (see space_member_briefs.go): for every space it copies the status,
+// module markers and parent space onto each member's brief of the space.
 //
 // Spaces registered before this change carry their markers only on the space
 // record, so their members' apps cannot show which product a space belongs to.
@@ -177,11 +177,8 @@ func backfillCandidate(ctx context.Context, db dal.DB, spaceID string, rec dalre
 	if !ok || data == nil {
 		return nil
 	}
-	modules, modulesOK := scannedStrings(data.Modules)
-	parentSpaceID, parentOK := scannedString(data.ParentSpaceID)
-	if modulesOK && parentOK && len(modules) == 0 && parentSpaceID == "" {
-		return nil // nothing to copy onto briefs
-	}
+	_, modulesOK := scannedStrings(data.Modules)
+	_, parentOK := scannedString(data.ParentSpaceID)
 	result.Candidates++
 	if coretypes.ValidateSpaceID(coretypes.SpaceID(spaceID)) != nil {
 		result.InvalidSpaceIDs = append(result.InvalidSpaceIDs, spaceID)
