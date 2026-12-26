@@ -65,7 +65,9 @@ Today's hierarchy has these gaps (verified at `origin/HEAD`):
 - **A last member is stuck.** `DeleteSpace` refuses every space that is not a
   `group` (`ErrDeleteSpaceNotGroup`, `delete_space.go:156`), the last member
   cannot leave (contactus `remove_member.go:148`), and
-  `TransitionRootSpaceStatus` (archive and restore) has no HTTP route.
+  `TransitionRootSpaceStatus` (archive and restore) had no HTTP route until
+  feature [space-archive](../space-archive/README.md) added one for owners and
+  admins (2026-12-26).
 - **Access is direct only.** A child member has no access to the parent.
 - **Member-only workers have no role checks.** `SetSpaceTimezone`, `AddMetric`
   and `RemoveMetrics` check only `RunSpaceMemberWorker`. Widening "member" to
@@ -75,11 +77,13 @@ Today's hierarchy has these gaps (verified at `origin/HEAD`):
   `ClaimPersonalInvite` also writes (`updateMemberRecord`, line 205) before
   updating the user record (line 209), so a policy that reads inside the grant
   would fail with Firestore's read-after-write error.
-- **Archiving a contact leaves membership in place.** contactus
-  `archive_contact` drops the `member` role but leaves `userIDs` and the user's
-  brief, so the person keeps access, and a product counts them as a member.
+- **Archiving a contact left membership in place.** contactus
+  `archive_contact` dropped the `member` role but left `userIDs` and the user's
+  brief, so the person kept access, and a product counted them as a member.
+  Since contactus v0.16.0 (2026-12-26) archiving ends the membership.
 - **Briefs go stale.** Member briefs copy only `modules` and `parentSpaceID`
-  (`space_member_briefs.go`), so `brief.status` is stale after archiving.
+  (`space_member_briefs.go`), so `brief.status` was stale after archiving
+  (synced since [space-archive](../space-archive/README.md)).
   Spaces above 400 members are not synced inline at all.
 
 ## Behavior
@@ -564,8 +568,8 @@ The last direct member of a `company` or `team` space can:
   reads and writes a fixed number of documents by ID and runs no query. A
   reader that sees a tombstone with content left re-enqueues the task. `DeleteSpace`'s refusal of non-`group` spaces is lifted for
   `company` and `team` spaces with exactly one member;
-- **archive it**, through a new HTTP route for `TransitionRootSpaceStatus` and
-  a child archive route, subject to REQ child-counters.
+- **archive it**, through the `archive_space` route of
+  [space-archive](../space-archive/README.md), subject to REQ child-counters.
 
 **Authorisation.** For a `company` or `team` space whose `userIDs` is exactly
 the actor, `DeleteSpace` and both archive routes authorise that last member

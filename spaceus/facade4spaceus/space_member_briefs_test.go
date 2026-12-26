@@ -99,6 +99,7 @@ func TestSyncMemberBriefs_CopiesModulesAndParentOntoExistingBriefsOnly(t *testin
 	// "ghost" is a member id with no user record.
 	space := &dbo4spaceus.SpaceDbo{}
 	space.UserIDs = []string{"stale", "current", "nobrief", "ghost"}
+	space.Status = dbmodels.StatusActive
 	space.Modules = []string{"gametable"}
 	space.ParentSpaceID = "acme"
 	// SetUserCountry fills a brief's country without touching the space, so

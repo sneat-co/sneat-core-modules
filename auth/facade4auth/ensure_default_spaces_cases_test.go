@@ -41,12 +41,14 @@ func runEnsureDefaultSpacesCases(t *testing.T, userIDPrefix string, setup ensure
 		name     string
 		appID    string
 		existing []coretypes.SpaceType
+		archive  bool // archive the existing Spaces before the init
 		want     want
 	}{
 		{name: "no_spaces", want: want{family: 1, personal: 1}},
 		{name: "group_only", existing: []coretypes.SpaceType{coretypes.SpaceTypeGroup}, want: want{family: 1, personal: 1, group: 1}},
 		{name: "personal_only", existing: []coretypes.SpaceType{coretypes.SpaceTypePersonal}, want: want{family: 1, personal: 1}},
 		{name: "family_only", existing: []coretypes.SpaceType{coretypes.SpaceTypeFamily}, want: want{family: 1, personal: 1}},
+		{name: "archived_family", existing: []coretypes.SpaceType{coretypes.SpaceTypeFamily}, archive: true, want: want{family: 1, personal: 1}},
 		{name: "both_present", existing: []coretypes.SpaceType{coretypes.SpaceTypeFamily, coretypes.SpaceTypePersonal}, want: want{family: 1, personal: 1}},
 		{name: "qnastage_no_spaces", appID: "qnastage"},
 		{name: "qnastage_group_only", appID: "qnastage", existing: []coretypes.SpaceType{coretypes.SpaceTypeGroup}, want: want{group: 1}},
@@ -73,6 +75,12 @@ func runEnsureDefaultSpacesCases(t *testing.T, userIDPrefix string, setup ensure
 				created, err := facade4spaceus.CreateSpace(ctx, dto4spaceus.CreateSpaceRequest{Type: spaceType, Title: "Existing " + string(spaceType)})
 				if err != nil {
 					t.Fatalf("create existing %s Space: %v", spaceType, err)
+				}
+				if tc.archive {
+					if err = facade4spaceus.ArchiveSpace(ctx, dto4spaceus.SpaceRequest{SpaceID: created.Space.ID}); err != nil {
+						t.Fatalf("archive existing %s Space: %v", spaceType, err)
+					}
+					continue
 				}
 				existingIDs[spaceType] = created.Space.ID
 			}
