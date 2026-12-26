@@ -54,7 +54,8 @@ func (a *RootSpaceLifecycleAuthority) ReadRootSpaceLifecycleInSession(
 
 // TransitionRootSpaceStatus authenticates the current owner/admin and rotates
 // the lifecycle epoch atomically only for a genuine active<->archived
-// transition. A no-op status preserves both status and epoch.
+// transition. A no-op status preserves both status and epoch. It applies the
+// rules of checkSpaceStatusTransition and brings the members' briefs in step.
 func (a *RootSpaceLifecycleAuthority) TransitionRootSpaceStatus(
 	ctx facade.ContextWithUser,
 	request contract4spaceus.RootSpaceStatusTransitionRequest,
@@ -70,52 +71,80 @@ func (a *RootSpaceLifecycleAuthority) TransitionRootSpaceStatus(
 	}
 	actorID := ctx.User().GetUserID()
 	observedAt := a.now().UTC()
-	err = facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) error {
-		space, _, authErr := dal4spaceus.ReadSpaceManagerInSession(txCtx, tx, request.SpaceID, actorID)
-		if authErr != nil {
-			return authErr
-		}
-		if validateErr := validateRootSpaceLifecycleEvidence(space); validateErr != nil {
-			return validateErr
-		}
-		if space.Data.Status == request.TargetStatus {
-			snapshot, err = rootSpaceLifecycleSnapshotFromSpace(space)
-			return err
-		}
-		if !dbo4spaceus.IsRootSpaceLifecycleStatus(space.Data.Status) {
-			return fmt.Errorf("%w: current root Space status %q is not transitionable",
-				facade.ErrBadRequest, space.Data.Status)
-		}
-		nextEpoch, mintErr := a.newEpoch()
-		if mintErr != nil {
-			return fmt.Errorf("failed to mint root Space lifecycle epoch: %w", mintErr)
-		}
-		if validateErr := dbo4spaceus.ValidateSpaceLifecycleEpoch(nextEpoch); validateErr != nil {
-			return validateErr
-		}
-		if nextEpoch == space.Data.LifecycleEpoch {
-			return errors.New("root Space lifecycle epoch did not rotate")
-		}
-		space.Data.Status = request.TargetStatus
-		space.Data.LifecycleEpoch = nextEpoch
-		space.Data.IncreaseVersion(observedAt, actorID)
-		if validateErr := space.Data.Validate(); validateErr != nil {
-			return fmt.Errorf("root Space is invalid before lifecycle transition: %w", validateErr)
-		}
-		if updateErr := tx.Update(txCtx, space.Key, []update.Update{
-			update.ByFieldName("status", request.TargetStatus),
-			update.ByFieldName("lifecycleEpoch", nextEpoch),
-			update.ByFieldName("v", space.Data.Version),
-			update.ByFieldName("timestamp", observedAt),
-			update.ByFieldName("updatedAt", observedAt),
-			update.ByFieldName("updatedBy", actorID),
-		}); updateErr != nil {
-			return fmt.Errorf("failed to transition root Space status: %w", updateErr)
-		}
-		snapshot, err = rootSpaceLifecycleSnapshotFromSpace(space)
-		return err
+	err = facade.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) (txErr error) {
+		snapshot, txErr = a.transitionRootSpaceStatusTx(txCtx, tx, request, actorID, observedAt, false)
+		return txErr
 	})
 	return snapshot, err
+}
+
+// transitionRootSpaceStatusTx makes every read and check, then writes the Space
+// and its members' briefs. With enrolLegacy, a Space that has no lifecycle epoch
+// yet gets its first one from this transition: the transition mints a fresh
+// epoch anyway, and an absent one never admitted anybody.
+func (a *RootSpaceLifecycleAuthority) transitionRootSpaceStatusTx(
+	ctx context.Context,
+	tx dal.ReadwriteTransaction,
+	request contract4spaceus.RootSpaceStatusTransitionRequest,
+	actorID string,
+	observedAt time.Time,
+	enrolLegacy bool,
+) (snapshot contract4spaceus.RootSpaceLifecycleSnapshot, err error) {
+	space, actor, err := dal4spaceus.ReadSpaceManagerInSession(ctx, tx, request.SpaceID, actorID)
+	if err != nil {
+		return snapshot, err
+	}
+	if !enrolLegacy || space.Data.LifecycleEpoch != "" {
+		if err = validateRootSpaceLifecycleEvidence(space); err != nil {
+			return snapshot, err
+		}
+	}
+	if space.Data.Status == request.TargetStatus {
+		return rootSpaceLifecycleSnapshot(space), nil
+	}
+	if !dbo4spaceus.IsRootSpaceLifecycleStatus(space.Data.Status) {
+		return snapshot, fmt.Errorf("%w: current root Space status %q is not transitionable",
+			facade.ErrBadRequest, space.Data.Status)
+	}
+	if err = checkSpaceStatusTransition(ctx, tx, space, request.TargetStatus); err != nil {
+		return snapshot, err
+	}
+	nextEpoch, err := a.newEpoch()
+	if err != nil {
+		return snapshot, fmt.Errorf("failed to mint root Space lifecycle epoch: %w", err)
+	}
+	if err = dbo4spaceus.ValidateSpaceLifecycleEpoch(nextEpoch); err != nil {
+		return snapshot, err
+	}
+	if nextEpoch == space.Data.LifecycleEpoch {
+		return snapshot, errors.New("root Space lifecycle epoch did not rotate")
+	}
+	space.Data.Status = request.TargetStatus
+	space.Data.LifecycleEpoch = nextEpoch
+	space.Data.IncreaseVersion(observedAt, actorID)
+	if err = space.Data.Validate(); err != nil {
+		return snapshot, fmt.Errorf("root Space is invalid before lifecycle transition: %w", err)
+	}
+	briefUpdates, err := syncMemberBriefsReusing(ctx, tx, space.ID, space.Data, observedAt, actor)
+	if err != nil {
+		return snapshot, err
+	}
+	if err = tx.Update(ctx, space.Key, []update.Update{
+		update.ByFieldName("status", request.TargetStatus),
+		update.ByFieldName("lifecycleEpoch", nextEpoch),
+		update.ByFieldName("v", space.Data.Version),
+		update.ByFieldName("timestamp", observedAt),
+		update.ByFieldName("updatedAt", observedAt),
+		update.ByFieldName("updatedBy", actorID),
+	}); err != nil {
+		return snapshot, fmt.Errorf("failed to transition root Space status: %w", err)
+	}
+	for _, u := range briefUpdates {
+		if err = tx.Update(ctx, u.Record.Key(), u.Updates); err != nil {
+			return snapshot, fmt.Errorf("failed to update a member's brief of the Space: %w", err)
+		}
+	}
+	return rootSpaceLifecycleSnapshotFromSpace(space)
 }
 
 // PrepareRootSpaceLegacyLifecycleEnrollmentInTransaction plans the first

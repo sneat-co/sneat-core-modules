@@ -250,19 +250,32 @@ func spaceExtRecordIDs(ctx context.Context, tx dal.ReadSession, spaceID coretype
 }
 
 func refuseIfHasChildSpaces(ctx context.Context, tx dal.ReadSession, spaceID coretypes.SpaceID) error {
+	childID, err := firstChildSpaceID(ctx, tx, spaceID)
+	if err != nil {
+		return err
+	}
+	if childID != "" {
+		return refuseDeleteSpace(ErrDeleteSpaceChildSpaces, "space has child spaces, e.g. %v", childID)
+	}
+	return nil
+}
+
+// firstChildSpaceID returns the ID of one child Space that meets conditions, or
+// "" when there is none.
+func firstChildSpaceID(ctx context.Context, tx dal.ReadSession, spaceID coretypes.SpaceID, conditions ...dal.Condition) (string, error) {
 	query := dal.From(dal.NewRootCollectionRef(dbo4spaceus.SpacesCollection, "")).
 		NewQuery().
-		WhereField("parentSpaceID", dal.Equal, string(spaceID)).
+		Where(append(conditions, dal.WhereField("parentSpaceID", dal.Equal, string(spaceID)))...).
 		Limit(1).
 		SelectKeysOnly(reflect.String)
 	records, err := dal.ExecuteQueryAndReadAllToRecords(ctx, query, tx)
 	if err != nil {
-		return fmt.Errorf("failed to query child spaces: %w", err)
+		return "", fmt.Errorf("failed to query child spaces: %w", err)
 	}
-	if len(records) > 0 {
-		return refuseDeleteSpace(ErrDeleteSpaceChildSpaces, "space has child spaces, e.g. %v", records[0].Key().ID)
+	if len(records) == 0 {
+		return "", nil
 	}
-	return nil
+	return fmt.Sprint(records[0].Key().ID), nil
 }
 
 func refuseIfHasPendingInvites(ctx context.Context, tx dal.ReadSession, reader contract4spaceus.PendingSpaceInvitesReader, spaceID coretypes.SpaceID) error {

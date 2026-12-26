@@ -2,6 +2,7 @@ package dbo4userus
 
 import (
 	"fmt"
+	"maps"
 	"net/mail"
 	"slices"
 	"strings"
@@ -153,13 +154,23 @@ func (v *UserDbo) GetSpaceBriefsByType(t coretypes.SpaceType) (spaces map[string
 // comparison - otherwise a user with a legacy personal space brief would look
 // like they have none, and callers such as CreateSpaceTxWorker would create a
 // duplicate personal space instead of reusing the existing one.
+//
+// An archived space is returned only when the user has no other of the type.
+// Among equals the lowest ID wins, so the answer does not depend on map order.
 func (v *UserDbo) GetFirstSpaceBriefBySpaceType(spaceType coretypes.SpaceType) (spaceID coretypes.SpaceID, spaceBrief *UserSpaceBrief) {
-	for id, space := range v.Spaces {
-		if coretypes.CanonicalSpaceType(space.Type) == spaceType {
+	for _, id := range slices.Sorted(maps.Keys(v.Spaces)) {
+		space := v.Spaces[id]
+		if coretypes.CanonicalSpaceType(space.Type) != spaceType {
+			continue
+		}
+		if space.Status != dbmodels.StatusArchived {
 			return coretypes.SpaceID(id), space
 		}
+		if spaceBrief == nil {
+			spaceID, spaceBrief = coretypes.SpaceID(id), space
+		}
 	}
-	return "", nil
+	return spaceID, spaceBrief
 }
 
 // Validate validates user record
