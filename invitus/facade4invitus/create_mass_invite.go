@@ -39,6 +39,9 @@ type CreateMassInviteRequest struct {
 // automatically grantable for the identical reason -- this mirrors that
 // existing risk model rather than inventing a new one.
 func (request *CreateMassInviteRequest) Validate() error {
+	if isPrivateHostingInvite("", &request.Invite) {
+		return validation.NewErrBadRequestFieldValue("invite", "unsupported invitation")
+	}
 	if request.Invite.Type != dbo4invitus.InviteTypeMass {
 		return validation.NewErrBadRequestFieldValue("invite.type",
 			fmt.Sprintf("this endpoint creates mass invites only, got: %q", request.Invite.Type))

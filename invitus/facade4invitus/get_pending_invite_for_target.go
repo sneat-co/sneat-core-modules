@@ -17,6 +17,9 @@ func GetPendingInviteForTarget(ctx context.Context, userID, spaceID, targetType,
 }
 
 func (s *Service) GetPendingInviteForTarget(ctx context.Context, userID, spaceID, targetType, targetID string) (invite InviteEntry, err error) {
+	if targetType == dbo4invitus.TargetTypeHextlersHostDays {
+		return InviteEntry{}, nil
+	}
 	invitesCollection := dal.NewCollectionRef(InvitesCollection, "i", invitesParentKey())
 	var q = dal.From(invitesCollection).NewQuery().
 		WhereField("fromUserID", dal.Equal, userID).
@@ -32,8 +35,10 @@ func (s *Service) GetPendingInviteForTarget(ctx context.Context, userID, spaceID
 	records, err = dal.ExecuteQueryAndReadAllToRecords(ctx, q, s.db)
 	if len(records) == 1 {
 		record := records[0]
-		invite.ID = record.Key().ID.(string)
-		invite = NewInviteEntryWithDbo(invite.ID, record.Data().(*dbo4invitus.InviteDbo))
+		id, data := record.Key().ID.(string), record.Data().(*dbo4invitus.InviteDbo)
+		if !isPrivateHostingInvite(id, data) {
+			invite = NewInviteEntryWithDbo(id, data)
+		}
 	}
 	return
 }

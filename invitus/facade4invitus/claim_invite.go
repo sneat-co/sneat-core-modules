@@ -76,8 +76,7 @@ var ErrDiscountInviteNotClaimable = fmt.Errorf("%w: a discount voucher or code i
 var ErrFreeShowsInviteNotClaimable = fmt.Errorf("%w: a free-show code is claimed only through QnAStage", facade.ErrBadRequest)
 
 // productClaimedTargetType reports whether only the invite's own product may
-// claim it or change its status: a referral code, a discount voucher or code,
-// or a free-show code. None has a PIN, and their owners write them directly.
+// claim it or change its status.
 func productClaimedTargetType(targetType string) bool {
 	return dbo4invitus.IsProductClaimedTargetType(targetType)
 }
@@ -85,6 +84,9 @@ func productClaimedTargetType(targetType string) bool {
 // refuseClaim performs the claim's pure refusal checks on an invite: the
 // product-claimed types, the PIN, the gate, status, expiry and limits.
 func refuseClaim(invite dbo4invitus.InviteDbo, userID string, now time.Time, r ClaimInviteRequest) error {
+	if isPrivateHostingInvite(r.InviteID, &invite) {
+		return record.ErrRecordNotFound
+	}
 	if invite.TargetType == dbo4invitus.TargetTypeReferral {
 		return ErrReferralInviteNotClaimable
 	}
@@ -231,6 +233,9 @@ func validateClaimable(invite dbo4invitus.InviteDbo, userID string, now time.Tim
 }
 
 func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite InviteEntry, err error) {
+	if hasPrivateHostingInvitePrefix(r.InviteID) {
+		return invite, record.ErrRecordNotFound
+	}
 	userCtx := ctx.User()
 	userID := userCtx.GetUserID()
 	// A gift is credited to the accepter's Personal Space. Resolving it may
@@ -248,8 +253,7 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 	var afterCommit func()
 	if err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		afterCommit = nil
-		invite = NewInviteEntry(r.InviteID)
-		if err = tx.Get(txCtx, invite.Record); err != nil {
+		if invite, err = GetPersonalInviteByID(txCtx, tx, r.InviteID); err != nil {
 			return err
 		}
 		// Each attempt checks expiry, and stamps the claim and the gift's

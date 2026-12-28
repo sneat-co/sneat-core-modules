@@ -113,10 +113,10 @@ func (s *Service) RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeS
 // getRevocableSpaceInvite loads one invite of the Space. It returns no invite
 // (and no error) when the invite exists but is not pending-like.
 func getRevocableSpaceInvite(ctx context.Context, session dal.ReadSession, spaceID coretypes.SpaceID, inviteID string) ([]InviteEntry, error) {
-	invite := NewInviteEntry(inviteID)
-	if err := session.Get(ctx, invite.Record); err != nil {
+	invite, err := GetPersonalInviteByID(ctx, session, inviteID)
+	if err != nil {
 		if dalrecord.IsNotFound(err) {
-			return nil, fmt.Errorf("%w: invite not found: %s", facade.ErrBadRequest, inviteID)
+			return nil, fmt.Errorf("%w: invite not found", facade.ErrBadRequest)
 		}
 		return nil, fmt.Errorf("failed to load invite: %w", err)
 	}
@@ -153,9 +153,9 @@ func queryPendingSpaceInvites(ctx context.Context, session dal.ReadSession, spac
 		if err != nil {
 			return nil, fmt.Errorf("failed to read invites of space: %w", err)
 		}
-		invite := record.Data().(*dbo4invitus.InviteDbo)
-		if dbo4invitus.IsPendingLikeInviteStatus(invite.Status) {
-			invites = append(invites, NewInviteEntryWithDbo(record.Key().ID.(string), invite))
+		id, invite := record.Key().ID.(string), record.Data().(*dbo4invitus.InviteDbo)
+		if !isPrivateHostingInvite(id, invite) && dbo4invitus.IsPendingLikeInviteStatus(invite.Status) {
+			invites = append(invites, NewInviteEntryWithDbo(id, invite))
 		}
 	}
 	return invites, nil

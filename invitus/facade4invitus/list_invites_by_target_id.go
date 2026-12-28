@@ -38,6 +38,9 @@ func (s *Service) ListInvitesByTargetID(ctx context.Context, targetType, targetI
 	if limit < 1 || limit > MaxListInvitesByTargetIDLimit {
 		return nil, validation.NewErrBadRequestFieldValue("limit", "must be between 1 and 100")
 	}
+	if targetType == dbo4invitus.TargetTypeHextlersHostDays {
+		return []InviteEntry{}, nil
+	}
 	q := dal.From(NewInvitesRef()).NewQuery().
 		WhereInArrayField("targetIDs", targetID).
 		Limit(limit).
@@ -50,11 +53,11 @@ func (s *Service) ListInvitesByTargetID(ctx context.Context, targetType, targetI
 	}
 	invites := make([]InviteEntry, 0, len(records))
 	for _, record := range records {
-		data := record.Data().(*dbo4invitus.InviteDbo)
-		if data.TargetType != targetType {
+		id, data := record.Key().ID.(string), record.Data().(*dbo4invitus.InviteDbo)
+		if isPrivateHostingInvite(id, data) || data.TargetType != targetType {
 			continue
 		}
-		invites = append(invites, NewInviteEntryWithDbo(record.Key().ID.(string), data))
+		invites = append(invites, NewInviteEntryWithDbo(id, data))
 	}
 	return invites, nil
 }

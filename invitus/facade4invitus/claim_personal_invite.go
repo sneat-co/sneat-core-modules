@@ -88,6 +88,9 @@ func ClaimPersonalInviteWithOptions(
 	if err = request.Validate(); err != nil {
 		return
 	}
+	if hasPrivateHostingInvitePrefix(request.InviteID) {
+		return response, errPersonalInviteUnavailable
+	}
 	uid := ctx.User().GetUserID()
 
 	// The invitee is not a space member yet, so the ordinary contactus worker's
@@ -817,6 +820,9 @@ func updatePersonDetails(personContact *briefs4contactus.ContactBase, member *br
 //
 // "" is tolerated for records written before the type field became mandatory.
 func validateInviteIsClaimableAsPersonal(invite InviteEntry) error {
+	if isPrivateHostingInvite(invite.ID, invite.Data) {
+		return errPersonalInviteUnavailable
+	}
 	if invite.Data == nil {
 		return ErrInviteSpaceDoesNotMatch
 	}

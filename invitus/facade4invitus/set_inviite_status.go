@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/dal-go/dalgo/dal"
+	dalrecord "github.com/dal-go/record"
 	"github.com/dal-go/record/update"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -31,14 +32,16 @@ func SetInviteStatus(ctx context.Context, inviteID string, currentStatus, newSta
 }
 
 func (s *Service) SetInviteStatus(ctx context.Context, inviteID string, currentStatus, newStatus dbo4invitus.InviteStatus, fields ...InviteFieldArg) (invite InviteEntry, err error) {
-	invite = NewInviteEntry(inviteID)
+	if hasPrivateHostingInvitePrefix(inviteID) {
+		return invite, dalrecord.ErrRecordNotFound
+	}
 	args := new(inviteFields)
 	for _, arg := range fields {
 		arg(args)
 	}
 
 	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
-		if err = tx.Get(ctx, invite.Record); err != nil {
+		if invite, err = GetPersonalInviteByID(ctx, tx, inviteID); err != nil {
 			return err
 		}
 		if productClaimedTargetType(invite.Data.TargetType) {

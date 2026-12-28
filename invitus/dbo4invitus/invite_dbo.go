@@ -46,26 +46,23 @@ const TargetTypeQnAStageGuest = "qnastage_guest"
 const QnAStageGuestTargetIDsCount = 3
 
 // IsProductOwnedTargetType reports whether only the owning product may mint
-// invites of this target type: they are written exclusively through the
-// in-process facade4invitus.CreateMassInviteWithID with a reserved ID, never
-// through the public create_mass_invite route (whose caller picks the
-// target IDs and the PIN).
+// invites of this target type through an in-process API. The public
+// create_mass_invite route lets the caller pick target IDs and a PIN.
 func IsProductOwnedTargetType(targetType string) bool {
 	switch targetType {
 	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral, TargetTypeQnAStageGuest,
-		TargetTypeQnAStageVoucher, TargetTypeQnAStageDiscountCode, TargetTypeQnAStageFreeShows:
+		TargetTypeQnAStageVoucher, TargetTypeQnAStageDiscountCode, TargetTypeQnAStageFreeShows, TargetTypeHextlersHostDays:
 		return true
 	}
 	return false
 }
 
 // IsProductClaimedTargetType reports whether only the invite's own product may
-// claim it or change its status: a referral code, a discount voucher or code,
-// or a free-show code. None has a PIN, and their owners write them directly,
-// so the generic claim refuses them and they can not carry an InviteGift.
+// claim it or change its status. Their owners write them directly, so the
+// generic claim refuses them and they cannot carry an InviteGift.
 func IsProductClaimedTargetType(targetType string) bool {
 	return targetType == TargetTypeReferral || targetType == TargetTypeQnAStageFreeShows ||
-		DiscountTargetProduct(targetType) != ""
+		targetType == TargetTypeHextlersHostDays || DiscountTargetProduct(targetType) != ""
 }
 
 // InviteDbo record - used in PersonalInviteDbo and MassInviteDbo
@@ -89,6 +86,9 @@ type InviteDbo struct {
 	FromUserID string               `json:"fromUserID" firestore:"fromUserID"`
 	ToUserID   string               `json:"toUserID,omitempty" firestore:"toUserID,omitempty"`
 	Message    string               `json:"message,omitempty" firestore:"message,omitempty"`
+
+	// Environment is present only on private Hextlers hosting invitations.
+	Environment string `json:"environment,omitempty" firestore:"environment,omitempty"`
 
 	AcceptedByUserIDs []string `json:"acceptedByUserIDs,omitempty" firestore:"acceptedByUserIDs,omitempty"`
 	DeclinedByUserIDs []string `json:"declinedByUserIDs,omitempty" firestore:"declinedByUserIDs,omitempty"`
@@ -148,9 +148,9 @@ type InviteDbo struct {
 	// DiscountClaim is the one claim of an QnAStage voucher (D1).
 	DiscountClaim *DiscountClaim `json:"discountClaim,omitempty" firestore:"discountClaim,omitempty"`
 
-	// GrantUnits and GrantBand are an QnAStage free-show code's grant (F1):
-	// the number of free shows (1..5) and the audience band ("0".."5") they
-	// cover. Only a free-show code carries them.
+	// GrantUnits is the number of free shows on a QnAStage free-show code or
+	// the fixed whole days on a Hextlers hosting invitation. GrantBand is the
+	// audience band on a free-show code.
 	GrantUnits int    `json:"grantUnits,omitempty" firestore:"grantUnits,omitempty"`
 	GrantBand  string `json:"grantBand,omitempty" firestore:"grantBand,omitempty"`
 
@@ -176,6 +176,12 @@ func (v InviteDbo) validateType(expected InviteType) error {
 
 // Validate validates record
 func (v InviteDbo) Validate() error {
+	if v.TargetType == TargetTypeHextlersHostDays {
+		return v.validateHextlersHosting()
+	}
+	if v.Environment != "" {
+		return validation.NewErrBadRecordFieldValue("environment", "only private hosting invitations carry an environment")
+	}
 	if err := v.InviteBase.Validate(); err != nil {
 		return err
 	}
@@ -309,7 +315,7 @@ func (v InviteDbo) Validate() error {
 		return v.validateFreeShows()
 	}
 	if v.GrantUnits != 0 || v.GrantBand != "" {
-		return validation.NewErrBadRecordFieldValue("grantUnits", "only a free-show code grants shows")
+		return validation.NewErrBadRecordFieldValue("grantUnits", "only free-show or private hosting invitations carry grant units")
 	}
 	if DiscountTargetProduct(v.TargetType) != "" {
 		return v.validateDiscountInvite()

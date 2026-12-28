@@ -99,6 +99,65 @@ refuses them. The Firestore rules are not changed.
   `invitus/facade4invitus` and `invitus/api4invitus` cover the above with
   100% statement coverage of the new code.
 
+## Hextlers TEST invitations
+
+In [complimentary hosting #1010](https://github.com/sneat-co/backstage/issues/1010),
+Alex approved the shared storage layout on 2026-12-28 with “Approve this
+Invitus and Premium layout for implementation”. Invitus owns the private
+invitation at `ext/invitus/invites/{id}`. It uses `targetType` equal to
+`hextlers_host_days` and `environment` equal to `test`. The record keeps the
+trimmed bare delivery `address`, the issuing `fromUserID`, the fixed duration
+in `grantUnits`, `limit` equal to 1, and an exclusive `expires` timestamp. The
+existing `sent`, `claimed` and `toUserID` fields record the delivery and claim
+lifecycle. `environment` is omitted from existing invitation records. No new
+collection or index is needed.
+
+#### REQ: hextlers-private-hosting-invite
+
+Only Hextlers's authorized server can call the Go-only
+`contract4invitus.HextlersHostingInvites` contract. The product supplies a
+server-generated code, issuance instant, expiry, verified issuer ID, address
+and positive whole hosting duration. The `hi_` prefix reserves this
+private code namespace. The suffix encodes 192 bits of server secret entropy.
+The original trimmed address is retained for delivery. Recipient comparisons use
+`NormalizeHextlersHostingInviteAddress`, which preserves the exact local part and
+compares the DNS domain in its ASCII IDNA lookup form.
+
+`Issue` reads the code in the caller's DALgo transaction. An absent code
+inserts one pending record. An exact retry compares the address in its lookup
+form and returns the original delivery address and record,
+including any terminal lifecycle. A changed immutable input or a malformed
+occupied record conflicts. `Read` validates the purpose, environment, full
+record shape and exclusive expiry binding even when returning a terminal
+record to a trusted caller. Failed lookup returns no receipt data. An invite
+carries no Space, roles, PIN, wallet gift, or discount. The hosting duration
+represents fixed service coverage. [Paymentus ownership](https://github.com/sneat-co/paymentus/blob/main/spec/features/wallet-money-movements/README.md#req-ownership)
+
+Generic mint, preview, lookup, list, status, send, revoke, accept and decline
+refuse or omit invitations marked by the private code prefix, dedicated target
+or stored environment. The refusal precedes PIN checks, contact lookup, role
+or gift processing and delivery. The product must separately verify the
+recipient's current registered verified email and establish deadline and
+one-claim proof before writing a grant. This contract does not send mail,
+qualify a claim, write entitlement state, or mount a public route.
+
+### AC: hextlers-issue-recovery
+
+- The DALgo transaction creates one pending TEST record. A lost commit reply
+  followed by an exact retry returns the saved receipt without mutating its
+  binding or lifecycle. A changed immutable input, invalid record or storage
+  failure cannot be acknowledged as a successful issue.
+- Invalid email, issuer, environment, expiry, duration, claim metadata or an
+  attached role, discount, PIN or wallet gift fails validation.
+
+### AC: hextlers-generic-invisibility
+
+- A private code, a malformed record carrying the dedicated target, and a
+  malformed record carrying the environment marker each return no private
+  metadata through generic readers and make no generic notification, status,
+  revoke or claim write. Both native and legacy personal and mass paths
+  continue accepting their existing invitation shapes.
+
 ## Open Questions
 
 - Firestore rules are unchanged (founder 2026-10-29, Option A). A member who

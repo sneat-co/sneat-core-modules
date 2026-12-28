@@ -103,6 +103,9 @@ func (s *Service) GetSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 }
 
 func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest) (response JoinInfoResponse, err error) {
+	if hasPrivateHostingInvitePrefix(request.InviteID) {
+		return response, errPersonalInviteUnavailable
+	}
 
 	var inviteDbo *dbo4invitus.InviteDbo
 	inviteDbo, _, err = GetInviteByID(ctx, s.db, request.InviteID)
