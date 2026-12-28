@@ -63,6 +63,15 @@ func TestHextlersHostingInviteTransactionAndReplay(t *testing.T) {
 
 	entry.Data.Status = dbo4invitus.InviteStatusAccepted
 	entry.Data.Claimed, entry.Data.Sent, entry.Data.ToUserID = req.CreatedAt.Add(time.Minute), req.CreatedAt.Add(time.Second), "test-recipient"
+	claimHash, err := contract4invitus.HextlersClaimAttemptHash(req,
+		contract4invitus.HextlersClaimIdentity{UID: entry.Data.ToUserID, Space: "test_personal", VerifiedEmail: req.Address, ObservedAt: req.CreatedAt, IdentityUntil: req.Expires},
+		contract4invitus.HextlersClaimWindow{SnapshotAt: req.CreatedAt})
+	require.NoError(t, err)
+	entry.Data.HostClaim = &dbo4invitus.HextlersClaim{
+		AttemptHash: claimHash, UID: entry.Data.ToUserID, Space: "test_personal",
+		ObservedAt: req.CreatedAt, IdentityUntil: req.Expires, SnapshotAt: req.CreatedAt,
+		From: entry.Data.Claimed, Until: entry.Data.Claimed.AddDate(0, 0, req.Days),
+	}
 	require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Set(ctx, entry.Record)
 	}))

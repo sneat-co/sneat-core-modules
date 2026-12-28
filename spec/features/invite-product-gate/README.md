@@ -158,6 +158,64 @@ qualify a claim, write entitlement state, or mount a public route.
   revoke or claim write. Both native and legacy personal and mass paths
   continue accepting their existing invitation shapes.
 
+#### REQ: hextlers-claim-evidence
+
+On 2026-12-28 Alex approved “Approve these private recovery fields”.
+Invitus adds one bounded `hostClaim` to the same private TEST record. Its
+fields are `attemptHash`, `uid`, `space`, `observedAt`, `identityUntil`,
+`snapshotAt`, `paidUntil`, `earlierUntil`, `from` and `until`. The last two
+appear only when the invitation is accepted. `claimed` records the original
+reservation's authoritative mutation time. `toUserID` matches the reserved
+UID. Claim evidence uses the existing record and needs no collection or index.
+
+The trusted TEST product server passes a fresh verified email and identity
+window. The claim contract verifies the account's current registered Personal
+Space in the supplied DALgo transaction and compares the normalized recipient
+email. The issuer may claim with the matching verified email and Personal
+Space. Complimentary coverage grants hosting access and conveys no authority
+to issue invitations. The reservation freezes the identity bounds and verified
+coverage horizons without granting access. Competing attempts cannot replace
+it. The caller stages the invite and companion Gameboard reservation in one
+transaction.
+
+The attempt digest binds the immutable invitation code, issuer, recipient,
+duration, issue time and expiry to the verified account, identity observation,
+snapshot and both coverage horizons. The product and Invitus use one canonical,
+domain-separated encoding. Every claim operation recomputes the digest from
+the stored proposal. A valid-looking record with a changed duration, account,
+cutoff or horizon cannot qualify or clear the original reservation.
+
+Finalize strongly rereads the exact reservation and checks the authoritative
+store mutation time against the trusted snapshot and read time. The mutation
+must precede both exclusive deadlines. Coverage starts at the latest of that
+mutation and the two frozen coverage horizons. The end adds the invited
+whole UTC days and must remain representable. The exact acceptance and
+Gameboard interval take effect in one transaction. An accepted receipt can
+be recovered with the original account's freshly verified address, including
+after expiry and after a later invitation changes the Gameboard interval.
+Internal rereads use the original UID, Personal Space and attempt digest.
+
+The invite stays immutable while an attempt is pending. A provider dispatch
+acceptance discovered during that interval stays recoverable in the dispatch
+authority until the invitation can be updated safely. Only an exact persisted
+late or unrepresentable reservation permits staging its release, in the same
+transaction as clearing the companion fence. Partial, missing, changed, or
+untrusted evidence cannot qualify a grant or clear a pending reservation.
+
+### AC: hextlers-claim-recovery
+
+- A timely TEST reservation can finalize using strong proof after both the
+  invitation and identity windows expire. A failed companion transaction
+  commits neither write. A lost commit reply recovers the original immutable
+  receipt. Later coverage activity leaves its dates and account intact.
+
+### AC: hextlers-claim-refusal
+
+- Unauthorized, expired, late, mismatched and unproven attempts receive
+  no grant or another claimant's receipt. A fenced old attempt cannot be
+  finalized. Generic paths hide even a malformed record carrying only a
+  private claim marker.
+
 ## Open Questions
 
 - Firestore rules are unchanged (founder 2026-10-29, Option A). A member who

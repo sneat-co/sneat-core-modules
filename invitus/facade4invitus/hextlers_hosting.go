@@ -26,15 +26,15 @@ func validHextlersHostingInviteCode(code string) bool {
 	if !ok || len(encoded) != 32 {
 		return false
 	}
-	_, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	return err == nil
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	return err == nil && len(decoded) == 24 && base64.RawURLEncoding.EncodeToString(decoded) == encoded
 }
 
 // A private ID or either record marker excludes the invite from generic
 // access even if another field has been corrupted or is missing.
 func isPrivateHostingInvite(code string, invite *dbo4invitus.InviteDbo) bool {
 	return hasPrivateHostingInvitePrefix(code) || invite != nil &&
-		(invite.TargetType == dbo4invitus.TargetTypeHextlersHostDays || invite.Environment != "")
+		(invite.TargetType == dbo4invitus.TargetTypeHextlersHostDays || invite.Environment != "" || invite.HostClaim != nil)
 }
 
 // Issue implements the in-process contract. It validates the exact stored
@@ -107,16 +107,21 @@ func (HextlersHostingInvites) Read(ctx context.Context, getter dal.ReadSession, 
 
 func hextlersHostingInviteReceipt(entry InviteEntry) (contract4invitus.HextlersHostingInvite, error) {
 	invite := entry.Data
-	if invite.TargetType != dbo4invitus.TargetTypeHextlersHostDays || invite.Validate() != nil {
+	if !validHextlersInviteEntry(entry) {
 		return contract4invitus.HextlersHostingInvite{}, record.ErrRecordNotFound
 	}
 	return contract4invitus.HextlersHostingInvite{
-		HextlersHostingInviteIssue: contract4invitus.HextlersHostingInviteIssue{
-			Code: entry.ID, FromUserID: invite.FromUserID, Address: invite.Address,
-			Days: invite.GrantUnits, CreatedAt: invite.CreatedAt, Expires: invite.Expires,
-		},
-		Sent: invite.Sent, Claimed: invite.Claimed, Revoked: invite.Revoked, ToUserID: invite.ToUserID,
+		HextlersHostingInviteIssue: hextlersInviteIssue(entry),
+		Sent:                       invite.Sent, Claimed: invite.Claimed, Revoked: invite.Revoked, ToUserID: invite.ToUserID,
 	}, nil
+}
+
+func hextlersInviteIssue(entry InviteEntry) contract4invitus.HextlersHostingInviteIssue {
+	invite := entry.Data
+	return contract4invitus.HextlersHostingInviteIssue{
+		Code: entry.ID, FromUserID: invite.FromUserID, Address: invite.Address,
+		Days: invite.GrantUnits, CreatedAt: invite.CreatedAt, Expires: invite.Expires,
+	}
 }
 
 // Storage errors can contain document paths. Preserve their identity for the
