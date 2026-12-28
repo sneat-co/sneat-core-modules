@@ -68,5 +68,8 @@ func inviteJoinURL(invite InviteToSend) string {
 // the sneat-go host overrides it to deliver through the converged notificator SMS
 // ChannelSender.
 func sendInviteSms(ctx context.Context, invite InviteEntry) (messageID string, err error) {
+	if isPrivateHostingInvite(invite.ID, invite.Data) {
+		return "", errPersonalInviteUnavailable
+	}
 	return SendInviteSms(ctx, inviteToSendFromEntry(invite))
 }

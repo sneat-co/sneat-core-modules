@@ -413,6 +413,9 @@ func createPersonalInvite(
 // It also stamps the existing `revoked` time so the audit trail records when.
 // InviteDbo has no revokedBy field; who revoked is not recorded.
 func revokeInvite(ctx context.Context, tx dal.ReadwriteTransaction, invite InviteEntry) error {
+	if isPrivateHostingInvite(invite.ID, invite.Data) {
+		return errPersonalInviteUnavailable
+	}
 	now := time.Now()
 	invite.Data.Status = dbo4invitus.InviteStatusRevoked
 	invite.Data.Revoked = now

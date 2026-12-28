@@ -16,6 +16,9 @@ import (
 // defaultSendInviteEmail (the legacy inline synchronous send); the sneat-go host
 // overrides it to deliver through the converged queued EmailSender.
 func sendInviteEmail(ctx context.Context, invite InviteEntry) (messageID string, err error) {
+	if isPrivateHostingInvite(invite.ID, invite.Data) {
+		return "", errPersonalInviteUnavailable
+	}
 	return SendInviteEmail(ctx, inviteToSendFromEntry(invite))
 }
 

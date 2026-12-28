@@ -48,10 +48,17 @@ func getPersonalInviteRecords(ctx context.Context, getter dal.ReadSession, sessi
 		err = validation.NewErrRequestIsMissingRequiredField("inviteID")
 		return
 	}
+	if hasPrivateHostingInvitePrefix(inviteID) {
+		return InviteEntry{}, member, errPersonalInviteUnavailable
+	}
 	invite = NewInviteEntry(inviteID)
 
 	records := []record.Record{invite.Record}
-	if err = session.GetRecords(ctx, getter, records...); err != nil {
+	err = session.GetRecords(ctx, getter, records...)
+	if isPrivateHostingInvite(inviteID, invite.Data) {
+		return InviteEntry{}, member, errPersonalInviteUnavailable
+	}
+	if err != nil {
 		return
 	}
 	if !session.SpaceModuleRecordExists() {
@@ -101,10 +108,15 @@ func getPersonalInviteRecords(ctx context.Context, getter dal.ReadSession, sessi
 	return
 }
 
+var errPersonalInviteUnavailable = validation.NewErrBadRequestFieldValue("inviteID", "invite not found")
+
 // GetPersonal returns personal invite data
 func GetPersonal(ctx facade.ContextWithUser, request GetPersonalInviteRequest) (response PersonalInviteResponse, err error) {
 	if err = request.Validate(); err != nil {
 		return
+	}
+	if hasPrivateHostingInvitePrefix(request.InviteID) {
+		return response, errPersonalInviteUnavailable
 	}
 	return response, contactusAccess.RunReadonlySpaceContactsTx(ctx, ctx.User(), request.SpaceRequest, func(ctx context.Context, tx dal.ReadTransaction, session SpaceContactsSession) error {
 		invite, _, err := getPersonalInviteRecords(ctx, tx, session, request.InviteID)

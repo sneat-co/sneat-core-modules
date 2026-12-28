@@ -18,6 +18,9 @@ func updateInviteStatus(
 	invite InviteEntry,
 	status dbo4invitus.InviteStatus,
 ) (err error) {
+	if isPrivateHostingInvite(invite.ID, invite.Data) {
+		return errPersonalInviteUnavailable
+	}
 	var inviteUpdates []update.Update
 
 	if !invite.Data.Claimed.IsZero() &&
