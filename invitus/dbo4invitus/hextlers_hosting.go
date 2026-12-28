@@ -57,7 +57,10 @@ func (v InviteDbo) validateHextlersHosting() error {
 	if !v.Sent.IsZero() && (!validateHextlersTimestamp(v.Sent) || v.Sent.Before(v.CreatedAt)) {
 		return validation.NewErrBadRecordFieldValue("sent", "must be a representable timestamp at or after issuance")
 	}
-	return v.validateHextlersHostingStatus()
+	if err := v.validateHextlersHostingStatus(); err != nil {
+		return err
+	}
+	return v.validateHextlersClaim()
 }
 
 func (v InviteDbo) validateHextlersHostingStatus() error {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,6 +37,11 @@ func TestHextlersHostingInviteRecordValidation(t *testing.T) {
 	require.NoError(t, sent.Validate(), "a late provider acceptance proves dispatch only")
 	claimed := sent
 	claimed.Status, claimed.ToUserID, claimed.Claimed = InviteStatusAccepted, "test-recipient", claimed.Expires.Add(-time.Microsecond)
+	claimed.HostClaim = &HextlersClaim{
+		AttemptHash: strings.Repeat("a", 64), UID: claimed.ToUserID, Space: "test_personal",
+		ObservedAt: claimed.CreatedAt, IdentityUntil: claimed.Expires, SnapshotAt: claimed.CreatedAt,
+		From: claimed.Claimed, Until: claimed.Claimed.AddDate(0, 0, claimed.GrantUnits),
+	}
 	require.NoError(t, claimed.Validate())
 	revoked := sent
 	revoked.Status, revoked.Revoked = InviteStatusRevoked, revoked.CreatedAt.Add(time.Second)

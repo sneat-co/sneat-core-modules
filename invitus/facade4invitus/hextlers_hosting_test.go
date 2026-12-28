@@ -3,6 +3,7 @@ package facade4invitus
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,6 +64,11 @@ func TestHextlersHostingInviteTransactionAndReplay(t *testing.T) {
 
 	entry.Data.Status = dbo4invitus.InviteStatusAccepted
 	entry.Data.Claimed, entry.Data.Sent, entry.Data.ToUserID = req.CreatedAt.Add(time.Minute), req.CreatedAt.Add(time.Second), "test-recipient"
+	entry.Data.HostClaim = &dbo4invitus.HextlersClaim{
+		AttemptHash: strings.Repeat("a", 64), UID: entry.Data.ToUserID, Space: "test_personal",
+		ObservedAt: req.CreatedAt, IdentityUntil: req.Expires, SnapshotAt: req.CreatedAt,
+		From: entry.Data.Claimed, Until: entry.Data.Claimed.AddDate(0, 0, req.Days),
+	}
 	require.NoError(t, db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Set(ctx, entry.Record)
 	}))

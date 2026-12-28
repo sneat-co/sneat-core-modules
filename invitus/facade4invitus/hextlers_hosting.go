@@ -26,15 +26,15 @@ func validHextlersHostingInviteCode(code string) bool {
 	if !ok || len(encoded) != 32 {
 		return false
 	}
-	_, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	return err == nil
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	return err == nil && len(decoded) == 24 && base64.RawURLEncoding.EncodeToString(decoded) == encoded
 }
 
 // A private ID or either record marker excludes the invite from generic
 // access even if another field has been corrupted or is missing.
 func isPrivateHostingInvite(code string, invite *dbo4invitus.InviteDbo) bool {
 	return hasPrivateHostingInvitePrefix(code) || invite != nil &&
-		(invite.TargetType == dbo4invitus.TargetTypeHextlersHostDays || invite.Environment != "")
+		(invite.TargetType == dbo4invitus.TargetTypeHextlersHostDays || invite.Environment != "" || invite.HostClaim != nil)
 }
 
 // Issue implements the in-process contract. It validates the exact stored

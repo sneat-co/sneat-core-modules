@@ -90,6 +90,8 @@ type InviteDbo struct {
 	// Environment is present only on private Hextlers hosting invitations.
 	Environment string `json:"environment,omitempty" firestore:"environment,omitempty"`
 
+	HostClaim *HextlersClaim `json:"hostClaim,omitempty" firestore:"hostClaim,omitempty"`
+
 	AcceptedByUserIDs []string `json:"acceptedByUserIDs,omitempty" firestore:"acceptedByUserIDs,omitempty"`
 	DeclinedByUserIDs []string `json:"declinedByUserIDs,omitempty" firestore:"declinedByUserIDs,omitempty"`
 
@@ -179,8 +181,8 @@ func (v InviteDbo) Validate() error {
 	if v.TargetType == TargetTypeHextlersHostDays {
 		return v.validateHextlersHosting()
 	}
-	if v.Environment != "" {
-		return validation.NewErrBadRecordFieldValue("environment", "only private hosting invitations carry an environment")
+	if v.Environment != "" || v.HostClaim != nil {
+		return validation.NewErrBadRecordFieldValue("environment", "only private hosting invitations carry environment or claim evidence")
 	}
 	if err := v.InviteBase.Validate(); err != nil {
 		return err
