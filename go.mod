@@ -15,8 +15,8 @@ require (
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/crediterra/money v0.4.4
 	github.com/crewjam/saml v0.6.3
-	github.com/dal-go/dalgo v0.105.7
-	github.com/dal-go/dalgo2firestore v0.11.14
+	github.com/dal-go/dalgo v0.105.8
+	github.com/dal-go/dalgo2firestore v0.11.15
 	github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/golang-jwt/jwt/v5 v5.4.0
@@ -29,7 +29,7 @@ require (
 	github.com/sneat-co/sneat-go-core v0.94.1
 	github.com/sneat-co/sneat-translations v0.11.7
 	github.com/stretchr/testify v1.12.1
-	github.com/strongo/aichat v0.15.15
+	github.com/strongo/aichat v0.15.16
 	github.com/strongo/delaying v0.3.1
 	github.com/strongo/i18n v0.8.29
 	github.com/strongo/logus v0.4.11
@@ -58,10 +58,10 @@ require (
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.62.0 // indirect
 	github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.62.0 // indirect
 	github.com/MicahParks/keyfunc v1.9.0 // indirect
-	github.com/RoaringBitmap/roaring/v2 v2.36.0 // indirect
+	github.com/RoaringBitmap/roaring/v2 v2.37.0 // indirect
 	github.com/alexsergivan/transliterator v1.0.1 // indirect
 	github.com/beevik/etree v1.8.1 // indirect
-	github.com/bits-and-blooms/bitset v1.29.0 // indirect
+	github.com/bits-and-blooms/bitset v1.30.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2 // indirect
 	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261014170222-9c4befd3c419 // indirect
