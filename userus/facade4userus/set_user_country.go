@@ -3,6 +3,7 @@ package facade4userus
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/dal-go/record/update"
@@ -39,10 +40,15 @@ func SetUserCountry(ctx facade.ContextWithUser, request SetUserCountryRequest) (
 
 func txSetUserCountry(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, request SetUserCountryRequest, params *dal4userus.UserWorkerParams) (err error) {
 	if params.User.Data.CountryID != request.CountryID {
-		params.User.Data.CountryID = request.CountryID
+		profile := params.User.Data
+		if profile.Version < 0 || profile.Version == math.MaxInt {
+			return facade.ErrConflict
+		}
+		profile.CountryID = request.CountryID
+		profile.WithVersion.IncreaseVersion()
 		params.User.Record.MarkAsChanged()
-		params.UserUpdates = append(params.UserUpdates,
-			update.ByFieldName("countryID", request.CountryID))
+		params.UserUpdates = append(params.UserUpdates, update.ByFieldName("countryID", request.CountryID))
+		params.UserUpdates = append(params.UserUpdates, profile.WithVersion.GetUpdates()...)
 	}
 
 	if contactusCountryUpdater == nil {

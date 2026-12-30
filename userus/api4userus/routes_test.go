@@ -16,11 +16,13 @@ func TestRegisterHttpRoutes(t *testing.T) {
 	RegisterHttpRoutes(func(method, path string, handler http.HandlerFunc) {
 		registered[path] = handler
 	})
-	if len(registered) != 5 {
-		t.Fatalf("expected 5 registered routes, got %d", len(registered))
+	if len(registered) != 7 {
+		t.Fatalf("expected 7 registered routes, got %d", len(registered))
 	}
-	if _, ok := registered[OperatorCustomerProfileRoute]; !ok {
-		t.Fatal("expected operator customer profile route to be registered")
+	for _, path := range []string{OperatorCustomerProfileRoute, "/v0/users/primary_currency", "/v0/users/set_primary_currency"} {
+		if _, ok := registered[path]; !ok {
+			t.Fatalf("expected %s to be registered", path)
+		}
 	}
 
 	// Call empty stubs
