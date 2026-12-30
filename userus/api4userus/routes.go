@@ -56,5 +56,7 @@ func registerUserRoutes(handle extension.HTTPHandleFunc, appID string) {
 	handle(http.MethodPost, "/v0/users/link_auth_account", httpLinkAuthAccount)
 	handle(http.MethodPost, "/v0/users/unlink_auth_account", httpUnlinkAuthAccount) // duplicate of /api4debtus/auth/disconnect
 	handle(http.MethodPost, "/v0/users/set_user_country", httpSetUserCountry)
+	handle(http.MethodGet, "/v0/users/primary_currency", httpGetPrimaryCurrency)
+	handle(http.MethodPost, "/v0/users/set_primary_currency", httpSetPrimaryCurrency)
 	//handle(http.MethodPost, "/v0/users/create_user", httpPostCreateUser)
 }
