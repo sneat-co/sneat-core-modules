@@ -15,10 +15,34 @@ import (
 )
 
 // UpdateSpaceTitle renames a space and propagates its denormalised title to
-// every current user's space brief in the same transaction.
+// every current user's space brief in the same transaction. It is for a
+// product that renames a Space it manages, on behalf of an owner, admin or
+// contributor; a person renames a Space with RenameSpace.
 func UpdateSpaceTitle(
 	ctx facade.ContextWithUser,
 	request dto4spaceus.UpdateSpaceTitleRequest,
+) (space dbo4spaceus.SpaceEntry, err error) {
+	return updateSpaceTitle(ctx, request, func(_ dbo4spaceus.SpaceEntry, actor dbo4userus.UserEntry) error {
+		if actor.Record.Exists() {
+			brief := actor.Data.GetUserSpaceInfoByID(request.SpaceID)
+			if brief == nil {
+				return fmt.Errorf("%w: acting user has no space brief", facade.ErrUnauthorized)
+			}
+			if canManageSpace(brief) {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: owner, admin, or contributor role is required to rename a space", facade.ErrForbidden)
+	})
+}
+
+// updateSpaceTitle renames the Space unless check refuses. check gets the Space
+// and the acting member's user record, which may not exist, before the other
+// members' records are read.
+func updateSpaceTitle(
+	ctx facade.ContextWithUser,
+	request dto4spaceus.UpdateSpaceTitleRequest,
+	check func(space dbo4spaceus.SpaceEntry, actor dbo4userus.UserEntry) error,
 ) (space dbo4spaceus.SpaceEntry, err error) {
 	if ctx == nil {
 		panic("ctx cannot be nil")
@@ -32,29 +56,24 @@ func UpdateSpaceTitle(
 		func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, params *dal4spaceus.SpaceWorkerParams) error {
 			space = params.Space
 
-			users, err := loadSpaceUsers(ctx, tx, request.SpaceID, space.Data)
+			actorUserID := ctx.User().GetUserID()
+			actors, err := loadUsers(ctx, tx, []string{actorUserID})
 			if err != nil {
 				return err
 			}
-
-			actorUserID := ctx.User().GetUserID()
-			var actorCanManage bool
-			for i := range users {
-				user := users[i]
+			if err = check(space, actors[0]); err != nil {
+				return err
+			}
+			users, err := loadSpaceUsers(ctx, tx, request.SpaceID, space.Data, actors...)
+			if err != nil {
+				return err
+			}
+			for _, user := range users {
 				if !user.Record.Exists() {
 					continue
 				}
 				brief := user.Data.GetUserSpaceInfoByID(request.SpaceID)
-				if brief == nil {
-					if user.ID == actorUserID {
-						return fmt.Errorf("%w: acting user has no space brief", facade.ErrUnauthorized)
-					}
-					continue
-				}
-				if user.ID == actorUserID {
-					actorCanManage = canManageSpace(brief)
-				}
-				if brief.Title == request.Title {
+				if brief == nil || brief.Title == request.Title {
 					continue
 				}
 				brief.Title = request.Title
@@ -65,9 +84,6 @@ func UpdateSpaceTitle(
 						update.ByFieldName("timestamp", params.Started),
 					},
 				})
-			}
-			if !actorCanManage {
-				return fmt.Errorf("%w: owner, admin, or contributor role is required to rename a space", facade.ErrForbidden)
 			}
 			if space.Data.Title != request.Title {
 				space.Data.Title = request.Title
