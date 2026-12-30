@@ -32,6 +32,10 @@ func newRenameFixture(t *testing.T, role string, change func(space *dbo4spaceus.
 	t.Helper()
 	db := sneatcoretesting.NewMemoryDB()
 	space := newSpaceForRename(renameSpaceID, renameOldName, renameActorID, renameOtherID)
+	space.Data.UpdatedBy = renameOtherID
+	epoch, err := dbo4spaceus.NewSpaceLifecycleEpoch()
+	require.NoError(t, err)
+	space.Data.LifecycleEpoch = epoch
 	actor := newUserForRename(renameActorID, space, role)
 	if change != nil {
 		change(space.Data, actor.Data)
@@ -81,9 +85,11 @@ func TestRenameSpace_OwnerAndAdminRenameItForEveryMember(t *testing.T) {
 				require.Equal(t, []int{3}, db.rwTxWrites, "the Space and two briefs")
 				after := dbo4spaceus.NewSpaceEntry(renameSpaceID)
 				require.NoError(t, db.Get(context.Background(), after.Record))
+				require.NotEqual(t, renameActorID, before.Data.UpdatedBy)
 				require.Equal(t, renameActorID, after.Data.UpdatedBy)
 				require.True(t, after.Data.UpdatedAt.After(before.Data.UpdatedAt), "updatedAt must be stored")
 				require.Equal(t, before.Data.Version+1, after.Data.Version)
+				require.NotEmpty(t, before.Data.LifecycleEpoch)
 				require.Equal(t, before.Data.LifecycleEpoch, after.Data.LifecycleEpoch)
 			})
 		}
@@ -109,10 +115,6 @@ func TestRenameSpace_RefusalsChangeNothing(t *testing.T) {
 		{name: "archived_user", role: owner, want: dal4spaceus.ErrNotSpaceManager,
 			change: func(_ *dbo4spaceus.SpaceDbo, actor *dbo4userus.UserDbo) {
 				actor.Status = dbmodels.StatusArchived
-			}},
-		{name: "padded_user_id", role: owner, userID: " " + renameActorID, want: dal4spaceus.ErrNotSpaceManager,
-			change: func(space *dbo4spaceus.SpaceDbo, _ *dbo4userus.UserDbo) {
-				space.UserIDs = append(space.UserIDs, " "+renameActorID)
 			}},
 		{name: "personal", role: owner, want: ErrRenamePersonalSpace,
 			change: func(space *dbo4spaceus.SpaceDbo, _ *dbo4userus.UserDbo) {
@@ -217,27 +219,52 @@ func TestRenameSpace_SkipsMembersWithoutABrief(t *testing.T) {
 	requireSpaceTitle(t, db, renameNewName)
 }
 
-// A product may repeat its create call, for example the OpenVaultDB demo on
-// every session, and must get the Space it created after a person renamed it.
-func TestCreateSpace_RepeatedAfterARenameReturnsTheSameSpace(t *testing.T) {
+// spaceMemberIDs skips a malformed ID, so a manager with one could rename the
+// Space but not their own copy of its title.
+func TestRenameSpace_RefusesAManagerWithAMalformedID(t *testing.T) {
+	const paddedID = " padded"
+	db := sneatcoretesting.NewMemoryDB()
+	space := newSpaceForRename(renameSpaceID, renameOldName, paddedID)
+	insertRenameFixtures(t, db, space.Record, newUserForRename(paddedID, space, const4contactus.SpaceMemberRoleOwner).Record)
+	contract := newFirestoreContractDB(db)
+	require.Same(t, dal4spaceus.ErrNotSpaceManager, RenameSpace(archiveCtx(contract, paddedID), renameRequest(renameNewName)))
+	require.Empty(t, contract.reads, "refused before any read")
+	require.Empty(t, contract.rwTxWrites)
+}
+
+func TestRenameSpace_RetryAfterAnotherRename(t *testing.T) {
+	db := newRenameFixture(t, const4contactus.SpaceMemberRoleOwner, nil)
+	other := dbo4spaceus.NewSpaceEntry(renameSpaceID)
+	retrying := &evictBeforeRetryDB{DB: db, evict: func() {
+		require.NoError(t, RenameSpace(archiveCtx(db, renameActorID), renameRequest("Another name")))
+		require.NoError(t, db.Get(context.Background(), other.Record))
+	}}
+	require.NoError(t, RenameSpace(archiveCtx(retrying, renameActorID), renameRequest(renameNewName)))
+	requireSpaceTitle(t, db, renameNewName)
+	last := dbo4spaceus.NewSpaceEntry(renameSpaceID)
+	require.NoError(t, db.Get(context.Background(), last.Record))
+	require.Equal(t, other.Data.Version+1, last.Data.Version)
+	require.False(t, last.Data.UpdatedAt.Before(other.Data.UpdatedAt), "updatedAt must not go back")
+}
+
+// Creating a Space compares the title of a repeated call, so that a requestID
+// reused for another Space is never linked or registered by mistake. A renamed
+// Space is therefore no longer found by the call that created it.
+func TestCreateSpace_RepeatedAfterARenameIsRefused(t *testing.T) {
 	ctx := setupRegisterSpace(t)
 	request := dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, Title: renameOldName, RequestID: "create-1"}
 	created, err := CreateSpace(ctx, request)
 	require.NoError(t, err)
-
-	other := request
-	other.Title = "Another Space"
-	_, err = CreateSpace(ctx, other)
-	require.ErrorIs(t, err, ErrCreateSpaceRequestIDReused, "the Space has not been changed yet")
-
 	require.NoError(t, RenameSpace(ctx, dto4spaceus.UpdateSpaceTitleRequest{
 		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: created.Space.ID},
 		Title:        renameNewName,
 	}))
+	_, err = CreateSpace(ctx, request)
+	require.ErrorIs(t, err, ErrCreateSpaceRequestIDReused)
+	request.Title = renameNewName
 	repeated, err := CreateSpace(ctx, request)
 	require.NoError(t, err)
 	require.Equal(t, created.Space.ID, repeated.Space.ID)
-	require.Equal(t, renameNewName, repeated.Space.Data.Title)
 }
 
 // Sportius renames a club through UpdateSpaceTitle and lets a contributor do

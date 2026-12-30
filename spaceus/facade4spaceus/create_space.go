@@ -286,13 +286,10 @@ func validateIdempotentSpaceReplay(
 	if err := space.Data.Validate(); err != nil {
 		return fmt.Errorf("space resolved by requestID is invalid: %w", err)
 	}
-	// A Space that was changed after it was created may have been renamed, so
-	// its title no longer shows what the request asked for.
-	unchanged := space.Data.Version <= 1
 	if space.Data.CreatedBy != user.ID ||
 		space.Data.Type != request.Type ||
 		space.Data.GroupKind != request.GroupKind ||
-		unchanged && space.Data.Title != request.Title {
+		space.Data.Title != request.Title {
 		return NewCreateSpaceRequestIDReusedError(request.RequestID)
 	}
 	if !space.Data.HasUserID(user.ID) {

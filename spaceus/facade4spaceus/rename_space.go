@@ -45,9 +45,9 @@ func RenameSpace(ctx facade.ContextWithUser, request dto4spaceus.UpdateSpaceTitl
 	if !validSpaceAccessUserID(actorID) { // its own brief could not be updated
 		return dal4spaceus.ErrNotSpaceManager
 	}
-	now := time.Now().UTC()
 	return facade.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
-		return renameSpaceTx(ctx, tx, request, actorID, now)
+		// A retry takes a new time: it may follow another change of the Space.
+		return renameSpaceTx(ctx, tx, request, actorID, time.Now().UTC())
 	})
 }
 

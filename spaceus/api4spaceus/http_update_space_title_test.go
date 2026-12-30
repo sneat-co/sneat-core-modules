@@ -81,7 +81,8 @@ func updateSpaceTitleMessage(t *testing.T, w *httptest.ResponseRecorder) string 
 const updateWriteRouteSpaceTitle = `{"spaceID":"` + string(writeRouteSpaceID) + `","title":"New name"}`
 
 // newRenameRouteDB stores the write route Space with a member of the given
-// role, so that the route runs through the real facade.
+// role, so that the route runs through the real facade. Without a role, the
+// member's user record has no brief of the Space.
 func newRenameRouteDB(t *testing.T, role string, change func(*dbo4spaceus.SpaceDbo)) dal.DB {
 	t.Helper()
 	db := newWriteRouteFixture(t, coretypes.SpaceTypeGroup)
@@ -100,11 +101,13 @@ func newRenameRouteDB(t *testing.T, role string, change func(*dbo4spaceus.SpaceD
 	user.CreatedAt = now
 	user.CreatedBy = writeRouteMember
 	user.Created = dbmodels.CreatedInfo{Client: dbmodels.RemoteClientInfo{HostOrApp: "unit-test", RemoteAddr: "127.0.0.1"}}
-	user.SetSpaceBrief(writeRouteSpaceID, &dbo4userus.UserSpaceBrief{
-		SpaceBrief:    space.Data.SpaceBrief,
-		UserContactID: "c1",
-		Roles:         []string{role},
-	})
+	if role != "" {
+		user.SetSpaceBrief(writeRouteSpaceID, &dbo4userus.UserSpaceBrief{
+			SpaceBrief:    space.Data.SpaceBrief,
+			UserContactID: "c1",
+			Roles:         []string{role},
+		})
+	}
 	require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		if err := tx.Set(ctx, space.Record); err != nil {
 			return err
@@ -174,7 +177,8 @@ func TestHttpPostUpdateSpaceTitle_ForbiddenIsByteIdentical(t *testing.T) {
 	}{
 		"member":      {writeRouteMember, newRenameRouteDB(t, const4contactus.SpaceMemberRoleMember, nil)},
 		"contributor": {writeRouteMember, newRenameRouteDB(t, const4contactus.SpaceMemberRoleContributor, nil)},
-		"no_brief":    {writeRouteMember, newWriteRouteFixture(t, coretypes.SpaceTypeGroup)},
+		"no_brief":    {writeRouteMember, newRenameRouteDB(t, "", nil)},
+		"no_user":     {writeRouteMember, newWriteRouteFixture(t, coretypes.SpaceTypeGroup)},
 		"outsider":    {writeRouteOutsider, newWriteRouteFixture(t, coretypes.SpaceTypeSystem)},
 		"missing":     {writeRouteMember, sneatcoretesting.NewMemoryDB()},
 	} {

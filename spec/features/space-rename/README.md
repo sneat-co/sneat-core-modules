@@ -28,7 +28,7 @@ A Space kept the title it was created with. `UpdateSpaceTitle` existed, but only
    - renaming a Space with more than 400 members. One transaction writes every member's brief, and the batched update of [Space hierarchy and admission](../space-hierarchy-and-admission/README.md) (REQ `brief-status-sync`) is not built yet.
 4. The title changes in the Space and in every member's brief of it (`users/{uid}.spaces.{id}`) in one transaction. The Space's ID, public slug and lifecycle epoch stay.
 5. Copies made earlier keep the old title: invites already sent, and shared calendar windows until their next update.
-6. Repeating the call that created the Space, with the same `requestID` and the old title, still returns the Space. A different title shows that a `requestID` was reused for another Space only while the Space has not been changed since it was created.
+6. Repeating the call that created the Space, with the same `requestID` and the old title, is refused with `request_id_reused` after a rename. Creating a Space compares the title of a repeated call, so that a `requestID` reused for another Space is never linked to a parent or registered by mistake, and the Space does not store its first title. A product that repeats a create call with a fixed `requestID` and title has to handle this answer.
 7. The in-process `UpdateSpaceTitle` keeps its wider rules for products that manage their own Spaces: Sportius also lets a contributor rename a club.
 
 ## Acceptance Criteria
@@ -39,7 +39,7 @@ A Space kept the title it was created with. `UpdateSpaceTitle` existed, but only
 - **Title length:** 100 characters are accepted and 101 are refused, whatever the alphabet.
 - **All or nothing:** when any read or write fails, neither the Space nor a brief has changed.
 - **Same title:** saving the current title writes nothing, except a member's copy that differs from it.
-- **Repeated create:** after a rename, the create call with the original `requestID` and title returns the same Space; before any change to the Space, that `requestID` with another title is refused.
+- **Repeated create:** after a rename, the create call with the original `requestID` and title is refused; with the new title it returns the same Space.
 - **Sportius:** `UpdateSpaceTitle` still accepts a contributor.
 
 ## Open Questions
