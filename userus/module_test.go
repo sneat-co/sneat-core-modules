@@ -12,7 +12,7 @@ func TestModule(t *testing.T) {
 	m := Extension()
 	extension.AssertExtension(t, m, extension.Expected{
 		ExtID:         const4userus.ExtensionID,
-		HandlersCount: 5,
+		HandlersCount: 7,
 		DelayersCount: 1,
 	})
 }
@@ -31,7 +31,7 @@ func TestExtensionWithOptionsRefusesUnknownRegistrationApp(t *testing.T) {
 func TestExtensionWithOperatorUIDsRegistersUnboundModule(t *testing.T) {
 	extension.AssertExtension(t, ExtensionWithOperatorUIDs("operator-1"), extension.Expected{
 		ExtID:         const4userus.ExtensionID,
-		HandlersCount: 5,
+		HandlersCount: 7,
 		DelayersCount: 1,
 	})
 }
