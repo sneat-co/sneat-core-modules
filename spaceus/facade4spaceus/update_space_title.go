@@ -15,7 +15,9 @@ import (
 )
 
 // UpdateSpaceTitle renames a space and propagates its denormalised title to
-// every current user's space brief in the same transaction.
+// every current user's space brief in the same transaction. It is for a
+// product that renames a Space it manages, on behalf of an owner, admin or
+// contributor; a person renames a Space with RenameSpace.
 func UpdateSpaceTitle(
 	ctx facade.ContextWithUser,
 	request dto4spaceus.UpdateSpaceTitleRequest,
