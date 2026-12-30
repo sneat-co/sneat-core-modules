@@ -172,6 +172,8 @@ func TestSignedSAMLResponseRoundTrip(t *testing.T) {
 	assertionFields := htmlFormFields(t, response.Body)
 	_ = response.Body.Close()
 	acsRequest := httptest.NewRequest(http.MethodPost, server.URL+"/v0/sso/saml/acs", strings.NewReader(assertionFields.Encode()))
+	// Match the loopback client address the IdP placed in SubjectConfirmationData.
+	acsRequest.RemoteAddr = "127.0.0.1:1234"
 	acsRequest.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	identity, err := client.VerifyResponse(acsRequest, requestID)
 	if err != nil {
