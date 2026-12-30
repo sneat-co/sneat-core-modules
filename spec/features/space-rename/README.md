@@ -28,7 +28,7 @@ A Space kept the title it was created with. `UpdateSpaceTitle` existed, but only
    - renaming a Space with more than 400 members. One transaction writes every member's brief, and the batched update of [Space hierarchy and admission](../space-hierarchy-and-admission/README.md) (REQ `brief-status-sync`) is not built yet.
 4. The title changes in the Space and in every member's brief of it (`users/{uid}.spaces.{id}`) in one transaction. The Space's ID, public slug and lifecycle epoch stay.
 5. Copies made earlier keep the old title: invites already sent, and shared calendar windows until their next update.
-6. Repeating the call that created a titled Space, with the same `requestID` and the old title, is refused with `request_id_reused` after a rename. Creating a Space compares the title in a repeated call with the current title, because linking a child and registering a Space write to the Space they get back. The first title is not stored, so the comparison can not tell a rename from a `requestID` used for another Space, and it does not catch a reuse whose title happens to match. A product that repeats a create call with a fixed `requestID` and title has to handle the refusal. A call without a title for a family Space still returns the person's family Space, whatever its title is now.
+6. Repeating the call that created a titled Space, with the same `requestID` and the old title, is refused with `request_id_reused` after a rename. Creating a Space compares the title in a repeated call with the current title, because linking a child and registering a Space write to the Space they get back. The first title is not stored, so the comparison can not tell a rename from a `requestID` used for another Space, and it does not catch a reuse whose title happens to match. A product that repeats a create call with a fixed `requestID` and title has to handle the refusal. A call without a title for a family Space does not look at the `requestID` while the person has an active family Space: it returns that Space, whatever its title is now.
 7. The in-process `UpdateSpaceTitle` keeps its wider rules for products that manage their own Spaces: Sportius also lets a contributor rename a club.
 
 ## Acceptance Criteria
@@ -39,7 +39,7 @@ A Space kept the title it was created with. `UpdateSpaceTitle` existed, but only
 - **Title length:** 100 characters are accepted and 101 are refused, whatever the alphabet.
 - **All or nothing:** when any read or write fails, neither the Space nor a brief has changed.
 - **Same title:** saving the current title writes nothing, except a member's copy that differs from it.
-- **Repeated create:** after a group Space is renamed, the create call with the original `requestID` and title is refused, and with the new title it returns the same Space. After a family Space created without a title is renamed, repeating that call returns the same Space.
+- **Repeated create:** after a group Space is renamed, the create call with the original `requestID` and title is refused, and with the new title it returns the same Space. After a family Space created without a title is renamed, repeating that call still returns the person's active family Space, chosen as in [Space Archive](../space-archive/README.md) (point 6 there), which is the renamed one when it is their only one.
 - **Sportius:** `UpdateSpaceTitle` still accepts a contributor.
 
 ## Open Questions
