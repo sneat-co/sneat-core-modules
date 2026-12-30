@@ -108,7 +108,7 @@ func TestRenameSpace_RefusalsChangeNothing(t *testing.T) {
 		{name: "ordinary_member", role: owner, userID: renameOtherID, want: dal4spaceus.ErrNotSpaceManager},
 		{name: "contributor", role: const4contactus.SpaceMemberRoleContributor, want: dal4spaceus.ErrNotSpaceManager},
 		{name: "outsider", role: owner, userID: "outsider", want: dal4spaceus.ErrNotSpaceManager},
-		{name: "owner_without_a_brief", role: owner, want: dal4spaceus.ErrNotSpaceManager,
+		{name: "space_not_in_the_users_record", role: owner, want: dal4spaceus.ErrNotSpaceManager,
 			change: func(_ *dbo4spaceus.SpaceDbo, actor *dbo4userus.UserDbo) {
 				actor.Spaces, actor.SpaceIDs = nil, nil
 			}},
@@ -247,9 +247,8 @@ func TestRenameSpace_RetryAfterAnotherRename(t *testing.T) {
 	require.False(t, last.Data.UpdatedAt.Before(other.Data.UpdatedAt), "updatedAt must not go back")
 }
 
-// Creating a Space compares the title of a repeated call, so that a requestID
-// reused for another Space is never linked or registered by mistake. A renamed
-// Space is therefore no longer found by the call that created it.
+// Creating a Space compares the title of a repeated call with the current one,
+// so the call that created a titled Space no longer finds it after a rename.
 func TestCreateSpace_RepeatedAfterARenameIsRefused(t *testing.T) {
 	ctx := setupRegisterSpace(t)
 	request := dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, Title: renameOldName, RequestID: "create-1"}
@@ -265,6 +264,22 @@ func TestCreateSpace_RepeatedAfterARenameIsRefused(t *testing.T) {
 	repeated, err := CreateSpace(ctx, request)
 	require.NoError(t, err)
 	require.Equal(t, created.Space.ID, repeated.Space.ID)
+}
+
+// Without a title, a family Space is found by its type, not by the requestID.
+func TestCreateSpace_UntitledFamilyIsFoundAfterARename(t *testing.T) {
+	ctx := setupRegisterSpace(t)
+	request := dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeFamily, RequestID: "create-1"}
+	created, err := CreateSpace(ctx, request)
+	require.NoError(t, err)
+	require.NoError(t, RenameSpace(ctx, dto4spaceus.UpdateSpaceTitleRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: created.Space.ID},
+		Title:        renameNewName,
+	}))
+	repeated, err := CreateSpace(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, created.Space.ID, repeated.Space.ID)
+	require.Equal(t, renameNewName, repeated.Space.Data.Title)
 }
 
 // Sportius renames a club through UpdateSpaceTitle and lets a contributor do

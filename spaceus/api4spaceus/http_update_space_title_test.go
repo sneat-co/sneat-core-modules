@@ -82,7 +82,7 @@ const updateWriteRouteSpaceTitle = `{"spaceID":"` + string(writeRouteSpaceID) + 
 
 // newRenameRouteDB stores the write route Space with a member of the given
 // role, so that the route runs through the real facade. Without a role, the
-// member's user record has no brief of the Space.
+// member's user record does not have the Space.
 func newRenameRouteDB(t *testing.T, role string, change func(*dbo4spaceus.SpaceDbo)) dal.DB {
 	t.Helper()
 	db := newWriteRouteFixture(t, coretypes.SpaceTypeGroup)
@@ -177,7 +177,7 @@ func TestHttpPostUpdateSpaceTitle_ForbiddenIsByteIdentical(t *testing.T) {
 	}{
 		"member":      {writeRouteMember, newRenameRouteDB(t, const4contactus.SpaceMemberRoleMember, nil)},
 		"contributor": {writeRouteMember, newRenameRouteDB(t, const4contactus.SpaceMemberRoleContributor, nil)},
-		"no_brief":    {writeRouteMember, newRenameRouteDB(t, "", nil)},
+		"not_in_user": {writeRouteMember, newRenameRouteDB(t, "", nil)},
 		"no_user":     {writeRouteMember, newWriteRouteFixture(t, coretypes.SpaceTypeGroup)},
 		"outsider":    {writeRouteOutsider, newWriteRouteFixture(t, coretypes.SpaceTypeSystem)},
 		"missing":     {writeRouteMember, sneatcoretesting.NewMemoryDB()},
