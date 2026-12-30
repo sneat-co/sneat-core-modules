@@ -65,22 +65,3 @@ func TestReadSpaceManagerInSessionRejectsOrdinaryMemberAndOwnerOnlyStillRequires
 	_, _, err = ReadSpaceManagerInSession(context.Background(), db, ownerTestSpaceID, ownerID)
 	require.NoError(t, err)
 }
-
-func TestCheckSpaceManager(t *testing.T) {
-	for role, want := range map[string]error{
-		const4contactus.SpaceMemberRoleOwner:       nil,
-		const4contactus.SpaceMemberRoleAdmin:       nil,
-		const4contactus.SpaceMemberRoleContributor: ErrNotSpaceManager,
-		const4contactus.SpaceMemberRoleMember:      ErrNotSpaceManager,
-	} {
-		t.Run(role, func(t *testing.T) {
-			data := new(dbo4spaceus.SpaceDbo)
-			data.UserIDs = []string{"u1"}
-			space := dbo4spaceus.NewSpaceEntryWithDbo(ownerTestSpaceID, data)
-			user := ownerTestUser("u1", space, role)
-			space.Record.SetError(nil)
-			user.Record.SetError(nil)
-			require.Equal(t, want, CheckSpaceManager(space, user))
-		})
-	}
-}

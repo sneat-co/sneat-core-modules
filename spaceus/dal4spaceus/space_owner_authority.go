@@ -57,7 +57,8 @@ func ReadSpaceManagerInSession(
 	spaceID coretypes.SpaceID,
 	actorID string,
 ) (space dbo4spaceus.SpaceEntry, user dbo4userus.UserEntry, err error) {
-	return readSpaceManagerInSession(ctx, session, spaceID, actorID, spaceManagerRoles, ErrNotSpaceManager)
+	return readSpaceManagerInSession(ctx, session, spaceID, actorID,
+		[]string{const4contactus.SpaceMemberRoleOwner, const4contactus.SpaceMemberRoleAdmin}, ErrNotSpaceManager)
 }
 
 func readSpaceManagerInSession(
@@ -76,33 +77,19 @@ func readSpaceManagerInSession(
 	if err = session.GetMulti(ctx, []dalrecord.Record{space.Record, user.Record}); err != nil {
 		return space, user, fmt.Errorf("failed to load space and user records: %w", err)
 	}
-	if !hasSpaceRole(space, user, requiredRoles) {
+	if !space.Record.Exists() || !user.Record.Exists() {
+		return space, user, notAuthorized
+	}
+	if user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" ||
+		!slices.Contains(space.Data.UserIDs, actorID) ||
+		!slices.Contains(user.Data.SpaceIDs, string(spaceID)) {
+		return space, user, notAuthorized
+	}
+	brief := user.Data.GetUserSpaceInfoByID(spaceID)
+	if brief == nil || !hasAnyRole(brief, requiredRoles) {
 		return space, user, notAuthorized
 	}
 	return space, user, nil
-}
-
-// CheckSpaceManager is ReadSpaceManagerInSession for a caller that has already
-// read both records in its transaction: it applies the same checks and returns
-// ErrNotSpaceManager when any of them fails.
-func CheckSpaceManager(space dbo4spaceus.SpaceEntry, user dbo4userus.UserEntry) error {
-	if !hasSpaceRole(space, user, spaceManagerRoles) {
-		return ErrNotSpaceManager
-	}
-	return nil
-}
-
-var spaceManagerRoles = []string{const4contactus.SpaceMemberRoleOwner, const4contactus.SpaceMemberRoleAdmin}
-
-func hasSpaceRole(space dbo4spaceus.SpaceEntry, user dbo4userus.UserEntry, roles []string) bool {
-	if !space.Record.Exists() || !user.Record.Exists() ||
-		user.Data.Status != dbmodels.StatusActive || user.Data.MergedIntoUserID != "" ||
-		!slices.Contains(space.Data.UserIDs, user.ID) ||
-		!slices.Contains(user.Data.SpaceIDs, string(space.ID)) {
-		return false
-	}
-	brief := user.Data.GetUserSpaceInfoByID(space.ID)
-	return brief != nil && hasAnyRole(brief, roles)
 }
 
 func hasAnyRole(brief *dbo4userus.UserSpaceBrief, roles []string) bool {

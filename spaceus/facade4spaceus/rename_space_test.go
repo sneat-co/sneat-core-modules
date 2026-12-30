@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/dal-go/dalgo/dal"
-	dalrecord "github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dal4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
@@ -29,7 +28,7 @@ const (
 
 // newRenameFixture stores a Space with an actor of the given role and an
 // ordinary member, on a database that enforces Firestore's transaction rules.
-func newRenameFixture(t *testing.T, role string, change func(space *dbo4spaceus.SpaceDbo, actor *dbo4userus.UserDbo)) dal.DB {
+func newRenameFixture(t *testing.T, role string, change func(space *dbo4spaceus.SpaceDbo, actor *dbo4userus.UserDbo)) *firestoreContractDB {
 	t.Helper()
 	db := sneatcoretesting.NewMemoryDB()
 	space := newSpaceForRename(renameSpaceID, renameOldName, renameActorID, renameOtherID)
@@ -55,12 +54,17 @@ func requireSpaceTitle(t *testing.T, db dal.DB, want string) {
 	require.NoError(t, db.Get(context.Background(), space.Record))
 	require.Equal(t, want, space.Data.Title)
 	for _, userID := range []string{renameActorID, renameOtherID} {
-		user := dbo4userus.NewUserEntry(userID)
-		require.NoError(t, db.Get(context.Background(), user.Record))
-		if brief := user.Data.GetUserSpaceInfoByID(renameSpaceID); brief != nil {
-			require.Equal(t, want, brief.Title, "brief of %s", userID)
-		}
+		require.Equal(t, want, briefTitle(t, db, userID), "brief of %s", userID)
 	}
+}
+
+func briefTitle(t *testing.T, db dal.DB, userID string) string {
+	t.Helper()
+	user := dbo4userus.NewUserEntry(userID)
+	require.NoError(t, db.Get(context.Background(), user.Record))
+	brief := user.Data.GetUserSpaceInfoByID(renameSpaceID)
+	require.NotNil(t, brief, "brief of %s", userID)
+	return brief.Title
 }
 
 func TestRenameSpace_OwnerAndAdminRenameItForEveryMember(t *testing.T) {
@@ -70,8 +74,17 @@ func TestRenameSpace_OwnerAndAdminRenameItForEveryMember(t *testing.T) {
 				db := newRenameFixture(t, role, func(space *dbo4spaceus.SpaceDbo, _ *dbo4userus.UserDbo) {
 					space.Type = spaceType
 				})
+				before := dbo4spaceus.NewSpaceEntry(renameSpaceID)
+				require.NoError(t, db.Get(context.Background(), before.Record))
 				require.NoError(t, RenameSpace(archiveCtx(db, renameActorID), renameRequest(renameNewName)))
 				requireSpaceTitle(t, db, renameNewName)
+				require.Equal(t, []int{3}, db.rwTxWrites, "the Space and two briefs")
+				after := dbo4spaceus.NewSpaceEntry(renameSpaceID)
+				require.NoError(t, db.Get(context.Background(), after.Record))
+				require.Equal(t, renameActorID, after.Data.UpdatedBy)
+				require.True(t, after.Data.UpdatedAt.After(before.Data.UpdatedAt), "updatedAt must be stored")
+				require.Equal(t, before.Data.Version+1, after.Data.Version)
+				require.Equal(t, before.Data.LifecycleEpoch, after.Data.LifecycleEpoch)
 			})
 		}
 	}
@@ -97,6 +110,10 @@ func TestRenameSpace_RefusalsChangeNothing(t *testing.T) {
 			change: func(_ *dbo4spaceus.SpaceDbo, actor *dbo4userus.UserDbo) {
 				actor.Status = dbmodels.StatusArchived
 			}},
+		{name: "padded_user_id", role: owner, userID: " " + renameActorID, want: dal4spaceus.ErrNotSpaceManager,
+			change: func(space *dbo4spaceus.SpaceDbo, _ *dbo4userus.UserDbo) {
+				space.UserIDs = append(space.UserIDs, " "+renameActorID)
+			}},
 		{name: "personal", role: owner, want: ErrRenamePersonalSpace,
 			change: func(space *dbo4spaceus.SpaceDbo, _ *dbo4userus.UserDbo) {
 				space.Type = coretypes.SpaceTypePersonal
@@ -118,8 +135,12 @@ func TestRenameSpace_RefusalsChangeNothing(t *testing.T) {
 			if userID == "" {
 				userID = renameActorID
 			}
-			require.ErrorIs(t, RenameSpace(archiveCtx(db, userID), renameRequest(renameNewName)), tt.want)
-			requireSpaceTitle(t, db, renameOldName)
+			err := RenameSpace(archiveCtx(db, userID), renameRequest(renameNewName))
+			require.Same(t, tt.want, err, "the refusal must come back unwrapped: its text is shown to people")
+			require.Empty(t, db.rwTxWrites, "a refused call must not write")
+			space := dbo4spaceus.NewSpaceEntry(renameSpaceID)
+			require.NoError(t, db.Get(context.Background(), space.Record))
+			require.Equal(t, renameOldName, space.Data.Title)
 		})
 	}
 }
@@ -134,7 +155,7 @@ func TestRenameSpace_TitleLength(t *testing.T) {
 	longest := strings.Repeat("ж", MaxSpaceTitleLength) // counted in characters, not bytes
 	db := newRenameFixture(t, const4contactus.SpaceMemberRoleOwner, nil)
 	owner := archiveCtx(db, renameActorID)
-	require.ErrorIs(t, RenameSpace(owner, renameRequest(longest+"ж")), ErrRenameTitleTooLong)
+	require.Same(t, ErrRenameTitleTooLong, RenameSpace(owner, renameRequest(longest+"ж")))
 	requireSpaceTitle(t, db, renameOldName)
 	require.NoError(t, RenameSpace(owner, renameRequest(longest)))
 	requireSpaceTitle(t, db, longest)
@@ -148,24 +169,75 @@ func TestRenameSpace_InvalidRequest(t *testing.T) {
 
 func TestRenameSpace_SameTitleWritesNothing(t *testing.T) {
 	db := newRenameFixture(t, const4contactus.SpaceMemberRoleOwner, nil)
-	before := dbo4spaceus.NewSpaceEntry(renameSpaceID)
-	require.NoError(t, db.Get(context.Background(), before.Record))
 	require.NoError(t, RenameSpace(archiveCtx(db, renameActorID), renameRequest(renameOldName)))
-	after := dbo4spaceus.NewSpaceEntry(renameSpaceID)
-	require.NoError(t, db.Get(context.Background(), after.Record))
-	require.Equal(t, before.Data.Version, after.Data.Version)
+	require.Equal(t, []int{0}, db.rwTxWrites)
+}
+
+// A copy of the title that was left behind is put right by saving it again.
+func TestRenameSpace_SameTitleRepairsAStaleBrief(t *testing.T) {
+	db := newRenameFixture(t, const4contactus.SpaceMemberRoleOwner, func(_ *dbo4spaceus.SpaceDbo, actor *dbo4userus.UserDbo) {
+		actor.Spaces[string(renameSpaceID)].Title = "Older name"
+	})
+	require.NoError(t, RenameSpace(archiveCtx(db, renameActorID), renameRequest(renameOldName)))
+	require.Equal(t, []int{1}, db.rwTxWrites, "the stale brief only")
+	requireSpaceTitle(t, db, renameOldName)
 }
 
 // One transaction writes every member's brief, so a Space with more members
 // than that allows is refused in plain words instead of failing on commit.
-func TestRenameSpace_TooManyMembers(t *testing.T) {
-	db := newRenameFixture(t, const4contactus.SpaceMemberRoleOwner, func(space *dbo4spaceus.SpaceDbo, _ *dbo4userus.UserDbo) {
-		for i := len(space.UserIDs); i <= maxInlineBriefSyncMembers; i++ {
-			space.UserIDs = append(space.UserIDs, fmt.Sprintf("user%d", i))
-		}
-	})
-	require.ErrorIs(t, RenameSpace(archiveCtx(db, renameActorID), renameRequest(renameNewName)), ErrRenameTooManyMembers)
+func TestRenameSpace_MemberLimitCountsEachMemberOnce(t *testing.T) {
+	withMembers := func(count int) *firestoreContractDB {
+		return newRenameFixture(t, const4contactus.SpaceMemberRoleOwner, func(space *dbo4spaceus.SpaceDbo, _ *dbo4userus.UserDbo) {
+			for i := len(space.UserIDs); i < count; i++ {
+				space.UserIDs = append(space.UserIDs, fmt.Sprintf("user%d", i))
+			}
+			space.UserIDs = append(space.UserIDs, renameOtherID, renameActorID)
+		})
+	}
+	db := withMembers(maxInlineBriefSyncMembers + 1)
+	require.Same(t, ErrRenameTooManyMembers, RenameSpace(archiveCtx(db, renameActorID), renameRequest(renameNewName)))
 	requireSpaceTitle(t, db, renameOldName)
+
+	db = withMembers(maxInlineBriefSyncMembers)
+	require.NoError(t, RenameSpace(archiveCtx(db, renameActorID), renameRequest(renameNewName)))
+	requireSpaceTitle(t, db, renameNewName)
+}
+
+// A listed member without a user record, or without a brief of the Space, has
+// no copy of the title to change.
+func TestRenameSpace_SkipsMembersWithoutABrief(t *testing.T) {
+	db := newRenameFixture(t, const4contactus.SpaceMemberRoleOwner, func(space *dbo4spaceus.SpaceDbo, _ *dbo4userus.UserDbo) {
+		space.UserIDs = append(space.UserIDs, "no_record", "no_brief")
+	})
+	otherSpace := newSpaceForRename("other_space", "Other", "no_brief")
+	insertRenameFixtures(t, db, newUserForRename("no_brief", otherSpace, const4contactus.SpaceMemberRoleOwner).Record)
+	db.rwTxWrites = nil
+	require.NoError(t, RenameSpace(archiveCtx(db, renameActorID), renameRequest(renameNewName)))
+	require.Equal(t, []int{3}, db.rwTxWrites, "the Space and two briefs")
+	requireSpaceTitle(t, db, renameNewName)
+}
+
+// A product may repeat its create call, for example the OpenVaultDB demo on
+// every session, and must get the Space it created after a person renamed it.
+func TestCreateSpace_RepeatedAfterARenameReturnsTheSameSpace(t *testing.T) {
+	ctx := setupRegisterSpace(t)
+	request := dto4spaceus.CreateSpaceRequest{Type: coretypes.SpaceTypeGroup, Title: renameOldName, RequestID: "create-1"}
+	created, err := CreateSpace(ctx, request)
+	require.NoError(t, err)
+
+	other := request
+	other.Title = "Another Space"
+	_, err = CreateSpace(ctx, other)
+	require.ErrorIs(t, err, ErrCreateSpaceRequestIDReused, "the Space has not been changed yet")
+
+	require.NoError(t, RenameSpace(ctx, dto4spaceus.UpdateSpaceTitleRequest{
+		SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: created.Space.ID},
+		Title:        renameNewName,
+	}))
+	repeated, err := CreateSpace(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, created.Space.ID, repeated.Space.ID)
+	require.Equal(t, renameNewName, repeated.Space.Data.Title)
 }
 
 // Sportius renames a club through UpdateSpaceTitle and lets a contributor do
@@ -179,28 +251,20 @@ func TestUpdateSpaceTitle_StillAcceptsAContributorAndAnArchivedSpace(t *testing.
 	requireSpaceTitle(t, db, renameNewName)
 }
 
-// failOtherMembersReadTx fails the read of the ordinary member's user record.
-type failOtherMembersReadTx struct{ dal.ReadwriteTransaction }
-
-func (tx failOtherMembersReadTx) GetMulti(ctx context.Context, records []dalrecord.Record) error {
-	for _, r := range records {
-		if r.Key().ID == renameOtherID {
-			return errInjected
-		}
-	}
-	return tx.ReadwriteTransaction.GetMulti(ctx, records)
-}
-
-func TestRenameSpace_FailedReadsChangeNothing(t *testing.T) {
-	db := newRenameFixture(t, const4contactus.SpaceMemberRoleOwner, nil)
-	for name, faulty := range map[string]dal.DB{
-		"actor": failUsersReadDB{DB: db},
-		"other members": lifecycleFaultDB{DB: db, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
-			return failOtherMembersReadTx{ReadwriteTransaction: tx}
-		}},
+func TestRenameSpace_FailuresChangeNothing(t *testing.T) {
+	for name, fault := range map[string]archiveFaultTx{
+		"space_and_actor": {failGetMulti: 1},
+		"other_members":   {failGetMulti: 2},
+		"space_update":    {failUpdate: 1},
+		"brief_update":    {failUpdate: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.ErrorIs(t, RenameSpace(archiveCtx(faulty, renameActorID), renameRequest(renameNewName)), errInjected)
+			db := newRenameFixture(t, const4contactus.SpaceMemberRoleOwner, nil)
+			faulty := lifecycleFaultDB{DB: db, wrap: func(tx dal.ReadwriteTransaction) dal.ReadwriteTransaction {
+				fault.ReadwriteTransaction, fault.getMulti, fault.updates = tx, new(int), new(int)
+				return fault
+			}}
+			require.ErrorIs(t, RenameSpace(archiveCtx(faulty, renameActorID), renameRequest(renameNewName)), errArchiveFault)
 			requireSpaceTitle(t, db, renameOldName)
 		})
 	}
@@ -211,7 +275,7 @@ func TestRenameSpace_RefusesBeforeReadingTheOtherMembers(t *testing.T) {
 	db := newRenameFixture(t, const4contactus.SpaceMemberRoleContributor, nil)
 	var reads []string
 	recording := titleReadRecordingDB{DB: db, reads: &reads}
-	require.ErrorIs(t, RenameSpace(archiveCtx(recording, renameActorID), renameRequest(renameNewName)), dal4spaceus.ErrNotSpaceManager)
+	require.Same(t, dal4spaceus.ErrNotSpaceManager, RenameSpace(archiveCtx(recording, renameActorID), renameRequest(renameNewName)))
 	require.Equal(t, []string{
 		dbo4spaceus.NewSpaceKey(renameSpaceID).String(),
 		dbo4userus.NewUserKey(renameActorID).String(),

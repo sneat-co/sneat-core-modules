@@ -19,8 +19,8 @@ A Space kept the title it was created with. `UpdateSpaceTitle` existed, but only
 
 ## Behavior
 
-1. `POST /v0/spaces/update_space_title` takes `{"spaceID": "...", "title": "..."}` and answers 204 with no body. Sending the current title again changes nothing.
-2. Only a current owner or admin of the Space may call it, by the same check as [archiving](../space-archive/README.md) (`dal4spaceus.CheckSpaceManager`). A manager of the parent Space may not, unless they are one here too. Anyone else gets 403, and so does a missing Space.
+1. `POST /v0/spaces/update_space_title` takes `{"spaceID": "...", "title": "..."}` and answers 204 with no body. Sending the current title again only puts right a member's copy that differs from it.
+2. Only a current owner or admin of the Space may call it, by the same check as [archiving](../space-archive/README.md) (`dal4spaceus.ReadSpaceManagerInSession`). A manager of the parent Space may not, unless they are one here too. Anyone else gets the same 403, and so does a missing Space.
 3. Refused with 400, writing nothing:
    - an empty title, one with spaces around it, or one longer than 100 characters;
    - renaming a personal Space, also one stored with the legacy type `private`: apps name it by its type;
@@ -28,7 +28,8 @@ A Space kept the title it was created with. `UpdateSpaceTitle` existed, but only
    - renaming a Space with more than 400 members. One transaction writes every member's brief, and the batched update of [Space hierarchy and admission](../space-hierarchy-and-admission/README.md) (REQ `brief-status-sync`) is not built yet.
 4. The title changes in the Space and in every member's brief of it (`users/{uid}.spaces.{id}`) in one transaction. The Space's ID, public slug and lifecycle epoch stay.
 5. Copies made earlier keep the old title: invites already sent, and shared calendar windows until their next update.
-6. The in-process `UpdateSpaceTitle` keeps its wider rules for products that manage their own Spaces: Sportius also lets a contributor rename a club.
+6. Repeating the call that created the Space, with the same `requestID` and the old title, still returns the Space. A different title shows that a `requestID` was reused for another Space only while the Space has not been changed since it was created.
+7. The in-process `UpdateSpaceTitle` keeps its wider rules for products that manage their own Spaces: Sportius also lets a contributor rename a club.
 
 ## Acceptance Criteria
 
@@ -36,7 +37,9 @@ A Space kept the title it was created with. `UpdateSpaceTitle` existed, but only
 - **Managers only:** a contributor, an ordinary member and an outsider get 403 and change nothing; a missing Space gives the same answer.
 - **Refused Spaces:** a personal, legacy `private` or archived Space, and one with more than 400 members, is refused with 400 and changes nothing.
 - **Title length:** 100 characters are accepted and 101 are refused, whatever the alphabet.
-- **All or nothing:** when a read fails, neither the Space nor a brief has changed.
+- **All or nothing:** when any read or write fails, neither the Space nor a brief has changed.
+- **Same title:** saving the current title writes nothing, except a member's copy that differs from it.
+- **Repeated create:** after a rename, the create call with the original `requestID` and title returns the same Space; before any change to the Space, that `requestID` with another title is refused.
 - **Sportius:** `UpdateSpaceTitle` still accepts a contributor.
 
 ## Open Questions
