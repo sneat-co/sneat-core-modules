@@ -51,8 +51,8 @@ func (s *Service) ListInvitesByTargetID(ctx context.Context, targetType, targetI
 	invites := make([]InviteEntry, 0, len(records))
 	for _, record := range records {
 		data := record.Data().(*dbo4invitus.InviteDbo)
-		if data.TargetType != targetType {
-			continue
+		if data.TargetType != targetType || dbo4invitus.RoomCodeTargetProduct(targetType) != "" {
+			continue // Whoever lists a room must not learn its code, see HideRoomCode.
 		}
 		invites = append(invites, NewInviteEntryWithDbo(record.Key().ID.(string), data))
 	}

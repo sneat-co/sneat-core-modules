@@ -113,8 +113,8 @@ func (s *Service) RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeS
 // getRevocableSpaceInvite loads one invite of the Space. It returns no invite
 // (and no error) when the invite exists but is not pending-like.
 func getRevocableSpaceInvite(ctx context.Context, session dal.ReadSession, spaceID coretypes.SpaceID, inviteID string) ([]InviteEntry, error) {
-	invite := NewInviteEntry(inviteID)
-	if err := session.Get(ctx, invite.Record); err != nil {
+	invite, err := GetPersonalInviteByID(ctx, session, inviteID)
+	if err != nil {
 		if dalrecord.IsNotFound(err) {
 			return nil, fmt.Errorf("%w: invite not found: %s", facade.ErrBadRequest, inviteID)
 		}
