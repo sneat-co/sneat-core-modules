@@ -13,7 +13,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/auth/sso/facade4sso"
 )
 
-func TestPaidAccessHTTPErrorContract(t *testing.T) {
+func TestCodedHTTPErrorContract(t *testing.T) {
 	tests := []struct {
 		name   string
 		err    error
@@ -22,6 +22,7 @@ func TestPaidAccessHTTPErrorContract(t *testing.T) {
 	}{
 		{"paid end", facade4sso.ErrPaymentRequired, http.StatusPaymentRequired, "sso_payment_required"},
 		{"unknown authority", facade4sso.ErrAccessUnavailable, http.StatusServiceUnavailable, "sso_access_unavailable"},
+		{"unconfirmed account email", facade4sso.ErrAccountEmailUnconfirmed, http.StatusConflict, "sso_account_email_unconfirmed"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -35,7 +36,7 @@ func TestPaidAccessHTTPErrorContract(t *testing.T) {
 				t.Fatalf("status=%d body=%v", response.Code, body)
 			}
 			if strings.Contains(response.Body.String(), "private") {
-				t.Fatal("paid access error disclosed provider diagnostics")
+				t.Fatal("error disclosed provider diagnostics")
 			}
 		})
 	}
