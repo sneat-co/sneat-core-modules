@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
+	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/stretchr/testify/require"
 )
 
@@ -39,7 +41,7 @@ func TestHttpPostSetSpaceTimezone(t *testing.T) {
 		for _, spaceType := range []coretypes.SpaceType{coretypes.SpaceTypeGroup, coretypes.SpaceTypeSystem} {
 			db := newWriteRouteFixture(t, spaceType)
 			w := postSetSpaceTimezone(facade.WithSneatDB(context.Background(), db), body)
-			require.Contains(t, []int{http.StatusUnauthorized, http.StatusForbidden}, w.Code, w.Body.String())
+			require.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
 			require.Nil(t, loadWriteRouteSpace(t, db).Timezone)
 		}
 	})
@@ -51,6 +53,26 @@ func TestHttpPostSetSpaceTimezone(t *testing.T) {
 		mockAuth(t, writeRouteMember)
 		db := newWriteRouteFixture(t, coretypes.SpaceTypeGroup)
 		w := postSetSpaceTimezone(facade.WithSneatDB(context.Background(), db), strings.Replace(body, "Dublin", "Nowhere", 1))
+		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		require.Nil(t, loadWriteRouteSpace(t, db).Timezone)
+	})
+	t.Run("only_if_unset_never_replaces_another_zone", func(t *testing.T) {
+		mockAuth(t, writeRouteMember)
+		db := newWriteRouteFixture(t, coretypes.SpaceTypeGroup)
+		ctx := facade.WithSneatDB(context.Background(), db)
+		onlyIfUnset := strings.Replace(body, `{`, `{"onlyIfUnset":true,`, 1)
+		for range 2 { // repeating the same zone is harmless
+			w := postSetSpaceTimezone(ctx, onlyIfUnset)
+			require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+		}
+		w := postSetSpaceTimezone(ctx, strings.Replace(onlyIfUnset, "Europe/Dublin", "Asia/Tokyo", 1))
+		require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+		require.Equal(t, "Europe/Dublin", loadWriteRouteSpace(t, db).Timezone.Iana)
+	})
+	t.Run("archived_space", func(t *testing.T) {
+		mockAuth(t, writeRouteMember)
+		db := newRenameRouteDB(t, "member", func(space *dbo4spaceus.SpaceDbo) { space.Status = dbmodels.StatusArchived })
+		w := postSetSpaceTimezone(facade.WithSneatDB(context.Background(), db), body)
 		require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 		require.Nil(t, loadWriteRouteSpace(t, db).Timezone)
 	})

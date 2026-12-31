@@ -11,6 +11,8 @@ import (
 type SetSpaceTimezoneRequest struct {
 	SpaceRequest
 	Timezone string `json:"timezone"`
+	// OnlyIfUnset refuses to replace a time zone that somebody has already set.
+	OnlyIfUnset bool `json:"onlyIfUnset,omitempty"`
 }
 
 // Validate validates the request, including that the time zone exists.
