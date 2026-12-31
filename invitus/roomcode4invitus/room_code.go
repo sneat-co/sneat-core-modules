@@ -6,14 +6,18 @@
 // no HTTP route. The code is the only secret, so the product must limit wrong
 // guesses and must give one answer for every error that wraps ErrUnknown.
 //
-// The room, not the invite, decides who has which seat. AcceptedCount only
-// follows it, and the invite never names the people who joined.
+// The room decides who has which seat. It asks Accept before it gives one, so a
+// revoked or expired code admits nobody. The invite never names the people who
+// joined.
 package roomcode4invitus
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
+	"math/big"
 	"slices"
 	"time"
 
@@ -32,7 +36,24 @@ var (
 	// ErrTaken means that another invite already has this code. The caller
 	// tries the next one.
 	ErrTaken = errors.New("room code is taken")
+	// ErrFull means that the room would have more guests than its limit.
+	ErrFull = errors.New("room code is used up")
 )
+
+// NewCode returns an unpredictable code. Each character is equally likely.
+func NewCode() (string, error) { return newCode(rand.Reader) }
+
+func newCode(entropy io.Reader) (string, error) {
+	code := make([]byte, dbo4invitus.RoomCodeLength)
+	for i := range code {
+		n, err := rand.Int(entropy, big.NewInt(int64(len(dbo4invitus.RoomCodeLetters))))
+		if err != nil {
+			return "", err
+		}
+		code[i] = dbo4invitus.RoomCodeLetters[n.Int64()]
+	}
+	return string(code), nil
+}
 
 // Room names the target of a code.
 type Room struct {
@@ -47,7 +68,7 @@ func (r Room) targets(invite *dbo4invitus.InviteDbo) bool {
 // CreateRequest describes the invite of one room.
 type CreateRequest struct {
 	Room       Room
-	Code       string // random, see dbo4invitus.IsRoomCode
+	Code       string // see NewCode
 	HostUserID string
 	Limit      int // the seats that are free for guests
 	Expires    time.Time
@@ -98,6 +119,18 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (facade4inv
 	if err := invite.Validate(); err != nil {
 		return facade4invitus.InviteEntry{}, err
 	}
+	entry, err := s.create(ctx, request, invite)
+	if record.IsAlreadyExists(err) {
+		// Somebody wrote this code between our read and our commit. The second
+		// attempt sees whether it was the same request.
+		if entry, err = s.create(ctx, request, invite); record.IsAlreadyExists(err) {
+			err = fmt.Errorf("%w: %w", ErrTaken, err)
+		}
+	}
+	return entry, err
+}
+
+func (s *Service) create(ctx context.Context, request CreateRequest, invite dbo4invitus.InviteDbo) (facade4invitus.InviteEntry, error) {
 	var entry facade4invitus.InviteEntry
 	err := s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		entry = facade4invitus.NewMassInviteEntry(request.Code)
@@ -120,7 +153,8 @@ func (s *Service) Create(ctx context.Context, request CreateRequest) (facade4inv
 }
 
 // Find returns the invite of a code that still admits people to a room of
-// targetType. The room itself decides whether a seat is free.
+// targetType. It admits nobody: the answer can be old by the time the person
+// joins, see Accept.
 func (s *Service) Find(ctx context.Context, targetType, code string) (facade4invitus.InviteEntry, error) {
 	entry := facade4invitus.NewMassInviteEntry(code)
 	if !dbo4invitus.IsRoomCode(code) {
@@ -132,38 +166,52 @@ func (s *Service) Find(ctx context.Context, targetType, code string) (facade4inv
 		return facade4invitus.InviteEntry{}, err
 	}
 	if entry.Data.TargetType != targetType || dbo4invitus.RoomCodeTargetProduct(targetType) == "" ||
-		entry.Data.Status != dbo4invitus.InviteStatusPending || !s.now().Before(entry.Data.Expires) ||
-		entry.Data.Validate() != nil {
+		!s.works(entry.Data) || entry.Data.Validate() != nil {
 		return facade4invitus.InviteEntry{}, ErrUnknown
 	}
 	return entry, nil
 }
 
-// CountAccepted records how many people have joined the room through the code.
-// The number comes from the room, so a repeated call changes nothing, and a
-// late one never lowers the count.
-func (s *Service) CountAccepted(ctx context.Context, room Room, code string, accepted int) error {
-	return s.change(ctx, room, code, func(invite *dbo4invitus.InviteDbo) []update.Update {
-		if accepted = min(accepted, invite.Limit); accepted <= invite.AcceptedCount {
-			return nil
+// Accept admits a person. The room calls it before it gives the seat, with the
+// number of its guests including this one. In one transaction it checks that
+// the code still works and raises AcceptedCount to that number. So a revoked
+// code fails from the moment Revoke returns, and a person whom Accept let in
+// just before keeps the seat.
+//
+// The number comes from the room, which makes a repeated call harmless and
+// corrects a count whose join failed later. Two people who join at the same
+// moment can name the same number, so the room must also check its seats.
+func (s *Service) Accept(ctx context.Context, room Room, code string, guests int) error {
+	return s.change(ctx, room, code, func(invite *dbo4invitus.InviteDbo) ([]update.Update, error) {
+		if !s.works(invite) {
+			return nil, ErrUnknown
 		}
-		invite.AcceptedCount = accepted
-		return []update.Update{update.ByFieldName("acceptedCount", accepted)}
+		if guests > invite.Limit {
+			return nil, ErrFull
+		}
+		if guests <= invite.AcceptedCount {
+			return nil, nil
+		}
+		return []update.Update{update.ByFieldName("acceptedCount", guests)}, nil
 	})
 }
 
 // Revoke ends a code for good. Revoking it again changes nothing.
 func (s *Service) Revoke(ctx context.Context, room Room, code string) error {
-	return s.change(ctx, room, code, func(invite *dbo4invitus.InviteDbo) []update.Update {
+	return s.change(ctx, room, code, func(invite *dbo4invitus.InviteDbo) ([]update.Update, error) {
 		if invite.Status == dbo4invitus.InviteStatusRevoked {
-			return nil
+			return nil, nil
 		}
-		invite.Status, invite.Revoked = dbo4invitus.InviteStatusRevoked, s.now().UTC().Truncate(time.Microsecond)
-		return []update.Update{update.ByFieldName("status", invite.Status), update.ByFieldName("revoked", invite.Revoked)}
+		return []update.Update{update.ByFieldName("status", dbo4invitus.InviteStatusRevoked),
+			update.ByFieldName("revoked", s.now().UTC().Truncate(time.Microsecond))}, nil
 	})
 }
 
-func (s *Service) change(ctx context.Context, room Room, code string, edit func(*dbo4invitus.InviteDbo) []update.Update) error {
+func (s *Service) works(invite *dbo4invitus.InviteDbo) bool {
+	return invite.Status == dbo4invitus.InviteStatusPending && s.now().Before(invite.Expires)
+}
+
+func (s *Service) change(ctx context.Context, room Room, code string, edit func(*dbo4invitus.InviteDbo) ([]update.Update, error)) error {
 	if !dbo4invitus.IsRoomCode(code) {
 		return ErrUnknown
 	}
@@ -177,9 +225,9 @@ func (s *Service) change(ctx context.Context, room Room, code string, edit func(
 		if dbo4invitus.RoomCodeTargetProduct(room.TargetType) == "" || !room.targets(entry.Data) || entry.Data.Validate() != nil {
 			return ErrUnknown
 		}
-		changes := edit(entry.Data)
-		if len(changes) == 0 {
-			return nil
+		changes, err := edit(entry.Data)
+		if err != nil || len(changes) == 0 {
+			return err
 		}
 		return tx.Update(ctx, entry.Key, changes)
 	})

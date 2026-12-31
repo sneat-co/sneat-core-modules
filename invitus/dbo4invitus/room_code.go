@@ -1,7 +1,10 @@
 package dbo4invitus
 
 import (
+	"fmt"
+	"reflect"
 	"regexp"
+	"time"
 
 	"github.com/strongo/validation"
 )
@@ -22,8 +25,14 @@ const (
 	HextlersProductID = "hextlers"
 )
 
-// Without vowels, L, 0 and 1, so a code is easy to read and spells no word.
-var roomCodePattern = regexp.MustCompile(`^[2-9BCDFGHJKMNPQRSTVWXYZ]{6}$`)
+// RoomCodeLetters has no vowels, L, 0 or 1, so a code is easy to read and
+// spells no word.
+const (
+	RoomCodeLetters = "23456789BCDFGHJKMNPQRSTVWXYZ"
+	RoomCodeLength  = 6
+)
+
+var roomCodePattern = regexp.MustCompile(fmt.Sprintf(`^[%s]{%d}$`, RoomCodeLetters, RoomCodeLength))
 
 // IsRoomCode reports whether id has the shape of a room code.
 func IsRoomCode(id string) bool { return roomCodePattern.MatchString(id) }
@@ -39,11 +48,13 @@ func RoomCodeTargetProduct(targetType string) string {
 
 // validateRoomCode checks what only a room code must satisfy.
 func (v InviteDbo) validateRoomCode() error {
-	if v.Type != InviteTypeMass {
-		return validation.NewErrBadRecordFieldValue("type", "a room code must be a mass invite")
+	if v.Type != InviteTypeMass || v.Channel != "link" {
+		return validation.NewErrBadRecordFieldValue("type", "a room code must be a mass invite with the channel link")
 	}
-	if v.Pin != "" {
-		return validation.NewErrBadRecordFieldValue("pin", "a room code has no PIN")
+	switch v.Status {
+	case InviteStatusPending, InviteStatusRevoked, InviteStatusExpired:
+	default:
+		return validation.NewErrBadRecordFieldValue("status", "a room code is pending, revoked or expired")
 	}
 	if len(v.TargetIDs) != RoomCodeTargetIDsCount {
 		return validation.NewErrBadRecordFieldValue("targetIDs", "a room code names exactly one room")
@@ -54,20 +65,31 @@ func (v InviteDbo) validateRoomCode() error {
 	if v.Limit < 1 {
 		return validation.NewErrBadRecordFieldValue("limit", "a room code admits a fixed number of players")
 	}
-	if v.AcceptedCount > v.Limit {
-		return validation.NewErrBadRecordFieldValue("acceptedCount", "can not exceed the limit")
+	if v.AcceptedCount < 0 || v.AcceptedCount > v.Limit {
+		return validation.NewErrBadRecordFieldValue("acceptedCount", "must be between 0 and the limit")
 	}
-	if v.Expires.IsZero() {
-		return validation.NewErrRecordIsMissingRequiredField("expires")
-	}
-	if v.SpaceID != "" || len(v.Roles) > 0 || v.MemberRole != "" {
-		return validation.NewErrBadRecordFieldValue("spaceID", "a room code is spaceless and grants no Space role")
-	}
-	if len(v.AcceptedByUserIDs) > 0 || len(v.DeclinedByUserIDs) > 0 || v.ToUserID != "" {
-		return validation.NewErrBadRecordFieldValue("acceptedByUserIDs", "a room code names nobody who used it")
+	if !v.Expires.After(v.CreatedAt) {
+		return validation.NewErrBadRecordFieldValue("expires", "must be after the creation")
 	}
 	if v.Revoked.IsZero() == (v.Status == InviteStatusRevoked) {
 		return validation.NewErrBadRecordFieldValue("revoked", "is set exactly when the status is revoked")
+	}
+	if !v.Claimed.IsZero() || !v.Sending.IsZero() || !v.Sent.IsZero() {
+		return validation.NewErrBadRecordFieldValue("claimed", "a room code is never sent or claimed")
+	}
+	v.Claimed, v.Sending, v.Sent = time.Time{}, time.Time{}, time.Time{} // Equal zero times can differ in their zone.
+	// The owner approved exactly these fields. Everything else, also a field
+	// that somebody adds to InviteDbo later, is refused. So is every name,
+	// address and message, and any account but the host's.
+	approved := InviteDbo{
+		InviteBase: InviteBase{Type: v.Type, Channel: v.Channel,
+			From: InviteFrom{InviteContact: InviteContact{UserID: v.FromUserID}}},
+		FromUserID: v.FromUserID, Status: v.Status, TargetType: v.TargetType, TargetIDs: v.TargetIDs, Product: v.Product,
+		Limit: v.Limit, AcceptedCount: v.AcceptedCount, CreatedAt: v.CreatedAt, Created: v.Created,
+		Expires: v.Expires, Revoked: v.Revoked,
+	}
+	if !reflect.DeepEqual(v, approved) {
+		return validation.NewErrBadRecordFieldValue("targetType", "a room code has a field that room codes do not have")
 	}
 	return nil
 }

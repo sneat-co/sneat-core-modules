@@ -94,6 +94,9 @@ func refuseClaim(invite dbo4invitus.InviteDbo, userID string, now time.Time, r C
 	if invite.TargetType == dbo4invitus.TargetTypeQnAStageFreeShows {
 		return ErrFreeShowsInviteNotClaimable
 	}
+	if dbo4invitus.RoomCodeTargetProduct(invite.TargetType) != "" {
+		return record.ErrRecordNotFound // Never says that it exists, see HideRoomCode.
+	}
 	if !invitePinMatches(invite.Pin, r.Pin) {
 		return ErrInvitePinDoesNotMatch
 	}
@@ -248,12 +251,7 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 	var afterCommit func()
 	if err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		afterCommit = nil
-		invite = NewInviteEntry(r.InviteID)
-		if err = tx.Get(txCtx, invite.Record); err != nil {
-			return err
-		}
-		if err = HideRoomCode(invite); err != nil {
-			invite = NewInviteEntry(r.InviteID)
+		if invite, err = GetPersonalInviteByID(txCtx, tx, r.InviteID); err != nil {
 			return err
 		}
 		// Each attempt checks expiry, and stamps the claim and the gift's
@@ -279,8 +277,8 @@ func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, now time.Time, r 
 	if r.Operation != InviteClaimOperationAccept {
 		return "", nil
 	}
-	invite := NewInviteEntry(r.InviteID)
-	if err := s.db.Get(ctx, invite.Record); err != nil {
+	invite, err := GetPersonalInviteByID(ctx, s.db, r.InviteID)
+	if err != nil {
 		if record.IsNotFound(err) {
 			return "", nil // the claim transaction reports the missing invite
 		}

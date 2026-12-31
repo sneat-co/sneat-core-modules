@@ -44,6 +44,19 @@ func TestRoomCode(t *testing.T) {
 		"no expiry":     func(v *InviteDbo) { v.Expires = time.Time{} },
 		"space":         func(v *InviteDbo) { v.SpaceID, v.Roles = "space", []string{"member"} },
 		"role":          func(v *InviteDbo) { v.MemberRole = "member" },
+		"channel":       func(v *InviteDbo) { v.Channel = "email" },
+		"status":        func(v *InviteDbo) { v.Status = InviteStatusAccepted },
+		"claim time":    func(v *InviteDbo) { v.Claimed = v.CreatedAt },
+		"negative":      func(v *InviteDbo) { v.AcceptedCount = -1 },
+		"early expiry":  func(v *InviteDbo) { v.Expires = v.CreatedAt },
+		"message":       func(v *InviteDbo) { v.Message = "hi" },
+		"address":       func(v *InviteDbo) { v.Address = "somewhere" },
+		"host title":    func(v *InviteDbo) { v.From.Title = "Anna" },
+		"other host":    func(v *InviteDbo) { v.From.UserID = "other" },
+		"gate":          func(v *InviteDbo) { v.Gate = "gate" },
+		"inline query":  func(v *InviteDbo) { v.InlineQueryID = "query" },
+		"attempts":      func(v *InviteDbo) { v.Attempts = 1 },
+		"declined":      func(v *InviteDbo) { v.DeclinedCount = 1 },
 		"names someone": func(v *InviteDbo) { v.AcceptedByUserIDs = []string{"guest"} },
 		"revoked only":  func(v *InviteDbo) { v.Revoked = time.Unix(1_799_990_001, 0) },
 		"status only":   func(v *InviteDbo) { v.Status = InviteStatusRevoked },
@@ -55,6 +68,7 @@ func TestRoomCode(t *testing.T) {
 		}
 	}
 	v := validRoomCode()
+	v.Claimed, v.Sent = time.Time{}.UTC(), time.Time{}.Local() // As a database may return them.
 	v.Status, v.Revoked = InviteStatusRevoked, time.Unix(1_799_990_001, 0)
 	if err := v.Validate(); err != nil {
 		t.Fatal(err)

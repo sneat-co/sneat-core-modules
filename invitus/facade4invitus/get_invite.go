@@ -8,10 +8,12 @@ import (
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 )
 
-// HideRoomCode is for every reader that loads an invite by an ID it was given.
-// It answers for a room code (dbo4invitus.TargetTypeHextlersRoom) as
-// if there were no such invite. A room code is short, and only its product
-// limits wrong guesses, so no generic path may confirm that one exists.
+// HideRoomCode is for every reader that loads an invite by itself. It returns
+// a not-found error for a room code (dbo4invitus.TargetTypeHextlersRoom). A
+// room code is short, and only its product limits wrong guesses, so no generic
+// path may confirm that one exists. The text of a real not-found error depends
+// on the database, so the reader must answer both with its own fixed text, or
+// read through GetPersonalInviteByID, which makes them equal.
 func HideRoomCode(invite InviteEntry) error {
 	if dbo4invitus.RoomCodeTargetProduct(invite.Data.TargetType) == "" {
 		return nil
@@ -19,25 +21,24 @@ func HideRoomCode(invite InviteEntry) error {
 	return dal.NewErrNotFoundByKey(invite.Key, nil)
 }
 
-// GetInviteByID returns an invitation record by ContactID. It never finds a
-// room code: see HideRoomCode.
+// GetInviteByID is GetPersonalInviteByID for callers that want the parts.
 func GetInviteByID(ctx context.Context, getter dal.ReadSession, id string) (inviteDto *dbo4invitus.InviteDbo, inviteRecord dalrecord.Record, err error) {
-	invite := NewInviteEntry(id)
-	if err = getter.Get(ctx, invite.Record); err == nil {
-		if err = HideRoomCode(invite); err != nil {
-			return new(dbo4invitus.InviteDbo), dalrecord.NewRecordWithData(invite.Key, new(dbo4invitus.InviteDbo)), err
-		}
-	}
+	invite, err := GetPersonalInviteByID(ctx, getter, id)
 	return invite.Data, invite.Record, err
 }
 
-// GetPersonalInviteByID returns an invitation record by ContactID
+// GetPersonalInviteByID reads an invite of any type. A room code and a missing
+// invite give the same error text and the same empty record, whatever the
+// database says about the missing one: see HideRoomCode.
 func GetPersonalInviteByID(ctx context.Context, getter dal.ReadSession, id string) (invite InviteEntry, err error) {
 	invite = NewInviteEntry(id)
 	if err = getter.Get(ctx, invite.Record); err == nil {
-		if err = HideRoomCode(invite); err != nil {
-			invite = NewInviteEntry(id)
-		}
+		err = HideRoomCode(invite)
+	}
+	if dalrecord.IsNotFound(err) {
+		invite = NewInviteEntry(id)
+		err = dal.NewErrNotFoundByKey(invite.Key, nil)
+		invite.Record.SetError(err)
 	}
 	return invite, err
 }
@@ -59,7 +60,7 @@ func GetInviteByInlineQueryID(ctx context.Context, getter dal.ReadSession, inlin
 	}
 	r := records[0]
 	key := r.Key()
-	invite = InviteEntry{
+	found := InviteEntry{
 		WithID: dalrecord.WithID[string]{
 			ID:     key.ID.(string),
 			Key:    key,
@@ -67,5 +68,8 @@ func GetInviteByInlineQueryID(ctx context.Context, getter dal.ReadSession, inlin
 		},
 		Data: r.Data().(*dbo4invitus.InviteDbo),
 	}
-	return
+	if HideRoomCode(found) != nil {
+		return invite, dalrecord.ErrRecordNotFound
+	}
+	return found, nil
 }

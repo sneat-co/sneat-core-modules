@@ -32,8 +32,10 @@ func (s *Service) GetPendingInviteForTarget(ctx context.Context, userID, spaceID
 	records, err = dal.ExecuteQueryAndReadAllToRecords(ctx, q, s.db)
 	if len(records) == 1 {
 		record := records[0]
-		invite.ID = record.Key().ID.(string)
-		invite = NewInviteEntryWithDbo(invite.ID, record.Data().(*dbo4invitus.InviteDbo))
+		found := NewInviteEntryWithDbo(record.Key().ID.(string), record.Data().(*dbo4invitus.InviteDbo))
+		if HideRoomCode(found) == nil {
+			invite = found
+		}
 	}
 	return
 }
