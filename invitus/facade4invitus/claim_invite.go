@@ -252,6 +252,10 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 		if err = tx.Get(txCtx, invite.Record); err != nil {
 			return err
 		}
+		if err = hideRoomCode(invite); err != nil {
+			invite = NewInviteEntry(r.InviteID)
+			return err
+		}
 		// Each attempt checks expiry, and stamps the claim and the gift's
 		// expiry, at its own time after reading the invite: never at a time
 		// captured before the gift space was resolved.

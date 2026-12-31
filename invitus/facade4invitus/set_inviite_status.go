@@ -41,6 +41,10 @@ func (s *Service) SetInviteStatus(ctx context.Context, inviteID string, currentS
 		if err = tx.Get(ctx, invite.Record); err != nil {
 			return err
 		}
+		if err = hideRoomCode(invite); err != nil {
+			invite = NewInviteEntry(inviteID)
+			return err
+		}
 		if productClaimedTargetType(invite.Data.TargetType) {
 			return fmt.Errorf("%w: status of a %s invite is set only by its product", facade.ErrBadRequest, invite.Data.TargetType)
 		}

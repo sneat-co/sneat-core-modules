@@ -62,10 +62,11 @@ func getPersonalInviteRecords(ctx context.Context, getter dal.ReadSession, sessi
 		return
 	}
 
-	if !invite.Record.Exists() {
+	// One answer for a missing invite and for a room code, see hideRoomCode.
+	if !invite.Record.Exists() || hideRoomCode(invite) != nil {
+		invite = NewInviteEntry(inviteID)
 		err = validation.NewErrBadRequestFieldValue("inviteID",
-			fmt.Sprintf("invite record not found in database by key=%v: record.Error=%v",
-				invite.Record.Key(), invite.Record.Error()))
+			fmt.Sprintf("invite record not found in database by key=%v", invite.Key))
 		return
 	}
 
