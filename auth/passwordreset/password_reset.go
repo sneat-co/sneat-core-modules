@@ -44,6 +44,9 @@ type Product struct {
 	Brand       string
 	ActionURL   string
 	ContinueURL string
+	// Links gives the product's sign-in links their own limits. Without it they
+	// share the limits of all products.
+	Links *LinkPolicy
 }
 
 // LinkGenerator is normally implemented with Firebase Admin's
@@ -179,6 +182,9 @@ func NewService(config Config) (*Service, error) {
 				return nil, fmt.Errorf("passwordreset: invalid continue URL for origin %q: %w", origin, err)
 			}
 		}
+		if product.Links != nil && (product.Links.DB == nil || product.Links.ClientIP == nil) {
+			return nil, fmt.Errorf("passwordreset: sign-in links of origin %q need a database and a client address", origin)
+		}
 		if _, exists := products[origin]; exists {
 			return nil, fmt.Errorf("passwordreset: duplicate product origin %q", origin)
 		}
@@ -306,6 +312,10 @@ func (s *Service) handleActionRequest(w http.ResponseWriter, r *http.Request, fl
 			return
 		}
 	}
+	if flow.handleCodeInApp && product.Links != nil {
+		s.sendLink(w, r, product, flow, email, continueURL)
+		return
+	}
 	// Refuse an already limited IP before spending the shared email budget.
 	// The host's trusted resolver supplies this key; the service never reads
 	// forwarding headers itself.
@@ -323,6 +333,14 @@ func (s *Service) handleActionRequest(w http.ResponseWriter, r *http.Request, fl
 		writeAccepted(w)
 		return
 	}
+	// Deliberately keep unknown users, provider failures, and delivery failures
+	// indistinguishable. Do not log the email, generated link, or message body.
+	_ = s.deliver(r, product, flow, email, continueURL)
+	writeAccepted(w)
+}
+
+// deliver makes the link and sends it.
+func (s *Service) deliver(r *http.Request, product Product, flow actionFlow, email, continueURL string) error {
 	settings := &auth.ActionCodeSettings{URL: continueURL, HandleCodeInApp: flow.handleCodeInApp}
 	generatedURL, err := flow.generateLink(r.Context(), email, settings)
 	if err != nil {
@@ -351,9 +369,7 @@ func (s *Service) handleActionRequest(w http.ResponseWriter, r *http.Request, fl
 			}
 		}
 	}
-	// Deliberately keep unknown users, provider failures, and delivery failures
-	// indistinguishable. Do not log the email, generated link, or message body.
-	writeAccepted(w)
+	return err
 }
 
 func (s *Service) observe(ctx context.Context, outcome Outcome) {
