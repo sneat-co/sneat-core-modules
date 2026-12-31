@@ -21,7 +21,7 @@ func TestRequestSpaceTimezone(t *testing.T) {
 	}
 	require.NoError(t, RequestSpaceTimezone(ctx, request))
 	request.Timezone = "Asia/Tokyo"
-	require.ErrorIs(t, RequestSpaceTimezone(ctx, request), ErrTimezoneAlreadySet)
+	require.Same(t, ErrTimezoneAlreadySet, RequestSpaceTimezone(ctx, request))
 	require.ErrorIs(t, ErrTimezoneAlreadySet, facade.ErrConflict)
 	request.OnlyIfUnset = false
 	require.NoError(t, RequestSpaceTimezone(ctx, request))
@@ -39,5 +39,5 @@ func TestRequestSpaceTimezone(t *testing.T) {
 		return tx.Set(ctx, space.Record)
 	}))
 	request.Timezone = "Europe/Dublin"
-	require.ErrorIs(t, RequestSpaceTimezone(ctx, request), ErrTimezoneNotActiveSpace)
+	require.Same(t, ErrTimezoneNotActiveSpace, RequestSpaceTimezone(ctx, request))
 }

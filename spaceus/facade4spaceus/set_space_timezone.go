@@ -1,6 +1,7 @@
 package facade4spaceus
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -44,11 +45,11 @@ var (
 // RequestSpaceTimezone is SetSpaceTimezone for a request of a member: the
 // Space must be active, and OnlyIfUnset never replaces another time zone.
 func RequestSpaceTimezone(ctx facade.ContextWithUser, request dto4spaceus.SetSpaceTimezoneRequest) error {
-	loc, err := request.Location()
-	if err != nil {
+	if err := request.Validate(); err != nil {
 		return err
 	}
-	_, err = setSpaceTimezone(ctx, request.SpaceID, loc, func(space *dbo4spaceus.SpaceDbo) error {
+	loc, _ := request.Location() // Validate has checked it
+	_, err := setSpaceTimezone(ctx, request.SpaceID, loc, func(space *dbo4spaceus.SpaceDbo) error {
 		if space.Status != dbmodels.StatusActive {
 			return ErrTimezoneNotActiveSpace
 		}
@@ -57,6 +58,12 @@ func RequestSpaceTimezone(ctx facade.ContextWithUser, request dto4spaceus.SetSpa
 		}
 		return nil
 	})
+	// People see the message, so it must not have the prefix of the worker.
+	for _, refusal := range []error{ErrTimezoneNotActiveSpace, ErrTimezoneAlreadySet} {
+		if errors.Is(err, refusal) {
+			return refusal
+		}
+	}
 	return err
 }
 
