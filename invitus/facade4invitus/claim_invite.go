@@ -252,7 +252,7 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 		if err = tx.Get(txCtx, invite.Record); err != nil {
 			return err
 		}
-		if err = hideRoomCode(invite); err != nil {
+		if err = HideRoomCode(invite); err != nil {
 			invite = NewInviteEntry(r.InviteID)
 			return err
 		}

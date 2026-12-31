@@ -41,7 +41,7 @@ func (s *Service) SetInviteStatus(ctx context.Context, inviteID string, currentS
 		if err = tx.Get(ctx, invite.Record); err != nil {
 			return err
 		}
-		if err = hideRoomCode(invite); err != nil {
+		if err = HideRoomCode(invite); err != nil {
 			invite = NewInviteEntry(inviteID)
 			return err
 		}

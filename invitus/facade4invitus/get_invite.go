@@ -8,10 +8,11 @@ import (
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 )
 
-// hideRoomCode answers for a room code (dbo4invitus.TargetTypeHextlersRoom) as
+// HideRoomCode is for every reader that loads an invite by an ID it was given.
+// It answers for a room code (dbo4invitus.TargetTypeHextlersRoom) as
 // if there were no such invite. A room code is short, and only its product
 // limits wrong guesses, so no generic path may confirm that one exists.
-func hideRoomCode(invite InviteEntry) error {
+func HideRoomCode(invite InviteEntry) error {
 	if dbo4invitus.RoomCodeTargetProduct(invite.Data.TargetType) == "" {
 		return nil
 	}
@@ -19,11 +20,11 @@ func hideRoomCode(invite InviteEntry) error {
 }
 
 // GetInviteByID returns an invitation record by ContactID. It never finds a
-// room code: see hideRoomCode.
+// room code: see HideRoomCode.
 func GetInviteByID(ctx context.Context, getter dal.ReadSession, id string) (inviteDto *dbo4invitus.InviteDbo, inviteRecord dalrecord.Record, err error) {
 	invite := NewInviteEntry(id)
 	if err = getter.Get(ctx, invite.Record); err == nil {
-		if err = hideRoomCode(invite); err != nil {
+		if err = HideRoomCode(invite); err != nil {
 			return new(dbo4invitus.InviteDbo), dalrecord.NewRecordWithData(invite.Key, new(dbo4invitus.InviteDbo)), err
 		}
 	}
@@ -34,7 +35,7 @@ func GetInviteByID(ctx context.Context, getter dal.ReadSession, id string) (invi
 func GetPersonalInviteByID(ctx context.Context, getter dal.ReadSession, id string) (invite InviteEntry, err error) {
 	invite = NewInviteEntry(id)
 	if err = getter.Get(ctx, invite.Record); err == nil {
-		if err = hideRoomCode(invite); err != nil {
+		if err = HideRoomCode(invite); err != nil {
 			invite = NewInviteEntry(id)
 		}
 	}

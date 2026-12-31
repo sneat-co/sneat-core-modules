@@ -29,7 +29,7 @@ Only `roomcode4invitus` creates, finds, counts and revokes a room code, in proce
 
 ### No other way to ask
 
-A code is short, so nothing else may confirm that one exists. Join info, reading an invite by ID, claiming it and setting its status answer exactly as for a missing invite. A deployed service must contain this rule before a product hands out codes.
+A code is short, so nothing else may confirm that one exists. Join info, reading an invite by ID, claiming it and setting its status answer exactly as for a missing invite. A product that loads invites itself by an ID it was given calls `facade4invitus.HideRoomCode` after the read. A deployed service must contain this rule before a product hands out codes.
 
 ## Acceptance Criteria
 
