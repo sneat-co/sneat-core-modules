@@ -44,8 +44,8 @@ var productInviteCopies = map[string]map[string]productInviteCopy{
 {{if .Message}}<blockquote>{{.Message}}</blockquote>
 {{end}}<p>To claim your voucher, follow the link:</p>
 <p><a href="{{.ClaimURL}}">{{.ClaimURL}}</a></p>
-<p>Your PIN code: <b><code>{{.Pin}}</code></b></p>
-<p>The link works once: whoever claims it first receives the voucher, so keep it to yourself.</p>
+{{if .Pin}}<p>Your PIN code: <b><code>{{.Pin}}</code></b></p>
+{{end}}<p>The link works once: whoever claims it first receives the voucher, so keep it to yourself.</p>
 <p>P.S. If any issues feel free to get <a href="mailto:help@sneat.app">help@sneat.app</a></p>`)),
 		},
 	},
@@ -57,8 +57,8 @@ var productInviteCopies = map[string]map[string]productInviteCopy{
 {{if .Message}}<blockquote>{{.Message}}</blockquote>
 {{end}}<p>To join, follow the link:</p>
 <p><a href="{{.ClaimURL}}">{{.ClaimURL}}</a></p>
-<p>Your PIN code: <b><code>{{.Pin}}</code></b></p>
-<p>P.S. If any issues feel free to get <a href="mailto:help@sneat.app">help@sneat.app</a></p>`)),
+{{if .Pin}}<p>Your PIN code: <b><code>{{.Pin}}</code></b></p>
+{{end}}<p>P.S. If any issues feel free to get <a href="mailto:help@sneat.app">help@sneat.app</a></p>`)),
 		},
 	},
 }

@@ -69,3 +69,38 @@ func TestRandomPersonalInviteID(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+func TestDerivedCode(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	code := DerivedCode(key, AccessCodeLength, "cm_group", "0", "g1", "u1")
+	if !accessCodePattern.MatchString(code) || !IsPublicCode(DerivedCode(key, PublicCodeLength, "u1")) {
+		t.Fatal(code)
+	}
+	if DerivedCode(key, AccessCodeLength, "cm_group", "0", "g1", "u1") != code {
+		t.Error("another code for the same request")
+	}
+	seen := map[string]bool{code: true}
+	for _, other := range []string{
+		DerivedCode([]byte("another key"), AccessCodeLength, "cm_group", "0", "g1", "u1"),
+		DerivedCode(key, AccessCodeLength, "cm_group", "1", "g1", "u1"),
+		DerivedCode(key, AccessCodeLength, "cm_group", "0", "g1u", "1"),
+		DerivedCode(key, AccessCodeLength, "cm_group", "0", "g1"),
+		DerivedCode(key, PublicCodeLength, "cm_group", "0", "g1", "u1"),
+	} {
+		if seen[other] {
+			t.Errorf("%s twice", other)
+		}
+		seen[other] = true
+	}
+	count := map[rune]int{}
+	for i := range 3000 {
+		for _, letter := range DerivedCode(key, AccessCodeLength, string(rune('a'+i%26)), string(rune(i+1))) {
+			count[letter]++
+		}
+	}
+	for _, letter := range RoomCodeLetters {
+		if n := count[letter]; n < 700 || n > 1250 { // 964 on average
+			t.Errorf("%c came %d times", letter, n)
+		}
+	}
+}

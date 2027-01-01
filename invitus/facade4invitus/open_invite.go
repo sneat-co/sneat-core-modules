@@ -16,13 +16,17 @@ import (
 // says that the code exists, so a product answers it like a missing code. While
 // the person has to wait, the error is a *tries4invitus.LimitedError. The status,
 // the expiry and the limit are for the product to check.
-func OpenInvite(ctx context.Context, getter dal.ReadSession, id, pin string, belongs func(dbo4invitus.InviteDbo) bool) (invite InviteEntry, err error) {
+func OpenInvite(ctx context.Context, getter dal.ReadSession, id, pin string, belongs func(dbo4invitus.InviteDbo) bool) (InviteEntry, error) {
+	return openInvite(ctx, getter, GetPersonalInviteByID, id, pin, belongs)
+}
+
+func openInvite(ctx context.Context, getter dal.ReadSession, read readInvite, id, pin string, belongs func(dbo4invitus.InviteDbo) bool) (invite InviteEntry, err error) {
 	try, err := inviteTries.Begin(ctx, id, pin)
 	if err != nil {
 		return invite, err
 	}
 	defer settle(try, &err, id)
-	if invite, err = GetPersonalInviteByID(ctx, getter, id); err != nil {
+	if invite, err = read(ctx, getter, id); err != nil {
 		return invite, err
 	}
 	if !belongs(*invite.Data) {

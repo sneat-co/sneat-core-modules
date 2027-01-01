@@ -34,8 +34,8 @@ var SendInviteSms SendInviteSmsFunc = defaultSendInviteSms
 // SMS invite is simply not sent rather than failing the invite creation. This is
 // the "missing provider is a logged skip, not a crash" contract, applied at the
 // invitus layer.
-func defaultSendInviteSms(ctx context.Context, invite InviteToSend) (messageID string, err error) {
-	logus.Infof(ctx, "invitus: SendInviteSms port not overridden; skipping SMS invite (phone=%q)", invite.ToPhone)
+func defaultSendInviteSms(ctx context.Context, _ InviteToSend) (messageID string, err error) {
+	logus.Infof(ctx, "invitus: SendInviteSms port not overridden; skipping an SMS invite")
 	return "", nil
 }
 

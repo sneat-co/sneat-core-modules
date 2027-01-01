@@ -41,6 +41,7 @@ var (
 	ErrInviteAlreadyAccepted   = fmt.Errorf("invite is already accepted")
 	ErrInviteIsRevoked         = fmt.Errorf("invite is revoked")
 	ErrInviteExpired           = fmt.Errorf("invite is expired")
+	ErrInviteIsDeclined        = fmt.Errorf("invite is declined")
 )
 
 // ClaimPersonalInviteRequest holds parameters for accepting a personal invite

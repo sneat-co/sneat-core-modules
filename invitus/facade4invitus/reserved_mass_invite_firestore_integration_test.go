@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -103,6 +104,44 @@ func TestReservedInviteFirestoreEmulatorOneEnvelope(t *testing.T) {
 			}
 		})
 	}
+	// Two servers that go by different rules make one invite, in either form.
+	t.Run("concurrent insert under two rules", func(t *testing.T) {
+		unique, err := NewMassInviteID()
+		require.NoError(t, err)
+		once := request
+		once.Invite.TargetType, once.Invite.TargetIDs = dbo4invitus.TargetTypeCMGroup, []string{"group-" + unique, "inviter-uid"}
+		codes := InviteCodes{Max: 2, Of: func(length, n int) string {
+			if length == dbo4invitus.LongInviteIDLength {
+				return "mi_" + dbo4invitus.DerivedCode([]byte(unique), 32, strconv.Itoa(n))
+			}
+			return dbo4invitus.DerivedCode([]byte(unique), length, strconv.Itoa(n))
+		}}
+		onDB := facade.NewContextWithUserID(facade.WithSneatDB(ctx, db), "inviter-uid")
+		rules := []dbo4invitus.CodeRule{longRule, shortRule, longRule, shortRule}
+		ids, errs := make([]string, len(rules)), make([]error, len(rules))
+		start := make(chan struct{})
+		var wait sync.WaitGroup
+		for i, rule := range rules {
+			wait.Go(func() {
+				<-start
+				mine := codes
+				mine.Rule = rule
+				response, err := CreateMassInviteOnce(onDB, mine, once, remoteClientInfo)
+				ids[i], errs[i] = response.Invite.ID, err
+			})
+		}
+		close(start)
+		wait.Wait()
+		for i := range rules {
+			require.NoError(t, errs[i])
+			require.Equal(t, ids[0], ids[i])
+		}
+		codes.Rule = longRule
+		stored, err := codes.Find(onDB, db, once.Invite)
+		require.NoError(t, err)
+		require.Len(t, stored, 1)
+	})
+
 	// A successful retry is never permission to revive an envelope after its
 	// provider lifecycle changes. Compare real persisted timestamps and fields.
 	_, err = ref.Update(ctx, []firestore.Update{{Path: "status", Value: string(dbo4invitus.InviteStatusExpired)}, {Path: "attempts", Value: int64(3)}})

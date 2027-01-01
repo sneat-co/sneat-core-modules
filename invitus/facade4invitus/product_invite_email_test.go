@@ -81,3 +81,12 @@ func TestProductInviteEmail_ExactLocaleAndExecError(t *testing.T) {
 	_, err := RenderInviteEmail(ctx, InviteToSend{Template: "broken", ClaimURL: "https://x"})
 	assert.Error(t, err)
 }
+
+func TestProductInviteEmail_WithoutPIN(t *testing.T) {
+	for _, tmpl := range []string{InviteEmailTemplateCMVoucher, InviteEmailTemplateCMReferral} {
+		html, err := renderProductInviteEmail(InviteToSend{Template: tmpl, ClaimURL: "https://app.test/?invite=K7M4PXQ2R", FromTitle: "Ann"})
+		if err != nil || strings.Contains(html, "PIN") || strings.Contains(html, "\n\n") {
+			t.Errorf("%s: %v\n%s", tmpl, err, html)
+		}
+	}
+}

@@ -188,7 +188,29 @@ func lookEntry(invite facade4invitus.InviteEntry, err error) seen {
 //
 // specscore: room-codes#ac:generic-doors
 func TestEveryDoorHidesRoomCodes(t *testing.T) {
+	everyDoorHides(t, hiddenCode{code: roomCode, absent: noCode, invite: roomInvite(), others: facade4invitus.ProductKinds{dbo4invitus.TargetTypeHextlersRoom}})
+}
+
+// hiddenCode is an invite whose code must look like absent, a code of the same
+// length that does not exist. others are product kinds that do not lead to it.
+type hiddenCode struct {
+	code, absent string
+	invite       *dbo4invitus.InviteDbo
+	others       facade4invitus.ProductKinds
+}
+
+func everyDoorHides(t *testing.T, subject hiddenCode) {
+	t.Helper()
+	facade4invitus.FreshTries(t)
 	db := doorDB(t)
+	if subject.code != roomCode {
+		if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Insert(ctx, facade4invitus.NewMassInviteEntryWithDbo(subject.code, subject.invite).Record)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	targetType, target := subject.invite.TargetType, subject.invite.TargetIDs[0]
 	facade4invitusAccess(t, doorContacts{db: db})
 	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), stranger)
 	discounts, err := discount4invitus.NewService(discount4invitus.Config{IDKey: make([]byte, referral4invitus.MinIDKeyLength)})
@@ -219,6 +241,25 @@ func TestEveryDoorHidesRoomCodes(t *testing.T) {
 			s := look(nil, nil, err)
 			s.data = response
 			return s
+		},
+		"GetSpaceJoinInfo without a PIN": func(id string) seen {
+			response, err := facade4invitus.GetSpaceJoinInfo(ctx, facade4invitus.JoinInfoRequest{InviteID: id})
+			s := look(nil, nil, err)
+			s.data = response
+			return s
+		},
+		"ClaimPersonalInvite without a PIN": func(id string) seen {
+			response, err := facade4invitus.ClaimPersonalInvite(ctx, facade4invitus.ClaimPersonalInviteRequest{SpaceRequest: inSpace,
+				ClaimInviteRequest: claim(id, "", facade4invitus.InviteClaimOperationAccept)})
+			return lookEntry(response.Invite, err)
+		},
+		"Get":  func(id string) seen { return lookEntry(subject.others.Get(ctx, db, id)) },
+		"Open": func(id string) seen { return lookEntry(subject.others.Open(ctx, db, id, "")) },
+		"Claim": func(id string) seen {
+			return lookEntry(subject.others.Claim(ctx, claim(id, "", facade4invitus.InviteClaimOperationAccept)))
+		},
+		"SetStatus": func(id string) seen {
+			return lookEntry(subject.others.SetStatus(ctx, id, "", dbo4invitus.InviteStatusRevoked))
 		},
 		"ClaimInvite": func(id string) seen {
 			return lookEntry(facade4invitus.ClaimInvite(ctx, claim(id, "1234", facade4invitus.InviteClaimOperationAccept)))
@@ -290,10 +331,11 @@ func TestEveryDoorHidesRoomCodes(t *testing.T) {
 			return look(nil, nil, referral4invitus.ReferralCodes{{Code: id, At: time.Now()}}.Validate())
 		},
 	}
-	// These list invites, so the question is the room instead of the code.
+	// These list invites, so the question is the target instead of the code.
+	targets := map[string]string{subject.code: target, subject.absent: "no-target"}
 	list := func(ask func(room string) (int, error)) func(id string) seen {
 		return func(id string) seen {
-			room := map[string]string{roomCode: "game", noCode: "no-game"}[id]
+			room := targets[id]
 			n, err := ask(room)
 			s := look(nil, nil, err)
 			s.found = n
@@ -301,12 +343,15 @@ func TestEveryDoorHidesRoomCodes(t *testing.T) {
 		}
 	}
 	doors["ListInvitesByTargetID"] = list(func(room string) (int, error) {
-		invites, err := facade4invitus.ListInvitesByTargetID(ctx, dbo4invitus.TargetTypeHextlersRoom, room, 10)
+		invites, err := facade4invitus.ListInvitesByTargetID(ctx, targetType, room, 10)
+		return len(invites), err
+	})
+	doors["List"] = list(func(room string) (int, error) {
+		invites, err := subject.others.List(ctx, targetType, room, 10)
 		return len(invites), err
 	})
 	doors["GetPendingInviteForTarget"] = func(id string) seen {
-		room := map[string]string{roomCode: "game", noCode: "no-game"}[id]
-		return lookEntry(facade4invitus.GetPendingInviteForTarget(ctx, "host", "", dbo4invitus.TargetTypeHextlersRoom, room))
+		return lookEntry(facade4invitus.GetPendingInviteForTarget(ctx, "host", "", targetType, targets[id]))
 	}
 	doors["AdminListDiscounts"] = list(func(string) (int, error) {
 		invites, err := discounts.AdminListDiscounts(ctx, product, 10)
@@ -358,29 +403,32 @@ func TestEveryDoorHidesRoomCodes(t *testing.T) {
 	}
 	everyDoorIsKnown(t, doors)
 
-	before := storedRoomCode(t, db)
+	before := storedCode(t, db, subject.code)
 	for name, ask := range doors {
-		hidden, absent := ask(roomCode), ask(noCode)
-		if strings.Contains(hidden.text, roomCode) && !strings.Contains(name, "Discount") && !strings.Contains(name, "FreeShows") && !strings.Contains(name, "CodeClaims") {
+		facade4invitus.FreshTries(t)
+		hidden := ask(subject.code)
+		facade4invitus.FreshTries(t)
+		absent := ask(subject.absent)
+		if strings.Contains(hidden.text, subject.code) && !strings.Contains(name, "Discount") && !strings.Contains(name, "FreeShows") && !strings.Contains(name, "CodeClaims") {
 			t.Errorf("%s: the answer repeats the code: %s", name, hidden.text)
 		}
-		hidden.text = strings.ReplaceAll(hidden.text, roomCode, noCode)
-		hidden.recordError = strings.ReplaceAll(hidden.recordError, roomCode, noCode)
+		hidden.text = strings.ReplaceAll(hidden.text, subject.code, subject.absent)
+		hidden.recordError = strings.ReplaceAll(hidden.recordError, subject.code, subject.absent)
 		if !reflect.DeepEqual(hidden, absent) {
-			t.Errorf("%s tells a room code from nothing:\n%+v\n%+v", name, hidden, absent)
+			t.Errorf("%s tells a code of %s from nothing:\n%+v\n%+v", name, targetType, hidden, absent)
 		}
 		if absent.status == http.StatusOK || absent.status == http.StatusUnauthorized || absent.found != 0 {
 			t.Errorf("%s was not really asked: %+v", name, absent)
 		}
 	}
-	if after := storedRoomCode(t, db); !reflect.DeepEqual(before, after) {
-		t.Fatalf("a door changed the room code:\n%+v\n%+v", before, after)
+	if after := storedCode(t, db, subject.code); !reflect.DeepEqual(before, after) {
+		t.Fatalf("a door changed the code of %s:\n%+v\n%+v", targetType, before, after)
 	}
 }
 
-func storedRoomCode(t *testing.T, db dal.DB) dbo4invitus.InviteDbo {
+func storedCode(t *testing.T, db dal.DB, code string) dbo4invitus.InviteDbo {
 	t.Helper()
-	entry := facade4invitus.NewMassInviteEntry(roomCode)
+	entry := facade4invitus.NewMassInviteEntry(code)
 	if err := db.Get(context.Background(), entry.Record); err != nil {
 		t.Fatal(err)
 	}
@@ -419,6 +467,7 @@ var withoutInviteID = map[string]string{
 	"GetInviteByInlineQueryID": "finds by a Telegram query, see TestQueriesNeverReturnARoomCode",
 	"InviteEmailSubject":       "renders", "InviteSmsText": "renders", "RenderInviteEmail": "renders",
 	"CreateOrReuseInviteToContact": "makes its own ID", "CreateMassInvite": "makes its own ID",
+	"CreateMassInviteOnce": "takes the codes that the product derives", "Find": "takes the codes that the product derives",
 	"HasPendingSpaceInvitesInSession": "asks for a Space", "RevokePendingSpaceInvites": "asks for a Space",
 	"SendInviteEmail": "sends", "SendInviteSms": "sends",
 	"CreateDiscountCode": "makes its own ID", "CreateFreeShows": "makes its own ID", "MintVoucher": "makes its own ID",

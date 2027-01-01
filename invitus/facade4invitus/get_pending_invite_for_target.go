@@ -33,7 +33,7 @@ func (s *Service) GetPendingInviteForTarget(ctx context.Context, userID, spaceID
 	if len(records) == 1 {
 		record := records[0]
 		found := NewInviteEntryWithDbo(record.Key().ID.(string), record.Data().(*dbo4invitus.InviteDbo))
-		if HideRoomCode(found) == nil {
+		if HideProductInvite(found) == nil {
 			invite = found
 		}
 	}
