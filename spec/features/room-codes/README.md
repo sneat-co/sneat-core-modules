@@ -34,7 +34,12 @@ The invite is an ordinary mass invite at `ext/invitus/invites/{code}` with `targ
 
 Only `roomcode4invitus` makes, reads, accepts and ends a room code, in process, for the product that owns the room. There is no HTTP route. The product checks that the inviter is signed in and in the room, and limits wrong guesses.
 
-- **Open** returns the inviter's code that works, and makes one when there is none. So a repeat, a lost answer and two tabs at the same moment give one code. With the code that the inviter gives up, it ends that one and makes the next in one transaction. Nobody can end another player's code this way. A late repeat after the player ended sharing makes nothing. A player has at most 20 codes for a room, and a room 100.
+- **Open** returns the inviter's code. A code is good until it ends or expires, so a full one comes back too, marked as full. Open makes a code in three cases only:
+  - The player never had one in this room.
+  - The player replaces a good code. That one ends and the next is made in one transaction.
+  - The player shares again and names the code that has ended or expired. It must still be their newest one, and no other may be good.
+
+  Otherwise the answer is the good code. If there is none, Open says that sharing has ended, and names the player's newest code. So a repeat, a lost answer and two tabs at the same moment give one code, and no late repeat shares the room again after the player ended that. Nobody can end or restart another player's code. Open checks the expiry again just before it stores a code. A player has at most 20 codes for a room, and a room 100.
 - **Look** says whether a code works, is full, has ended or has expired, and names the room in each case. The room asks it before it gives a seat, so an ended or expired code admits nobody. The room lets ending a code and a join wait for each other. The state is for the product and the inviter. A visitor gets one answer for every code that does not work.
 - **Joined** is told after the room has stored the seat, with the number of people who have one through this code. The count goes up to that number, never down and never over the limit. Counting decides no join: when it fails, the person keeps the seat and the room tells the number again. News of a code that has ended, expired or is full still counts.
 - **The room decides about its seats**, because all its codes lead to the same ones. The limit of a code is no promise of a seat. The room gives the same answer for a full room and a full code.
@@ -55,7 +60,7 @@ A code is short, so nothing else may confirm that one exists. Join info, reading
 
 ### AC: life-of-a-code
 
-**Given** a room with several inviters, **when** its product asks for their codes, repeats the requests also at the same moment, gives seats and tells their number also twice, late or in the wrong order, replaces one code and ends another, **then** each inviter has one working code, each count is the number of people who joined with that code and never falls or passes the limit, and an ended or expired code accepts nobody from then on. A player cannot end the code of another one.
+**Given** a room with several inviters, **when** its product asks for their codes, repeats the requests also at the same moment, gives seats and tells their number also twice, late or in the wrong order, replaces one code and ends another, **then** each inviter has one working code, each count is the number of people who joined with that code and never falls or passes the limit, and an ended or expired code accepts nobody from then on. A player cannot end the code of another one. **When** a player has ended sharing and any earlier request comes again, **then** no code is made until the player shares again on purpose, and repeating that wish makes one code.
 
 ### AC: generic-doors
 

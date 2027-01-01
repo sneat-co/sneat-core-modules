@@ -20,6 +20,13 @@ func ask(inviter, replaced string) OpenRequest {
 	return OpenRequest{Room: room, InviterUserID: inviter, Limit: 3, Expires: t0.Add(time.Hour), Replaced: replaced}
 }
 
+// restart is the wish to share again after the player ended the code.
+func restart(inviter, ended string) OpenRequest {
+	request := ask(inviter, "")
+	request.Restarted = ended
+	return request
+}
+
 // numbered makes the codes predictable: 222222, 222223, …
 func numbered(s *Service) {
 	n := 0
@@ -180,8 +187,10 @@ func TestOpenRefuses(t *testing.T) {
 	if open(s, past) == nil {
 		t.Error("made a dead code")
 	}
-	if list, err := s.List(context.Background(), other.Room, ""); err != nil || len(list) != 0 {
-		t.Error(list, err)
+	both := restart("host", "222222")
+	both.Replaced = "222222"
+	if err := open(s, both); err == nil || errors.Is(err, ErrUnknown) {
+		t.Error("two wishes at once:", err)
 	}
 
 	numbered(s)
@@ -216,10 +225,166 @@ func TestReplaceAgainAfterTheEnd(t *testing.T) {
 	if got := stateOf(t, s, ""); got != "2 host ended 0/3, 3 host ended 0/3" {
 		t.Fatal(got)
 	}
-	if got := opened(t, s, ask("host", "")); got.ID != "222224" { // sharing again is a new wish
+	if got := opened(t, s, restart("host", "222223")); got.ID != "222224" { // sharing again is a new wish
 		t.Fatal(got.ID)
 	}
 }
+
+// After the player ended sharing, no request from before makes a code, whatever
+// it was and however often it comes. Each answers with the code that works, or
+// with ErrEnded and the newest code.
+func TestLateRepeatsNeverShareAgain(t *testing.T) {
+	ctx := context.Background()
+	_, s, _, _ := fixture(t) // the clock stands still, so only Open orders the codes
+	numbered(s)
+	var before []OpenRequest
+	repeat := func(newest string, works bool) {
+		t.Helper()
+		for range 2 {
+			for _, request := range before {
+				request.Client.HostOrApp, request.Client.RemoteAddr = "hextlers", "room-server"
+				got, err := s.Open(ctx, request)
+				if got.ID != newest || works && (err != nil || got.State != Works) || !works && (!errors.Is(err, ErrEnded) || got.State != Ended) {
+					t.Fatalf("replaced %q, restarted %q: %s %s %v, want %s", request.Replaced, request.Restarted, got.ID, got.State, err, newest)
+				}
+			}
+		}
+	}
+	send := func(request OpenRequest, id string) {
+		t.Helper()
+		if got := opened(t, s, request); got.ID != id || got.State != Works {
+			t.Fatalf("%s %s, want %s", got.ID, got.State, id)
+		}
+		before = append(before, request)
+		repeat(id, true)
+	}
+	send(ask("host", ""), "222222")
+	for i := range 3 {
+		first, second, third := codeAt(2*i), codeAt(2*i+1), codeAt(2*i+2)
+		send(ask("host", first), second)
+		want(t, s.End(ctx, room, "host"), nil)
+		repeat(second, false)
+		send(restart("host", second), third)
+	}
+	// While a code works, a wish to restart an older one changes nothing.
+	if got := opened(t, s, restart("host", codeAt(0))); got.ID != codeAt(6) {
+		t.Fatal(got.ID)
+	}
+	want(t, open(s, restart("ann", codeAt(0))), ErrUnknown)
+	want(t, open(s, restart("host", "333333")), ErrUnknown)
+}
+
+func codeAt(n int) string { return "22222" + dbo4invitus.RoomCodeLetters[n:n+1] }
+
+// A player whose code has expired can share again too.
+func TestRestartAfterTheExpiry(t *testing.T) {
+	_, s, now, _ := fixture(t)
+	numbered(s)
+	code := opened(t, s, ask("host", "")).ID
+	*now = t0.Add(time.Hour)
+	later := func(request OpenRequest) OpenRequest {
+		request.Expires = t0.Add(2 * time.Hour)
+		request.Client.HostOrApp, request.Client.RemoteAddr = "hextlers", "room-server"
+		return request
+	}
+	for _, request := range []OpenRequest{ask("host", ""), ask("host", code)} {
+		if got, err := s.Open(context.Background(), later(request)); !errors.Is(err, ErrEnded) || got.ID != code || got.State != Expired {
+			t.Fatalf("%s %s %v", got.ID, got.State, err)
+		}
+	}
+	if got := opened(t, s, later(restart("host", code))); got.ID != "222223" || got.State != Works {
+		t.Fatal(got.ID, got.State)
+	}
+}
+
+// Another server's clock is behind. The next code is still the newest.
+func TestNewestCodeWithAnotherClock(t *testing.T) {
+	_, s, now, _ := fixture(t)
+	numbered(s)
+	first := opened(t, s, ask("host", "")).ID
+	*now = t0.Add(-time.Minute)
+	second := opened(t, s, ask("host", first))
+	want(t, s.End(context.Background(), room, ""), nil)
+	*now = t0.Add(time.Minute)
+	want(t, open(s, restart("host", first)), ErrEnded)
+	if got := opened(t, s, restart("host", second.ID)); got.ID != codeAt(2) {
+		t.Fatal(got.ID)
+	}
+}
+
+// A full code is the player's code until they replace or end it.
+func TestFullCodeStays(t *testing.T) {
+	ctx := context.Background()
+	_, s, _, _ := fixture(t)
+	numbered(s)
+	full := opened(t, s, ask("host", "")).ID
+	want(t, s.Joined(ctx, room, full, 3), nil)
+	for _, request := range []OpenRequest{ask("host", ""), restart("host", full)} {
+		if got := opened(t, s, request); got.ID != full || got.State != Full {
+			t.Fatal(got.ID, got.State)
+		}
+	}
+	if got := opened(t, s, ask("host", full)); got.ID == full || got.State != Works {
+		t.Fatal(got.ID, got.State)
+	}
+	if got := stateOf(t, s, ""); got != "2 host ended 3/3, 3 host works 0/3" {
+		t.Fatal(got)
+	}
+}
+
+// slow lets time pass after a transaction.
+type slow struct {
+	dal.DB
+	after func()
+}
+
+func (d slow) RunReadwriteTransaction(ctx context.Context, fn dal.RWTxWorker, opts ...dal.TransactionOption) error {
+	defer d.after()
+	return d.DB.RunReadwriteTransaction(ctx, fn, opts...)
+}
+
+// The time of the request runs out while the database works.
+func TestCodeExpiresWhileOpening(t *testing.T) {
+	db, s, now, _ := fixture(t)
+	first := opened(t, s, ask("host", "")).ID
+	s.newCode = func() (string, error) {
+		*now = t0.Add(time.Minute)
+		return "222222", nil
+	}
+	soon := ask("host", first)
+	soon.Expires = t0.Add(time.Minute)
+	if err := open(s, soon); err == nil {
+		t.Error("stored a dead code")
+	}
+	if got := stateOf(t, s, ""); !strings.HasSuffix(got, "host works 0/3") || strings.Contains(got, ",") {
+		t.Error(got)
+	}
+	*now = t0
+	late := NewService(slow{db, func() { *now = t0.Add(time.Hour) }}, s.now)
+	for _, inviter := range []string{"ann", "host"} { // a new code, and one from before
+		*now = t0
+		if got := opened(t, late, ask(inviter, "")); got.State != Expired {
+			t.Errorf("%s: %s", inviter, got.State)
+		}
+	}
+}
+
+// What is no room has no codes, and nobody asks the database about it.
+func TestNoRoom(t *testing.T) {
+	ctx := context.Background()
+	s := NewService(unasked{}, nil)
+	for _, other := range []Room{{}, {room.TargetType, ""}, {"", room.ID}, {dbo4invitus.TargetTypeReferral, room.ID}} {
+		_, err := s.List(ctx, other, "")
+		want(t, err, ErrUnknown)
+		want(t, s.End(ctx, other, ""), ErrUnknown)
+		request := ask("host", "")
+		request.Room = other
+		want(t, open(s, request), ErrUnknown)
+	}
+}
+
+// unasked panics at every call.
+type unasked struct{ dal.DB }
 
 // The version before made the code itself and sent the guests of the whole
 // room. Such a room has one code, so its number goes on.

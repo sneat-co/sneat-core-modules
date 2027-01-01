@@ -45,8 +45,8 @@ var (
 	ErrTaken = errors.New("room code is taken")
 	// ErrFull means that more people would join with the code than its limit.
 	ErrFull = errors.New("room code is used up")
-	// ErrEnded means that the code to replace has ended already, and the player has
-	// no other one. Nothing was made.
+	// ErrEnded means that the player had codes and none works any more. Nothing was
+	// made, because only OpenRequest.Restarted shares a room again.
 	ErrEnded = errors.New("the room code has ended")
 	// ErrSpent means that the inviter or the room has had too many codes.
 	ErrSpent = errors.New("no more codes for this room")
@@ -71,6 +71,14 @@ func newCode(entropy io.Reader) (string, error) {
 type Room struct {
 	TargetType string // for example dbo4invitus.TargetTypeHextlersRoom
 	ID         string
+}
+
+// check refuses what is no room, before anybody asks the database.
+func (r Room) check() error {
+	if dbo4invitus.RoomCodeTargetProduct(r.TargetType) == "" || r.ID == "" {
+		return fmt.Errorf("%w: %q %q has no room codes", ErrUnknown, r.TargetType, r.ID)
+	}
+	return nil
 }
 
 func (r Room) targets(invite *dbo4invitus.InviteDbo) bool {
