@@ -1,7 +1,9 @@
 package roomcode4invitus
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -35,8 +37,11 @@ type OpenRequest struct {
 	Limit   int
 	Expires time.Time
 	Client  dbmodels.RemoteClientInfo // the service, never a visitor's address
-	// Replaced is the code that this player gives up, or "".
+	// Replaced is the code that this player gives up for a new one, or "".
 	Replaced string
+	// Restarted is the ended code after which this player shares the room again,
+	// or "". A request has one of the two at most.
+	Restarted string
 }
 
 // State is what a code can do now.
@@ -44,8 +49,10 @@ type State string
 
 const (
 	// Works says nothing about the seats that went through other codes.
-	Works   State = "works"
-	Full    State = "full"  // as many people joined with it as its limit
+	Works State = "works"
+	// Full means that as many people joined with it as its limit. The seats of the
+	// room decide whether one more can.
+	Full    State = "full"
 	Ended   State = "ended" // the inviter replaced it, or the room ended it
 	Expired State = "expired"
 )
@@ -56,14 +63,23 @@ type Invite struct {
 	State State
 }
 
-// Open returns the player's code that works now, and makes one when there is
-// none. A code that the player gives up ends in the same transaction. A
-// repeated request, for example after a lost answer, and two requests at the
-// same moment get the same code: the invites of the room tell which one works,
-// so nobody has to keep a code to find it again.
+// Open returns the player's code. A code is good until it ends or expires, so
+// a full one comes back too, with the state Full. Open makes a code only
+//   - for a player who never had one in this room,
+//   - instead of Replaced, if that is good. It ends in the same transaction.
+//   - after Restarted, if that has ended or expired, is still the player's
+//     newest code, and no other is good.
 //
-// It never changes an invite that works, also when the limit or the expiry of
-// the request is another one.
+// Otherwise the answer is the good code. If there is none, it is ErrEnded
+// together with the player's newest code, which the product can restart when
+// the player asks for that.
+//
+// So a repeated request, for example after a lost answer, and two requests at
+// the same moment get the same code, and a late repeat never shares the room
+// again after the player ended that. The invites of the room tell all this, so
+// nobody has to keep a code to find it again.
+//
+// It never changes the limit or the expiry of a code.
 func (s *Service) Open(ctx context.Context, request OpenRequest) (Invite, error) {
 	invite := dbo4invitus.InviteDbo{
 		InviteBase: dbo4invitus.InviteBase{
@@ -80,8 +96,11 @@ func (s *Service) Open(ctx context.Context, request OpenRequest) (Invite, error)
 		Created:    dbmodels.CreatedInfo{Client: request.Client},
 		Expires:    request.Expires.UTC().Truncate(time.Microsecond),
 	}
-	if invite.Product == "" {
-		return Invite{}, fmt.Errorf("%w: %q has no room codes", ErrUnknown, request.Room.TargetType)
+	if err := request.Room.check(); err != nil {
+		return Invite{}, err
+	}
+	if request.Replaced != "" && request.Restarted != "" {
+		return Invite{}, errors.New("a request cannot replace one code and restart another")
 	}
 	if err := invite.Validate(); err != nil { // refuses an expiry in the past
 		return Invite{}, err
@@ -103,17 +122,27 @@ func (s *Service) open(ctx context.Context, request OpenRequest, invite dbo4invi
 			return err
 		}
 		own := ofInviter(codes, request.InviterUserID)
-		replaced := slices.IndexFunc(own, func(code Invite) bool { return code.ID == request.Replaced })
-		if request.Replaced != "" && replaced < 0 {
+		named := request.Replaced + request.Restarted // one of them at most
+		at := slices.IndexFunc(own, func(code Invite) bool { return code.ID == named })
+		if named != "" && at < 0 {
 			return ErrUnknown
 		}
+		replaces := request.Replaced != "" && s.works(own[at].Data)
 		for i, code := range own {
-			if i != replaced && s.works(code.Data) {
+			if s.works(code.Data) && (i != at || !replaces) {
 				opened = code
 			}
 		}
 		insert := opened.Data == nil
 		if insert {
+			if last := len(own) - 1; last >= 0 {
+				if !replaces && (request.Restarted == "" || at != last) {
+					opened = own[last]
+					return ErrEnded
+				}
+				// The newest code stays the newest, whatever the clocks of two servers say.
+				invite.CreatedAt = own[last].Data.CreatedAt.Add(time.Microsecond)
+			}
 			if len(own) >= MaxCodesPerInviter || len(codes) >= MaxCodesPerRoom {
 				return ErrSpent
 			}
@@ -121,10 +150,16 @@ func (s *Service) open(ctx context.Context, request OpenRequest, invite dbo4invi
 			if err != nil {
 				return err
 			}
-			opened = Invite{facade4invitus.NewMassInviteEntryWithDbo(code, &invite), Works}
+			if now := s.now().UTC().Truncate(time.Microsecond); now.After(invite.CreatedAt) {
+				invite.CreatedAt = now
+			}
+			if err := invite.Validate(); err != nil { // the time may have run out meanwhile
+				return err
+			}
+			opened = Invite{InviteEntry: facade4invitus.NewMassInviteEntryWithDbo(code, &invite)}
 		}
-		if replaced >= 0 {
-			if err := s.end(ctx, tx, own[replaced]); err != nil {
+		if replaces {
+			if err := s.end(ctx, tx, own[at]); err != nil {
 				return err
 			}
 		}
@@ -133,20 +168,23 @@ func (s *Service) open(ctx context.Context, request OpenRequest, invite dbo4invi
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrEnded) {
 		return Invite{}, err
 	}
-	return opened, nil
+	opened.State = s.state(opened.Data)
+	return opened, err
 }
 
 // codesOf reads the codes of a room, also the ended ones, with one query:
-// targetIDs array-contains the room, limit MaxCodesPerRoom, no order. The
-// automatic index serves it. In a transaction it makes two requests for one
+// targetIDs array-contains the room, with no order and no limit, because End must
+// not miss one. The automatic index serves it. In a transaction it makes two requests for one
 // room wait for each other, although neither finds the other's new code.
 func (s *Service) codesOf(ctx context.Context, session dal.ReadSession, room Room) ([]Invite, error) {
+	if err := room.check(); err != nil {
+		return nil, err
+	}
 	q := dal.From(facade4invitus.NewInvitesRef()).NewQuery().
 		WhereInArrayField("targetIDs", room.ID).
-		Limit(MaxCodesPerRoom).
 		SelectIntoRecord(func() record.Record {
 			return record.NewRecordWithData(facade4invitus.NewInviteKeyWithoutID(), new(dbo4invitus.InviteDbo))
 		})
@@ -157,11 +195,13 @@ func (s *Service) codesOf(ctx context.Context, session dal.ReadSession, room Roo
 	var codes []Invite
 	for _, r := range records {
 		code := facade4invitus.NewMassInviteEntryWithDbo(r.Key().ID.(string), r.Data().(*dbo4invitus.InviteDbo))
-		if dbo4invitus.RoomCodeTargetProduct(room.TargetType) != "" && room.targets(code.Data) && code.Data.Validate() == nil {
+		if room.targets(code.Data) && code.Data.Validate() == nil {
 			codes = append(codes, Invite{code, s.state(code.Data)})
 		}
 	}
-	slices.SortFunc(codes, func(a, b Invite) int { return a.Data.CreatedAt.Compare(b.Data.CreatedAt) })
+	slices.SortFunc(codes, func(a, b Invite) int {
+		return cmp.Or(a.Data.CreatedAt.Compare(b.Data.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
 	return codes, nil
 }
 
@@ -219,6 +259,9 @@ func (s *Service) state(invite *dbo4invitus.InviteDbo) State {
 // everybody for "", for example when the game starts or the room closes.
 // Nothing to end is no error.
 func (s *Service) End(ctx context.Context, room Room, inviterUserID string) error {
+	if err := room.check(); err != nil { // before a transaction begins
+		return err
+	}
 	return s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		codes, err := s.codesOf(ctx, tx, room)
 		if err != nil {
@@ -241,8 +284,9 @@ func (s *Service) List(ctx context.Context, room Room, inviterUserID string) ([]
 	return ofInviter(codes, inviterUserID), err
 }
 
-// Look returns the invite of a code of targetType. It admits nobody: the answer
-// can be old by the time the person joins, see Accept. A code that does not
+// Look returns the invite of a code of targetType. The room asks it before it
+// gives a seat, and lets End, Open and a join of one room wait for each other,
+// because the answer can be old a moment later. A code that does not
 // work still leads to its room, for a person who got a seat but never heard
 // the answer.
 //
@@ -262,4 +306,20 @@ func (s *Service) Look(ctx context.Context, targetType, code string) (Invite, er
 		return Invite{}, ErrUnknown
 	}
 	return Invite{entry, s.state(entry.Data)}, nil
+}
+
+// Joined tells how many people have a seat in the room through this code. The
+// room calls it after it has stored the seat, with the number that it stored.
+// AcceptedCount becomes that number if it is higher, and the limit at most.
+//
+// Counting decides nothing: when it fails, the person keeps the seat and the
+// room sends the number again. So a repeat and older news change nothing, and
+// news of a code that has ended, expired or is full still counts.
+func (s *Service) Joined(ctx context.Context, room Room, code string, n int) error {
+	return s.change(ctx, room, code, func(invite *dbo4invitus.InviteDbo) ([]update.Update, error) {
+		if n = min(n, invite.Limit); n <= invite.AcceptedCount {
+			return nil, nil
+		}
+		return []update.Update{update.ByFieldName("acceptedCount", n)}, nil
+	})
 }

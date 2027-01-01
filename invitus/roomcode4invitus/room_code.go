@@ -12,10 +12,10 @@
 // guesses, and must give a visitor one answer for every code that does not
 // work, whatever its state.
 //
-// The room decides who has which seat, for all its codes together. It asks
-// Accept before it gives one, so an ended or expired code admits nobody. The
-// invite names the room and nothing else about it, and never the people who
-// joined.
+// The room decides who has which seat, for all its codes together. It asks Look
+// first, so an ended or expired code admits nobody, and reports the seats that
+// it gave with Joined. Counting never decides a join. The invite names the room
+// and nothing else about it, and never the people who joined.
 package roomcode4invitus
 
 import (
@@ -45,6 +45,9 @@ var (
 	ErrTaken = errors.New("room code is taken")
 	// ErrFull means that more people would join with the code than its limit.
 	ErrFull = errors.New("room code is used up")
+	// ErrEnded means that the player had codes and none works any more. Nothing was
+	// made, because only OpenRequest.Restarted shares a room again.
+	ErrEnded = errors.New("the room code has ended")
 	// ErrSpent means that the inviter or the room has had too many codes.
 	ErrSpent = errors.New("no more codes for this room")
 )
@@ -68,6 +71,14 @@ func newCode(entropy io.Reader) (string, error) {
 type Room struct {
 	TargetType string // for example dbo4invitus.TargetTypeHextlersRoom
 	ID         string
+}
+
+// check refuses what is no room, before anybody asks the database.
+func (r Room) check() error {
+	if dbo4invitus.RoomCodeTargetProduct(r.TargetType) == "" || r.ID == "" {
+		return fmt.Errorf("%w: %q %q has no room codes", ErrUnknown, r.TargetType, r.ID)
+	}
+	return nil
 }
 
 func (r Room) targets(invite *dbo4invitus.InviteDbo) bool {
@@ -189,26 +200,29 @@ func (s *Service) Find(ctx context.Context, targetType, code string) (facade4inv
 }
 
 // Accept admits a person. The room calls it before it gives the seat, with the
-// number of people who joined with this code, including this one. In one
-// transaction it checks that the code still works and raises AcceptedCount to
-// that number. So an ended code fails from the moment Open or End returns, and
-// a person whom Accept let in just before keeps the seat.
+// number of its guests including this one. In one transaction it checks that
+// the code still works and raises AcceptedCount to that number. So a revoked
+// code fails from the moment Revoke returns, and a person whom Accept let in
+// just before keeps the seat.
 //
 // The number comes from the room, which makes a repeated call harmless and
 // corrects a count whose join failed later. Two people who join at the same
 // moment can name the same number, so the room must also check its seats.
-func (s *Service) Accept(ctx context.Context, room Room, code string, joined int) error {
+//
+// Deprecated: it counts before the room has given the seat, and for the whole
+// room. Use Look, and Joined after the seat is given. The next version drops it.
+func (s *Service) Accept(ctx context.Context, room Room, code string, guests int) error {
 	return s.change(ctx, room, code, func(invite *dbo4invitus.InviteDbo) ([]update.Update, error) {
 		if !s.works(invite) {
 			return nil, ErrUnknown
 		}
-		if joined > invite.Limit {
+		if guests > invite.Limit {
 			return nil, ErrFull
 		}
-		if joined <= invite.AcceptedCount {
+		if guests <= invite.AcceptedCount {
 			return nil, nil
 		}
-		return []update.Update{update.ByFieldName("acceptedCount", joined)}, nil
+		return []update.Update{update.ByFieldName("acceptedCount", guests)}, nil
 	})
 }
 

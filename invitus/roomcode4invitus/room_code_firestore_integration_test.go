@@ -102,11 +102,11 @@ func TestRoomCodeOnFirestoreEmulator(t *testing.T) {
 			t.Fatalf("codes %v, %d stored", ids, len(codes))
 		}
 		// Each code counts its own people.
-		want(t, s.Accept(ctx, crowd, ids[0], 1), nil)
-		want(t, s.Accept(ctx, crowd, ids[2], 2), nil)
+		want(t, s.Joined(ctx, crowd, ids[0], 1), nil)
+		want(t, s.Joined(ctx, crowd, ids[2], 2), nil)
 		next, err := s.Open(ctx, OpenRequest{Room: crowd, InviterUserID: "host", Limit: 3, Expires: time.Now().Add(time.Hour), Client: request.Client, Replaced: ids[0]})
 		want(t, err, nil)
-		want(t, s.Accept(ctx, crowd, ids[0], 2), ErrUnknown)
+		want(t, s.Joined(ctx, crowd, ids[0], 2), nil) // late news
 		want(t, s.End(ctx, crowd, "ann"), nil)
 		codes, err = s.List(ctx, crowd, "")
 		want(t, err, nil)
@@ -114,8 +114,29 @@ func TestRoomCodeOnFirestoreEmulator(t *testing.T) {
 		for _, code := range codes {
 			got[code.ID] = fmt.Sprint(code.State, code.Data.AcceptedCount)
 		}
-		if len(got) != 3 || got[ids[0]] != "ended1" || got[ids[2]] != "ended2" || got[next.ID] != "works0" {
+		if len(got) != 3 || got[ids[0]] != "ended2" || got[ids[2]] != "ended2" || got[next.ID] != "works0" {
 			t.Fatalf("%v", got)
+		}
+		// Only a wish to share again makes a code after the end, also from two tabs.
+		share := OpenRequest{Room: crowd, InviterUserID: "ann", Limit: 3, Expires: time.Now().Add(time.Hour), Client: request.Client}
+		ended, err := s.Open(ctx, share)
+		want(t, err, ErrEnded)
+		if ended.ID != ids[2] || ended.State != Ended {
+			t.Fatalf("%s %s", ended.ID, ended.State)
+		}
+		share.Restarted = ended.ID
+		var again [2]Invite
+		for j := range again {
+			wg.Go(func() {
+				var err error
+				if again[j], err = s.Open(ctx, share); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if again[0].ID != again[1].ID || again[0].ID == ended.ID || again[0].State != Works {
+			t.Fatalf("%+v", again)
 		}
 	}
 	for range 2 { // The emulator needs seconds to settle each conflict.
