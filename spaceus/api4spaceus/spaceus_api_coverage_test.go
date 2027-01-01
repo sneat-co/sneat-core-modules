@@ -90,6 +90,7 @@ func TestRegisterHttpRoutes(t *testing.T) {
 		"POST /v0/spaces/archive_space",
 		"POST /v0/spaces/restore_space",
 		"POST /v0/spaces/update_space_title",
+		"POST /v0/spaces/set_space_timezone",
 		"POST /v0/space/join_info",
 		"POST /v0/space/refuse_to_join_space",
 		"POST /v0/space/add_metric",
