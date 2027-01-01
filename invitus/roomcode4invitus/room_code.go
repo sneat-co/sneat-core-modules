@@ -1,14 +1,21 @@
-// Package roomcode4invitus keeps the invite of one online room: a short code
-// that people type, scan or open as a link (dbo4invitus.TargetTypeHextlersRoom,
-// owner, 2026-12-31). The code is the ID of the invite.
+// Package roomcode4invitus keeps the invites of online rooms: short codes that
+// people type, scan or open as a link (dbo4invitus.TargetTypeHextlersRoom,
+// owner, 2026-12-31). The code is the ID of the invite. This package makes it
+// at random and decides whether it works, is full, was ended or has expired.
+//
+// Each code belongs to the player who invites, the host or another player with
+// an account (owner, 2027-01-01), so it tells who brought whom. The product
+// checks that this player is signed in and has a seat.
 //
 // The package runs in process, inside the product that owns the room. It has
 // no HTTP route. The code is the only secret, so the product must limit wrong
-// guesses and must give one answer for every error that wraps ErrUnknown.
+// guesses, and must give a visitor one answer for every code that does not
+// work, whatever its state.
 //
-// The room decides who has which seat. It asks Accept before it gives one, so a
-// revoked or expired code admits nobody. The invite never names the people who
-// joined.
+// The room decides who has which seat, for all its codes together. It asks Look
+// first, so an ended or expired code admits nobody, and reports the seats that
+// it gave with Joined. Counting never decides a join. The invite names the room
+// and nothing else about it, and never the people who joined.
 package roomcode4invitus
 
 import (
@@ -30,14 +37,19 @@ import (
 )
 
 var (
-	// ErrUnknown covers a code that never existed, belongs to something else,
-	// has ended or was replaced.
+	// ErrUnknown covers a code that never existed or belongs to something else.
+	// Accept and Find also say it for one that has ended or expired.
 	ErrUnknown = errors.New("unknown room code")
 	// ErrTaken means that another invite already has this code. The caller
 	// tries the next one.
 	ErrTaken = errors.New("room code is taken")
-	// ErrFull means that the room would have more guests than its limit.
+	// ErrFull means that more people would join with the code than its limit.
 	ErrFull = errors.New("room code is used up")
+	// ErrEnded means that the player had codes and none works any more. Nothing was
+	// made, because only OpenRequest.Restarted shares a room again.
+	ErrEnded = errors.New("the room code has ended")
+	// ErrSpent means that the inviter or the room has had too many codes.
+	ErrSpent = errors.New("no more codes for this room")
 )
 
 // NewCode returns an unpredictable code. Each character is equally likely.
@@ -61,11 +73,21 @@ type Room struct {
 	ID         string
 }
 
+// check refuses what is no room, before anybody asks the database.
+func (r Room) check() error {
+	if dbo4invitus.RoomCodeTargetProduct(r.TargetType) == "" || r.ID == "" {
+		return fmt.Errorf("%w: %q %q has no room codes", ErrUnknown, r.TargetType, r.ID)
+	}
+	return nil
+}
+
 func (r Room) targets(invite *dbo4invitus.InviteDbo) bool {
 	return invite.TargetType == r.TargetType && slices.Equal(invite.TargetIDs, []string{r.ID})
 }
 
 // CreateRequest describes the invite of one room.
+//
+// Deprecated: see Service.Open.
 type CreateRequest struct {
 	Room       Room
 	Code       string // see NewCode
@@ -77,8 +99,9 @@ type CreateRequest struct {
 
 // Service reads and writes room codes.
 type Service struct {
-	db  dal.DB
-	now func() time.Time
+	db      dal.DB
+	now     func() time.Time
+	newCode func() (string, error)
 }
 
 // NewService uses time.Now when now is nil.
@@ -89,11 +112,13 @@ func NewService(db dal.DB, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{db: db, now: now}
+	return &Service{db: db, now: now, newCode: NewCode}
 }
 
 // Create writes the invite once. A repeated request returns the stored invite,
 // whatever its status, so the caller must look at the status and the expiry.
+//
+// Deprecated: use Open, which makes the code. The next version drops it.
 func (s *Service) Create(ctx context.Context, request CreateRequest) (facade4invitus.InviteEntry, error) {
 	if !dbo4invitus.IsRoomCode(request.Code) {
 		return facade4invitus.InviteEntry{}, fmt.Errorf("%w: not a room code", ErrUnknown)
@@ -155,6 +180,8 @@ func (s *Service) create(ctx context.Context, request CreateRequest, invite dbo4
 // Find returns the invite of a code that still admits people to a room of
 // targetType. It admits nobody: the answer can be old by the time the person
 // joins, see Accept.
+//
+// Deprecated: use Look. The next version drops it.
 func (s *Service) Find(ctx context.Context, targetType, code string) (facade4invitus.InviteEntry, error) {
 	entry := facade4invitus.NewMassInviteEntry(code)
 	if !dbo4invitus.IsRoomCode(code) {
@@ -181,6 +208,9 @@ func (s *Service) Find(ctx context.Context, targetType, code string) (facade4inv
 // The number comes from the room, which makes a repeated call harmless and
 // corrects a count whose join failed later. Two people who join at the same
 // moment can name the same number, so the room must also check its seats.
+//
+// Deprecated: it counts before the room has given the seat, and for the whole
+// room. Use Look, and Joined after the seat is given. The next version drops it.
 func (s *Service) Accept(ctx context.Context, room Room, code string, guests int) error {
 	return s.change(ctx, room, code, func(invite *dbo4invitus.InviteDbo) ([]update.Update, error) {
 		if !s.works(invite) {
@@ -197,13 +227,14 @@ func (s *Service) Accept(ctx context.Context, room Room, code string, guests int
 }
 
 // Revoke ends a code for good. Revoking it again changes nothing.
+//
+// Deprecated: use Open with Replaced, or End. The next version drops it.
 func (s *Service) Revoke(ctx context.Context, room Room, code string) error {
 	return s.change(ctx, room, code, func(invite *dbo4invitus.InviteDbo) ([]update.Update, error) {
 		if invite.Status == dbo4invitus.InviteStatusRevoked {
 			return nil, nil
 		}
-		return []update.Update{update.ByFieldName("status", dbo4invitus.InviteStatusRevoked),
-			update.ByFieldName("revoked", s.now().UTC().Truncate(time.Microsecond))}, nil
+		return s.ended(), nil
 	})
 }
 
