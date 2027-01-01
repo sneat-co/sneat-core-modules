@@ -42,10 +42,6 @@ type OpenRequest struct {
 	// Restarted is the ended code after which this player shares the room again,
 	// or "". A request has one of the two at most.
 	Restarted string
-	// RestartedState is what the player saw of Restarted: Ended or Expired. With
-	// Expired, Open makes no code if the player ended Restarted since then. It
-	// cannot tell that for "".
-	RestartedState State
 }
 
 // State is what a code can do now.
@@ -71,14 +67,12 @@ type Invite struct {
 // a full one comes back too, with the state Full. Open makes a code only
 //   - for a player who never had one in this room,
 //   - instead of Replaced, if that is good. It ends in the same transaction.
-//   - after Restarted, if that is still the player's newest code, and no other
-//     is good. It ends in the same transaction, because it can have expired for
-//     the server that the player asked before, and not yet for this one.
+//   - after Restarted, if that has ended or expired, is still the player's
+//     newest code, and no other is good.
 //
 // Otherwise the answer is the good code. If there is none, it is ErrEnded
 // together with the player's newest code, which the product can restart when
-// the player asks for that. It is also ErrEnded with the code when the code
-// expired while Open worked.
+// the player asks for that.
 //
 // So a repeated request, for example after a lost answer, and two requests at
 // the same moment get the same code, and a late repeat never shares the room
@@ -108,11 +102,7 @@ func (s *Service) Open(ctx context.Context, request OpenRequest) (Invite, error)
 	if request.Replaced != "" && request.Restarted != "" {
 		return Invite{}, errors.New("a request cannot replace one code and restart another")
 	}
-	// The expiry matters only for a new code, see open. A repeated request can
-	// come after it and still gets the answer about the code that it made.
-	timeless := invite
-	timeless.Expires = invite.CreatedAt.Add(time.Hour)
-	if err := timeless.Validate(); err != nil {
+	if err := invite.Validate(); err != nil { // refuses an expiry in the past
 		return Invite{}, err
 	}
 	for try := 1; ; try++ {
@@ -137,18 +127,16 @@ func (s *Service) open(ctx context.Context, request OpenRequest, invite dbo4invi
 		if named != "" && at < 0 {
 			return ErrUnknown
 		}
-		last := len(own) - 1
-		givesUp := request.Replaced != "" && s.works(own[at].Data) || request.Restarted != "" && at == last &&
-			(request.RestartedState != Expired || own[at].State != Ended)
+		replaces := request.Replaced != "" && s.works(own[at].Data)
 		for i, code := range own {
-			if s.works(code.Data) && (i != at || !givesUp) {
+			if s.works(code.Data) && (i != at || !replaces) {
 				opened = code
 			}
 		}
 		insert := opened.Data == nil
 		if insert {
-			if last >= 0 {
-				if !givesUp {
+			if last := len(own) - 1; last >= 0 {
+				if !replaces && (request.Restarted == "" || at != last) {
 					opened = own[last]
 					return ErrEnded
 				}
@@ -165,12 +153,12 @@ func (s *Service) open(ctx context.Context, request OpenRequest, invite dbo4invi
 			if now := s.now().UTC().Truncate(time.Microsecond); now.After(invite.CreatedAt) {
 				invite.CreatedAt = now
 			}
-			if err := invite.Validate(); err != nil { // refuses an expiry in the past
+			if err := invite.Validate(); err != nil { // the time may have run out meanwhile
 				return err
 			}
 			opened = Invite{InviteEntry: facade4invitus.NewMassInviteEntryWithDbo(code, &invite)}
 		}
-		if givesUp {
+		if replaces {
 			if err := s.end(ctx, tx, own[at]); err != nil {
 				return err
 			}
@@ -183,9 +171,7 @@ func (s *Service) open(ctx context.Context, request OpenRequest, invite dbo4invi
 	if err != nil && !errors.Is(err, ErrEnded) {
 		return Invite{}, err
 	}
-	if opened.State = s.state(opened.Data); opened.State == Expired {
-		err = ErrEnded
-	}
+	opened.State = s.state(opened.Data)
 	return opened, err
 }
 
@@ -250,10 +236,8 @@ func (s *Service) ended() []update.Update {
 		update.ByFieldName("revoked", s.now().UTC().Truncate(time.Microsecond))}
 }
 
-// end also ends an expired code, because the clock of another server can be
-// behind.
 func (s *Service) end(ctx context.Context, tx dal.ReadwriteTransaction, code Invite) error {
-	if code.State == Ended {
+	if !s.works(code.Data) {
 		return nil
 	}
 	return tx.Update(ctx, code.Key, s.ended())
@@ -271,7 +255,7 @@ func (s *Service) state(invite *dbo4invitus.InviteDbo) State {
 	return Works
 }
 
-// End ends the codes of a room for good, also the expired ones: those of one player, or of
+// End ends the working codes of a room for good: those of one player, or of
 // everybody for "", for example when the game starts or the room closes.
 // Nothing to end is no error.
 func (s *Service) End(ctx context.Context, room Room, inviterUserID string) error {
