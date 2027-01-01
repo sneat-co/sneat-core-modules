@@ -2,6 +2,7 @@ package api4invitus
 
 import (
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/tries4invitus"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 
 	"net/http"
@@ -28,5 +29,8 @@ func httpGetPersonal(w http.ResponseWriter, r *http.Request) {
 		InviteID: strings.TrimSpace(q.Get("inviteID")),
 	}
 	response, err := getPersonal(ctx, request)
+	if tries4invitus.Refuse(w, err) {
+		return
+	}
 	apicore.ReturnJSON(ctx, w, r, http.StatusOK, err, response)
 }

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 )
 
@@ -19,8 +20,8 @@ func TestClaimInviteTx_RefusesReferralInvite(t *testing.T) {
 		TargetIDs:  []string{"qnastage", "u-ref"},
 	})
 	_, err := claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", "", invite, ClaimInviteRequest{Operation: InviteClaimOperationAccept})
-	if !errors.Is(err, ErrReferralInviteNotClaimable) {
-		t.Fatalf("want ErrReferralInviteNotClaimable, got %v", err)
+	if !errors.Is(err, record.ErrRecordNotFound) {
+		t.Fatalf("want record.ErrRecordNotFound, got %v", err)
 	}
 	if len(invite.Data.AcceptedByUserIDs) != 0 || invite.Record.HasChanged() {
 		t.Fatal("a refused referral claim must not touch the invite")
@@ -37,8 +38,8 @@ func TestClaimInviteTx_RefusesDiscountInvites(t *testing.T) {
 			TargetIDs:  []string{"u-ann", "youtube"},
 		})
 		_, err := claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", "", invite, ClaimInviteRequest{Operation: InviteClaimOperationAccept})
-		if !errors.Is(err, ErrDiscountInviteNotClaimable) {
-			t.Fatalf("%s: want ErrDiscountInviteNotClaimable, got %v", targetType, err)
+		if !errors.Is(err, record.ErrRecordNotFound) {
+			t.Fatalf("%s: want record.ErrRecordNotFound, got %v", targetType, err)
 		}
 		if invite.Data.AcceptedCount != 0 || invite.Record.HasChanged() {
 			t.Fatalf("%s: a refused discount claim must not touch the invite", targetType)
@@ -63,12 +64,12 @@ func TestClaimInviteTx_RefusesFreeShowInvites(t *testing.T) {
 		})
 		// A wrong PIN still gets the type's refusal: it comes before the PIN check.
 		_, err := claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", "", invite, ClaimInviteRequest{InviteRequest: InviteRequest{Pin: "9999"}, Operation: op})
-		if !errors.Is(err, ErrFreeShowsInviteNotClaimable) {
-			t.Fatalf("%s, wrong PIN: want ErrFreeShowsInviteNotClaimable, got %v", op, err)
+		if !errors.Is(err, record.ErrRecordNotFound) {
+			t.Fatalf("%s, wrong PIN: want record.ErrRecordNotFound, got %v", op, err)
 		}
 		_, err = claimInviteTx(testUserCtx("u-1"), nil, time.Now(), "u-1", "", invite, ClaimInviteRequest{Operation: op})
-		if !errors.Is(err, ErrFreeShowsInviteNotClaimable) {
-			t.Fatalf("%s: want ErrFreeShowsInviteNotClaimable, got %v", op, err)
+		if !errors.Is(err, record.ErrRecordNotFound) {
+			t.Fatalf("%s: want record.ErrRecordNotFound, got %v", op, err)
 		}
 		if invite.Data.AcceptedCount != 0 || len(invite.Data.DeclinedByUserIDs) != 0 || invite.Record.HasChanged() {
 			t.Fatalf("%s: a refused free-show claim must not touch the invite", op)

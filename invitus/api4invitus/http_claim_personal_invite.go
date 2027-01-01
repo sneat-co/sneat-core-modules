@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/tries4invitus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/strongo/logus"
@@ -30,6 +31,9 @@ func httpPostClaimPersonalInvite(w http.ResponseWriter, r *http.Request) {
 	// product-gated invite is refused here (403) and stays claimable only
 	// in-process by the product that owns its gate.
 	_, err = claimPersonalInvite(ctx, request)
+	if tries4invitus.Refuse(w, err) {
+		return
+	}
 
 	if errors.Is(err, facade4invitus.ErrInviteGated) {
 		// Answer with the bare sentinel so the response message starts with

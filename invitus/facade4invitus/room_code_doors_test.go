@@ -207,6 +207,9 @@ func TestEveryDoorHidesRoomCodes(t *testing.T) {
 	doors := map[string]func(id string) seen{
 		"GetInviteByID":         func(id string) seen { return look(facade4invitus.GetInviteByID(ctx, db, id)) },
 		"GetPersonalInviteByID": func(id string) seen { return lookEntry(facade4invitus.GetPersonalInviteByID(ctx, db, id)) },
+		"OpenInvite": func(id string) seen {
+			return lookEntry(facade4invitus.OpenInvite(ctx, db, id, "", func(dbo4invitus.InviteDbo) bool { return true }))
+		},
 		"GetPersonal": func(id string) seen {
 			response, err := facade4invitus.GetPersonal(ctx, facade4invitus.GetPersonalInviteRequest{SpaceRequest: inSpace, InviteID: id})
 			return look(response.Invite, nil, err)
@@ -358,6 +361,9 @@ func TestEveryDoorHidesRoomCodes(t *testing.T) {
 	before := storedRoomCode(t, db)
 	for name, ask := range doors {
 		hidden, absent := ask(roomCode), ask(noCode)
+		if strings.Contains(hidden.text, roomCode) && !strings.Contains(name, "Discount") && !strings.Contains(name, "FreeShows") && !strings.Contains(name, "CodeClaims") {
+			t.Errorf("%s: the answer repeats the code: %s", name, hidden.text)
+		}
 		hidden.text = strings.ReplaceAll(hidden.text, roomCode, noCode)
 		hidden.recordError = strings.ReplaceAll(hidden.recordError, roomCode, noCode)
 		if !reflect.DeepEqual(hidden, absent) {
@@ -421,6 +427,7 @@ var withoutInviteID = map[string]string{
 	"ConsumeFirstDiscount": "takes what ReadFirstDiscountTx read", "ReleaseFirstDiscount": "takes what ReadFirstDiscountTx read",
 	"FixReferrerFromDiscount": "takes what ReadFirstDiscountTx read", "MarkFirstPurchase": "takes what ReadFirstDiscountTx read",
 	"RunFixPoint": "takes referral codes, whose shape is checked", "EnqueueCodeCount": "takes what ReadFirstDiscountTx read",
+	"Get":    "referral4invitus reads referral codes with it, whose shape is checked",
 	"ReadTx": "asks for a person", "WriteTx": "asks for a person",
 	"FixedCodeRecording": "asks for a person", "WithSharedRecord": "asks for a person",
 }

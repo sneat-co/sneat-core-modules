@@ -79,6 +79,13 @@ func (s *Service) RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeS
 		return response, err
 	}
 	actorID := ctx.User().GetUserID()
+	if request.InviteID != "" {
+		try, limited := inviteTries.Begin(ctx, request.InviteID, "")
+		if limited != nil {
+			return response, limited
+		}
+		defer settle(try, &err, request.InviteID)
+	}
 	err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 		response = RevokeSpaceInvitesResponse{} // reset on transaction retry
 		// All reads come before the first write (Firestore transaction rule).
@@ -101,7 +108,7 @@ func (s *Service) RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeS
 		}
 		for _, invite := range invites {
 			if err = revokeInvite(ctx, tx, invite); err != nil {
-				return fmt.Errorf("failed to revoke invite %s: %w", invite.ID, err)
+				return HideCode(fmt.Errorf("failed to revoke an invite: %w", err), invite.ID)
 			}
 		}
 		response.RevokedCount = len(invites)
@@ -115,13 +122,12 @@ func (s *Service) RevokeSpaceInvites(ctx facade.ContextWithUser, request RevokeS
 func getRevocableSpaceInvite(ctx context.Context, session dal.ReadSession, spaceID coretypes.SpaceID, inviteID string) ([]InviteEntry, error) {
 	invite, err := GetPersonalInviteByID(ctx, session, inviteID)
 	if err != nil {
-		if dalrecord.IsNotFound(err) {
-			return nil, fmt.Errorf("%w: invite not found: %s", facade.ErrBadRequest, inviteID)
+		if !dalrecord.IsNotFound(err) {
+			return nil, fmt.Errorf("failed to load invite: %w", err)
 		}
-		return nil, fmt.Errorf("failed to load invite: %w", err)
 	}
-	if invite.Data.SpaceID != spaceID {
-		return nil, fmt.Errorf("%w: invite %s does not belong to space %s", facade.ErrBadRequest, inviteID, spaceID)
+	if err != nil || invite.Data.SpaceID != spaceID { // One answer for both.
+		return nil, unknownInvite{fmt.Errorf("%w: invite not found", facade.ErrBadRequest)}
 	}
 	if !dbo4invitus.IsPendingLikeInviteStatus(invite.Data.Status) {
 		return nil, nil
