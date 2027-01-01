@@ -44,8 +44,10 @@ type State string
 
 const (
 	// Works says nothing about the seats that went through other codes.
-	Works   State = "works"
-	Full    State = "full"  // as many people joined with it as its limit
+	Works State = "works"
+	// Full means that as many people joined with it as its limit. The seats of the
+	// room decide whether one more can.
+	Full    State = "full"
 	Ended   State = "ended" // the inviter replaced it, or the room ended it
 	Expired State = "expired"
 )
@@ -60,7 +62,9 @@ type Invite struct {
 // none. A code that the player gives up ends in the same transaction. A
 // repeated request, for example after a lost answer, and two requests at the
 // same moment get the same code: the invites of the room tell which one works,
-// so nobody has to keep a code to find it again.
+// so nobody has to keep a code to find it again. When the code to replace has
+// ended and there is no other, the answer is ErrEnded and nothing is made: a
+// late repeat must not share the room again after the player ended that.
 //
 // It never changes an invite that works, also when the limit or the expiry of
 // the request is another one.
@@ -114,6 +118,9 @@ func (s *Service) open(ctx context.Context, request OpenRequest, invite dbo4invi
 		}
 		insert := opened.Data == nil
 		if insert {
+			if replaced >= 0 && !s.works(own[replaced].Data) {
+				return ErrEnded
+			}
 			if len(own) >= MaxCodesPerInviter || len(codes) >= MaxCodesPerRoom {
 				return ErrSpent
 			}
@@ -140,13 +147,12 @@ func (s *Service) open(ctx context.Context, request OpenRequest, invite dbo4invi
 }
 
 // codesOf reads the codes of a room, also the ended ones, with one query:
-// targetIDs array-contains the room, limit MaxCodesPerRoom, no order. The
-// automatic index serves it. In a transaction it makes two requests for one
+// targetIDs array-contains the room, with no order and no limit, because End must
+// not miss one. The automatic index serves it. In a transaction it makes two requests for one
 // room wait for each other, although neither finds the other's new code.
 func (s *Service) codesOf(ctx context.Context, session dal.ReadSession, room Room) ([]Invite, error) {
 	q := dal.From(facade4invitus.NewInvitesRef()).NewQuery().
 		WhereInArrayField("targetIDs", room.ID).
-		Limit(MaxCodesPerRoom).
 		SelectIntoRecord(func() record.Record {
 			return record.NewRecordWithData(facade4invitus.NewInviteKeyWithoutID(), new(dbo4invitus.InviteDbo))
 		})
@@ -241,8 +247,9 @@ func (s *Service) List(ctx context.Context, room Room, inviterUserID string) ([]
 	return ofInviter(codes, inviterUserID), err
 }
 
-// Look returns the invite of a code of targetType. It admits nobody: the answer
-// can be old by the time the person joins, see Accept. A code that does not
+// Look returns the invite of a code of targetType. The room asks it before it
+// gives a seat, and lets End, Open and a join of one room wait for each other,
+// because the answer can be old a moment later. A code that does not
 // work still leads to its room, for a person who got a seat but never heard
 // the answer.
 //
@@ -262,4 +269,20 @@ func (s *Service) Look(ctx context.Context, targetType, code string) (Invite, er
 		return Invite{}, ErrUnknown
 	}
 	return Invite{entry, s.state(entry.Data)}, nil
+}
+
+// Joined tells how many people have a seat in the room through this code. The
+// room calls it after it has stored the seat, with the number that it stored.
+// AcceptedCount becomes that number if it is higher, and the limit at most.
+//
+// Counting decides nothing: when it fails, the person keeps the seat and the
+// room sends the number again. So a repeat and older news change nothing, and
+// news of a code that has ended, expired or is full still counts.
+func (s *Service) Joined(ctx context.Context, room Room, code string, n int) error {
+	return s.change(ctx, room, code, func(invite *dbo4invitus.InviteDbo) ([]update.Update, error) {
+		if n = min(n, invite.Limit); n <= invite.AcceptedCount {
+			return nil, nil
+		}
+		return []update.Update{update.ByFieldName("acceptedCount", n)}, nil
+	})
 }

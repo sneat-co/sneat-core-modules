@@ -102,11 +102,11 @@ func TestRoomCodeOnFirestoreEmulator(t *testing.T) {
 			t.Fatalf("codes %v, %d stored", ids, len(codes))
 		}
 		// Each code counts its own people.
-		want(t, s.Accept(ctx, crowd, ids[0], 1), nil)
-		want(t, s.Accept(ctx, crowd, ids[2], 2), nil)
+		want(t, s.Joined(ctx, crowd, ids[0], 1), nil)
+		want(t, s.Joined(ctx, crowd, ids[2], 2), nil)
 		next, err := s.Open(ctx, OpenRequest{Room: crowd, InviterUserID: "host", Limit: 3, Expires: time.Now().Add(time.Hour), Client: request.Client, Replaced: ids[0]})
 		want(t, err, nil)
-		want(t, s.Accept(ctx, crowd, ids[0], 2), ErrUnknown)
+		want(t, s.Joined(ctx, crowd, ids[0], 2), nil) // late news
 		want(t, s.End(ctx, crowd, "ann"), nil)
 		codes, err = s.List(ctx, crowd, "")
 		want(t, err, nil)
@@ -114,7 +114,7 @@ func TestRoomCodeOnFirestoreEmulator(t *testing.T) {
 		for _, code := range codes {
 			got[code.ID] = fmt.Sprint(code.State, code.Data.AcceptedCount)
 		}
-		if len(got) != 3 || got[ids[0]] != "ended1" || got[ids[2]] != "ended2" || got[next.ID] != "works0" {
+		if len(got) != 3 || got[ids[0]] != "ended2" || got[ids[2]] != "ended2" || got[next.ID] != "works0" {
 			t.Fatalf("%v", got)
 		}
 	}

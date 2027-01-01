@@ -75,10 +75,10 @@ func TestCodesOfSeveralInviters(t *testing.T) {
 	// Another player has a code of their own, and the people who join count for it.
 	step()
 	ann := opened(t, s, ask("ann", ""))
-	want(t, s.Accept(ctx, room, ann.ID, 1), nil)
-	want(t, s.Accept(ctx, room, ann.ID, 1), nil) // the same person again
-	want(t, s.Accept(ctx, room, host.ID, 1), nil)
-	want(t, s.Accept(ctx, room, host.ID, 2), nil)
+	want(t, s.Joined(ctx, room, ann.ID, 1), nil)
+	want(t, s.Joined(ctx, room, ann.ID, 1), nil) // the same news again
+	want(t, s.Joined(ctx, room, host.ID, 2), nil)
+	want(t, s.Joined(ctx, room, host.ID, 1), nil) // old news
 	if got := stateOf(t, s, ""); got != "2 host works 2/3, 3 ann works 1/3" {
 		t.Fatal(got)
 	}
@@ -91,22 +91,22 @@ func TestCodesOfSeveralInviters(t *testing.T) {
 	if got := opened(t, s, ask("host", host.ID)); got.ID != fresh.ID || fresh.ID == host.ID {
 		t.Fatalf("%s after %s", got.ID, fresh.ID)
 	}
-	want(t, s.Accept(ctx, room, host.ID, 3), ErrUnknown)
-	if got := stateOf(t, s, ""); got != "2 host ended 2/3, 3 ann works 1/3, 4 host works 0/3" {
+	// Somebody had the seat just before the code ended: the news still counts.
+	want(t, s.Joined(ctx, room, host.ID, 3), nil)
+	if got := stateOf(t, s, ""); got != "2 host ended 3/3, 3 ann works 1/3, 4 host works 0/3" {
 		t.Fatal(got)
 	}
-	want(t, s.Accept(ctx, room, ann.ID, 3), nil)
-	want(t, s.Accept(ctx, room, ann.ID, 4), ErrFull)
+	want(t, s.Joined(ctx, room, ann.ID, 4), nil) // the record never passes its limit
 	if got := stateOf(t, s, "ann"); got != "3 ann full 3/3" {
 		t.Fatal(got)
 	}
 	want(t, s.End(ctx, room, "ann"), nil)
 	want(t, s.End(ctx, room, "ann"), nil)
-	if got := stateOf(t, s, ""); got != "2 host ended 2/3, 3 ann ended 3/3, 4 host works 0/3" {
+	if got := stateOf(t, s, ""); got != "2 host ended 3/3, 3 ann ended 3/3, 4 host works 0/3" {
 		t.Fatal(got)
 	}
 	want(t, s.End(ctx, room, ""), nil)
-	if got := stateOf(t, s, "host"); got != "2 host ended 2/3, 4 host ended 0/3" {
+	if got := stateOf(t, s, "host"); got != "2 host ended 3/3, 4 host ended 0/3" {
 		t.Fatal(got)
 	}
 	want(t, s.End(ctx, Room{room.TargetType, "other"}, ""), nil)
@@ -142,10 +142,14 @@ func TestLook(t *testing.T) {
 		}
 	}
 	look(Works)
-	want(t, s.Accept(ctx, room, invite.ID, 3), nil)
+	want(t, s.Joined(ctx, room, invite.ID, 2), nil)
+	look(Works)
+	*now = t0.Add(time.Hour)
+	want(t, s.Joined(ctx, room, invite.ID, 3), nil) // late news of an expired code
+	look(Expired)
+	*now = t0
 	look(Full)
 	*now = t0.Add(time.Hour)
-	look(Expired)
 	want(t, s.End(ctx, room, ""), nil) // nothing works any more
 	look(Expired)
 	*now = t0
@@ -197,6 +201,86 @@ func TestOpenRefuses(t *testing.T) {
 		}
 	}
 	want(t, open(s, ask("ann", "")), ErrSpent) // the room has had its 100
+}
+
+// The player replaced a code, never heard the answer, ended sharing, and then
+// the first request comes again.
+func TestReplaceAgainAfterTheEnd(t *testing.T) {
+	ctx := context.Background()
+	_, s, _, _ := fixture(t)
+	numbered(s)
+	first := opened(t, s, ask("host", ""))
+	opened(t, s, ask("host", first.ID))
+	want(t, s.End(ctx, room, "host"), nil)
+	want(t, open(s, ask("host", first.ID)), ErrEnded)
+	if got := stateOf(t, s, ""); got != "2 host ended 0/3, 3 host ended 0/3" {
+		t.Fatal(got)
+	}
+	if got := opened(t, s, ask("host", "")); got.ID != "222224" { // sharing again is a new wish
+		t.Fatal(got.ID)
+	}
+}
+
+// The version before made the code itself and sent the guests of the whole
+// room. Such a room has one code, so its number goes on.
+func TestCodeOfTheVersionBefore(t *testing.T) {
+	ctx := context.Background()
+	_, s, _, request := fixture(t)
+	_, err := s.Create(ctx, request)
+	want(t, err, nil)
+	want(t, s.Accept(ctx, room, code, 2), nil)
+	if got := opened(t, s, ask("host", "")); got.ID != code || got.Data.AcceptedCount != 2 {
+		t.Fatalf("%+v", got)
+	}
+	want(t, s.Joined(ctx, room, code, 3), nil)
+	if got := stateOf(t, s, ""); got != "X host full 3/3" {
+		t.Fatal(got)
+	}
+	next := opened(t, s, ask("host", code))
+	again, err := s.Create(ctx, request) // the older version never revives it
+	want(t, err, nil)
+	if again.Data.Status != dbo4invitus.InviteStatusRevoked || next.ID == code {
+		t.Fatal(again.Data.Status, next.ID)
+	}
+}
+
+// End and List find every code, however many the version before has made.
+func TestMoreCodesThanTheCap(t *testing.T) {
+	ctx := context.Background()
+	_, s, _, request := fixture(t)
+	for i := range MaxCodesPerRoom + 30 {
+		request.Code = "2222" + string([]byte{dbo4invitus.RoomCodeLetters[i/28], dbo4invitus.RoomCodeLetters[i%28]})
+		_, err := s.Create(ctx, request)
+		want(t, err, nil)
+	}
+	want(t, s.End(ctx, room, ""), nil)
+	list, err := s.List(ctx, room, "")
+	want(t, err, nil)
+	for _, code := range list {
+		if code.State != Ended {
+			t.Fatalf("%s %s", code.ID, code.State)
+		}
+	}
+	if len(list) != MaxCodesPerRoom+30 {
+		t.Fatalf("%d codes", len(list))
+	}
+}
+
+func TestJoinedRefuses(t *testing.T) {
+	ctx := context.Background()
+	db, s, _, _ := fixture(t)
+	id := opened(t, s, ask("host", "")).ID
+	for _, c := range []struct {
+		room Room
+		code string
+	}{{room, "short"}, {room, "222222"}, {Room{room.TargetType, "other"}, id}, {Room{dbo4invitus.TargetTypeReferral, room.ID}, id}} {
+		want(t, s.Joined(ctx, c.room, c.code, 1), ErrUnknown)
+	}
+	want(t, NewService(brokenDB{db}, nil).Joined(ctx, room, id, 1), errBoom)
+	want(t, s.Joined(ctx, room, id, -1), nil)
+	if got := stateOf(t, s, ""); !strings.HasSuffix(got, "works 0/3") {
+		t.Fatal(got)
+	}
 }
 
 func TestNewCodeIsTaken(t *testing.T) {

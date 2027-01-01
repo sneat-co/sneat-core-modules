@@ -34,14 +34,14 @@ The invite is an ordinary mass invite at `ext/invitus/invites/{code}` with `targ
 
 Only `roomcode4invitus` makes, reads, accepts and ends a room code, in process, for the product that owns the room. There is no HTTP route. The product checks that the inviter is signed in and in the room, and limits wrong guesses.
 
-- **Open** returns the inviter's code that works, and makes one when there is none. So a repeat, a lost answer and two tabs at the same moment give one code. With the code that the inviter gives up, it ends that one and makes the next in one transaction. Nobody can end another player's code this way. A player has at most 20 codes for a room, and a room 100.
-- **Accept** is asked before the room gives a seat, with the number of people who joined with this code. In one transaction it checks that the code works and is not over its limit, and raises the count. An ended code therefore admits nobody. A repeat with the same number changes nothing.
+- **Open** returns the inviter's code that works, and makes one when there is none. So a repeat, a lost answer and two tabs at the same moment give one code. With the code that the inviter gives up, it ends that one and makes the next in one transaction. Nobody can end another player's code this way. A late repeat after the player ended sharing makes nothing. A player has at most 20 codes for a room, and a room 100.
+- **Look** says whether a code works, is full, has ended or has expired, and names the room in each case. The room asks it before it gives a seat, so an ended or expired code admits nobody. The room lets ending a code and a join wait for each other. The state is for the product and the inviter. A visitor gets one answer for every code that does not work.
+- **Joined** is told after the room has stored the seat, with the number of people who have one through this code. The count goes up to that number, never down and never over the limit. Counting decides no join: when it fails, the person keeps the seat and the room tells the number again. News of a code that has ended, expired or is full still counts.
 - **The room decides about its seats**, because all its codes lead to the same ones. The limit of a code is no promise of a seat. The room gives the same answer for a full room and a full code.
 - **End** ends the working codes of one player or of everybody, for example when the game starts.
-- **Look** says whether a code works, is full, has ended or has expired, and names the room in each case. The state is for the product and the inviter. A visitor gets one answer for every code that does not work.
 - **List** gives the codes of a room, or of one player in it, with both numbers. The product shows a player only their own.
 
-`Create`, `Find` and `Revoke` stay for one version, for the product that still calls them.
+`Create`, `Find`, `Accept` and `Revoke` stay for one version, unchanged, for the product that still calls them. A room of that product has one code for everybody, and its number goes on with `Joined`.
 
 ### Short codes
 
@@ -55,7 +55,7 @@ A code is short, so nothing else may confirm that one exists. Join info, reading
 
 ### AC: life-of-a-code
 
-**Given** a room with several inviters, **when** its product asks for their codes, repeats the requests also at the same moment, accepts people, replaces one code and ends another, **then** each inviter has one working code, each count is the number of people who joined with that code and never falls or passes the limit, and an ended or expired code accepts nobody from then on. A player cannot end the code of another one.
+**Given** a room with several inviters, **when** its product asks for their codes, repeats the requests also at the same moment, gives seats and tells their number also twice, late or in the wrong order, replaces one code and ends another, **then** each inviter has one working code, each count is the number of people who joined with that code and never falls or passes the limit, and an ended or expired code accepts nobody from then on. A player cannot end the code of another one.
 
 ### AC: generic-doors
 
