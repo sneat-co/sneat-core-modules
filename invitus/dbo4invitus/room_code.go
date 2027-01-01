@@ -32,6 +32,12 @@ const (
 	RoomCodeLength  = 6
 )
 
+// MaxVisibleCodeLength is the limit for every new invite type whose code people
+// see or type (owner, 2027-01-01: "relatively short, under 10 for sure"). Such
+// a type uses roomcode4invitus.NewCode, never facade4invitus.NewMassInviteID:
+// its 35 characters are only for the products that had them before.
+const MaxVisibleCodeLength = 9
+
 var roomCodePattern = regexp.MustCompile(fmt.Sprintf(`^[%s]{%d}$`, RoomCodeLetters, RoomCodeLength))
 
 // IsRoomCode reports whether id has the shape of a room code.
