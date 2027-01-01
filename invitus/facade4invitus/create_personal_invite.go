@@ -18,7 +18,6 @@ import (
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 	"github.com/sneat-co/sneat-go-core/models/dbprofile"
-	"github.com/strongo/random"
 	"github.com/strongo/validation"
 )
 
@@ -38,7 +37,8 @@ func NewInviteKeyWithoutID() *record.Key {
 }
 
 var randomPinCode = func() string {
-	return random.Digits(4)
+	n, _ := rand.Int(rand.Reader, big.NewInt(10_000)) // crypto/rand.Reader never fails.
+	return fmt.Sprintf("%04d", n)
 }
 
 // gatedInvitePinDigits is the PIN length of a product-gated invite. A gated
@@ -51,9 +51,7 @@ const gatedInvitePinDigits = 18
 // gatedInvitePinValues is the number of distinct gated PINs, 10^18.
 var gatedInvitePinValues = new(big.Int).Exp(big.NewInt(10), big.NewInt(gatedInvitePinDigits), nil)
 
-// gatedInvitePinEntropy is crypto/rand, a seam for tests. Gated PINs must not
-// come from strongo/random: it is math/rand seeded with the start time, so an
-// inviter who sees their own PIN could recover the seed and predict the next ones.
+// gatedInvitePinEntropy is crypto/rand, a seam for tests.
 var gatedInvitePinEntropy io.Reader = rand.Reader
 
 // newInvitePin mints the PIN for an invite carrying `gate`. Ungated invites keep
