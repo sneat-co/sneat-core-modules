@@ -35,6 +35,7 @@ func TestLoginWithUnconfirmedAccountEmailChangesNothing(t *testing.T) {
 
 			require.ErrorIs(t, err, ErrAccountEmailUnconfirmed)
 			assert.Empty(t, result)
+			assert.Zero(t, f.users.created)
 			assert.Empty(t, f.store.identities)
 			assert.Empty(t, f.sneatUsers.ensured)
 			assert.Empty(t, f.memberships.members)
