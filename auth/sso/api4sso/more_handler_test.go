@@ -292,6 +292,7 @@ func TestWriteErrorAndSafeError(t *testing.T) {
 	}
 
 	assert.Equal(t, facade4sso.ErrInvalidFlow.Error(), safeError(facade4sso.ErrInvalidFlow))
+	assert.Equal(t, "account email is not confirmed", safeError(facade4sso.ErrAccountEmailUnconfirmed))
 	assert.Equal(t, "enterprise identity validation failed", safeError(errors.New("other")))
 }
 

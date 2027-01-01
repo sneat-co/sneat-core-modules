@@ -53,7 +53,8 @@ const QnAStageGuestTargetIDsCount = 3
 func IsProductOwnedTargetType(targetType string) bool {
 	switch targetType {
 	case TargetTypeCMReferral, TargetTypeCMGroup, TargetTypeCMVoucher, TargetTypeReferral, TargetTypeQnAStageGuest,
-		TargetTypeQnAStageVoucher, TargetTypeQnAStageDiscountCode, TargetTypeQnAStageFreeShows:
+		TargetTypeQnAStageVoucher, TargetTypeQnAStageDiscountCode, TargetTypeQnAStageFreeShows,
+		TargetTypeHextlersRoom:
 		return true
 	}
 	return false
@@ -61,11 +62,11 @@ func IsProductOwnedTargetType(targetType string) bool {
 
 // IsProductClaimedTargetType reports whether only the invite's own product may
 // claim it or change its status: a referral code, a discount voucher or code,
-// or a free-show code. None has a PIN, and their owners write them directly,
+// a free-show code or a room code. None has a PIN, and their owners write them directly,
 // so the generic claim refuses them and they can not carry an InviteGift.
 func IsProductClaimedTargetType(targetType string) bool {
 	return targetType == TargetTypeReferral || targetType == TargetTypeQnAStageFreeShows ||
-		DiscountTargetProduct(targetType) != ""
+		DiscountTargetProduct(targetType) != "" || RoomCodeTargetProduct(targetType) != ""
 }
 
 // InviteDbo record - used in PersonalInviteDbo and MassInviteDbo
@@ -204,7 +205,8 @@ func (v InviteDbo) Validate() error {
 		TargetTypeReferral,                                        // product-neutral referral code
 		TargetTypeQnAStageGuest,                                   // QnAStage show guest
 		TargetTypeQnAStageVoucher, TargetTypeQnAStageDiscountCode, // QnAStage first-purchase discounts
-		TargetTypeQnAStageFreeShows: // QnAStage free-show codes
+		TargetTypeQnAStageFreeShows, // QnAStage free-show codes
+		TargetTypeHextlersRoom:      // Hextlers room codes
 	default:
 		return validation.NewErrBadRecordFieldValue("targetType", "unknown value: "+v.TargetType)
 	}
@@ -319,6 +321,9 @@ func (v InviteDbo) Validate() error {
 	}
 	if v.TargetType == TargetTypeReferral {
 		return v.validateReferral()
+	}
+	if RoomCodeTargetProduct(v.TargetType) != "" {
+		return v.validateRoomCode()
 	}
 	if v.Pin == "" {
 		return validation.NewErrRecordIsMissingRequiredField("pin")
