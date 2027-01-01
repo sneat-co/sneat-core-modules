@@ -30,6 +30,10 @@ type SpaceAccess interface {
 	RequireAdmin(ctx context.Context, userID, spaceID string) error
 }
 
+// UserDirectory resolves the account a company identity is linked to.
+// FindByEmail and Create fail with ErrAccountEmailUnconfirmed if an existing
+// account's own email is not confirmed, and with another error if the account
+// cannot be used for another reason, such as being disabled.
 type UserDirectory interface {
 	FindByEmail(ctx context.Context, email string) (userID string, found bool, err error)
 	Create(ctx context.Context, email, name string) (userID string, err error)
