@@ -87,11 +87,6 @@ func validReservation(request CreateMassInviteRequest) error {
 	if request.Invite.Status != dbo4invitus.InviteStatusPending {
 		return validation.NewErrBadRequestFieldValue("invite.status", "new reservations require pending input")
 	}
-	// Firestore timestamps preserve microseconds. Reject an unrepresentable
-	// binding rather than silently changing the agreed expiry on a retry.
-	if request.Invite.Expires.Nanosecond()%1000 != 0 {
-		return validation.NewErrBadRequestFieldValue("invite.expires", "must be representable at microsecond precision")
-	}
 	return nil
 }
 

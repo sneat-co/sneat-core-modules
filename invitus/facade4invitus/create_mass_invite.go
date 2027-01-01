@@ -111,6 +111,9 @@ func (s *Service) createMassInvite(
 	if request.Invite.CreatedAt.IsZero() {
 		request.Invite.CreatedAt = time.Now()
 	}
+	// Firestore keeps microseconds. The same request gives the same cut expiry, so
+	// a repeated one still has the terms of the stored invite.
+	request.Invite.Expires = request.Invite.Expires.Truncate(time.Microsecond)
 
 	if err = request.Validate(); err != nil {
 		return response, fmt.Errorf("invalid request: %w", err)
