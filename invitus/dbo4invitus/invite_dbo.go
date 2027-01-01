@@ -20,6 +20,7 @@ var _ core.Validatable = (*InviteDbo)(nil)
 // claimable token; CommittedMe owns every rule about what a claim grants.
 const (
 	TargetTypeCMReferral = "cm_referral" // TargetIDs = [referrerUserID]
+	TargetTypeCommitment = "commitment"  // of ibetican: a link for a referee
 	TargetTypeCMGroup    = "cm_group"    // TargetIDs = [groupID, inviterUserID]
 	TargetTypeCMVoucher  = "cm_voucher"  // TargetIDs = [voucherID, codeGeneration]
 )
@@ -325,7 +326,7 @@ func (v InviteDbo) Validate() error {
 	if RoomCodeTargetProduct(v.TargetType) != "" {
 		return v.validateRoomCode()
 	}
-	if v.Pin == "" {
+	if v.Pin == "" && !MayLackPIN(v.TargetType) {
 		return validation.NewErrRecordIsMissingRequiredField("pin")
 	}
 	if v.TargetType == TargetTypeQnAStageGuest {

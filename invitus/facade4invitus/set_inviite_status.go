@@ -31,13 +31,18 @@ func SetInviteStatus(ctx context.Context, inviteID string, currentStatus, newSta
 }
 
 func (s *Service) SetInviteStatus(ctx context.Context, inviteID string, currentStatus, newStatus dbo4invitus.InviteStatus, fields ...InviteFieldArg) (invite InviteEntry, err error) {
+	return s.setInviteStatus(ctx, GetPersonalInviteByID, inviteID, currentStatus, newStatus, fields...)
+}
+
+func (s *Service) setInviteStatus(ctx context.Context, read readInvite, inviteID string, currentStatus, newStatus dbo4invitus.InviteStatus, fields ...InviteFieldArg) (invite InviteEntry, err error) {
+	defer func() { err = HideCode(err, inviteID) }()
 	args := new(inviteFields)
 	for _, arg := range fields {
 		arg(args)
 	}
 
 	if err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) (err error) {
-		if invite, err = GetPersonalInviteByID(ctx, tx, inviteID); err != nil {
+		if invite, err = read(ctx, tx, inviteID); err != nil {
 			return err
 		}
 		if productClaimedTargetType(invite.Data.TargetType) {

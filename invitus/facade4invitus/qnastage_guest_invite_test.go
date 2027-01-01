@@ -129,3 +129,36 @@ func TestListInvitesByTargetID_QueryError(t *testing.T) {
 	_, err := NewService(db).ListInvitesByTargetID(context.Background(), dbo4invitus.TargetTypeQnAStageGuest, "show1", 5)
 	assert.ErrorContains(t, err, "query failed")
 }
+
+// The guest's "no" is final: the host sees it and invites again when needed.
+func TestQnAStageGuestInvite_DeclineIsFinal(t *testing.T) {
+	svc := NewService(sneatcoretesting.NewMemoryDB())
+	claim := func(id, uid string, operation InviteClaimOperation) error {
+		_, err := svc.ClaimInvite(testUserCtx(uid), ClaimInviteRequest{InviteRequest: InviteRequest{InviteID: id, Pin: "abcdefghjk"}, Operation: operation})
+		return err
+	}
+	for name, tc := range map[string]struct {
+		request CreateMassInviteRequest
+		want    error
+	}{
+		"a guest": {qnaStageGuestRequest("u-host"), ErrInviteIsDeclined},
+		"any other claim": {func() CreateMassInviteRequest {
+			r := qnaStageGuestRequest("u-host")
+			r.Invite.TargetType, r.Invite.TargetIDs = "", nil
+			return r
+		}(), nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id, err := NewMassInviteID()
+			require.NoError(t, err)
+			_, err = svc.CreateMassInviteWithID(testUserCtx("u-host"), id, tc.request, remoteClientInfo)
+			require.NoError(t, err)
+			require.NoError(t, claim(id, "u-guest", InviteClaimOperationDecline))
+			require.NoError(t, claim(id, "u-guest", InviteClaimOperationDecline), "a repeated decline")
+			assert.ErrorIs(t, claim(id, "u-guest", InviteClaimOperationAccept), tc.want)
+			if tc.want != nil {
+				assert.ErrorIs(t, claim(id, "u-other", InviteClaimOperationAccept), tc.want)
+			}
+		})
+	}
+}

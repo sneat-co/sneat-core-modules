@@ -72,17 +72,25 @@ func (s *Service) CreateMassInvite(
 	request CreateMassInviteRequest,
 	getRemoteClientInfo func() dbmodels.RemoteClientInfo,
 ) (response CreateInviteResponse, err error) {
-	return s.createMassInvite(ctx, request, getRemoteClientInfo, "")
+	if err = followsThePINRule(request); err != nil {
+		return
+	}
+	return s.createMassInvite(ctx, request, getRemoteClientInfo, nil)
 }
 
+// writeMassInvite stores an invite, or finds the one that is already there.
+type writeMassInvite = func(ctx context.Context, tx dal.ReadwriteTransaction, request CreateMassInviteRequest) (CreateInviteResponse, error)
+
 // createMassInvite keeps authorization identical for fresh and reserved IDs.
-// The reserved ID is supplied only by the in-process Go API, never the HTTP DTO.
+// Only the in-process Go API says how to write an invite, never the HTTP DTO.
+// Without it, the invite gets a random code.
 func (s *Service) createMassInvite(
 	ctx facade.ContextWithUser,
 	request CreateMassInviteRequest,
 	getRemoteClientInfo func() dbmodels.RemoteClientInfo,
-	reservedID string,
+	write writeMassInvite,
 ) (response CreateInviteResponse, err error) {
+	defer func() { err = HideCode(err, response.Invite.ID) }() // a commit that failed
 	userCtx := ctx.User()
 	if userCtx == nil || userCtx.GetUserID() == "" {
 		return response, errors.New("user context is required")
@@ -103,13 +111,19 @@ func (s *Service) createMassInvite(
 	if request.Invite.CreatedAt.IsZero() {
 		request.Invite.CreatedAt = time.Now()
 	}
+	// Firestore keeps microseconds. The same request gives the same cut expiry, so
+	// a repeated one still has the terms of the stored invite.
+	request.Invite.Expires = request.Invite.Expires.Truncate(time.Microsecond)
 
 	if err = request.Validate(); err != nil {
 		return response, fmt.Errorf("invalid request: %w", err)
 	}
-	if reservedID == "" && dbo4invitus.IsProductOwnedTargetType(request.Invite.TargetType) {
-		return response, fmt.Errorf("invalid request: %w", validation.NewErrBadRequestFieldValue("invite.targetType",
-			"is owned by its product and can not be created through this endpoint"))
+	if write == nil {
+		if dbo4invitus.IsProductOwnedTargetType(request.Invite.TargetType) {
+			return response, fmt.Errorf("invalid request: %w", validation.NewErrBadRequestFieldValue("invite.targetType",
+				"is owned by its product and can not be created through this endpoint"))
+		}
+		write = createMassInviteTx
 	}
 
 	if request.Invite.SpaceID == "" {
@@ -123,7 +137,7 @@ func (s *Service) createMassInvite(
 		}
 		err = s.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
 			var txErr error
-			response, txErr = createReservedMassInviteTx(ctx, tx, request, reservedID)
+			response, txErr = write(ctx, tx, request)
 			return txErr
 		})
 		return response, err
@@ -164,10 +178,20 @@ func (s *Service) createMassInvite(
 			if err := validateGrantableMemberRole(callerBrief, request.Invite.MemberRole); err != nil {
 				return err
 			}
-			response, err = createReservedMassInviteTx(ctx, tx, request, reservedID)
+			response, err = write(ctx, tx, request)
 			return err
 		})
 	return response, err
+}
+
+// needsPIN is a seam for tests.
+var needsPIN = dbo4invitus.NeedsPIN
+
+func followsThePINRule(request CreateMassInviteRequest) error {
+	if request.Invite.Pin == "" && dbo4invitus.MayLackPIN(request.Invite.TargetType) && needsPIN(request.Invite.TargetType) {
+		return fmt.Errorf("invalid request: %w", validation.NewErrRecordIsMissingRequiredField("invite.pin"))
+	}
+	return nil
 }
 
 // massCodeTries is enough: with a billion codes in use, one of 10,000 is taken.
@@ -192,13 +216,13 @@ func createMassInviteTx(
 			continue
 		}
 		if !record.IsNotFound(err) {
-			return response, fmt.Errorf("failed to check an invite code: %w", err)
+			return response, fmt.Errorf("failed to check an invite code: %w", HideCode(err, code))
 		}
 		invite := NewMassInviteEntryWithDbo(code, &request.Invite)
 		if err = tx.Insert(ctx, invite.Record); err == nil {
 			response.Invite = invite
 		}
-		return
+		return response, HideCode(err, code)
 	}
 	return response, fmt.Errorf("no free invite code in %d tries", massCodeTries)
 }

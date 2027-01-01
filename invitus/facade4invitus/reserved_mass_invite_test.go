@@ -283,11 +283,6 @@ func TestReservedInviteRejectsInvalidIDsInputsAndMissingContext(t *testing.T) {
 	if _, err := s.CreateMassInviteWithID(ctx, id, terminal, remoteClientInfo); err == nil {
 		t.Fatal("terminal creation input accepted")
 	}
-	precise := request
-	precise.Invite.Expires = precise.Invite.Expires.Add(time.Nanosecond)
-	if _, err := s.CreateMassInviteWithID(ctx, id, precise, remoteClientInfo); err == nil {
-		t.Fatal("unrepresentable expiry accepted")
-	}
 	if _, err := s.CreateMassInviteWithID(testUserCtx(""), id, request, remoteClientInfo); err == nil {
 		t.Fatal("anonymous mint accepted")
 	}
@@ -298,5 +293,37 @@ func TestReservedInviteRejectsInvalidIDsInputsAndMissingContext(t *testing.T) {
 	response, err := CreateMassInviteWithID(ctx, id, request, remoteClientInfo)
 	if err != nil || response.Invite.ID != id {
 		t.Fatal("context-bound API did not use same guarded service", response, err)
+	}
+}
+
+// Clocks of servers have nanoseconds, a stored time has microseconds. Each way to
+// make an invite cuts the expiry, so a repeated request stays the same one.
+func TestMassInviteExpiryIsCutToMicroseconds(t *testing.T) {
+	for name, create := range map[string]func(s *Service, ctx facade.ContextWithUser, id string, request CreateMassInviteRequest) (CreateInviteResponse, error){
+		"random": func(s *Service, ctx facade.ContextWithUser, _ string, request CreateMassInviteRequest) (CreateInviteResponse, error) {
+			return s.CreateMassInvite(ctx, request, remoteClientInfo)
+		},
+		"reserved": func(s *Service, ctx facade.ContextWithUser, id string, request CreateMassInviteRequest) (CreateInviteResponse, error) {
+			return s.CreateMassInviteWithID(ctx, id, request, remoteClientInfo)
+		},
+		"once": func(s *Service, ctx facade.ContextWithUser, id string, request CreateMassInviteRequest) (CreateInviteResponse, error) {
+			codes := InviteCodes{Rule: dbo4invitus.CodeRule{PIN: dbo4invitus.PINRequired, Length: dbo4invitus.LongInviteIDLength}, Max: 1, Of: func(int, int) string { return id }}
+			return CreateMassInviteOnce(facade.NewContextWithUserID(facade.WithSneatDB(ctx, s.db), "inviter-uid"), codes, request, remoteClientInfo)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, s, id, request := reservedInviteFixture(t)
+			want := request.Invite.Expires
+			for _, extra := range []time.Duration{1, 999} {
+				request.Invite.Expires = want.Add(extra)
+				got, err := create(s, ctx, id, request)
+				if err != nil {
+					t.Fatal(extra, err)
+				}
+				if !got.Invite.Data.Expires.Equal(want) {
+					t.Errorf("%d ns: expires %v, want %v", extra, got.Invite.Data.Expires, want)
+				}
+			}
+		})
 	}
 }

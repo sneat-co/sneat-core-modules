@@ -52,13 +52,3 @@ func TestInviteDbo_Validate_ReferralRefusals(t *testing.T) {
 		}
 	}
 }
-
-// CommittedMe's cm_referral is unchanged: it still needs a PIN.
-func TestInviteDbo_Validate_CMReferralStillNeedsPin(t *testing.T) {
-	v := referralInvite()
-	v.TargetType, v.TargetIDs = TargetTypeCMReferral, []string{"u1"}
-	err := v.Validate()
-	if err == nil || !strings.Contains(err.Error(), "pin") {
-		t.Fatalf("a cm_referral invite without a PIN must be refused for its pin, got %v", err)
-	}
-}

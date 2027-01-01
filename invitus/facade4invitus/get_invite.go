@@ -21,19 +21,28 @@ func HideRoomCode(invite InviteEntry) error {
 	return dal.NewErrNotFoundByKey(invite.Key, nil)
 }
 
+// HideProductInvite is HideRoomCode, and it also hides an invite that its
+// product stored without a PIN. Only ProductKinds lead to that one.
+func HideProductInvite(invite InviteEntry) error {
+	if invite.Data.Pin == "" && dbo4invitus.MayLackPIN(invite.Data.TargetType) {
+		return dal.NewErrNotFoundByKey(invite.Key, nil)
+	}
+	return HideRoomCode(invite)
+}
+
 // GetInviteByID is GetPersonalInviteByID for callers that want the parts.
 func GetInviteByID(ctx context.Context, getter dal.ReadSession, id string) (inviteDto *dbo4invitus.InviteDbo, inviteRecord dalrecord.Record, err error) {
 	invite, err := GetPersonalInviteByID(ctx, getter, id)
 	return invite.Data, invite.Record, err
 }
 
-// GetPersonalInviteByID reads an invite of any type. A room code and a missing
+// GetPersonalInviteByID reads an invite of any type. A hidden and a missing
 // invite give the same error text and the same empty record, whatever the
-// database says about the missing one: see HideRoomCode.
+// database says about the missing one: see HideProductInvite.
 func GetPersonalInviteByID(ctx context.Context, getter dal.ReadSession, id string) (invite InviteEntry, err error) {
 	invite = NewInviteEntry(id)
 	if err = getter.Get(ctx, invite.Record); err == nil {
-		err = HideRoomCode(invite)
+		err = HideProductInvite(invite)
 	}
 	if dalrecord.IsNotFound(err) {
 		return noInvite(id)
@@ -74,7 +83,7 @@ func GetInviteByInlineQueryID(ctx context.Context, getter dal.ReadSession, inlin
 		},
 		Data: r.Data().(*dbo4invitus.InviteDbo),
 	}
-	if HideRoomCode(found) != nil {
+	if HideProductInvite(found) != nil {
 		return invite, dalrecord.ErrRecordNotFound
 	}
 	return found, nil

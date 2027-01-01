@@ -29,6 +29,11 @@ func ListInvitesByTargetID(ctx context.Context, targetType, targetID string, lim
 }
 
 func (s *Service) ListInvitesByTargetID(ctx context.Context, targetType, targetID string, limit int) ([]InviteEntry, error) {
+	// Whoever lists a target must not learn a code without a PIN.
+	return s.listInvitesByTargetID(ctx, targetType, targetID, limit, func(invite InviteEntry) bool { return HideProductInvite(invite) == nil })
+}
+
+func (s *Service) listInvitesByTargetID(ctx context.Context, targetType, targetID string, limit int, shown func(InviteEntry) bool) ([]InviteEntry, error) {
 	if targetType == "" {
 		return nil, validation.NewErrRequestIsMissingRequiredField("targetType")
 	}
@@ -51,10 +56,9 @@ func (s *Service) ListInvitesByTargetID(ctx context.Context, targetType, targetI
 	invites := make([]InviteEntry, 0, len(records))
 	for _, record := range records {
 		data := record.Data().(*dbo4invitus.InviteDbo)
-		if data.TargetType != targetType || dbo4invitus.RoomCodeTargetProduct(targetType) != "" {
-			continue // Whoever lists a room must not learn its code, see HideRoomCode.
+		if invite := NewInviteEntryWithDbo(record.Key().ID.(string), data); data.TargetType == targetType && shown(invite) {
+			invites = append(invites, invite)
 		}
-		invites = append(invites, NewInviteEntryWithDbo(record.Key().ID.(string), data))
 	}
 	return invites, nil
 }

@@ -37,7 +37,6 @@ func TestInviteDbo_Validate_QnAStageGuest(t *testing.T) {
 		"empty target ID":  func(v *InviteDbo) { v.TargetIDs = []string{"space1", "", "u-host"} },
 		"padded target ID": func(v *InviteDbo) { v.TargetIDs = []string{" space1", "show1", "u-host"} },
 		"inviter mismatch": func(v *InviteDbo) { v.TargetIDs = []string{"space1", "show1", "u-other"} },
-		"no pin":           func(v *InviteDbo) { v.Pin = "" },
 		"space bound": func(v *InviteDbo) {
 			v.SpaceID, v.Roles = "space1", []string{"guest"}
 		},

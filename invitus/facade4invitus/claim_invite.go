@@ -209,6 +209,9 @@ func validateClaimable(invite dbo4invitus.InviteDbo, userID string, now time.Tim
 			!slices.Contains(invite.AcceptedByUserIDs, userID) {
 			return ErrInviteLimitReached
 		}
+		if op == InviteClaimOperationAccept && declineIsFinal(invite) {
+			return ErrInviteIsDeclined
+		}
 		return nil
 	}
 	if invite.IsClaimed() && invite.ToUserID != userID {
@@ -217,7 +220,21 @@ func validateClaimable(invite dbo4invitus.InviteDbo, userID string, now time.Tim
 	return nil
 }
 
+// declineIsFinal reports whether somebody declined an invite that one person
+// answers once. Accepted wins: the claim keeps a guest who accepted.
+func declineIsFinal(invite dbo4invitus.InviteDbo) bool {
+	return invite.TargetType == dbo4invitus.TargetTypeQnAStageGuest && len(invite.DeclinedByUserIDs) > 0 && invite.AcceptedCount == 0
+}
+
 func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite InviteEntry, err error) {
+	return s.claimInvite(ctx, readClaimable, r)
+}
+
+// readInvite loads the invite of an ID that the caller may know about, and
+// answers record.ErrRecordNotFound for any other.
+type readInvite = func(ctx context.Context, getter dal.ReadSession, id string) (InviteEntry, error)
+
+func (s *Service) claimInvite(ctx facade.ContextWithUser, read readInvite, r ClaimInviteRequest) (invite InviteEntry, err error) {
 	userCtx := ctx.User()
 	userID := userCtx.GetUserID()
 	try, err := inviteTries.Begin(ctx, r.InviteID, r.Pin)
@@ -234,13 +251,13 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 	// transaction stays authoritative: it fails closed when it finds a gift to
 	// grant and no space was prepared.
 	var giftSpaceID coretypes.SpaceID
-	if giftSpaceID, err = s.prepareGiftSpace(ctx, time.Now(), r, userID); err != nil {
+	if giftSpaceID, err = s.prepareGiftSpace(ctx, read, time.Now(), r, userID); err != nil {
 		return invite, err
 	}
 	var afterCommit func()
 	if err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		afterCommit = nil
-		if invite, err = readClaimable(txCtx, tx, r.InviteID); err != nil {
+		if invite, err = read(txCtx, tx, r.InviteID); err != nil {
 			return err
 		}
 		// Each attempt checks expiry, and stamps the claim and the gift's
@@ -262,11 +279,11 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 // a gifted invite bound to a product. It reads the invite outside the
 // transaction only to decide that; a decline, a repeat acceptance or an
 // invite without a gift never calls the resolver, which may write.
-func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, now time.Time, r ClaimInviteRequest, userID string) (coretypes.SpaceID, error) {
+func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, read readInvite, now time.Time, r ClaimInviteRequest, userID string) (coretypes.SpaceID, error) {
 	if r.Operation != InviteClaimOperationAccept {
 		return "", nil
 	}
-	invite, err := readClaimable(ctx, s.db, r.InviteID)
+	invite, err := read(ctx, s.db, r.InviteID)
 	if err != nil {
 		if record.IsNotFound(err) {
 			return "", nil // the claim transaction reports the missing invite

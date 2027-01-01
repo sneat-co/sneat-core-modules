@@ -13,3 +13,11 @@ func FreshTries(t *testing.T) {
 	t.Cleanup(func() { inviteTries = previous })
 	inviteTries = tries4invitus.New(nil)
 }
+
+// SetNeedsPIN is the PIN rule of all kinds in a test.
+func SetNeedsPIN(t *testing.T, needs bool) {
+	t.Helper()
+	previous := needsPIN
+	t.Cleanup(func() { needsPIN = previous })
+	needsPIN = func(string) bool { return needs }
+}
