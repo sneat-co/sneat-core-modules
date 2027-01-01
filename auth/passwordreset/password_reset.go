@@ -404,8 +404,8 @@ func buildEmail(from, to, brand, link string) emails.Email {
 
 func buildSignInLinkEmail(from, to, brand, link string) emails.Email {
 	subject := "Sign in to " + brand
-	textBody := "We received a request to sign in to " + brand + " using this email address.\n\n" + link + "\n\nIf you did not request this, you can ignore this email."
-	htmlBody := template.HTML("<p>We received a request to sign in to " + template.HTMLEscapeString(brand) + " using this email address.</p><p><a href=\"" + template.HTMLEscapeString(link) + "\">Sign in to " + template.HTMLEscapeString(brand) + "</a></p><p>If you did not request this, you can ignore this email.</p>")
+	textBody := "We received a request to sign in to " + brand + " using this email address.\n\n" + link + "\n\nDo not forward this email. Anyone with this link could sign in.\n\nIf you did not request this, you can ignore this email."
+	htmlBody := template.HTML("<p>We received a request to sign in to " + template.HTMLEscapeString(brand) + " using this email address.</p><p><a href=\"" + template.HTMLEscapeString(link) + "\">Sign in to " + template.HTMLEscapeString(brand) + "</a></p><p>Do not forward this email. Anyone with this link could sign in.</p><p>If you did not request this, you can ignore this email.</p>")
 	fromAddress, _ := mail.ParseAddress(from)
 	fromAddress.Name = brand
 	return emails.Email{From: fromAddress.String(), To: []string{to}, Subject: subject, Text: textBody, HTML: string(htmlBody)}

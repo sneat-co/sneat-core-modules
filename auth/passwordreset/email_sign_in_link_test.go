@@ -372,3 +372,19 @@ func TestDALLimiterAcceptsSignInKeyPrefixes(t *testing.T) {
 		t.Fatalf("second signin-email allowed=%v err=%v, want denied", allowed, err)
 	}
 }
+
+// The owner approved this sentence word for word. It stands right after the
+// link, and only in the sign-in email.
+func TestSignInLinkEmailSaysNotToForwardIt(t *testing.T) {
+	const sentence, link = "Do not forward this email. Anyone with this link could sign in.", "https://sneat.app/sign-in"
+	email := buildSignInLinkEmail("noreply@sneat.app", "person@example.com", "Sneat", link)
+	if want := "\n\n" + link + "\n\n" + sentence + "\n\nIf you did not request this, you can ignore this email."; !strings.HasSuffix(email.Text, want) {
+		t.Errorf("text = %q, want it to end with %q", email.Text, want)
+	}
+	if want := "</a></p><p>" + sentence + "</p><p>If you did not request this, you can ignore this email.</p>"; !strings.HasSuffix(email.HTML, want) {
+		t.Errorf("HTML = %q, want it to end with %q", email.HTML, want)
+	}
+	if reset := buildEmail("noreply@sneat.app", "person@example.com", "Sneat", link); strings.Contains(reset.Text+reset.HTML, "forward") {
+		t.Errorf("the password reset email has changed: %+v", reset)
+	}
+}
