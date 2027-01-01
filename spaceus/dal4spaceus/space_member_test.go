@@ -277,9 +277,9 @@ func (d vanishingSpaceDB) RunReadwriteTransaction(ctx context.Context, f dal.RWT
 }
 
 // A Space that is gone by the time the transaction loads it must refuse the
-// delete inside the transaction, as the removed tx.Get of the Space did (in
-// production too: see the module-entry test above), even when an owning
-// extension's worker is set.
+// delete inside the transaction, even when an owning extension's worker is set.
+// The answer is the non-member refusal, the same as for a Space that was
+// already missing at the early check, so it does not reveal which it was.
 func TestDeleteSpaceItem_SpaceMissingInTransactionIsRefused(t *testing.T) {
 	db := sneatcoretesting.NewMemoryDB()
 	seedAuthzTestSpace(t, db, "s_del_nospace", coretypes.SpaceTypeFamily, []string{"member"})
@@ -302,9 +302,7 @@ func TestDeleteSpaceItem_SpaceMissingInTransactionIsRefused(t *testing.T) {
 	}
 
 	err := DeleteSpaceItem(ctx, req, "mod1", &dummyModuleDbo{}, "items", &dummyItemDbo{}, nil, worker)
-	require.Error(t, err)
-	require.True(t, record.IsNotFound(err), "got: %v", err)
-	require.ErrorIs(t, err, record.ErrRecordNotFound)
+	require.Equal(t, ErrNotSpaceMember, err)
 	require.False(t, workerRan)
 
 	item := record.NewDataWithID("victim", itemKey, &dummyItemDbo{})
@@ -353,6 +351,26 @@ func TestDeleteSpaceItemTxWorker_RefusesASpaceThatFailedToLoad(t *testing.T) {
 		}
 		err := deleteSpaceItemTxWorker[*dummyModuleDbo, *dummyItemDbo](facade.NewContextWithUser(ctx, facade.NewUserContext("member")), tx, params, nil, worker)
 		require.ErrorContains(t, err, "space load failed")
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+// The runner refuses a missing Space first; should params for one still get
+// here, the delete is refused as not found.
+func TestDeleteSpaceItemTxWorker_RefusesAMissingSpace(t *testing.T) {
+	db := sneatcoretesting.NewMemoryDB()
+	err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		spaceParams := NewSpaceWorkerParams(facade.NewUserContext("member"), "s_missing")
+		moduleParams := NewSpaceModuleWorkerParams[*dummyModuleDbo]("mod1", spaceParams, &dummyModuleDbo{})
+		params := &SpaceItemWorkerParams[*dummyModuleDbo, *dummyItemDbo]{ModuleSpaceWorkerParams: moduleParams}
+		require.NoError(t, moduleParams.loadSpaceAndModuleRecords(ctx, tx))
+		worker := func(facade.ContextWithUser, dal.ReadwriteTransaction, *SpaceItemWorkerParams[*dummyModuleDbo, *dummyItemDbo]) error {
+			t.Fatal("the worker must not run for a missing Space")
+			return nil
+		}
+		err := deleteSpaceItemTxWorker[*dummyModuleDbo, *dummyItemDbo](facade.NewContextWithUser(ctx, facade.NewUserContext("member")), tx, params, nil, worker)
+		require.ErrorIs(t, err, record.ErrRecordNotFound)
 		return nil
 	})
 	require.NoError(t, err)

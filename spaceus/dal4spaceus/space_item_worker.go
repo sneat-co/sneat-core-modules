@@ -141,7 +141,9 @@ func deleteSpaceItemTxWorker[ModuleDbo SpaceModuleDbo, ItemDbo SpaceItemDbo](
 	// returning an error). The two tx.Get calls this replaced returned a
 	// not-found error for a missing document in production too (the
 	// dalgo2firestore single Get surfaces the Firestore NotFound status), so the
-	// refusals below keep the behaviour of the code they replaced.
+	// refusals below keep the behaviour of the code they replaced. The runner
+	// itself now refuses a missing Space (ErrNotSpaceMember) before this
+	// function runs, so the missing-Space refusal here is a second line only.
 	// Record.Error() and Exists() are only meaningful once a record was loaded
 	// (Exists panics otherwise). DeleteSpaceItem is the only caller of this
 	// function and always goes through that load, so the guard below cannot fire

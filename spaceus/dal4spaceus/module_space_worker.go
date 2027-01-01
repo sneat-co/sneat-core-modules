@@ -230,7 +230,9 @@ func RunReadonlyModuleSpaceWorker[D SpaceModuleDbo](
 //
 // The pre-transaction read below is deliberately kept, and deliberately uses
 // its OWN params: it is a cheap early rejection for a caller who is not a
-// member at all, not a substitute for the transactional read.
+// member at all, not a substitute for the transactional read. The same access
+// rule is applied again to the transactional read, on every attempt, before the
+// worker runs, so a worker need not call GetRecords only to check membership.
 //
 // KNOWN REMAINING GAP: `data` is the caller's pointer, evaluated once, and
 // NewSpaceModuleWorkerParams rewraps that same pointer every attempt. So the
@@ -320,17 +322,16 @@ func RunModuleSpaceWorkerWithUserCtx[D SpaceModuleDbo](
 		if err = moduleWorkerParams.loadSpaceAndModuleRecords(ctx, tx); err != nil {
 			return fmt.Errorf("failed to load space records transactionally: %w", err)
 		}
-		// For the caller-authorised opt-out, repeat the early checks on this
-		// attempt's transactional read, so a Space deleted, or turned into a
-		// system Space, after the pre-transaction read does not reach the
-		// worker. (The record was just fetched, so Exists cannot panic.)
-		if callerAuthorized {
-			if !spaceWorkerParams.Space.Record.Exists() {
-				return ErrNotSpaceMember
-			}
-			if err = authorizeSpaceAccess(spaceWorkerParams.Space, ""); err != nil {
-				return err
-			}
+		// Repeat the early checks on this attempt's transactional read, so a
+		// member removed, or a Space deleted or turned into a system Space,
+		// after the pre-transaction read (or between attempts) is judged by
+		// what this transaction sees. It costs no extra read. (The record was
+		// just fetched, so Exists cannot panic.)
+		if callerAuthorized && !spaceWorkerParams.Space.Record.Exists() {
+			return ErrNotSpaceMember
+		}
+		if err = authorizeSpaceAccess(spaceWorkerParams.Space, spaceWorkerParams.UserID()); err != nil {
+			return err
 		}
 		txSpaceWorker := func(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, _ *SpaceWorkerParams) (err error) {
 			if err = runModuleSpaceWorkerReadwriteTx(ctx, tx, moduleWorkerParams, worker); err != nil {

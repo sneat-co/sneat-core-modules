@@ -196,10 +196,10 @@ func (d *mutateAfterFirstGetDB) Get(ctx context.Context, r dalrecord.Record) err
 	return err
 }
 
-// For the caller-authorised opt-out the early checks run on a
-// pre-transaction read and the transaction repeats them on its own read, so
-// a Space deleted, or turned into a system Space, after the early check never
-// reaches the worker.
+// The early checks run on a pre-transaction read and the transaction repeats
+// them on its own read, so a member removed, or a Space deleted or (for the
+// caller-authorised opt-out) turned into a system Space, after the early check
+// never reaches the worker.
 func TestRunModuleSpaceWorkerWithUserCtx_TransactionRechecksTheSpace(t *testing.T) {
 	const spaceID = coretypes.SpaceID("s_changes")
 	deleteSpace := func(ctx context.Context, db dal.DB) error {
@@ -212,6 +212,12 @@ func TestRunModuleSpaceWorkerWithUserCtx_TransactionRechecksTheSpace(t *testing.
 			return tx.Update(ctx, dbo4spaceus.NewSpaceEntry(spaceID).Key, []update.Update{update.ByFieldName("type", string(coretypes.SpaceTypeSystem))})
 		})
 	}
+	removeMember := func(ctx context.Context, db dal.DB) error {
+		return db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+			return tx.Update(ctx, dbo4spaceus.NewSpaceEntry(spaceID).Key, []update.Update{update.ByFieldName("userIDs", []string{"member2"})})
+		})
+	}
+	member := func(ctx context.Context) facade.ContextWithUser { return facade.NewContextWithUserID(ctx, "member1") }
 	for name, tc := range map[string]struct {
 		user    func(ctx context.Context) facade.ContextWithUser
 		mutate  func(ctx context.Context, db dal.DB) error
@@ -219,10 +225,12 @@ func TestRunModuleSpaceWorkerWithUserCtx_TransactionRechecksTheSpace(t *testing.
 	}{
 		"opt_out_space_deleted":       {facade.SpaceAccessAuthorizedByCaller, deleteSpace, ErrNotSpaceMember},
 		"opt_out_space_became_system": {facade.SpaceAccessAuthorizedByCaller, makeSystem, facade.ErrUnauthorized},
+		"member_removed":              {member, removeMember, ErrNotSpaceMember},
+		"member_space_deleted":        {member, deleteSpace, ErrNotSpaceMember},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := sneatcoretesting.NewMemoryDB()
-			seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeFamily, []string{"member1"})
+			seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeFamily, []string{"member1", "member2"})
 			ctx := tc.user(facade.WithSneatDB(context.Background(), &mutateAfterFirstGetDB{DB: db, mutate: tc.mutate}))
 
 			err := RunModuleSpaceWorkerWithUserCtx(ctx, spaceID, "refusal_mod", new(fooModuleSpaceData),
@@ -234,4 +242,32 @@ func TestRunModuleSpaceWorkerWithUserCtx_TransactionRechecksTheSpace(t *testing.
 			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
+}
+
+// Membership is checked on every attempt, not once per call: a member removed
+// by the very write that makes the first attempt lose its conflict is refused
+// by the retry.
+func TestRunModuleSpaceWorkerWithUserCtx_RetryRefusesAMemberRemovedMeanwhile(t *testing.T) {
+	const spaceID = coretypes.SpaceID("s_retry_removed")
+	db := sneatcoretesting.NewMemoryDB()
+	seedAuthzTestSpace(t, db, spaceID, coretypes.SpaceTypeFamily, []string{"member1", "member2"})
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), "member1")
+
+	attempts := 0
+	err := RunModuleSpaceWorkerWithUserCtx(ctx, spaceID, "refusal_mod", new(fooModuleSpaceData),
+		func(_ facade.ContextWithUser, _ dal.ReadwriteTransaction, params *ModuleSpaceWorkerParams[*fooModuleSpaceData]) error {
+			if attempts++; attempts == 1 {
+				// A separate transaction, so not started from the worker's context.
+				require.NoError(t, db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+					return tx.Update(ctx, params.Space.Key, []update.Update{update.ByFieldName("userIDs", []string{"member2"})})
+				}))
+			}
+			params.SpaceModuleEntry.Record.MarkAsChanged()
+			return nil
+		})
+
+	require.ErrorIs(t, err, ErrNotSpaceMember)
+	require.Equal(t, 1, attempts, "the retry must be refused before the worker runs again")
+	module := dbo4spaceus.NewSpaceModuleEntry(spaceID, "refusal_mod", new(fooModuleSpaceData))
+	require.True(t, dalrecord.IsNotFound(db.Get(context.Background(), module.Record)), "nothing may be written")
 }
