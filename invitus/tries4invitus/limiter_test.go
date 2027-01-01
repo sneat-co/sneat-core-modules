@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -59,11 +60,8 @@ func TestACallerWaitsAfterTenWrongCodes(t *testing.T) {
 		}
 	}
 	c.advance(time.Minute)
-	if limited := refused(t, l, ann, "right", "", 9*time.Minute); !limited.first || limited.scope != byCaller {
+	if limited := refused(t, l, ann, "right", "", 9*time.Minute); limited.scope != byCaller || limited.InviteWait() != 9*time.Minute {
 		t.Errorf("%+v", limited)
-	}
-	if limited := refused(t, l, ann, "right", "", 9*time.Minute); limited.first {
-		t.Error("the log has one line for a window")
 	}
 	tryCode(t, l, bob, "right", "", Right) // also behind the same address
 	c.advance(9 * time.Minute)
@@ -79,7 +77,7 @@ func TestEverybodyWaitsAfterTooManyWrongCodes(t *testing.T) {
 		tryCode(t, l, user(i), i, "", NoSuchCode)
 	}
 	c.advance(20 * time.Second)
-	if limited := refused(t, l, user("new"), "right", "", 40*time.Second); limited.scope != overall || !limited.first {
+	if limited := refused(t, l, user("new"), "right", "", 40*time.Second); limited.scope != overall {
 		t.Errorf("%+v", limited)
 	}
 	c.advance(40 * time.Second)
@@ -92,7 +90,7 @@ func TestAnInviteWaitsAfterTenWrongPINs(t *testing.T) {
 		tryCode(t, l, user(i), "invite", fmt.Sprint(i), WrongPIN)
 	}
 	c.advance(10 * time.Minute)
-	if limited := refused(t, l, user("guest"), "invite", "1234", 50*time.Minute); limited.scope != byCode || !limited.first {
+	if limited := refused(t, l, user("guest"), "invite", "1234", 50*time.Minute); limited.scope != byCode {
 		t.Errorf("%+v", limited)
 	}
 	tryCode(t, l, user("guest"), "other", "1234", Right)
@@ -110,8 +108,8 @@ func TestSimultaneousTriesCannotPassTheLimit(t *testing.T) {
 		}
 		open = append(open, try)
 	}
-	if limited := refused(t, l, user("ann"), "right", "", busyWait); limited.first {
-		t.Error("waiting for a moment is not worth a line in the log")
+	if limited := refused(t, l, user("ann"), "right", "", busyWait); limited.scope != byCaller {
+		t.Errorf("%+v", limited)
 	}
 	open[0].End(Right)
 	open[0].End(NoSuchCode) // changes nothing
@@ -345,22 +343,57 @@ func TestCallersAreBounded(t *testing.T) {
 	}
 }
 
-// The line in the log about everybody is not lost when a caller waits longer.
-func TestTheLogNamesEveryLimitOnce(t *testing.T) {
-	l, _ := newLimiter()
-	for i := range WrongPerCaller {
-		tryCode(t, l, user("ann"), i, "", NoSuchCode)
+// Each window that fills has one line in the log, whoever is refused after that.
+func TestTheLogNamesEveryFullLimitOnce(t *testing.T) {
+	l, c := newLimiter()
+	var lines []scope
+	l.full = func(ctx context.Context, reached scope) {
+		if ctx == nil {
+			t.Error("no context")
+		}
+		lines = append(lines, reached)
+		logFull(ctx, reached)
 	}
-	if limited := refused(t, l, user("ann"), "right", "", CallerWindow); !limited.first {
-		t.Error("no line for the caller")
+	// Ann waits longer than everybody, and nobody else comes after that.
+	for i := range WrongOverall {
+		tryCode(t, l, user(map[bool]string{true: "ann", false: fmt.Sprint(i)}[i < WrongPerCaller]), i, "", NoSuchCode)
 	}
-	for i := range WrongOverall - WrongPerCaller {
-		tryCode(t, l, user(i), fmt.Sprint("other", i), "", NoSuchCode)
-	}
-	if limited := refused(t, l, user("ann"), "right", "", CallerWindow); limited.first || limited.scope != byCaller {
+	if limited := refused(t, l, user("ann"), "right", "", CallerWindow); limited.scope != byCaller {
 		t.Errorf("%+v", limited)
 	}
-	if limited := refused(t, l, user("bob"), "right", "", OverallWindow); !limited.first || limited.scope != overall {
-		t.Errorf("no line for everybody: %+v", limited)
+	tryCode(t, l, user("ann"), 0, "", NoSuchCode) // the same dead link
+	c.advance(OverallWindow)
+	for i := range WrongPINs {
+		tryCode(t, l, user(i), "invite", fmt.Sprint(i), WrongPIN)
+	}
+	if want := []scope{byCaller, overall, byCode}; !slices.Equal(lines, want) {
+		t.Errorf("%v, want %v", lines, want)
+	}
+}
+
+// A lookup that tells nothing neither waits for other people nor makes them wait.
+func TestALookupOfTheCallerOnly(t *testing.T) {
+	l, _ := newLimiter()
+	begin := func(name string, code any) error {
+		try, err := l.BeginOfCaller(user(name), fmt.Sprint(code))
+		try.End(NoSuchCode)
+		return err
+	}
+	for i := range WrongOverall {
+		tryCode(t, l, user(i), i, "", NoSuchCode)
+	}
+	for i := range WrongPerCaller {
+		if err := begin("ann", i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := begin("ann", "right"); err == nil {
+		t.Error("no limit")
+	}
+	if err := begin("ann", "mi_"+strings.Repeat("a", 32)); err != nil {
+		t.Error(err)
+	}
+	if err := begin("bob", "right"); err != nil {
+		t.Error(err)
 	}
 }

@@ -104,20 +104,26 @@ func TestPresentedCodesAreTries(t *testing.T) {
 	if write, err := capture(ctx, reader, "qnastage", "buyer", more, now); write != nil || !errors.As(err, &limited) {
 		t.Fatalf("no limit: %v", err)
 	}
-	if _, err = capture(ctx, reader, "qnastage", "another", more, now); err != nil {
+	if write, err := capture(ctx, reader, "qnastage", "another", more, now); err != nil || write == nil {
 		t.Fatalf("another account: %v", err)
 	}
+	// A voucher, a discount code and a long link are read as before.
+	reader.invites[testCodeID] = discountInvite(dbo4invitus.TargetTypeQnAStageDiscountCode, "cara", "youtube")
+	if write, err := capture(ctx, reader, "qnastage", "buyer", ReferralCodes{{Code: testCodeID, At: t0}, codeOf("ann", t0)}, now); err != nil || write == nil {
+		t.Fatalf("a discount code: %v", err)
+	}
 
-	// The first show is made all the same, with the codes that could be read.
+	// The first show finds every referrer, whatever the limit says.
 	fix, err := NewAccountFixPoint(config(store), yes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	write, err := fix(ctx, reader, "qnastage", "buyer", more, now)
+	store.reverse = map[string]Record{"ann": {}, "bob": {}}
+	write, err := fix(ctx, reader, "qnastage", "buyer", ReferralCodes{codeOf("ann", t0), {Code: publicCode, At: t0.Add(time.Minute)}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = write(ctx, nil); err != nil || store.rec.Fixed == nil || store.rec.Fixed.ReferrerID != "ann" {
+	if err = write(ctx, nil); err != nil || store.rec.Fixed == nil || store.rec.Fixed.ReferrerID != "bob" {
 		t.Fatalf("%+v, %v", store.rec, err)
 	}
 

@@ -16,8 +16,11 @@ import (
 type LimitedError struct {
 	Wait  time.Duration
 	scope scope
-	first bool // in its window
 }
+
+// InviteWait tells how long the person has to wait. A bot finds it in an error
+// through an interface with this method, and says it in the person's language.
+func (e *LimitedError) InviteWait() time.Duration { return e.Wait }
 
 func (e *LimitedError) seconds() int { return int(math.Ceil(e.Wait.Seconds())) }
 

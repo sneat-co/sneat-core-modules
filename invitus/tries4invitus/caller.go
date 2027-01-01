@@ -2,6 +2,7 @@ package tries4invitus
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/http"
 	"net/netip"
 
@@ -16,6 +17,8 @@ type caller struct {
 	scope scope
 	name  string
 }
+
+func (c caller) key() countKey { return countKey{c.scope, sha256.Sum256([]byte(c.name))} }
 
 // WithVisitor names the caller of a route that works without signing in: the
 // account when there is one, and otherwise the network, see SetClientAddress.

@@ -61,8 +61,9 @@ type Limiter struct {
 	now     func() time.Time
 	mu      sync.Mutex
 	counts  map[countKey]*count
-	callers int       // how many counts are of a caller
-	swept   time.Time // when windows that are over were last forgotten
+	callers int                          // how many counts are of a caller
+	swept   time.Time                    // when windows that are over were last forgotten
+	full    func(context.Context, scope) // is told once for each window that fills
 }
 
 // New uses time.Now when now is nil.
@@ -70,7 +71,7 @@ func New(now func() time.Time) *Limiter {
 	if now == nil {
 		now = time.Now
 	}
-	return &Limiter{now: now, counts: map[countKey]*count{}}
+	return &Limiter{now: now, counts: map[countKey]*count{}, full: logFull}
 }
 
 type scope int
@@ -98,7 +99,6 @@ type (
 		until   time.Time
 		wrong   map[digest]bool // what was tried
 		pending map[digest]int  // what is looked up now, and how often
-		logged  bool
 	}
 )
 
@@ -119,6 +119,7 @@ func (c *count) used() int {
 // Try is one lookup that has begun. A nil Try is valid and counts nothing.
 type Try struct {
 	limiter *Limiter
+	ctx     context.Context // for the log
 	what    digest
 	counts  map[countKey]*count
 }
@@ -140,16 +141,28 @@ func (l *Limiter) Begin(ctx context.Context, code, pin string) (*Try, error) {
 		keys = append(keys, countKey{byCode, sha256.Sum256([]byte(code))})
 	}
 	if who := callerOf(ctx); who.name != "" {
-		keys = append(keys, countKey{who.scope, sha256.Sum256([]byte(who.name))})
+		keys = append(keys, who.key())
 	}
-	try, limited := l.reserve(keys, sha256.Sum256([]byte(code+"\n"+pin)))
-	if limited == nil {
-		return try, nil
+	return l.begin(ctx, keys, code+"\n"+pin)
+}
+
+// BeginOfCaller is Begin with only the limit for the caller of ctx, who must be
+// known. It is for a lookup that tells the caller nothing, so it neither waits for
+// other people nor makes them wait.
+func (l *Limiter) BeginOfCaller(ctx context.Context, code string) (*Try, error) {
+	if dbo4invitus.IsLongInviteID(code) {
+		return nil, nil
 	}
-	if limited.first {
-		log(ctx, limited.scope)
+	return l.begin(ctx, []countKey{callerOf(ctx).key()}, code+"\n")
+}
+
+func (l *Limiter) begin(ctx context.Context, keys []countKey, what string) (*Try, error) {
+	try, limited := l.reserve(keys, sha256.Sum256([]byte(what)))
+	if limited != nil {
+		return nil, limited
 	}
-	return nil, limited
+	try.ctx = ctx
+	return try, nil
 }
 
 func (l *Limiter) reserve(keys []countKey, what digest) (*Try, *LimitedError) {
@@ -165,7 +178,6 @@ func (l *Limiter) reserve(keys []countKey, what digest) (*Try, *LimitedError) {
 		}
 	}
 	var limited *LimitedError
-	var limiting *count
 	for _, key := range keys {
 		c := l.counts[key]
 		if c == nil || !now.Before(c.until) {
@@ -175,17 +187,14 @@ func (l *Limiter) reserve(keys []countKey, what digest) (*Try, *LimitedError) {
 		if c.wrong[what] || c.pending[what] > 0 || c.used() < limit {
 			continue
 		}
-		full := len(c.wrong) >= limit
-		if !full {
+		if len(c.wrong) < limit {
 			wait = busyWait
 		}
 		if limited == nil || wait > limited.Wait {
-			limited = &LimitedError{Wait: wait, scope: key.scope, first: full && !c.logged}
-			limiting = c
+			limited = &LimitedError{Wait: wait, scope: key.scope}
 		}
 	}
 	if limited != nil {
-		limiting.logged = limiting.logged || limited.first
 		return nil, limited
 	}
 	try := &Try{limiter: l, what: what, counts: make(map[countKey]*count, len(keys))}
@@ -231,8 +240,11 @@ func (t *Try) End(outcome Outcome) {
 			delete(c.pending, t.what)
 		}
 		// Many people can open one dead link, so only a wrong PIN counts for a code.
-		if outcome == WrongPIN || outcome == NoSuchCode && key.scope != byCode {
+		if (outcome == WrongPIN || outcome == NoSuchCode && key.scope != byCode) && !c.wrong[t.what] {
 			c.wrong[t.what] = true
+			if len(c.wrong) == limits[key.scope].max {
+				t.limiter.full(t.ctx, key.scope)
+			}
 		}
 		if len(c.pending) == 0 && len(c.wrong) == 0 && t.limiter.counts[key] == c {
 			t.limiter.forget(key)
@@ -241,9 +253,9 @@ func (t *Try) End(outcome Outcome) {
 	t.counts = nil // A second End changes nothing.
 }
 
-// log says once in a window that a limit was reached. It never names a code, a
+// logFull says that a limit was reached. It never names a code, a
 // PIN or a caller.
-func log(ctx context.Context, reached scope) {
+func logFull(ctx context.Context, reached scope) {
 	switch reached {
 	case overall:
 		logus.Errorf(ctx, "invitus: ALERT: %d wrong invite codes in %v on this server, new tries wait", WrongOverall, OverallWindow)
