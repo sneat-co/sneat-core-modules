@@ -157,10 +157,9 @@ func TestLook(t *testing.T) {
 	*now = t0
 	look(Full)
 	*now = t0.Add(time.Hour)
-	want(t, s.End(ctx, room, ""), nil) // nothing works any more
 	look(Expired)
-	*now = t0
 	want(t, s.End(ctx, room, ""), nil)
+	*now = t0 // on a server whose clock is behind
 	look(Ended)
 	for _, c := range [][2]string{{room.TargetType, "short"}, {room.TargetType, "222222"}, {dbo4invitus.TargetTypeReferral, invite.ID}} {
 		_, err := s.Look(ctx, c[0], c[1])
@@ -297,6 +296,51 @@ func TestRestartAfterTheExpiry(t *testing.T) {
 	}
 }
 
+// The first answer was lost, and the same request comes after its expiry.
+func TestRepeatAfterTheExpiry(t *testing.T) {
+	_, s, now, _ := fixture(t)
+	code := opened(t, s, ask("host", "")).ID
+	*now = t0.Add(time.Hour)
+	request := ask("host", "")
+	request.Client.HostOrApp, request.Client.RemoteAddr = "hextlers", "room-server"
+	if got, err := s.Open(context.Background(), request); !errors.Is(err, ErrEnded) || got.ID != code || got.State != Expired {
+		t.Fatalf("%s %s %v", got.ID, got.State, err)
+	}
+	request.InviterUserID = "" // not everybody's codes
+	if got, err := s.Open(context.Background(), request); err == nil || errors.Is(err, ErrEnded) || got.ID != "" {
+		t.Fatalf("%s %v", got.ID, err)
+	}
+}
+
+// The code has expired for one server and not yet for the other, where the
+// player shares again. It ends there, so the next End is the last word.
+func TestRestartWithAnotherClock(t *testing.T) {
+	ctx := context.Background()
+	_, s, _, _ := fixture(t)
+	numbered(s)
+	first := opened(t, s, ask("host", "")).ID
+	again := restart("host", first)
+	again.RestartedState = Expired
+	for range 2 {
+		if got := opened(t, s, again); got.ID != codeAt(1) {
+			t.Fatal(got.ID)
+		}
+	}
+	if got := stateOf(t, s, ""); got != "2 host ended 0/3, 3 host works 0/3" {
+		t.Fatal(got)
+	}
+	want(t, s.End(ctx, room, "host"), nil)
+	want(t, open(s, again), ErrEnded)
+
+	// The player saw the second code expired, and ended it before the request came.
+	again.Restarted = codeAt(1)
+	want(t, open(s, again), ErrEnded)
+	again.RestartedState = Ended // now they have seen that, and share again
+	if got := opened(t, s, again); got.ID != codeAt(2) {
+		t.Fatal(got.ID)
+	}
+}
+
 // Another server's clock is behind. The next code is still the newest.
 func TestNewestCodeWithAnotherClock(t *testing.T) {
 	_, s, now, _ := fixture(t)
@@ -319,10 +363,8 @@ func TestFullCodeStays(t *testing.T) {
 	numbered(s)
 	full := opened(t, s, ask("host", "")).ID
 	want(t, s.Joined(ctx, room, full, 3), nil)
-	for _, request := range []OpenRequest{ask("host", ""), restart("host", full)} {
-		if got := opened(t, s, request); got.ID != full || got.State != Full {
-			t.Fatal(got.ID, got.State)
-		}
+	if got := opened(t, s, ask("host", "")); got.ID != full || got.State != Full {
+		t.Fatal(got.ID, got.State)
 	}
 	if got := opened(t, s, ask("host", full)); got.ID == full || got.State != Works {
 		t.Fatal(got.ID, got.State)
@@ -363,8 +405,10 @@ func TestCodeExpiresWhileOpening(t *testing.T) {
 	late := NewService(slow{db, func() { *now = t0.Add(time.Hour) }}, s.now)
 	for _, inviter := range []string{"ann", "host"} { // a new code, and one from before
 		*now = t0
-		if got := opened(t, late, ask(inviter, "")); got.State != Expired {
-			t.Errorf("%s: %s", inviter, got.State)
+		request := ask(inviter, "")
+		request.Client.HostOrApp, request.Client.RemoteAddr = "hextlers", "room-server"
+		if got, err := late.Open(context.Background(), request); !errors.Is(err, ErrEnded) || got.State != Expired || got.ID == "" {
+			t.Errorf("%s: %s %s %v", inviter, got.ID, got.State, err)
 		}
 	}
 }

@@ -37,13 +37,13 @@ Only `roomcode4invitus` makes, reads, accepts and ends a room code, in process, 
 - **Open** returns the inviter's code. A code is good until it ends or expires, so a full one comes back too, marked as full. Open makes a code in three cases only:
   - The player never had one in this room.
   - The player replaces a good code. That one ends and the next is made in one transaction.
-  - The player shares again and names the code that has ended or expired. It must still be their newest one, and no other may be good.
+  - The player shares again and names the code that has ended or expired. It must still be their newest one, and no other may be good. It ends in the same transaction, because the clock of this server can be behind the one that called it expired.
 
-  Otherwise the answer is the good code. If there is none, Open says that sharing has ended, and names the player's newest code. So a repeat, a lost answer and two tabs at the same moment give one code, and no late repeat shares the room again after the player ended that. Nobody can end or restart another player's code. Open checks the expiry again just before it stores a code. A player has at most 20 codes for a room, and a room 100.
+  Otherwise the answer is the good code. If there is none, Open says that sharing has ended, and names the player's newest code. So a repeat, a lost answer and two tabs at the same moment give one code, and no late repeat shares the room again after the player ended that. Nobody can end or restart another player's code. Open checks the requested expiry only when it stores a code, so a repeat after that time still learns that sharing has ended. A code that expires while Open works is answered in the same way. A player has at most 20 codes for a room, and a room 100.
 - **Look** says whether a code works, is full, has ended or has expired, and names the room in each case. The room asks it before it gives a seat, so an ended or expired code admits nobody. The room lets ending a code and a join wait for each other. The state is for the product and the inviter. A visitor gets one answer for every code that does not work.
 - **Joined** is told after the room has stored the seat, with the number of people who have one through this code. The count goes up to that number, never down and never over the limit. Counting decides no join: when it fails, the person keeps the seat and the room tells the number again. News of a code that has ended, expired or is full still counts.
 - **The room decides about its seats**, because all its codes lead to the same ones. The limit of a code is no promise of a seat. The room gives the same answer for a full room and a full code.
-- **End** ends the working codes of one player or of everybody, for example when the game starts.
+- **End** ends all codes of one player or of everybody, also the expired ones, for example when the game starts.
 - **List** gives the codes of a room, or of one player in it, with both numbers. The product shows a player only their own.
 
 `Create`, `Find`, `Accept` and `Revoke` stay for one version, unchanged, for the product that still calls them. A room of that product has one code for everybody, and its number goes on with `Joined`.
@@ -65,6 +65,10 @@ A code is short, so nothing else may confirm that one exists. Join info, reading
 ### AC: generic-doors
 
 **Given** an existing room code and a code that does not exist, **when** somebody asks for each of them through every Invitus function and route, **then** both answers are the same in text, status and record, and nothing changes. A new function or route fails the test until somebody adds it there.
+
+### Known limit
+
+A wish to share again can arrive late, after the player has ended sharing once more. If the product says that the player saw the named code as expired, Open makes no code after that end. If the player saw it as ended, or the product does not say what they saw, Open cannot tell the late wish from a new one and makes a code. The next end closes it.
 
 ## Open Questions
 
