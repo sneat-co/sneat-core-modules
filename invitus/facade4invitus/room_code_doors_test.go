@@ -207,6 +207,9 @@ func TestEveryDoorHidesRoomCodes(t *testing.T) {
 	doors := map[string]func(id string) seen{
 		"GetInviteByID":         func(id string) seen { return look(facade4invitus.GetInviteByID(ctx, db, id)) },
 		"GetPersonalInviteByID": func(id string) seen { return lookEntry(facade4invitus.GetPersonalInviteByID(ctx, db, id)) },
+		"OpenInvite": func(id string) seen {
+			return lookEntry(facade4invitus.OpenInvite(ctx, db, id, "", func(dbo4invitus.InviteDbo) bool { return true }))
+		},
 		"GetPersonal": func(id string) seen {
 			response, err := facade4invitus.GetPersonal(ctx, facade4invitus.GetPersonalInviteRequest{SpaceRequest: inSpace, InviteID: id})
 			return look(response.Invite, nil, err)
