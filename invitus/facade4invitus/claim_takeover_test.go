@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/strongo/strongoapp/person"
 	"github.com/strongo/strongoapp/with"
+	"github.com/strongo/validation"
 	"go.uber.org/mock/gomock"
 )
 
@@ -248,8 +249,8 @@ func TestMassInviteIsNotClaimableAsPersonal(t *testing.T) {
 	// InviteBase.Validate at write-back -- i.e. by transaction rollback, after
 	// updateContactusSpaceRecord had already bound the uid onto the contact.
 	// Relying on a late validation error is not a gate.
-	assert.ErrorIs(t, err, facade.ErrForbidden,
-		"a non-personal invite reaching the personal claim path is an authorisation refusal")
+	assert.True(t, validation.IsBadRequestError(err),
+		"the answer is the one for an invite that does not exist")
 	assert.Empty(t, session.Contacts()[takeoverOwnerContact].UserID,
 		"the claim must be refused before the target contact is bound")
 	assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID)
@@ -444,8 +445,8 @@ func TestClaimingAStoredMassInviteDoesNotPanic(t *testing.T) {
 		"invite, and it is dereferenced before the type gate runs")
 
 	require.Error(t, err, "a mass invite must not be claimable through the personal path")
-	assert.ErrorIs(t, err, facade.ErrForbidden,
-		"the refusal must be a clean 403, not a 500")
+	assert.True(t, validation.IsBadRequestError(err),
+		"the answer is the one for an invite that does not exist")
 	assert.NotContains(t, session.SpaceModuleUserIDs(), takeoverSecondAcctUID,
 		"and nothing may be mutated")
 }

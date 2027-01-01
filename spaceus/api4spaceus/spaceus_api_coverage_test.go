@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/tries4invitus"
 	"github.com/sneat-co/sneat-core-modules/linkage/dto4linkage"
 	"github.com/sneat-co/sneat-core-modules/spaceus/contract4spaceus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dbo4spaceus"
@@ -372,6 +373,18 @@ func TestHttpPostGetSpaceJoinInfo(t *testing.T) {
 		httpPostGetSpaceJoinInfo(w, r)
 		if w.Code != http.StatusInternalServerError {
 			t.Fatalf("expected 500, got %d", w.Code)
+		}
+	})
+
+	t.Run("too_many_wrong_tries", func(t *testing.T) {
+		getSpaceJoinInfo = func(context.Context, facade4invitus.JoinInfoRequest) (facade4invitus.JoinInfoResponse, error) {
+			return facade4invitus.JoinInfoResponse{}, &tries4invitus.LimitedError{Wait: time.Minute}
+		}
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/v0/space/join_info?id=inv1", strings.NewReader(`{"pin":"1234"}`))
+		httpPostGetSpaceJoinInfo(w, r)
+		if w.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected 429, got %d", w.Code)
 		}
 	})
 

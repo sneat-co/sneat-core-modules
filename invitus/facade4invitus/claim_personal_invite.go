@@ -89,6 +89,11 @@ func ClaimPersonalInviteWithOptions(
 		return
 	}
 	uid := ctx.User().GetUserID()
+	try, err := inviteTries.Begin(ctx, request.InviteID, request.Pin)
+	if err != nil {
+		return
+	}
+	defer settle(try, &err, request.InviteID)
 
 	// The invitee is not a space member yet, so the ordinary contactus worker's
 	// membership gate must not run before the invite proof is checked (see
@@ -102,7 +107,7 @@ func ClaimPersonalInviteWithOptions(
 			response.Space = session.Space()
 
 			var member MemberContact
-			if response.Invite, member, err = getPersonalInviteRecords(ctx, tx, session, request.InviteID); err != nil {
+			if response.Invite, member, err = getPersonalInviteRecords(ctx, tx, session, request.SpaceID, request.InviteID); err != nil {
 				return err
 			}
 			if err = validatePersonalInviteClaimProof(response.Invite, request.SpaceID, request.Pin, uid); err != nil {

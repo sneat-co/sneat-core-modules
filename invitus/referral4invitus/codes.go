@@ -17,7 +17,8 @@ const (
 	// MaxReferralCodes is the most codes one request may present.
 	MaxReferralCodes = 10
 	// ReferralCodeLength is the length of a reserved mass invite ID:
-	// "mi_" + 32 URL-safe base64 characters (24 bytes). A discount voucher
+	// "mi_" + 32 URL-safe base64 characters (24 bytes). A referral code can
+	// also have dbo4invitus.PublicCodeLength characters. A discount voucher
 	// or code ID (dbo4invitus.IsDiscountInviteID) is also a referral code.
 	ReferralCodeLength = 35
 	// MaxSourceLength is the longest channel tag, e.g. "whatsapp".
@@ -29,9 +30,10 @@ var (
 	sourcePattern       = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 )
 
-// isReferralCode accepts a reserved referral ID or a discount voucher/code ID.
+// isReferralCode accepts a public code, a reserved referral ID or a discount
+// voucher/code ID.
 func isReferralCode(code string) bool {
-	return len(code) == ReferralCodeLength && referralCodePattern.MatchString(code) || dbo4invitus.IsDiscountInviteID(code)
+	return dbo4invitus.IsPublicCode(code) || len(code) == ReferralCodeLength && referralCodePattern.MatchString(code) || dbo4invitus.IsDiscountInviteID(code)
 }
 
 func validSource(source string) bool { return source == "" || sourcePattern.MatchString(source) }

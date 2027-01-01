@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/tries4invitus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/httpserver"
@@ -25,7 +26,10 @@ func httpPostGetSpaceJoinInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var response facade4invitus.JoinInfoResponse
-	if response, err = getSpaceJoinInfo(ctx, request); err != nil {
+	if response, err = getSpaceJoinInfo(tries4invitus.WithVisitor(ctx, r), request); err != nil {
+		if tries4invitus.Refuse(w, err) {
+			return
+		}
 		// Returning here WITHOUT writing a response gave the caller a bare
 		// 200 with an empty body: an unknown or withdrawn invite looked like
 		// success, and the join page spun on "Loading your invite…" forever.
