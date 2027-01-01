@@ -173,17 +173,11 @@ func createInviteToContactTx(
 		return
 	}
 
-	var inviteKey *record.Key
-	inviteKey, _ = record.NewKeyWithOptions(InvitesCollection, record.WithParentKey(invitesParentKey()), dal.WithRandomStringID(dal.RandomLength(6)))
-	inviteRecord := record.NewRecordWithData(inviteKey, inviteDbo)
-	//invite.ID = randomInviteID()
-	//inviteKey := NewInviteKey(invite.ID)
-	//inviteRecord := record.NewRecordWithData(inviteKey, personalInvite)
-
-	if err = tx.Insert(ctx, inviteRecord); err != nil {
+	id, _ := dbo4invitus.RandomPersonalInviteID(rand.Reader) // crypto/rand.Reader never fails.
+	created := NewInviteEntryWithDbo(id, inviteDbo)
+	if err = tx.Insert(ctx, created.Record); err != nil {
 		err = fmt.Errorf("failed to insert a new invite record into database: %w", err)
 		return
 	}
-	invite = NewInviteEntryWithDbo(inviteKey.ID.(string), inviteDbo)
-	return
+	return created, nil
 }

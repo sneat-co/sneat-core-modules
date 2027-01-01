@@ -3,6 +3,7 @@ package dbo4invitus
 import (
 	"crypto/rand"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -55,5 +56,16 @@ func TestCodeShapes(t *testing.T) {
 	if IsRoomCode("K7M4PXQ") || IsDiscountInviteID("K7M4PXQ") || IsFreeShowsID("K7M4PXQ") ||
 		IsDiscountInviteID("K7M4PXQ2R") || IsFreeShowsID("K7M4PXQ2R") {
 		t.Error("a new length has the shape of an older kind")
+	}
+}
+
+func TestRandomPersonalInviteID(t *testing.T) {
+	seen := map[string]bool{}
+	for range 500 {
+		id, err := RandomPersonalInviteID(rand.Reader)
+		if err != nil || !regexp.MustCompile(`^[A-Za-z0-9]{6}$`).MatchString(id) || seen[id] {
+			t.Fatalf("%q, %v", id, err)
+		}
+		seen[id] = true
 	}
 }

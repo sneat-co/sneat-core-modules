@@ -37,13 +37,29 @@ func IsLongInviteID(id string) bool { return longInviteIDPattern.MatchString(id)
 // RandomCode returns length RoomCodeLetters. Each is equally likely. The caller
 // passes crypto/rand.Reader.
 func RandomCode(entropy io.Reader, length int) (string, error) {
-	code := make([]byte, length)
-	for i := range code {
-		n, err := rand.Int(entropy, big.NewInt(int64(len(RoomCodeLetters))))
+	return randomText(entropy, RoomCodeLetters, length)
+}
+
+// The ID of a personal invite has this length and these characters.
+const (
+	PersonalInviteIDLength  = 6
+	personalInviteIDLetters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+)
+
+// RandomPersonalInviteID returns the ID for a new personal invite. The caller
+// passes crypto/rand.Reader.
+func RandomPersonalInviteID(entropy io.Reader) (string, error) {
+	return randomText(entropy, personalInviteIDLetters, PersonalInviteIDLength)
+}
+
+func randomText(entropy io.Reader, letters string, length int) (string, error) {
+	text := make([]byte, length)
+	for i := range text {
+		n, err := rand.Int(entropy, big.NewInt(int64(len(letters))))
 		if err != nil {
 			return "", fmt.Errorf("failed to generate an invite code: %w", err)
 		}
-		code[i] = RoomCodeLetters[n.Int64()]
+		text[i] = letters[n.Int64()]
 	}
-	return string(code), nil
+	return string(text), nil
 }
