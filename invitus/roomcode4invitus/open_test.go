@@ -157,10 +157,11 @@ func TestLook(t *testing.T) {
 	*now = t0
 	look(Full)
 	*now = t0.Add(time.Hour)
-	want(t, s.End(ctx, room, ""), nil) // nothing works any more
-	look(Expired)
+	want(t, s.End(ctx, room, ""), nil) // expired here, but the clock of another server can be behind
+	look(Ended)
 	*now = t0
-	want(t, s.End(ctx, room, ""), nil)
+	look(Ended)
+	want(t, s.End(ctx, room, ""), nil) // again: nothing to do
 	look(Ended)
 	for _, c := range [][2]string{{room.TargetType, "short"}, {room.TargetType, "222222"}, {dbo4invitus.TargetTypeReferral, invite.ID}} {
 		_, err := s.Look(ctx, c[0], c[1])
@@ -294,6 +295,10 @@ func TestRestartAfterTheExpiry(t *testing.T) {
 	}
 	if got := opened(t, s, later(restart("host", code))); got.ID != "222223" || got.State != Works {
 		t.Fatal(got.ID, got.State)
+	}
+	*now = t0.Add(time.Hour - time.Second) // the clock of another server is behind
+	if got, err := s.Look(context.Background(), room.TargetType, code); err != nil || got.State != Ended {
+		t.Fatal("the code before the restart is back:", got.State, err)
 	}
 }
 

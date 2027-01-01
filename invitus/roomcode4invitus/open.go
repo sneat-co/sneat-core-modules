@@ -158,7 +158,7 @@ func (s *Service) open(ctx context.Context, request OpenRequest, invite dbo4invi
 			}
 			opened = Invite{InviteEntry: facade4invitus.NewMassInviteEntryWithDbo(code, &invite)}
 		}
-		if replaces {
+		if replaces || insert && request.Restarted != "" {
 			if err := s.end(ctx, tx, own[at]); err != nil {
 				return err
 			}
@@ -236,8 +236,10 @@ func (s *Service) ended() []update.Update {
 		update.ByFieldName("revoked", s.now().UTC().Truncate(time.Microsecond))}
 }
 
+// end also ends a code that has expired by the clock of this server: another
+// server's clock can be behind.
 func (s *Service) end(ctx context.Context, tx dal.ReadwriteTransaction, code Invite) error {
-	if !s.works(code.Data) {
+	if code.Data.Status != dbo4invitus.InviteStatusPending {
 		return nil
 	}
 	return tx.Update(ctx, code.Key, s.ended())
@@ -255,7 +257,7 @@ func (s *Service) state(invite *dbo4invitus.InviteDbo) State {
 	return Works
 }
 
-// End ends the working codes of a room for good: those of one player, or of
+// End ends the codes of a room for good, also expired ones: those of one player, or of
 // everybody for "", for example when the game starts or the room closes.
 // Nothing to end is no error.
 func (s *Service) End(ctx context.Context, room Room, inviterUserID string) error {
