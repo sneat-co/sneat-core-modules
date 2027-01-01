@@ -75,7 +75,7 @@ func grantInviteGift(ctx facade.ContextWithUser, tx dal.ReadwriteTransaction, in
 	if invite.Data.Product == "" {
 		// A legacy invite (it predates the product field): the claim succeeds and
 		// carries no gift, because there is no product wallet to credit.
-		logus.Warningf(ctx, "invitus: legacy invite %s has no product; its gift is dropped (user=%s)", invite.ID, userID)
+		logus.Warningf(ctx, "invitus: a legacy invite has no product; its gift is dropped (user=%s)", userID)
 		return nil, nil
 	}
 	granter := inviteGiftGranter

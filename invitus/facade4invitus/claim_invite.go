@@ -58,23 +58,6 @@ func ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite Invit
 	return service.ClaimInvite(ctx, r)
 }
 
-// ErrReferralInviteNotClaimable refuses the generic claim of a referral code.
-// A referral invite has no PIN (an empty PIN would otherwise match an empty
-// request PIN) and grants nothing; it is credited only at registration, and
-// nothing is ever written to the invite per person.
-var ErrReferralInviteNotClaimable = fmt.Errorf("%w: a referral code is not claimable", facade.ErrBadRequest)
-
-// ErrDiscountInviteNotClaimable refuses the generic claim of a discount
-// voucher or code: it has no PIN, and only its product's checkout
-// (discount4invitus) may claim it. The code's counters belong to the
-// counting task alone.
-var ErrDiscountInviteNotClaimable = fmt.Errorf("%w: a discount voucher or code is claimed only at checkout", facade.ErrBadRequest)
-
-// ErrFreeShowsInviteNotClaimable refuses the generic claim of an QnAStage
-// free-show code: it has no PIN, and only QnAStage's claim_free_shows claims
-// it, writing the Space's grant and the claimant's first purchase.
-var ErrFreeShowsInviteNotClaimable = fmt.Errorf("%w: a free-show code is claimed only through QnAStage", facade.ErrBadRequest)
-
 // productClaimedTargetType reports whether only the invite's own product may
 // claim it or change its status: a referral code, a discount voucher or code,
 // or a free-show code. None has a PIN, and their owners write them directly.
@@ -82,20 +65,21 @@ func productClaimedTargetType(targetType string) bool {
 	return dbo4invitus.IsProductClaimedTargetType(targetType)
 }
 
+// readClaimable reads an invite that the generic claim may take. For it an
+// invite that only its product claims does not exist.
+func readClaimable(ctx context.Context, getter dal.ReadSession, id string) (InviteEntry, error) {
+	invite, err := GetPersonalInviteByID(ctx, getter, id)
+	if err == nil && productClaimedTargetType(invite.Data.TargetType) {
+		return noInvite(id)
+	}
+	return invite, err
+}
+
 // refuseClaim performs the claim's pure refusal checks on an invite: the
 // product-claimed types, the PIN, the gate, status, expiry and limits.
 func refuseClaim(invite dbo4invitus.InviteDbo, userID string, now time.Time, r ClaimInviteRequest) error {
-	if invite.TargetType == dbo4invitus.TargetTypeReferral {
-		return ErrReferralInviteNotClaimable
-	}
-	if dbo4invitus.DiscountTargetProduct(invite.TargetType) != "" {
-		return ErrDiscountInviteNotClaimable
-	}
-	if invite.TargetType == dbo4invitus.TargetTypeQnAStageFreeShows {
-		return ErrFreeShowsInviteNotClaimable
-	}
-	if dbo4invitus.RoomCodeTargetProduct(invite.TargetType) != "" {
-		return record.ErrRecordNotFound // Never says that it exists, see HideRoomCode.
+	if productClaimedTargetType(invite.TargetType) {
+		return record.ErrRecordNotFound // See readClaimable. None of these has a PIN.
 	}
 	if !invitePinMatches(invite.Pin, r.Pin) {
 		return ErrInvitePinDoesNotMatch
@@ -236,6 +220,11 @@ func validateClaimable(invite dbo4invitus.InviteDbo, userID string, now time.Tim
 func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) (invite InviteEntry, err error) {
 	userCtx := ctx.User()
 	userID := userCtx.GetUserID()
+	try, err := inviteTries.Begin(ctx, r.InviteID, r.Pin)
+	if err != nil {
+		return invite, err
+	}
+	defer settle(try, &err, r.InviteID)
 	// A gift is credited to the accepter's Personal Space. Resolving it may
 	// create the space in its own transaction, so it happens here, before the
 	// claim transaction opens; the granter re-reads it inside. Resolution may
@@ -251,7 +240,7 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 	var afterCommit func()
 	if err = s.db.RunReadwriteTransaction(ctx, func(txCtx context.Context, tx dal.ReadwriteTransaction) (err error) {
 		afterCommit = nil
-		if invite, err = GetPersonalInviteByID(txCtx, tx, r.InviteID); err != nil {
+		if invite, err = readClaimable(txCtx, tx, r.InviteID); err != nil {
 			return err
 		}
 		// Each attempt checks expiry, and stamps the claim and the gift's
@@ -277,7 +266,7 @@ func (s *Service) prepareGiftSpace(ctx facade.ContextWithUser, now time.Time, r 
 	if r.Operation != InviteClaimOperationAccept {
 		return "", nil
 	}
-	invite, err := GetPersonalInviteByID(ctx, s.db, r.InviteID)
+	invite, err := readClaimable(ctx, s.db, r.InviteID)
 	if err != nil {
 		if record.IsNotFound(err) {
 			return "", nil // the claim transaction reports the missing invite

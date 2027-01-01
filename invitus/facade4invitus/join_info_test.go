@@ -25,5 +25,5 @@ func TestGetSpaceJoinInfoReportsUnknownInviteAsBadRequest(t *testing.T) {
 	require.Error(t, err)
 	require.True(t, validation.IsBadRequestError(err),
 		"unknown invite must be a bad request, got: %v", err)
-	require.Contains(t, err.Error(), "no-such-invite")
+	require.NotContains(t, err.Error(), "no-such-invite", "the answer does not repeat the code")
 }

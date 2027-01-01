@@ -29,6 +29,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/tries4invitus"
 )
 
 const (
@@ -164,6 +165,8 @@ func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (F
 		if err := rec.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid stored referral record: %w", err)
 		}
+		// No limit on wrong codes here: a person comes once, and the referrer that
+		// is missed now is missed for good.
 		presented, err := resolveCodes(ctx, tx, cfg.IDKey, productID, userID, codes, now)
 		if err != nil {
 			return nil, err
@@ -264,6 +267,42 @@ func writer(store Store, userID, productID string, rec Record) Writer {
 	}
 }
 
+// codeTries limits wrong codes. It is a seam for tests.
+var codeTries = tries4invitus.Shared
+
+// presentedCodes is resolveCodes for what a person sends at any time. Each
+// different short code is one try of their account. The answer never tells them
+// whether a code exists, so nobody else's tries count. With a
+// *tries4invitus.LimitedError nothing is recorded, and the browser sends the
+// codes again later.
+func presentedCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID, userID string, codes ReferralCodes, now time.Time) ([]Candidate, error) {
+	ctx = tries4invitus.WithCaller(ctx, "user "+userID)
+	return resolveCodes(ctx, limitedReads{tx}, key, productID, userID, codes, now)
+}
+
+// limitedReads counts a read that finds no referral code as a wrong try. A
+// voucher or a discount code is read as before.
+type limitedReads struct{ dal.ReadSession }
+
+func (s limitedReads) Get(ctx context.Context, r record.Record) error {
+	code := r.Key().ID.(string)
+	if dbo4invitus.IsDiscountInviteID(code) {
+		return s.ReadSession.Get(ctx, r)
+	}
+	try, err := codeTries.BeginOfCaller(ctx, code)
+	if err != nil {
+		return err
+	}
+	outcome := tries4invitus.Right
+	defer func() { try.End(outcome) }()
+	if err = s.ReadSession.Get(ctx, r); record.IsNotFound(err) {
+		outcome = tries4invitus.NoSuchCode
+	} else if err == nil && r.Data().(*dbo4invitus.InviteDbo).TargetType != dbo4invitus.TargetTypeReferral {
+		outcome = tries4invitus.NoSuchCode
+	}
+	return err
+}
+
 // resolveCodes keeps one observation per well-formed code at or before the
 // server time. A later observation wins for that code, and input order breaks
 // equal-time ties. Invalid observations trigger no reads and affect no others.
@@ -287,7 +326,7 @@ func resolveCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID
 			if record.IsNotFound(err) {
 				continue
 			}
-			return nil, fmt.Errorf("failed to read referral code: %w", err)
+			return nil, fmt.Errorf("failed to read referral code: %w", facade4invitus.HideCode(err, code.Code))
 		}
 		if referrerID, ok := validReferral(*invite.Data, key, code.Code, productID, userID, now); ok {
 			out = append(out, Candidate{Kind: CandidateReferral, Code: code.Code, ReferrerID: referrerID, Source: code.Source, At: code.At})
@@ -297,8 +336,9 @@ func resolveCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID
 }
 
 // validReferral reports the referrer of a live referral invite of this
-// product whose ID is the stable ID of its own targets, unless it is the
-// user's own code.
+// product, unless it is the user's own code. A long ID must be the stable ID of
+// its own targets. A public code is random, and the record under it proves it,
+// because only this package writes referral invites.
 func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, userID string, now time.Time) (string, bool) {
 	if dbo4invitus.DiscountTargetProduct(invite.TargetType) != "" {
 		return validDiscountReferral(invite, code, productID, userID, now)
@@ -309,7 +349,7 @@ func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, us
 	}
 	referrerID := invite.TargetIDs[1]
 	if referrerID == "" || referrerID != invite.FromUserID || referrerID == userID ||
-		!hmac.Equal([]byte(InviteID(key, productID, referrerID)), []byte(code)) {
+		!dbo4invitus.IsPublicCode(code) && !hmac.Equal([]byte(InviteID(key, productID, referrerID)), []byte(code)) {
 		return "", false
 	}
 	switch invite.Status {

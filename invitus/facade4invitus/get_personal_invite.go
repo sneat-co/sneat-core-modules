@@ -9,6 +9,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
+	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/strongo/validation"
 )
@@ -39,7 +40,7 @@ type PersonalInviteResponse struct {
 	Members map[string]*briefs4contactus.ContactBrief `json:"members,omitempty"`
 }
 
-func getPersonalInviteRecords(ctx context.Context, getter dal.ReadSession, session SpaceContactsSession, inviteID string) (
+func getPersonalInviteRecords(ctx context.Context, getter dal.ReadSession, session SpaceContactsSession, spaceID coretypes.SpaceID, inviteID string) (
 	invite InviteEntry,
 	member MemberContact,
 	err error,
@@ -62,30 +63,12 @@ func getPersonalInviteRecords(ctx context.Context, getter dal.ReadSession, sessi
 		return
 	}
 
-	// One answer for a missing invite and for a room code, see HideRoomCode.
-	if !invite.Record.Exists() || HideRoomCode(invite) != nil {
+	// One answer for a missing invite and for an invite that is not a personal
+	// one of this Space. It comes before anything touches `To`, which a mass
+	// invite does not have.
+	if !invite.Record.Exists() || invite.Data.SpaceID != spaceID || validateInviteIsClaimableAsPersonal(invite) != nil {
 		invite = NewInviteEntry(inviteID)
-		err = validation.NewErrBadRequestFieldValue("inviteID",
-			fmt.Sprintf("invite record not found in database by key=%v", invite.Key))
-		return
-	}
-
-	// The invite must be one this path may claim BEFORE anything touches its
-	// `To`. A real mass invite has To == nil -- InviteBase.Validate refuses a
-	// mass record that carries `to` -- so dereferencing To.ContactID below
-	// panicked on every stored mass invite, and the route answered 500.
-	//
-	// The preconditions were close to nil: any authenticated user, any spaceID,
-	// and a mass-invite id, with no pin required, because this flow runs under
-	// facade.SpaceAccessAuthorizedByCaller so a not-yet-member can claim.
-	// Nothing was mutated -- the panic preceded every write -- but it was a
-	// reliable crash oracle.
-	//
-	// The type gate also exists in validatePersonalInviteClaimTarget, which the
-	// caller runs next; it is repeated here because ordering is the actual bug.
-	// A guard that runs after the dereference it is meant to protect is not a
-	// guard.
-	if err = validateInviteIsClaimableAsPersonal(invite); err != nil {
+		err = unknownInvite{validation.NewErrBadRequestFieldValue("inviteID", "invite not found")}
 		return
 	}
 
@@ -107,8 +90,13 @@ func GetPersonal(ctx facade.ContextWithUser, request GetPersonalInviteRequest) (
 	if err = request.Validate(); err != nil {
 		return
 	}
+	try, err := inviteTries.Begin(ctx, request.InviteID, "")
+	if err != nil {
+		return
+	}
+	defer settle(try, &err, request.InviteID)
 	return response, contactusAccess.RunReadonlySpaceContactsTx(ctx, ctx.User(), request.SpaceRequest, func(ctx context.Context, tx dal.ReadTransaction, session SpaceContactsSession) error {
-		invite, _, err := getPersonalInviteRecords(ctx, tx, session, request.InviteID)
+		invite, _, err := getPersonalInviteRecords(ctx, tx, session, request.SpaceID, request.InviteID)
 		if err != nil {
 			return err
 		}

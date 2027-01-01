@@ -220,3 +220,14 @@ func TestGetSpaceJoinInfoWithLongPin(t *testing.T) {
 		assert.ErrorIs(t, err, facade.ErrForbidden, wrong)
 	}
 }
+
+func TestAnOrdinaryPINHasFourDigits(t *testing.T) {
+	seen := map[string]bool{}
+	for range 100 {
+		pin, err := newInvitePin("")
+		require.NoError(t, err)
+		require.Regexp(t, `^[0-9]{4}$`, pin)
+		seen[pin] = true
+	}
+	assert.Greater(t, len(seen), 50)
+}

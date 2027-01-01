@@ -13,6 +13,7 @@ import (
 
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/tries4invitus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/coretypes"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -107,7 +108,18 @@ func TestHttpPostClaimPersonalInvite(t *testing.T) {
 		}
 	}
 
-	// 5. Success
+	// 5. Too many wrong tries
+	claimPersonalInvite = func(facade.ContextWithUser, facade4invitus.ClaimPersonalInviteRequest) (facade4invitus.ClaimPersonalInviteResponse, error) {
+		return facade4invitus.ClaimPersonalInviteResponse{}, &tries4invitus.LimitedError{Wait: time.Minute}
+	}
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest(http.MethodPost, "/v0/invites/accept_personal_invite", strings.NewReader(`{"spaceID":"s1","inviteID":"i1","operation":"accept","pin":"123456"}`))
+	httpPostClaimPersonalInvite(w, r)
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "60" {
+		t.Fatalf("expected 429, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 6. Success
 	claimPersonalInvite = func(ctx facade.ContextWithUser, request facade4invitus.ClaimPersonalInviteRequest) (facade4invitus.ClaimPersonalInviteResponse, error) {
 		return facade4invitus.ClaimPersonalInviteResponse{}, nil
 	}
@@ -152,7 +164,18 @@ func TestHttpGetPersonal(t *testing.T) {
 		t.Fatalf("expected 500, got %d", w.Code)
 	}
 
-	// 3. Success
+	// 3. Too many wrong tries
+	getPersonal = func(facade.ContextWithUser, facade4invitus.GetPersonalInviteRequest) (facade4invitus.PersonalInviteResponse, error) {
+		return facade4invitus.PersonalInviteResponse{}, &tries4invitus.LimitedError{Wait: time.Minute}
+	}
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest(http.MethodGet, "/v0/invites/personal_invite?spaceID=s1&inviteID=i1", strings.NewReader("{}"))
+	httpGetPersonal(w, r)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d", w.Code)
+	}
+
+	// 4. Success
 	getPersonal = func(ctx facade.ContextWithUser, request facade4invitus.GetPersonalInviteRequest) (facade4invitus.PersonalInviteResponse, error) {
 		return facade4invitus.PersonalInviteResponse{}, nil
 	}

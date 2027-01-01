@@ -21,7 +21,8 @@ import (
 
 var ErrReservedInviteConflict = errors.New("reserved invite binding conflicts")
 
-// NewMassInviteID returns an unpredictable 192-bit bearer ID. The caller must
+// NewMassInviteID returns an unpredictable 192-bit bearer ID. It is too long
+// for a new invite type whose code people see, see dbo4invitus.MaxVisibleCodeLength. The caller must
 // durably reserve it for one delivery before invoking CreateMassInviteWithID.
 // Its 35 URL-safe characters also fit the existing bot callback limit.
 func NewMassInviteID() (string, error) { return massInviteID(rand.Reader) }
