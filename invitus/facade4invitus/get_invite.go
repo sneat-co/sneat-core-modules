@@ -38,13 +38,13 @@ func GetPersonalInviteByID(ctx context.Context, getter dal.ReadSession, id strin
 	if dalrecord.IsNotFound(err) {
 		return noInvite(id)
 	}
-	return invite, err
+	return invite, HideCode(err, id)
 }
 
 // noInvite is the answer for an invite that the caller may not know about.
 func noInvite(id string) (InviteEntry, error) {
 	invite := NewInviteEntry(id)
-	err := dal.NewErrNotFoundByKey(invite.Key, nil)
+	err := HideCode(dal.NewErrNotFoundByKey(invite.Key, nil), id)
 	invite.Record.SetError(err)
 	return invite, err
 }

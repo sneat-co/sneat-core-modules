@@ -70,7 +70,7 @@ func TestACallerWaitsAfterTenWrongCodes(t *testing.T) {
 	tryCode(t, l, ann, "wrong", "", NoSuchCode)
 }
 
-func TestEverybodyWaitsAfterSixtyWrongCodes(t *testing.T) {
+func TestEverybodyWaitsAfterTooManyWrongCodes(t *testing.T) {
 	l, c := newLimiter()
 	for i := range 100 {
 		tryCode(t, l, user(i), "the dead link of a big group", "", NoSuchCode)
@@ -176,7 +176,7 @@ func TestConcurrentCallers(t *testing.T) {
 func TestCallers(t *testing.T) {
 	t.Cleanup(func() { SetClientAddress(nil) })
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
-	if caller := NetworkCaller(r); caller != "" {
+	if caller := networkOf(r); caller != "" {
 		t.Errorf("no address is known, got %q", caller)
 	}
 	for address, want := range map[string]string{
@@ -187,27 +187,27 @@ func TestCallers(t *testing.T) {
 		"203.0.113.7, 10.0.0.1": "",
 	} {
 		SetClientAddress(func(*http.Request) string { return address })
-		if caller := NetworkCaller(r); caller != want {
+		if caller := networkOf(r); caller != want {
 			t.Errorf("%q: %q, want %q", address, caller, want)
 		}
 	}
-	visitor := WithCaller(context.Background(), "network 203.0.113.7")
-	for want, ctx := range map[string]context.Context{
-		"":                    context.Background(),
-		"network 203.0.113.7": visitor,
-		"user ann":            facade.NewContextWithUserID(visitor, "ann"),
+	bot := WithCaller(context.Background(), "telegram 7")
+	for want, ctx := range map[caller]context.Context{
+		{}:                       context.Background(),
+		{byCaller, "telegram 7"}: bot,
+		{byCaller, "user ann"}:   facade.NewContextWithUserID(bot, "ann"),
 	} {
-		if caller := callerOf(ctx); caller != want {
-			t.Errorf("%q, want %q", caller, want)
+		if got := callerOf(ctx); got != want {
+			t.Errorf("%v, want %v", got, want)
 		}
 	}
 	SetClientAddress(func(*http.Request) string { return "203.0.113.7" })
 	signedIn := sneatauth.NewContextWithAuthToken(context.Background(), &sneatauth.Token{UID: "ann"})
-	if caller := callerOf(WithVisitor(signedIn, r)); caller != "user ann" {
-		t.Errorf("a signed-in visitor is %q", caller)
+	if got := callerOf(WithVisitor(signedIn, r)); got != (caller{byCaller, "user ann"}) {
+		t.Errorf("a signed-in visitor is %v", got)
 	}
-	if caller := callerOf(WithVisitor(context.Background(), r)); caller != "network 203.0.113.7" {
-		t.Errorf("a visitor is %q", caller)
+	if got := callerOf(WithVisitor(context.Background(), r)); got != (caller{byNetwork, "network 203.0.113.7"}) {
+		t.Errorf("a visitor is %v", got)
 	}
 	// Without a caller only the limit for everybody applies.
 	l, _ := newLimiter()
@@ -224,7 +224,7 @@ func TestWhatAPersonSees(t *testing.T) {
 	for want, err := range map[string]*LimitedError{
 		wrong + "10 minutes" + later: {Wait: 9*time.Minute + time.Second, scope: byCaller},
 		wrong + "a minute" + later:   {Wait: 30 * time.Second, scope: byCode},
-		wrong + "a moment" + later:   {Wait: busyWait, scope: byCaller},
+		"We can not open invites right now. Please try again in a moment" + later: {Wait: busyWait, scope: byCaller},
 		"We can not open invites right now. Please try again in a minute" + later: {Wait: time.Minute, scope: overall},
 	} {
 		if err.Error() != want || !errors.Is(err, facade.ErrForbidden) {
@@ -241,5 +241,126 @@ func TestWhatAPersonSees(t *testing.T) {
 	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "91" ||
 		!strings.Contains(w.Body.String(), `"type":"too_many_tries"`) || !strings.Contains(w.Body.String(), "in 2 minutes") {
 		t.Errorf("%d %v %s", w.Code, w.Header(), w.Body)
+	}
+}
+
+// People who are not signed in share an address, so they get more tries.
+func TestANetworkWaitsAfterThirtyWrongCodes(t *testing.T) {
+	t.Cleanup(func() { SetClientAddress(nil) })
+	SetClientAddress(func(r *http.Request) string { return r.Header.Get("Address") })
+	visitor := func(address string) context.Context {
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.Header.Set("Address", address)
+		return WithVisitor(context.Background(), r)
+	}
+	l, _ := newLimiter()
+	for i := range WrongPerNetwork {
+		tryCode(t, l, visitor("203.0.113.7"), i, "", NoSuchCode)
+	}
+	if limited := refused(t, l, visitor("203.0.113.7"), "right", "", CallerWindow); limited.scope != byNetwork {
+		t.Errorf("%+v", limited)
+	}
+	tryCode(t, l, visitor("203.0.113.8"), "right", "", Right)
+	tryCode(t, l, user("ann"), "right", "", Right)
+}
+
+// Wrong PINs stop further PINs and not the preview, which asks for none.
+func TestAPreviewWorksAfterTenWrongPINs(t *testing.T) {
+	l, _ := newLimiter()
+	for i := range 2 * WrongPINs {
+		tryCode(t, l, user(i), "invite", "", WrongPIN) // no PIN is no guess
+	}
+	for i := range WrongPINs {
+		tryCode(t, l, user(i), "invite", fmt.Sprint(i), WrongPIN)
+	}
+	if limited := refused(t, l, user("guest"), "invite", "1234", PINWindow); limited.scope != byCode {
+		t.Errorf("%+v", limited)
+	}
+	tryCode(t, l, user("guest"), "invite", "", Right)
+}
+
+func TestManyPeopleOpenOneLinkAtTheSameMoment(t *testing.T) {
+	l, _ := newLimiter()
+	for _, code := range []string{"right", "dead"} {
+		var open []*Try
+		for i := range 2 * WrongOverall {
+			try, err := l.Begin(user(i%2), code, "1234")
+			if err != nil {
+				t.Fatalf("%s, %d: %v", code, i, err)
+			}
+			open = append(open, try)
+		}
+		for _, try := range open {
+			try.End(map[string]Outcome{"right": Right, "dead": NoSuchCode}[code])
+		}
+	}
+	// The same dead link again needs no place, also when all are used.
+	for i := range WrongPerCaller - 1 {
+		tryCode(t, l, user(0), i, "", NoSuchCode)
+	}
+	tryCode(t, l, user(0), "dead", "1234", NoSuchCode)
+	if limited := refused(t, l, user(0), "right", "", CallerWindow); limited.scope != byCaller {
+		t.Errorf("%+v", limited)
+	}
+}
+
+func TestLongIDsWorkWhileEverybodyWaits(t *testing.T) {
+	l, _ := newLimiter()
+	for i := range WrongOverall {
+		tryCode(t, l, user(i), i, "", NoSuchCode)
+	}
+	if limited := refused(t, l, user("ann"), "right", "", OverallWindow); limited.scope != overall {
+		t.Errorf("%+v", limited)
+	}
+	tryCode(t, l, user("ann"), "mi_"+strings.Repeat("a", 32), "pin", Right)
+}
+
+// A dead link that the whole world opens takes a bounded place.
+func TestCallersAreBounded(t *testing.T) {
+	l, c := newLimiter()
+	for i := range maxCallers + 50 {
+		tryCode(t, l, user(i), "dead", "", NoSuchCode)
+	}
+	if l.callers != maxCallers || len(l.counts) != maxCallers+1 {
+		t.Fatalf("%d callers, %d windows", l.callers, len(l.counts))
+	}
+	// Who came later has only the limit for everybody.
+	for i := range WrongOverall - 1 {
+		tryCode(t, l, user("late"), i, "", NoSuchCode)
+	}
+	if limited := refused(t, l, user("late"), "right", "", OverallWindow); limited.scope != overall {
+		t.Errorf("%+v", limited)
+	}
+	c.advance(CallerWindow)
+	tryCode(t, l, user("late"), "wrong", "", NoSuchCode)
+	if l.callers != 1 || len(l.counts) != 2 {
+		t.Errorf("%d callers, %d windows are left", l.callers, len(l.counts))
+	}
+	// A window that is over and not yet forgotten makes room for the next one.
+	c.advance(CallerWindow)
+	l.swept = c.now()
+	tryCode(t, l, user("late"), "wrong", "", NoSuchCode)
+	if l.callers != 1 {
+		t.Errorf("%d callers", l.callers)
+	}
+}
+
+// The line in the log about everybody is not lost when a caller waits longer.
+func TestTheLogNamesEveryLimitOnce(t *testing.T) {
+	l, _ := newLimiter()
+	for i := range WrongPerCaller {
+		tryCode(t, l, user("ann"), i, "", NoSuchCode)
+	}
+	if limited := refused(t, l, user("ann"), "right", "", CallerWindow); !limited.first {
+		t.Error("no line for the caller")
+	}
+	for i := range WrongOverall - WrongPerCaller {
+		tryCode(t, l, user(i), fmt.Sprint("other", i), "", NoSuchCode)
+	}
+	if limited := refused(t, l, user("ann"), "right", "", CallerWindow); limited.first || limited.scope != byCaller {
+		t.Errorf("%+v", limited)
+	}
+	if limited := refused(t, l, user("bob"), "right", "", OverallWindow); !limited.first || limited.scope != overall {
+		t.Errorf("no line for everybody: %+v", limited)
 	}
 }

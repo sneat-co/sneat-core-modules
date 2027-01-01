@@ -29,6 +29,7 @@ import (
 	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/tries4invitus"
 )
 
 const (
@@ -164,7 +165,12 @@ func newFixPoint(cfg Config, eligible FixPointEligibility, accountCodes bool) (F
 		if err := rec.Validate(); err != nil {
 			return nil, fmt.Errorf("invalid stored referral record: %w", err)
 		}
-		presented, err := resolveCodes(ctx, tx, cfg.IDKey, productID, userID, codes, now)
+		// The person is making their first show or order, and nobody stops that
+		// because of old links. Codes past the limit are left out.
+		presented, err := presentedCodes(ctx, tx, cfg.IDKey, productID, userID, codes, now)
+		if limited := (*tries4invitus.LimitedError)(nil); errors.As(err, &limited) {
+			err = nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -264,9 +270,43 @@ func writer(store Store, userID, productID string, rec Record) Writer {
 	}
 }
 
+// codeTries limits wrong codes. It is a seam for tests.
+var codeTries = tries4invitus.Shared
+
+// presentedCodes is resolveCodes for what a person sends. Each different code is
+// one try of their account. With a *tries4invitus.LimitedError it also returns
+// the candidates that it could read.
+func presentedCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID, userID string, codes ReferralCodes, now time.Time) ([]Candidate, error) {
+	ctx = tries4invitus.WithCaller(ctx, "user "+userID)
+	return resolveCodes(ctx, limitedReads{tx}, key, productID, userID, codes, now)
+}
+
+// limitedReads counts a read that finds no referral code as a wrong try.
+type limitedReads struct{ dal.ReadSession }
+
+func (s limitedReads) Get(ctx context.Context, r record.Record) error {
+	try, err := codeTries.Begin(ctx, r.Key().ID.(string), "")
+	if err != nil {
+		return err
+	}
+	outcome := tries4invitus.Right
+	defer func() { try.End(outcome) }()
+	if err = s.ReadSession.Get(ctx, r); record.IsNotFound(err) {
+		outcome = tries4invitus.NoSuchCode
+	} else if err == nil && !isReferralKind(r.Data().(*dbo4invitus.InviteDbo).TargetType) {
+		outcome = tries4invitus.NoSuchCode
+	}
+	return err
+}
+
+func isReferralKind(targetType string) bool {
+	return targetType == dbo4invitus.TargetTypeReferral || dbo4invitus.DiscountTargetProduct(targetType) != ""
+}
+
 // resolveCodes keeps one observation per well-formed code at or before the
 // server time. A later observation wins for that code, and input order breaks
-// equal-time ties. Invalid observations trigger no reads and affect no others.
+// equal-time ties. Invalid observations trigger no reads and affect no others,
+// and neither does a read that the limit on wrong codes refuses.
 func resolveCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID, userID string, codes ReferralCodes, now time.Time) ([]Candidate, error) {
 	selected := make(map[string]int, len(codes))
 	for i, code := range codes {
@@ -278,6 +318,7 @@ func resolveCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID
 		}
 	}
 	var out []Candidate
+	var limited *tries4invitus.LimitedError
 	for i, code := range codes {
 		if index, ok := selected[code.Code]; !ok || index != i {
 			continue
@@ -287,11 +328,17 @@ func resolveCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID
 			if record.IsNotFound(err) {
 				continue
 			}
-			return nil, fmt.Errorf("failed to read referral code: %w", err)
+			if errors.As(err, &limited) {
+				continue
+			}
+			return nil, fmt.Errorf("failed to read referral code: %w", facade4invitus.HideCode(err, code.Code))
 		}
 		if referrerID, ok := validReferral(*invite.Data, key, code.Code, productID, userID, now); ok {
 			out = append(out, Candidate{Kind: CandidateReferral, Code: code.Code, ReferrerID: referrerID, Source: code.Source, At: code.At})
 		}
+	}
+	if limited != nil {
+		return out, limited
 	}
 	return out, nil
 }

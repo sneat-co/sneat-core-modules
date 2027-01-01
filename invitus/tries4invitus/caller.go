@@ -11,29 +11,36 @@ import (
 
 type callerKey struct{}
 
+// caller is who tries codes: an account, or a network where nobody is signed in.
+type caller struct {
+	scope scope
+	name  string
+}
+
 // WithVisitor names the caller of a route that works without signing in: the
-// account when there is one, and otherwise the network, see NetworkCaller.
+// account when there is one, and otherwise the network, see SetClientAddress.
 func WithVisitor(ctx context.Context, r *http.Request) context.Context {
 	if token := sneatauth.AuthTokenFromContext(ctx); token != nil && token.UID != "" {
 		return WithCaller(ctx, "user "+token.UID)
 	}
-	return WithCaller(ctx, NetworkCaller(r))
+	return context.WithValue(ctx, callerKey{}, caller{byNetwork, networkOf(r)})
 }
 
-// WithCaller names who tries codes in ctx, for example in a bot where nobody is
-// signed in to Sneat.
-func WithCaller(ctx context.Context, caller string) context.Context {
-	return context.WithValue(ctx, callerKey{}, caller)
+// WithCaller names the one person who tries codes in ctx, for example in a bot
+// where nobody is signed in to Sneat. For an account of Sneat the name is "user "
+// and its ID.
+func WithCaller(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, callerKey{}, caller{byCaller, name})
 }
 
 // callerOf prefers the account. People behind one address, in an office or a
 // mobile network, then do not share their tries.
-func callerOf(ctx context.Context) string {
+func callerOf(ctx context.Context) caller {
 	if c, ok := ctx.(facade.ContextWithUser); ok && c.User() != nil && c.User().GetUserID() != "" {
-		return "user " + c.User().GetUserID()
+		return caller{byCaller, "user " + c.User().GetUserID()}
 	}
-	caller, _ := ctx.Value(callerKey{}).(string)
-	return caller
+	who, _ := ctx.Value(callerKey{}).(caller)
+	return who
 }
 
 // clientAddress is set by the host, see SetClientAddress.
@@ -44,10 +51,9 @@ var clientAddress func(*http.Request) string
 // signed in have no limit of their own, because all of them would share it.
 func SetClientAddress(address func(*http.Request) string) { clientAddress = address }
 
-// NetworkCaller is the caller of a request without a signed-in user: an IPv4
-// address, or an IPv6 /56, which one household may hold. It is "" when the
-// address is not known.
-func NetworkCaller(r *http.Request) string {
+// networkOf names an IPv4 address, or an IPv6 /56, which one household may hold.
+// It is "" when the address is not known.
+func networkOf(r *http.Request) string {
 	if clientAddress == nil {
 		return ""
 	}

@@ -68,8 +68,7 @@ func getPersonalInviteRecords(ctx context.Context, getter dal.ReadSession, sessi
 	// invite does not have.
 	if !invite.Record.Exists() || invite.Data.SpaceID != spaceID || validateInviteIsClaimableAsPersonal(invite) != nil {
 		invite = NewInviteEntry(inviteID)
-		err = unknownInvite{validation.NewErrBadRequestFieldValue("inviteID",
-			fmt.Sprintf("invite record not found in database by key=%v", invite.Key))}
+		err = unknownInvite{validation.NewErrBadRequestFieldValue("inviteID", "invite not found")}
 		return
 	}
 
@@ -95,7 +94,7 @@ func GetPersonal(ctx facade.ContextWithUser, request GetPersonalInviteRequest) (
 	if err != nil {
 		return
 	}
-	defer func() { try.End(outcomeOf(err)) }()
+	defer settle(try, &err, request.InviteID)
 	return response, contactusAccess.RunReadonlySpaceContactsTx(ctx, ctx.User(), request.SpaceRequest, func(ctx context.Context, tx dal.ReadTransaction, session SpaceContactsSession) error {
 		invite, _, err := getPersonalInviteRecords(ctx, tx, session, request.SpaceID, request.InviteID)
 		if err != nil {

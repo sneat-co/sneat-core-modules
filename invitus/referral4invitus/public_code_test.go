@@ -2,11 +2,16 @@ package referral4invitus
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/tries4invitus"
 )
 
 const publicCode = "K7M4PXQ"
@@ -68,4 +73,62 @@ func TestPublicCodeOfAnotherKindIsNoReferral(t *testing.T) {
 			t.Errorf("%s: %+v, %v", name, got, err)
 		}
 	}
+}
+
+// Each different code that a person sends is one try of their account.
+func TestPresentedCodesAreTries(t *testing.T) {
+	previous := codeTries
+	t.Cleanup(func() { codeTries = previous })
+	codeTries = tries4invitus.New(nil)
+	ctx, now := context.Background(), t0.Add(time.Hour)
+	yes := func(context.Context, dal.ReadSession, string, string) (bool, error) { return true, nil }
+	reader := readerWith("ann")
+	reader.invites[publicCode] = referral("qnastage", "bob")
+	reader.invites["2222229"] = dbo4invitus.InviteDbo{TargetType: dbo4invitus.TargetTypeCMGroup}
+	store := &fakeStore{}
+	capture, err := NewAccountCodes(config(store), yes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wrong ReferralCodes
+	for i := range 10 {
+		wrong = append(wrong, ReferralCode{Code: fmt.Sprint("222222", string(dbo4invitus.RoomCodeLetters[i])), At: t0})
+	}
+	for range 2 { // the browser sends the same codes again
+		if _, err = capture(ctx, reader, "qnastage", "buyer", wrong, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	more := ReferralCodes{{Code: publicCode, At: t0}, codeOf("ann", t0)}
+	var limited *tries4invitus.LimitedError
+	if write, err := capture(ctx, reader, "qnastage", "buyer", more, now); write != nil || !errors.As(err, &limited) {
+		t.Fatalf("no limit: %v", err)
+	}
+	if _, err = capture(ctx, reader, "qnastage", "another", more, now); err != nil {
+		t.Fatalf("another account: %v", err)
+	}
+
+	// The first show is made all the same, with the codes that could be read.
+	fix, err := NewAccountFixPoint(config(store), yes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write, err := fix(ctx, reader, "qnastage", "buyer", more, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = write(ctx, nil); err != nil || store.rec.Fixed == nil || store.rec.Fixed.ReferrerID != "ann" {
+		t.Fatalf("%+v, %v", store.rec, err)
+	}
+
+	_, err = resolveCodes(ctx, failingReader{}, testKey, "qnastage", "buyer", ReferralCodes{{Code: publicCode, At: t0}}, now)
+	if err == nil || strings.Contains(err.Error(), publicCode) {
+		t.Errorf("the answer repeats the code: %v", err)
+	}
+}
+
+type failingReader struct{ dal.ReadSession }
+
+func (failingReader) Get(_ context.Context, r record.Record) error {
+	return fmt.Errorf("can not read %v", r.Key())
 }

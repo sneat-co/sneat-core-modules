@@ -93,7 +93,7 @@ func ClaimPersonalInviteWithOptions(
 	if err != nil {
 		return
 	}
-	defer func() { try.End(outcomeOf(err)) }()
+	defer settle(try, &err, request.InviteID)
 
 	// The invitee is not a space member yet, so the ordinary contactus worker's
 	// membership gate must not run before the invite proof is checked (see

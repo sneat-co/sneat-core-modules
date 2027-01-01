@@ -2,6 +2,7 @@ package facade4invitus_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/invitus/facade4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
+	"github.com/sneat-co/sneat-ext-contracts/contactus/contactusmodels/briefs4contactus"
 	"github.com/sneat-co/sneat-go-core/facade"
 	"github.com/sneat-co/sneat-go-core/models/dbmodels"
 )
@@ -77,6 +79,7 @@ func TestGenericRoutesAnswerTheSameForAnotherKind(t *testing.T) {
 		"POST /v0/invites/accept_personal_invite":                           `{"spaceID":"doorspace","inviteID":"{code}","pin":"1234","operation":"accept"}`,
 		"POST /v0/invites/decline_personal_invite":                          `{"spaceID":"doorspace","inviteID":"{code}","pin":"1234","operation":"decline"}`,
 		"POST /v0/space/join_info":                                          `{"inviteID":"{code}","pin":"1234"}`,
+		"POST /v0/invites/revoke_space_invites":                             `{"spaceID":"doorspace","inviteID":"{code}"}`,
 	} {
 		method, target, _ := strings.Cut(request, " ")
 		path, _, _ := strings.Cut(target, "?")
@@ -87,7 +90,10 @@ func TestGenericRoutesAnswerTheSameForAnotherKind(t *testing.T) {
 			r.Header.Set("Content-Type", "application/json")
 			r.Header.Set("Origin", "http://localhost:3000")
 			routes[method+" "+path](w, r.WithContext(facade.WithSneatDB(r.Context(), db)))
-			return fmt.Sprint(w.Code, " ", strings.ReplaceAll(w.Body.String(), code, freeCode))
+			if strings.Contains(w.Body.String(), code) {
+				t.Errorf("%s: the answer repeats the code: %s", request, w.Body)
+			}
+			return fmt.Sprint(w.Code, " ", w.Body)
 		}
 		missing := ask(freeCode)
 		if !strings.HasPrefix(missing, "400 ") {
@@ -141,6 +147,10 @@ func TestLookupsLimitWrongTries(t *testing.T) {
 			return err
 		},
 		"ClaimInvite": func(code string) error { _, err := facade4invitus.ClaimInvite(ctx, claim(code)); return err },
+		"RevokeSpaceInvites": func(code string) error {
+			_, err := facade4invitus.RevokeSpaceInvites(ctx, facade4invitus.RevokeSpaceInvitesRequest{SpaceRequest: inSpace, InviteID: code})
+			return err
+		},
 		"GetSpaceJoinInfo": func(code string) error {
 			_, err := facade4invitus.GetSpaceJoinInfo(ctx, facade4invitus.JoinInfoRequest{InviteID: code, Pin: "1234"})
 			return err
@@ -167,6 +177,7 @@ func TestLookupsLimitWrongTries(t *testing.T) {
 		"GET /v0/invites/personal_invite":         "",
 		"POST /v0/invites/accept_personal_invite": `{"spaceID":"doorspace","inviteID":"222222255","pin":"1234","operation":"accept"}`,
 		"POST /v0/space/join_info":                `{"inviteID":"222222255","pin":"1234"}`,
+		"POST /v0/invites/revoke_space_invites":   `{"spaceID":"doorspace","inviteID":"222222255"}`,
 	}
 	facade4invitus.FreshTries(t)
 	for i := range 10 {
@@ -182,5 +193,71 @@ func TestLookupsLimitWrongTries(t *testing.T) {
 		if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
 			t.Errorf("%s: %d %s", route, w.Code, w.Body)
 		}
+	}
+}
+
+// Somebody tried ten wrong PINs. The guest still sees the invite, and only the
+// PIN has to wait.
+func TestAnInviteCanBeSeenWhileItsPINWaits(t *testing.T) {
+	facade4invitus.FreshTries(t)
+	db := doorDB(t)
+	invite := otherKinds(time.Now().UTC())["K7M4PXQ2B"]
+	const code = "K7M4PXQ2B"
+	if err := db.RunReadwriteTransaction(context.Background(), func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return tx.Insert(ctx, facade4invitus.NewInviteEntryWithDbo(code, invite).Record)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	facade4invitusAccess(t, guestContacts{doorContacts{db: db}})
+	asked := func(user string, pin string) error {
+		_, err := facade4invitus.GetSpaceJoinInfo(facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), user),
+			facade4invitus.JoinInfoRequest{InviteID: code, Pin: pin})
+		return err
+	}
+	for i := range 10 {
+		if err := asked(fmt.Sprint("user", i), fmt.Sprint(2000+i)); err == nil || strings.Contains(err.Error(), "too many") {
+			t.Fatalf("try %d: %v", i, err)
+		}
+	}
+	if err := asked("guest", "1234"); err == nil || !strings.Contains(err.Error(), "too many") {
+		t.Errorf("the PIN does not wait: %v", err)
+	}
+	ctx := facade.NewContextWithUserID(facade.WithSneatDB(context.Background(), db), "guest")
+	response, err := facade4invitus.GetPersonal(ctx, facade4invitus.GetPersonalInviteRequest{SpaceRequest: dto4spaceus.SpaceRequest{SpaceID: "otherspace"}, InviteID: code})
+	if err != nil || response.Invite == nil || response.Invite.Pin != "" {
+		t.Errorf("the preview: %+v, %v", response, err)
+	}
+}
+
+// guestContacts has the contact of every invited person.
+type guestContacts struct{ doorContacts }
+
+func (c guestContacts) RunReadonlySpaceContactsTx(ctx context.Context, _ facade.UserContext, _ dto4spaceus.SpaceRequest,
+	worker func(context.Context, dal.ReadTransaction, facade4invitus.SpaceContactsSession) error) error {
+	return c.db.RunReadwriteTransaction(ctx, func(ctx context.Context, tx dal.ReadwriteTransaction) error {
+		return worker(ctx, tx, guestSession{})
+	})
+}
+
+type guestSession struct{ doorSession }
+
+func (guestSession) LoadMemberContact(context.Context, dal.ReadSession, string) (facade4invitus.MemberContact, error) {
+	return anyContact{}, nil
+}
+
+func (guestSession) Contacts() map[string]*briefs4contactus.ContactBrief { return nil }
+
+type anyContact struct{ facade4invitus.MemberContact }
+
+func (anyContact) Record() record.Record { return nil }
+
+func TestHideCode(t *testing.T) {
+	cause := errors.New("no invites/K7M4PX")
+	if facade4invitus.HideCode(nil, "K7M4PX") != nil || facade4invitus.HideCode(cause, "") != cause || facade4invitus.HideCode(cause, "other") != cause {
+		t.Error("changed without a reason")
+	}
+	err := facade4invitus.HideCode(cause, "K7M4PX")
+	if original, ok := err.(interface{ Original() error }); !ok || original.Original() != cause || err.Error() != "no invites/***" || !errors.Is(err, cause) {
+		t.Error(err)
 	}
 }

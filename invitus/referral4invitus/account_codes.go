@@ -45,7 +45,7 @@ func NewAccountCodes(cfg Config, eligible FixPointEligibility) (AccountCodes, er
 		if !ok {
 			return nil, errors.New("referral registration eligibility is unconfirmed")
 		}
-		incoming, err := resolveCodes(ctx, tx, cfg.IDKey, product, uid, codes, now)
+		incoming, err := presentedCodes(ctx, tx, cfg.IDKey, product, uid, codes, now)
 		if err != nil {
 			return nil, err
 		}

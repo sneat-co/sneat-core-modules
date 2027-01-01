@@ -29,7 +29,7 @@ func (e *LimitedError) Error() string {
 		wait = "a moment"
 	}
 	why := "There were too many wrong invite links or PINs."
-	if e.scope == overall {
+	if e.scope == overall || e.Wait <= busyWait {
 		why = "We can not open invites right now."
 	}
 	return why + " Please try again in " + wait + ". A valid invite will work then."

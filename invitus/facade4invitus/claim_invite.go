@@ -224,7 +224,7 @@ func (s *Service) ClaimInvite(ctx facade.ContextWithUser, r ClaimInviteRequest) 
 	if err != nil {
 		return invite, err
 	}
-	defer func() { try.End(outcomeOf(err)) }()
+	defer settle(try, &err, r.InviteID)
 	// A gift is credited to the accepter's Personal Space. Resolving it may
 	// create the space in its own transaction, so it happens here, before the
 	// claim transaction opens; the granter re-reads it inside. Resolution may

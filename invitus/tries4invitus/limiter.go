@@ -19,16 +19,22 @@ import (
 
 // The limits of one server.
 const (
-	// WrongPerCaller is for one account, or for one network when nobody is
-	// signed in, in CallerWindow.
+	// WrongPerCaller is for one account in CallerWindow.
 	WrongPerCaller = 10
-	CallerWindow   = 10 * time.Minute
+	// WrongPerNetwork is for the visitors of one network who are not signed in,
+	// in CallerWindow. It is higher, because many people can share an address.
+	WrongPerNetwork = 30
+	CallerWindow    = 10 * time.Minute
 	// WrongOverall is for everybody together in OverallWindow.
-	WrongOverall  = 60
+	WrongOverall  = 120
 	OverallWindow = time.Minute
-	// WrongPINs is for one invite in PINWindow, whoever tries.
+	// WrongPINs is for one invite in PINWindow, whoever tries. Only a try with a
+	// PIN counts and waits, so a preview of the invite always works.
 	WrongPINs = 10
 	PINWindow = time.Hour
+	// maxCallers bounds the memory. When so many callers have a window, a further
+	// one has only the limit for everybody until older windows end.
+	maxCallers = 10_000
 	// busyWait is the wait when tries that are still looked up fill a limit.
 	busyWait = time.Second
 )
@@ -52,9 +58,11 @@ var Shared = New(nil)
 
 // Limiter counts wrong tries.
 type Limiter struct {
-	now    func() time.Time
-	mu     sync.Mutex
-	counts map[countKey]*count
+	now     func() time.Time
+	mu      sync.Mutex
+	counts  map[countKey]*count
+	callers int       // how many counts are of a caller
+	swept   time.Time // when windows that are over were last forgotten
 }
 
 // New uses time.Now when now is nil.
@@ -70,13 +78,14 @@ type scope int
 const (
 	overall scope = iota
 	byCaller
+	byNetwork
 	byCode
 )
 
 var limits = [...]struct {
 	max    int
 	window time.Duration
-}{overall: {WrongOverall, OverallWindow}, byCaller: {WrongPerCaller, CallerWindow}, byCode: {WrongPINs, PINWindow}}
+}{overall: {WrongOverall, OverallWindow}, byCaller: {WrongPerCaller, CallerWindow}, byNetwork: {WrongPerNetwork, CallerWindow}, byCode: {WrongPINs, PINWindow}}
 
 type (
 	digest   = [sha256.Size]byte
@@ -88,10 +97,24 @@ type (
 	count struct {
 		until   time.Time
 		wrong   map[digest]bool // what was tried
-		pending int             // tries that are looked up now
+		pending map[digest]int  // what is looked up now, and how often
 		logged  bool
 	}
 )
+
+func (k countKey) ofCaller() bool { return k.scope == byCaller || k.scope == byNetwork }
+
+// used is how many different tries count now. A group that opens one link at
+// the same moment makes one try.
+func (c *count) used() int {
+	n := len(c.wrong)
+	for what := range c.pending {
+		if !c.wrong[what] {
+			n++
+		}
+	}
+	return n
+}
 
 // Try is one lookup that has begun. A nil Try is valid and counts nothing.
 type Try struct {
@@ -100,19 +123,24 @@ type Try struct {
 	counts  map[countKey]*count
 }
 
-// Begin reserves a try of code, and of pin if the code has one. It returns a
+// Begin reserves a try of code, and of pin if the caller gives one. It returns a
 // *LimitedError when the caller has to wait, and then nothing may be looked up.
+// A try that counts already, or that is looked up now, needs no place.
 // The caller is the signed-in user of ctx, or the one of WithCaller. Without
 // either only the limits for everybody and for the code apply.
 //
-// A long ID (dbo4invitus.IsLongInviteID) has no limit.
+// A long ID (dbo4invitus.IsLongInviteID) has no limit, also while everybody else
+// has to wait.
 func (l *Limiter) Begin(ctx context.Context, code, pin string) (*Try, error) {
 	if dbo4invitus.IsLongInviteID(code) {
 		return nil, nil
 	}
-	keys := []countKey{{scope: overall}, {byCode, sha256.Sum256([]byte(code))}}
-	if caller := callerOf(ctx); caller != "" {
-		keys = append(keys, countKey{byCaller, sha256.Sum256([]byte(caller))})
+	keys := []countKey{{scope: overall}}
+	if pin != "" { // An empty PIN is never right, so it is no guess.
+		keys = append(keys, countKey{byCode, sha256.Sum256([]byte(code))})
+	}
+	if who := callerOf(ctx); who.name != "" {
+		keys = append(keys, countKey{who.scope, sha256.Sum256([]byte(who.name))})
 	}
 	try, limited := l.reserve(keys, sha256.Sum256([]byte(code+"\n"+pin)))
 	if limited == nil {
@@ -128,23 +156,23 @@ func (l *Limiter) reserve(keys []countKey, what digest) (*Try, *LimitedError) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	if everybody := l.counts[countKey{}]; everybody == nil || !now.Before(everybody.until) {
-		// Forget what is over. The limit for everybody also limits how many
-		// windows there can be.
+	if now.Sub(l.swept) >= OverallWindow {
+		l.swept = now
 		for key, c := range l.counts {
 			if !now.Before(c.until) {
-				delete(l.counts, key)
+				l.forget(key)
 			}
 		}
 	}
 	var limited *LimitedError
+	var limiting *count
 	for _, key := range keys {
 		c := l.counts[key]
 		if c == nil || !now.Before(c.until) {
 			continue
 		}
 		wait, limit := c.until.Sub(now), limits[key.scope].max
-		if len(c.wrong)+c.pending < limit {
+		if c.wrong[what] || c.pending[what] > 0 || c.used() < limit {
 			continue
 		}
 		full := len(c.wrong) >= limit
@@ -153,23 +181,41 @@ func (l *Limiter) reserve(keys []countKey, what digest) (*Try, *LimitedError) {
 		}
 		if limited == nil || wait > limited.Wait {
 			limited = &LimitedError{Wait: wait, scope: key.scope, first: full && !c.logged}
-			c.logged = c.logged || full
+			limiting = c
 		}
 	}
 	if limited != nil {
+		limiting.logged = limiting.logged || limited.first
 		return nil, limited
 	}
 	try := &Try{limiter: l, what: what, counts: make(map[countKey]*count, len(keys))}
 	for _, key := range keys {
 		c := l.counts[key]
-		if c == nil || !now.Before(c.until) {
-			c = &count{until: now.Add(limits[key.scope].window), wrong: map[digest]bool{}}
+		if c != nil && !now.Before(c.until) {
+			l.forget(key)
+			c = nil
+		}
+		if c == nil {
+			if key.ofCaller() {
+				if l.callers >= maxCallers {
+					continue
+				}
+				l.callers++
+			}
+			c = &count{until: now.Add(limits[key.scope].window), wrong: map[digest]bool{}, pending: map[digest]int{}}
 			l.counts[key] = c
 		}
-		c.pending++
+		c.pending[what]++
 		try.counts[key] = c
 	}
 	return try, nil
+}
+
+func (l *Limiter) forget(key countKey) {
+	delete(l.counts, key)
+	if key.ofCaller() {
+		l.callers--
+	}
 }
 
 // End settles the try. It belongs to the windows that counted it, so a slow
@@ -181,13 +227,15 @@ func (t *Try) End(outcome Outcome) {
 	t.limiter.mu.Lock()
 	defer t.limiter.mu.Unlock()
 	for key, c := range t.counts {
-		c.pending--
+		if c.pending[t.what]--; c.pending[t.what] == 0 {
+			delete(c.pending, t.what)
+		}
 		// Many people can open one dead link, so only a wrong PIN counts for a code.
 		if outcome == WrongPIN || outcome == NoSuchCode && key.scope != byCode {
 			c.wrong[t.what] = true
 		}
-		if c.pending == 0 && len(c.wrong) == 0 && t.limiter.counts[key] == c {
-			delete(t.limiter.counts, key)
+		if len(c.pending) == 0 && len(c.wrong) == 0 && t.limiter.counts[key] == c {
+			t.limiter.forget(key)
 		}
 	}
 	t.counts = nil // A second End changes nothing.
@@ -199,8 +247,8 @@ func log(ctx context.Context, reached scope) {
 	switch reached {
 	case overall:
 		logus.Errorf(ctx, "invitus: ALERT: %d wrong invite codes in %v on this server, new tries wait", WrongOverall, OverallWindow)
-	case byCaller:
-		logus.Warningf(ctx, "invitus: a caller had %d wrong invite codes in %v and has to wait", WrongPerCaller, CallerWindow)
+	case byCaller, byNetwork:
+		logus.Warningf(ctx, "invitus: a caller had %d wrong invite codes in %v and has to wait", limits[reached].max, CallerWindow)
 	default:
 		logus.Warningf(ctx, "invitus: an invite had %d wrong PINs in %v, new tries wait", WrongPINs, PINWindow)
 	}

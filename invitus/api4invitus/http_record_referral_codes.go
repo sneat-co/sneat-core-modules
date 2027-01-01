@@ -7,6 +7,7 @@ import (
 
 	"github.com/dal-go/dalgo/dal"
 	"github.com/sneat-co/sneat-core-modules/invitus/referral4invitus"
+	"github.com/sneat-co/sneat-core-modules/invitus/tries4invitus"
 	"github.com/sneat-co/sneat-go-core/apicore"
 	"github.com/sneat-co/sneat-go-core/apicore/verify"
 	"github.com/sneat-co/sneat-go-core/sneatauth"
@@ -57,6 +58,9 @@ func RegisterAccountReferralRoute(handle func(string, string, http.HandlerFunc),
 			}
 			return write(txCtx, tx)
 		})
+		if tries4invitus.Refuse(w, err) {
+			return
+		}
 		if err != nil {
 			http.Error(w, "referral recording unavailable", http.StatusServiceUnavailable)
 			return

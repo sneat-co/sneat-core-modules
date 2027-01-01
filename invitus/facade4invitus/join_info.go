@@ -110,7 +110,7 @@ func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 	if err != nil {
 		return
 	}
-	defer func() { try.End(outcomeOf(err)) }()
+	defer settle(try, &err, request.InviteID)
 
 	var inviteDbo *dbo4invitus.InviteDbo
 	inviteDbo, _, err = GetInviteByID(ctx, s.db, request.InviteID)
@@ -119,12 +119,11 @@ func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 	// user input. As a 500 it paged on-call and told the invitee nothing.
 	// An invite without `to` does not lead to a Space, so here it is unknown too.
 	if dalrecord.IsNotFound(err) || (err == nil && inviteDbo.To == nil) {
-		err = unknownInvite{validation.NewErrBadRequestFieldValue("id",
-			"invite not found by ID: "+request.InviteID)}
+		err = unknownInvite{validation.NewErrBadRequestFieldValue("id", "invite not found")}
 		return
 	}
 	if err != nil {
-		err = fmt.Errorf("failed to get invite record by ID=%s: %w", request.InviteID, err)
+		err = fmt.Errorf("failed to get invite record: %w", err)
 		return
 	}
 
