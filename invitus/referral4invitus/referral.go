@@ -297,8 +297,9 @@ func resolveCodes(ctx context.Context, tx dal.ReadSession, key []byte, productID
 }
 
 // validReferral reports the referrer of a live referral invite of this
-// product whose ID is the stable ID of its own targets, unless it is the
-// user's own code.
+// product, unless it is the user's own code. A long ID must be the stable ID of
+// its own targets. A public code is random, and the record under it proves it,
+// because only this package writes referral invites.
 func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, userID string, now time.Time) (string, bool) {
 	if dbo4invitus.DiscountTargetProduct(invite.TargetType) != "" {
 		return validDiscountReferral(invite, code, productID, userID, now)
@@ -309,7 +310,7 @@ func validReferral(invite dbo4invitus.InviteDbo, key []byte, code, productID, us
 	}
 	referrerID := invite.TargetIDs[1]
 	if referrerID == "" || referrerID != invite.FromUserID || referrerID == userID ||
-		!hmac.Equal([]byte(InviteID(key, productID, referrerID)), []byte(code)) {
+		!dbo4invitus.IsPublicCode(code) && !hmac.Equal([]byte(InviteID(key, productID, referrerID)), []byte(code)) {
 		return "", false
 	}
 	switch invite.Status {

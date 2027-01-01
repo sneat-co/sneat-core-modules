@@ -102,16 +102,25 @@ func (s *Service) GetSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 	return s.getSpaceJoinInfo(ctx, request)
 }
 
+// errJoinInfoPin is the answer to another PIN.
+var errJoinInfoPin = fmt.Errorf("%v: %w", validation.NewErrBadRequestFieldValue("pin", "invalid pin"), facade.ErrForbidden)
+
 func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest) (response JoinInfoResponse, err error) {
+	try, err := inviteTries.Begin(ctx, request.InviteID, request.Pin)
+	if err != nil {
+		return
+	}
+	defer func() { try.End(outcomeOf(err)) }()
 
 	var inviteDbo *dbo4invitus.InviteDbo
 	inviteDbo, _, err = GetInviteByID(ctx, s.db, request.InviteID)
 	// An unknown invite ID is a BAD REQUEST, not a server error: the ID comes
 	// from a link the caller pasted, so a withdrawn invite or a typo is normal
 	// user input. As a 500 it paged on-call and told the invitee nothing.
-	if dalrecord.IsNotFound(err) || (err == nil && inviteDbo == nil) {
-		err = validation.NewErrBadRequestFieldValue("id",
-			"invite not found by ID: "+request.InviteID)
+	// An invite without `to` does not lead to a Space, so here it is unknown too.
+	if dalrecord.IsNotFound(err) || (err == nil && inviteDbo.To == nil) {
+		err = unknownInvite{validation.NewErrBadRequestFieldValue("id",
+			"invite not found by ID: "+request.InviteID)}
 		return
 	}
 	if err != nil {
@@ -120,10 +129,7 @@ func (s *Service) getSpaceJoinInfo(ctx context.Context, request JoinInfoRequest)
 	}
 
 	if !invitePinMatches(inviteDbo.Pin, request.Pin) {
-		err = fmt.Errorf("%v: %w",
-			validation.NewErrBadRequestFieldValue("pin", "invalid pin"),
-			facade.ErrForbidden,
-		)
+		err = errJoinInfoPin
 		return
 	}
 	var memberBrief *briefs4contactus.ContactBrief

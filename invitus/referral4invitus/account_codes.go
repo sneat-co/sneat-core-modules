@@ -110,10 +110,10 @@ func (cfg Config) FixedCodeRecording(ctx context.Context, tx dal.ReadSession, pr
 }
 
 // ownsCode reports whether c's code is its referrer's: the keyed referral ID,
-// or a discount voucher/code ID, which only resolveCodes ever stores, after
+// or a public code or discount voucher/code ID, which only resolveCodes ever stores, after
 // reading the invite naming that referrer.
 func (cfg Config) ownsCode(product string, c *Candidate) bool {
-	return c.Code == InviteID(cfg.IDKey, product, c.ReferrerID) || dbo4invitus.IsDiscountProduct(product) && dbo4invitus.IsDiscountInviteID(c.Code)
+	return c.Code == InviteID(cfg.IDKey, product, c.ReferrerID) || dbo4invitus.IsPublicCode(c.Code) || dbo4invitus.IsDiscountProduct(product) && dbo4invitus.IsDiscountInviteID(c.Code)
 }
 
 // NewAccountFixPoint pairs account registration with the original product's

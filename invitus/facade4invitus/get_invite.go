@@ -36,10 +36,16 @@ func GetPersonalInviteByID(ctx context.Context, getter dal.ReadSession, id strin
 		err = HideRoomCode(invite)
 	}
 	if dalrecord.IsNotFound(err) {
-		invite = NewInviteEntry(id)
-		err = dal.NewErrNotFoundByKey(invite.Key, nil)
-		invite.Record.SetError(err)
+		return noInvite(id)
 	}
+	return invite, err
+}
+
+// noInvite is the answer for an invite that the caller may not know about.
+func noInvite(id string) (InviteEntry, error) {
+	invite := NewInviteEntry(id)
+	err := dal.NewErrNotFoundByKey(invite.Key, nil)
+	invite.Record.SetError(err)
 	return invite, err
 }
 

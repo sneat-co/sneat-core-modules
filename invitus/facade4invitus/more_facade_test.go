@@ -674,16 +674,16 @@ func TestGetPersonalInvite_Comprehensive(t *testing.T) {
 
 	// getPersonalInviteRecords: inviteID == ""
 	sess := &sessionWithExistingSpace{exists: true}
-	_, _, err := getPersonalInviteRecords(ctx, memDB, sess, "")
+	_, _, err := getPersonalInviteRecords(ctx, memDB, sess, "space1", "")
 	assert.Error(t, err)
 
 	// !session.SpaceModuleRecordExists()
 	sessNotExists := &sessionWithExistingSpace{exists: false}
-	_, _, err = getPersonalInviteRecords(ctx, memDB, sessNotExists, "i-1")
+	_, _, err = getPersonalInviteRecords(ctx, memDB, sessNotExists, "space1", "i-1")
 	assert.Error(t, err)
 
 	// !invite.Record.Exists()
-	_, _, err = getPersonalInviteRecords(ctx, memDB, sess, "i-1")
+	_, _, err = getPersonalInviteRecords(ctx, memDB, sess, "space1", "i-1")
 	assert.Error(t, err)
 
 	// Seed invite with mass type -> validateInviteIsClaimableAsPersonal fails
@@ -708,7 +708,7 @@ func TestGetPersonalInvite_Comprehensive(t *testing.T) {
 	require.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Set(c, dalrecord.NewRecordWithData(NewInviteKey("i-mass"), massInv))
 	}))
-	_, _, err = getPersonalInviteRecords(ctx, memDB, sess, "i-mass")
+	_, _, err = getPersonalInviteRecords(ctx, memDB, sess, "space1", "i-mass")
 	assert.Error(t, err)
 
 	// Seed valid personal invite
@@ -749,7 +749,7 @@ func TestGetPersonalInvite_Comprehensive(t *testing.T) {
 			return fakeMemContact, nil
 		},
 	}
-	_, _, err = getPersonalInviteRecords(ctx, memDB, customSess, "i-valid")
+	_, _, err = getPersonalInviteRecords(ctx, memDB, customSess, "space1", "i-valid")
 	assert.Error(t, err)
 
 	// Member record exists -> success
@@ -760,7 +760,7 @@ func TestGetPersonalInvite_Comprehensive(t *testing.T) {
 	require.NoError(t, memDB.RunReadwriteTransaction(ctx, func(c context.Context, tx dal.ReadwriteTransaction) error {
 		return tx.Set(c, fakeMemContact.record)
 	}))
-	invEntry, memContact, err := getPersonalInviteRecords(ctx, memDB, customSess, "i-valid")
+	invEntry, memContact, err := getPersonalInviteRecords(ctx, memDB, customSess, "space1", "i-valid")
 	assert.NoError(t, err)
 	assert.Equal(t, "i-valid", invEntry.ID)
 	assert.Equal(t, "c-to", memContact.ID())
@@ -1300,7 +1300,8 @@ func TestCreateMassInvite_Comprehensive(t *testing.T) {
 	// 6. createMassInviteTx insert error
 	ctrl := gomock.NewController(t)
 	tx := mock_dal.NewMockReadwriteTransaction(ctrl)
-	tx.EXPECT().Insert(gomock.Any(), gomock.Any(), gomock.Any()).Return(errors.New("insert fail"))
+	tx.EXPECT().Get(gomock.Any(), gomock.Any()).Return(dalrecord.ErrRecordNotFound)
+	tx.EXPECT().Insert(gomock.Any(), gomock.Any()).Return(errors.New("insert fail"))
 	_, err = createMassInviteTx(context.Background(), tx, req)
 	assert.Error(t, err)
 }
@@ -1788,7 +1789,7 @@ func TestGetPersonalInviteRecords_RemainingErrors(t *testing.T) {
 
 	// 1. session.GetRecords fails
 	sessErr := &customSpaceContactsSessionWithGetRecordsErr{sessionWithExistingSpace: sessionWithExistingSpace{exists: true}}
-	_, _, err := getPersonalInviteRecords(ctx, memDB, sessErr, "i-1")
+	_, _, err := getPersonalInviteRecords(ctx, memDB, sessErr, "space1", "i-1")
 	assert.Error(t, err)
 
 	// 2. session.LoadMemberContact fails
@@ -1818,7 +1819,7 @@ func TestGetPersonalInviteRecords_RemainingErrors(t *testing.T) {
 			return nil, errors.New("load member contact error")
 		},
 	}
-	_, _, err = getPersonalInviteRecords(ctx, memDB, sessLoadErr, "i-loaderr")
+	_, _, err = getPersonalInviteRecords(ctx, memDB, sessLoadErr, "space1", "i-loaderr")
 	assert.Error(t, err)
 
 	// 3. GetPersonal: callback error when getPersonalInviteRecords fails

@@ -2,11 +2,13 @@ package facade4invitus
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/dal-go/dalgo/dal"
+	"github.com/dal-go/record"
 	"github.com/sneat-co/sneat-core-modules/invitus/dbo4invitus"
 	"github.com/sneat-co/sneat-core-modules/spaceus/dto4spaceus"
 	"github.com/sneat-co/sneat-go-core/facade"
@@ -168,16 +170,35 @@ func (s *Service) createMassInvite(
 	return response, err
 }
 
+// massCodeTries is enough: with a billion codes in use, one of 10,000 is taken.
+const massCodeTries = 5
+
+// massCodeEntropy is a seam for tests.
+var massCodeEntropy = rand.Reader
+
+// createMassInviteTx gives the invite a random code of AccessCodeLength. It
+// never touches the invite of a code that is taken.
 func createMassInviteTx(
 	ctx context.Context, tx dal.ReadwriteTransaction, request CreateMassInviteRequest,
 ) (
 	response CreateInviteResponse, err error,
 ) {
-	invite := NewMassInviteEntryWithoutID(&request.Invite)
-	if err = tx.Insert(ctx, invite.Record, dal.WithTimeStampStringID(dal.TimeStampAccuracyMicrosecond, 36, 3)); err != nil {
+	for range massCodeTries {
+		var code string
+		if code, err = dbo4invitus.RandomCode(massCodeEntropy, dbo4invitus.AccessCodeLength); err != nil {
+			return
+		}
+		if err = tx.Get(ctx, NewMassInviteEntry(code).Record); err == nil {
+			continue
+		}
+		if !record.IsNotFound(err) {
+			return response, fmt.Errorf("failed to check an invite code: %w", err)
+		}
+		invite := NewMassInviteEntryWithDbo(code, &request.Invite)
+		if err = tx.Insert(ctx, invite.Record); err == nil {
+			response.Invite = invite
+		}
 		return
 	}
-	invite.ID = invite.Record.Key().ID.(string)
-	response.Invite = invite
-	return
+	return response, fmt.Errorf("no free invite code in %d tries", massCodeTries)
 }
